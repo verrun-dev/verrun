@@ -30,7 +30,7 @@ Current plan:
 2. Fix the encoder.
 
 
-Provide a focused plan and concise criteria-to-verification mapping. Do not change scope.
+Provide a focused plan and concise criteria-to-verification mapping. Do not change scope. This stage changes no files: return changes as an empty list.
 
 Independent report architect:
 Split the encoder.

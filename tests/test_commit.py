@@ -114,7 +114,10 @@ class CommitTest(Committing):
                   "feat(functions): Add HEAD support"),
                  ("security", "Redact headers", ["shop-dsl/a", "shop-functions/b"], "fix: Redact headers"),
                  ("docs", "Document HEAD", ["README.md"], "docs: Document HEAD"),
-                 (None, "Update guide", ["docs/a.md"], "chore(docs): Update guide")]
+                 (None, "Update guide", ["docs/a.md"], "chore(docs): Update guide"),
+                 # One module with its code straight under src: there is no module to name.
+                 ("feature", "Add lookup", ["src/main/A.kt", "src/test/ATest.kt", "README.md"], "feat: Add lookup"),
+                 ("feature", "Add lookup", ["src/main/A.kt", "docs/a.md"], "feat: Add lookup")]
         for kind, title, names, expected in cases:
             self.assertEqual(commit.header(kind, names, title, project="shop"), expected)
         long = commit.header("feature", ["shop-functions/a"], "Add " + "word " * 10 + "words", project="shop")

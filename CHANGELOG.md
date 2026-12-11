@@ -15,3 +15,6 @@ Fixed after the first run with real models on another project:
 - A model remembered for `init` no longer makes `setup` skip the question about which providers to use.
 - `refine` reads a file named with a `..` detour under its plain path. Files a writer may change must still be exact, and a path that leaves the repository is refused.
 - `resume ID --auto` refines a task that is not refined yet, as `new --auto` does.
+- The plan and review prompts say that the stage changes no files. Edits returned there are refused with a message that says so.
+- A commit in a project with its code straight under `src` gets no scope: `feat: Add lookup`, not `feat(src): Add lookup`.
+- After a stop at `--max-calls`, the text says to run the shown command with a higher limit.

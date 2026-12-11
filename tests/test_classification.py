@@ -23,7 +23,7 @@ import test_intake as intake_suite
 from verrun import metrics, rules
 from verrun.classification import FileRules, file_rules
 from verrun.core import Blocked, State, load_config
-from verrun.intake import HEADINGS, load_tasks, validate_refinement, validate_scope
+from verrun.intake import HEADINGS, load_tasks, validate_edit_changes, validate_refinement, validate_scope
 from verrun.quality import red_command
 from verrun.workflow import Workflow
 
@@ -378,6 +378,13 @@ class MavenScopeTest(unittest.TestCase):
         self.refused("Invalid repository path", production=["shop-dsl/src/main/kotlin/client/../Client.kt"])
         self.refused("Invalid repository path", production=production,
                      tests=["shop-dsl/src/test/kotlin/x/../ClientTest.kt"])
+
+    def test_edits_from_a_stage_that_changes_no_files_are_refused_in_plain_words(self):
+        change = {"path": "shop-dsl/src/main/kotlin/Client.kt", "before": "", "after": "class Client\n"}
+        with self.assertRaisesRegex(Blocked, "This stage changes no files, and the model returned edits"):
+            validate_edit_changes(self.root, {}, [change], [])
+        validate_edit_changes(self.root, {}, [], [])
+        validate_edit_changes(self.root, {}, [change], [change["path"]])
 
     def test_unsafe_paths_are_refused_before_any_classification(self):
         self.refused("Invalid repository path", production=["../shop-dsl/src/main/kotlin/Client.kt"])

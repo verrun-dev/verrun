@@ -758,7 +758,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         out(f"\n{' and '.join(wanted)} {'is' if len(wanted) == 1 else 'are'} missing. Two ways on:\n"
             f"  d  draft {'it' if len(wanted) == 1 else 'both'} now with one model call, shown to you before anything "
             "is written\n"
-            "  w  write them yourself, then run init again")
+            f"  w  write {'it' if len(wanted) == 1 else 'them'} yourself, then run init again")
         if ask("Draft now or write yourself? [d/W] ").strip().lower() not in {"d", "draft"}:
             return False
         then = command(root, engine) + " init"
@@ -796,7 +796,8 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         return False
     written, kept = write_documents(root, drafts, found, out)
     if written:
-        out("Wrote " + " and ".join(written) + ". Read them through before you commit them.")
+        out("Wrote " + " and ".join(written) + (". Read it through before you commit it." if len(written) == 1
+                                                 else ". Read them through before you commit them."))
         include_documents(root, written, out)
     if not kept:
         safe_path(root, DRAFT).unlink(missing_ok=True)

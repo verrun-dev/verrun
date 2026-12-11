@@ -30,7 +30,7 @@ Current plan:
 2. Fix the encoder.
 
 
-Review only this stage. Return verdict and actionable, concise findings without edits.
+Review only this stage. Return verdict and actionable, concise findings without edits. This stage changes no files: return changes as an empty list.
 
 Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and the checks and the final review run again. Set it to false in every other case.
 

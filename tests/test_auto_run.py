@@ -631,7 +631,7 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
         self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
         for expected in ("[VERRUN] Model call limit reached", "  Task         F001", "  Calls used   3",
                          "  Limit        3", "  Next step    Final review", "No additional model call was started.",
-                         "To continue, explicitly increase --max-calls."):
+                         "To continue, run the command above with a higher --max-calls than 3."):
             self.assertIn(expected, output)
         self.assertEqual((self.state()["approvals"], self.state()["edits"]), (approvals, edits))
         self.assertIn("./verrun resume F001 --auto --max-calls 3", output, "never a higher or missing limit")

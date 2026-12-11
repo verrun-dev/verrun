@@ -21,4 +21,4 @@ A synthetic specification.
 
 Approved context paths (inspect targeted ranges): shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt, shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt
 
-Provide a focused plan and concise criteria-to-verification mapping. Do not change scope.
+Provide a focused plan and concise criteria-to-verification mapping. Do not change scope. This stage changes no files: return changes as an empty list.

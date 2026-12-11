@@ -257,7 +257,7 @@ def limit_reached(flow, error):
     print("\n".join(["", "[VERRUN] Model call limit reached", "", f"  Task         {flow.task['id']}",
                      f"  Calls used   {error.made}", f"  Limit        {error.limit}", f"  Next step    {step_name(flow)}",
                      "", "No additional model call was started.", "Your task and candidate are saved.", "",
-                     "To continue, explicitly increase --max-calls."]), flush=True)
+                     f"To continue, run the command above with a higher --max-calls than {error.limit}."]), flush=True)
 
 
 def sign_in_required(flow, provider):

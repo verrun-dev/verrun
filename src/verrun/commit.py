@@ -113,10 +113,11 @@ def recorded(root, candidate):
 
 def header(kind, names, title, room=72, project=""):
     """type(scope): title, from the kind of task and the one top-level folder its files are in, if it is one.
-    A folder named after the project, as shop-dsl in the project shop, gives the scope dsl."""
+    A folder named after the project, as shop-dsl in the project shop, gives the scope dsl. A project with its
+    code straight under src has no module to name, so it gets no scope."""
     areas = {name.split("/", 1)[0] for name in names if "/" in name}
-    start = TYPES.get(kind, "chore") + (f"({areas.pop().removeprefix(project + '-')})" if len(areas) == 1
-                                       else "") + ": "
+    scope = areas.pop().removeprefix(project + "-") if len(areas) == 1 else ""
+    start = TYPES.get(kind, "chore") + (f"({scope})" if scope and scope != "src" else "") + ": "
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
     return start + title

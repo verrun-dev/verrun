@@ -30,7 +30,7 @@ Current plan:
 2. Fix the encoder.
 
 
-Review only this stage. Return verdict and actionable, concise findings without edits.
+Review only this stage. Return verdict and actionable, concise findings without edits. This stage changes no files: return changes as an empty list.
 
 Candidate diff:
 --- a/x

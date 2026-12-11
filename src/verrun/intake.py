@@ -292,6 +292,7 @@ def declared_suite(root, path):
 
 def validate_edit_changes(root, edits, changes, allowed):
     require(isinstance(changes, list) and len(changes) <= MAX_EDIT_HUNKS, "Too many edit hunks")
+    require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")
     for change in changes:
         require(isinstance(change, dict) and set(change) == {"path", "before", "after"},
                 "Use exactly path, before and after for edits")
