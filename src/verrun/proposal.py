@@ -33,10 +33,11 @@ def header(project):
             "schema_version = 2", f"project = {json.dumps(project)}", ""]
 
 
-def classification(extensions, production, tests):
+def classification(root, extensions, production, tests):
+    documents = ["README.md", *existing(root, ("AGENTS.md",))]
     return ["[classification]", f"source_extensions = {array(extensions)}",
             f"production_directories = {array(production)}", f"test_directories = {array(tests)}",
-            'documentation_extensions = [".md"]', 'documentation_files = ["README.md"]',
+            'documentation_extensions = [".md"]', f"documentation_files = {array(documents)}",
             "documentation_directories = []"]
 
 
@@ -74,7 +75,7 @@ def python_unittest(root, names, read, project):
         'reports = { tests = "build/tests.xml" }', "",
         "[workspace]", f"files = {array(existing(root, (*ROOT_FILES[:1], *PYTHON_BUILD_FILES, *ROOT_FILES[1:])))}",
         f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
-        *classification([".py"], production, [folder])]
+        *classification(root, [".py"], production, [folder])]
     evidence = [f"{len(tests)} test file{'s' * (len(tests) > 1)} in {folder}/ that import unittest, such as {tests[0]}",
                 f"Python source in {', '.join(top + '/' for top in production)}: imported with --path {path}",
                 "the engine's own unittest runner writes the JUnit XML reports to build/, which Git must ignore"]
@@ -126,7 +127,7 @@ def maven(root, names, read, project):
         "reports = { " + (groups or f"tests = {json.dumps(reports)}") + " }", "",
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
-        *classification(extensions, ["*/src/main"] if modules else ["src/main"],
+        *classification(root, extensions, ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]
     evidence = ["pom.xml at the top of the repository: a Maven project"
                 + (f" with the modules {', '.join(modules)}" if modules else " with one module"),

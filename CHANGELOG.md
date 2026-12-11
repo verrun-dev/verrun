@@ -7,3 +7,11 @@ The first version under the name Verrun and as an installable package. Before th
 - The command `verrun`, Python 3.11+, standard library only.
 - `verrun init` proposes build and test settings for Maven projects and for Python projects tested with `unittest`, written only after a yes at a terminal.
 - Fast and Standard pipelines, hard model-call budgets, executed RED and GREEN checks, independent reviews, approvals bound to the exact scope and candidate, checkpoints, local commits on `verrun/<ID>`. No merge, no push, no API keys.
+
+Fixed after the first run with real models on another project:
+
+- `init` writes a draft as Markdown when the model returns it as a quoted JSON string, and refuses one that is still a single line of escapes.
+- A document `init` writes is added to `[workspace].files` and `[classification].documentation_files` in the settings it proposed. Settings someone has edited are left alone, with a note on what to add.
+- A model remembered for `init` no longer makes `setup` skip the question about which providers to use.
+- `refine` reads a file named with a `..` detour under its plain path. Files a writer may change must still be exact, and a path that leaves the repository is refused.
+- `resume ID --auto` refines a task that is not refined yet, as `new --auto` does.

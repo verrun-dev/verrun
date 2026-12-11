@@ -788,6 +788,91 @@ class ProviderChoiceTest(Repositories):
                                 "Google account. Then run /x/verrun init again."])
 
 
+class PilotFindingsTest(Repositories):
+    """What the first run with real models on another project found in init."""
+
+    DOUBLE = '"# AGENTS.md\\n\\nGuidance for coding agents.\\n\\n## Build\\n\\nRun the tests.\\n"'
+
+    def drafted(self, repo, answers, reply):
+        answers = iter(answers)
+        with patch.object(initialize, "installed", return_value={"claude": "/bin/claude"}), \
+                patch.object(initialize, "ready_to_call", return_value=True), \
+                patch.object(initialize.Providers, "invoke",
+                             lambda *a: type("Result", (), {"data": dict(reply), "error": None})()), \
+                redirect_stdout(StringIO()) as out:
+            try:
+                code = initialize.init(repo, ask=lambda question: next(answers))
+            except Blocked as error:
+                return None, out.getvalue() + str(error)
+        return code, out.getvalue()
+
+    def test_a_draft_returned_as_a_json_string_is_written_as_markdown(self):
+        repo = python_repository(self.folder / "calc", readme="# Calc\n\nAdds numbers.\n")
+        code, text = self.drafted(repo, ["n", "d", "claude-sonnet-5-5", "", "y", "y"],
+                                  {"readme": None, "agents": self.DOUBLE})
+        self.assertEqual(code, 0, text)
+        self.assertIn("----- Draft AGENTS.md (7 lines) -----\n# AGENTS.md\n\nGuidance for coding agents.", text)
+        self.assertEqual((repo / "AGENTS.md").read_text(),
+                         "# AGENTS.md\n\nGuidance for coding agents.\n\n## Build\n\nRun the tests.\n")
+
+    def test_a_draft_that_is_one_line_of_escapes_is_refused_and_nothing_is_written(self):
+        repo = python_repository(self.folder / "calc", readme="# Calc\n\nAdds numbers.\n")
+        code, text = self.drafted(repo, ["n", "d", "claude-sonnet-5-5", "", "y", "y"],
+                                  {"readme": None, "agents": "# AGENTS.md\\n\\nGuidance, never decoded.\\n"})
+        self.assertIsNone(code, text)
+        self.assertIn("one line of escaped text, not as Markdown. Nothing was written.", text)
+        self.assertFalse((repo / "AGENTS.md").exists())
+        self.assertFalse((repo / initialize.DRAFT).exists(), "and it is not kept to be offered again")
+
+    def test_markdown_that_shows_an_escape_in_its_text_is_left_as_it_is(self):
+        for text in ('"Quoted" first line\nand a second\n', "# A\n\nWrite \\n for a line break.\n", "# One line\n"):
+            with self.subTest(text=text):
+                self.assertEqual(initialize.plain(text), text)
+
+    def test_a_document_init_writes_is_named_in_the_settings_init_proposed(self):
+        repo = python_repository(self.folder / "calc", readme="# Calc\n\nAdds numbers.\n")
+        code, text = self.drafted(repo, ["y", "d", "claude-sonnet-5-5", "", "y", "y"],
+                                  {"readme": None, "agents": "# Agents\n\nRun the tests.\n"})
+        self.assertEqual(code, 0, text)
+        settings = tomllib.loads((repo / ".verrun/verrun.toml").read_text())
+        self.assertIn("AGENTS.md", settings["workspace"]["files"])
+        self.assertEqual(settings["classification"]["documentation_files"], ["README.md", "AGENTS.md"])
+        self.assertIn("Updated .verrun/verrun.toml: AGENTS.md added to [workspace].files", text)
+        load_config(repo / ".verrun/verrun.toml", include_local=False)
+
+    def test_settings_someone_edited_are_not_rewritten_and_the_owner_is_told_what_to_add(self):
+        repo = python_repository(self.folder / "calc", readme="# Calc\n\nAdds numbers.\n")
+        self.drafted(repo, ["y", "w"], {})
+        shared = repo / ".verrun/verrun.toml"
+        shared.write_text(shared.read_text() + "\n# ours\n")
+        before = shared.read_text()
+        code, text = self.drafted(repo, ["d", "claude-sonnet-5-5", "", "y", "y"],
+                                  {"readme": None, "agents": "# Agents\n\nRun the tests.\n"})
+        self.assertEqual((code, shared.read_text()), (0, before), text)
+        self.assertIn(".verrun/verrun.toml was not changed. Add AGENTS.md to [workspace].files", text)
+
+    def test_a_model_remembered_for_init_does_not_make_setup_skip_the_provider_question(self):
+        repo = project_copy(self.folder / "shop")
+        self.verrun(repo, "init")
+        local = repo / onboarding.LOCAL_FILE
+        initialize.remember(repo, initialize.ENGINE, {"provider": "claude", "model": "claude-sonnet-5-5"},
+                            lambda line: None)
+        said = []
+        answers = iter(["codex", "y", "y", ""])
+        with patch.object(onboarding, "survey", return_value=support_machine()):
+            code = onboarding.setup(repo, load_config(repo / ".verrun/verrun.toml"),
+                                    ask=lambda question: said.append(question) or next(answers, ""),
+                                    run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
+                                    out=said.append)
+        text = "\n".join(said)
+        self.assertEqual(code, 0, text[-600:])
+        self.assertIn("Which signed-in providers do you want to use?", text)
+        settings = tomllib.loads(local.read_text())
+        self.assertEqual(settings["init"], {"provider": "claude", "model": "claude-sonnet-5-5"}, "and it is kept")
+        self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
+        self.assertEqual(settings["verrun"]["subscription_confirmed"], True)
+
+
 class SetupAfterInitTest(Repositories):
     def test_setup_after_init_asks_as_the_first_time_and_keeps_the_starter_lines(self):
         repo = project_copy(self.folder / "shop")

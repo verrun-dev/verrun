@@ -89,7 +89,10 @@ def untouched(root, text):
     Compared as settings, not as text, so a changed comment does not count and a changed value does.
     """
     try:
-        return tomllib.loads(text) == tomllib.loads(starter_text(root))
+        # [init] is the model init was told to remember for drafting documents. It says nothing about which
+        # providers the tasks use, so a file with only that added is still the starter.
+        own = {name: value for name, value in tomllib.loads(text).items() if name != "init"}
+        return own == tomllib.loads(starter_text(root))
     except tomllib.TOMLDecodeError:
         return False
 

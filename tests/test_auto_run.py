@@ -89,6 +89,17 @@ class FromOneSentenceTest(AutoRun):
         self.assertEqual(self.actors()["final"], "automatic · ./verrun run F001 --auto")
         self.assertEqual(output.count("[VERRUN] Automatic run · ./verrun run F001 --auto"), 1)
 
+    def test_a_task_that_is_not_refined_yet_is_refined_by_an_automatic_resume(self):
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.assertEqual(self.flow().data["stage"], "BACKLOG")
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "7")
+        self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"])
+        self.assertEqual((self.questions, self.model_questions, self.asked), ([], [], []), "nobody was asked")
+        typed = "./verrun resume F001 --auto --max-calls 7"
+        self.assertEqual(self.actors(), {"baseline": f"automatic · {typed}", "final": f"automatic · {typed}"})
+        self.assertNotIn("it is not refined yet", output)
+
     def test_an_approval_a_person_gave_is_still_stored_as_theirs(self):
         self.terminal, self.answer = True, "commit"
         self.ok("new", "bug", "Keep path encoding stable")

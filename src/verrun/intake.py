@@ -1,5 +1,6 @@
 """Local task intake, bounded discovery and refinement validation."""
 
+import posixpath
 from contextlib import contextmanager
 import fcntl
 import json
@@ -206,6 +207,10 @@ def validate_refinement(root, cfg, task, detail, spec):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= 16 and len(set(values)) == len(values)
                 and all(isinstance(v, str) and v and len(v) <= 500 for v in values), f"Invalid refinement {key}")
+    # A file to read may be named by a detour through a folder (a/b/../c/X.kt): that names one file inside the
+    # repository, so it is read under its plain name. Every check below sees the plain name, a path that
+    # leaves the repository stays refused, and files to write are never rewritten: those must be exact.
+    detail = {**detail, "paths": list(dict.fromkeys(plain_path(path) for path in detail["paths"]))}
     validate_scope(root, cfg, detail)
     prod = detail["implementation_files"]
     require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
@@ -226,6 +231,15 @@ def validate_refinement(root, cfg, task, detail, spec):
         # the model, so it never depends on one remembering it; only where a writer could have named it itself.
         prod = [*prod, CHANGELOG]
     return {**detail, "title": title, "risk": risk, "implementation_files": prod}
+
+
+def plain_path(path):
+    """A repository path without . and .. segments, when it has any and still names a place inside."""
+    parts = path.split("/")
+    if "\\" in path or path.startswith("/") or not ({".", ".."} & set(parts)):
+        return path
+    plain = posixpath.normpath(path)
+    return path if plain == "." or plain.startswith("../") or plain == ".." else plain
 
 
 def validate_scope(root, cfg, detail):

@@ -905,6 +905,31 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     return main(["run", key, *flags], root, session=session, typed=typed)
 
 
+def refine_first(root, cfg, task, state, args, session, typed, auto):
+    """The refinement an automatic resume starts with. None when the task is ready for its scope approval."""
+    flow = flow_for(root, cfg, task, state, args)
+    if not flow.providers.subscription:
+        setup_required(SUBSCRIPTION_REASON, typed)
+        return STOPPED
+    refiner = flow.call("refine", "refiner")
+    claude = claude_unauthorized(flow, [refiner])
+    if claude:
+        setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
+        return STOPPED
+    first = model_block("1 planned call before there is a specification to approve", [refiner])
+    print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+    flags = ["--" + name for name in ("subscription-only", "authorize-claude")
+             if getattr(args, name.replace("-", "_"), False)]
+    code = main(["refine", task["id"], *flags], root, session=session, chained=True, typed=typed, carried=auto)
+    state = State(state.directory, task)
+    if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
+        if state.data["stage"] == "REFINED":
+            print(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                  "not ready. Nothing was approved.")
+        return STOPPED if state.data["stage"] != "FAILED" else code
+    return None
+
+
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
     """root: the repository to work on. None: the Git repository the owner stands in, so Verrun started by its
     full path works on that one; Verrun's own checkout outside any repository, as before.
@@ -1087,6 +1112,13 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
     verbose = getattr(args, "verbose", False)
+    if command == "resume" and auto and state.data["stage"] == "BACKLOG":
+        # A task that is registered but not refined, or returned there by a new baseline: an automatic resume
+        # refines it first, as `new --auto` does, and goes on from the specification.
+        code = refine_first(root, cfg, task, state, args, session, typed, auto)
+        if code is not None:
+            return code
+        state = State(directory, task, args.pipeline)
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)

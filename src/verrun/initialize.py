@@ -285,9 +285,7 @@ def offer_checks(root, ask, out):
     if isinstance(found, str):
         out(f"No build and test checks are proposed for this repository: {found}.\n")
         return False
-    with tempfile.TemporaryDirectory() as folder:  # the engine's own check of the settings, before anyone is asked
-        (Path(folder) / "verrun.toml").write_text(found["text"])
-        load_config(Path(folder) / "verrun.toml", include_local=False)
+    load_config_text(found["text"])  # before anyone is asked
     out(f"Proposed build and test checks · this looks like {found['shape']}")
     out("\n".join(f"  because: {line}" for line in found["evidence"]))
     out(f"Proposed {SHARED}, nothing written yet:\n")
@@ -603,6 +601,39 @@ def profile_for(root, name, executable, model, listed=None):
     return item
 
 
+def load_config_text(text):
+    """The engine's own check of proposed settings, before they are shown or written."""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "verrun.toml").write_text(text)
+        load_config(Path(folder) / "verrun.toml", include_local=False)
+
+
+def include_documents(root, written, out):
+    """After init wrote README.md or AGENTS.md: the settings init proposed name them too.
+
+    The proposal is made before the documents are drafted, so it lists only the ones that existed then. Where
+    the shared settings are still that proposal apart from its two lists of documents, the lists are brought up
+    to date. Settings someone has edited are left alone, and the owner is told what to add."""
+    shared = safe_path(root, SHARED)
+    if not written or not shared.is_file() or context_only(root):
+        return
+    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]))
+    current = shared.read_text()
+    if isinstance(found, str) or found["text"] == current:
+        return
+    lists = lambda line: line.startswith(("files = ", "documentation_files = "))
+    now, new = current.splitlines(), found["text"].splitlines()
+    if len(now) == len(new) and all(a == b or (lists(a) and lists(b)) for a, b in zip(now, new)):
+        load_config_text(found["text"])
+        atomic_write(shared, found["text"].encode(), 0o644)
+        out(f"Updated {SHARED}: {' and '.join(written)} added to [workspace].files and "
+            "[classification].documentation_files.")
+    else:
+        out(f"{SHARED} was not changed. Add {' and '.join(written)} to [workspace].files and to "
+            "[classification].documentation_files there, so that tasks read and may update "
+            f"{'it' if len(written) == 1 else 'them'}.")
+
+
 def remember(root, engine, model, out):
     local = safe_path(root, LOCAL_FILE)
     before = local.read_text()
@@ -626,6 +657,23 @@ def prompt_for(engine, found, wanted):
                         evidence=evidence(found))
 
 
+def plain(text):
+    """The draft as Markdown. A model sometimes returns the document encoded once more, as a JSON string in
+    quotes with \\n for its line breaks: that is decoded. None for text that is still one line of escapes."""
+    for _ in range(2):
+        stripped = text.strip()
+        if not (len(stripped) > 1 and stripped[0] == stripped[-1] == '"'):
+            break
+        try:
+            decoded = json.loads(stripped)
+        except json.JSONDecodeError:
+            break
+        if not isinstance(decoded, str):
+            break
+        text = decoded
+    return None if "\n" not in text.strip() and "\\n" in text else text
+
+
 def draft(root, cfg, model, prompt, wanted):
     """The one model call. The model returns text; Verrun decides which two files it may become."""
     with tempfile.TemporaryDirectory(prefix="verrun-init-") as temporary:
@@ -644,6 +692,10 @@ def draft(root, cfg, model, prompt, wanted):
         text = data.get(DOCUMENTS[name])
         require(isinstance(text, str) and text.strip() and len(text.encode()) <= 65536,
                 f"The draft of {name} is empty or larger than 64 KB. Nothing was written.")
+        text = plain(text)
+        require(text is not None and text.strip(),
+                f"The draft of {name} came back as one line of escaped text, not as Markdown. Nothing was written. "
+                "Run init again for a new draft.")
         require(redact(text) == text, f"The draft of {name} holds something that looks like a credential. "
                                       "Nothing was written.")
         drafts[name] = text if text.endswith("\n") else text + "\n"
@@ -658,7 +710,10 @@ def saved_draft(root, digest, wanted):
         data = json.loads(path.read_text())
     except json.JSONDecodeError:
         return None
-    return data if data.get("prompt_sha256") == digest and sorted(data.get("documents", {})) == sorted(wanted) else None
+    if data.get("prompt_sha256") != digest or sorted(data.get("documents", {})) != sorted(wanted):
+        return None
+    documents = {name: plain(text) if isinstance(text, str) else None for name, text in data["documents"].items()}
+    return None if None in documents.values() else {**data, "documents": documents}
 
 
 def write_documents(root, drafts, found, out):
@@ -742,6 +797,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
     written, kept = write_documents(root, drafts, found, out)
     if written:
         out("Wrote " + " and ".join(written) + ". Read them through before you commit them.")
+        include_documents(root, written, out)
     if not kept:
         safe_path(root, DRAFT).unlink(missing_ok=True)
     for name in written:

@@ -361,6 +361,24 @@ class MavenScopeTest(unittest.TestCase):
         self.refused("configured module", tests=["consumer-tests/src/test/kotlin/ConsumerTest.kt"],
                      production=production)
 
+    def test_a_file_to_read_named_by_a_detour_is_read_under_its_plain_name(self):
+        for name in ("shop-dsl/src/main/kotlin/Client.kt", "shop-dsl/src/main/kotlin/config/Settings.kt"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("// read only\n")
+        detour = "shop-dsl/src/main/kotlin/client/../config/Settings.kt"
+        production = ["shop-dsl/src/main/kotlin/Client.kt"]
+        detail = self.validate(scope(production=production, paths=[detour, "./shop-dsl/src/main/kotlin/Client.kt",
+                                                                     "shop-dsl/src/main/kotlin/config/Settings.kt"]))
+        self.assertEqual(detail["paths"], ["shop-dsl/src/main/kotlin/config/Settings.kt",
+                                           "shop-dsl/src/main/kotlin/Client.kt"], "plain names, each once")
+        for outside in ("../other/Secret.kt", "shop-dsl/../../other/Secret.kt", "/etc/passwd"):
+            with self.subTest(outside=outside), self.assertRaises(Blocked):
+                self.validate(scope(production=production, paths=[outside]))
+        # A file a writer may change is never rewritten: it has to be exact.
+        self.refused("Invalid repository path", production=["shop-dsl/src/main/kotlin/client/../Client.kt"])
+        self.refused("Invalid repository path", production=production,
+                     tests=["shop-dsl/src/test/kotlin/x/../ClientTest.kt"])
+
     def test_unsafe_paths_are_refused_before_any_classification(self):
         self.refused("Invalid repository path", production=["../shop-dsl/src/main/kotlin/Client.kt"])
         self.refused("Invalid repository path", production=["/shop-dsl/src/main/kotlin/Client.kt"])
