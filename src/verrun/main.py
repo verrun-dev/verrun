@@ -615,7 +615,10 @@ def build_parser():
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
-    commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
+    sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
+    sub.add_argument("--accept-proposal", action="store_true",
+                     help="write the build and test settings init proposes without the question, for where nobody "
+                          "can answer one. The proposal is printed first; nothing it names is run")
     commands.add_parser("setup", help="check this machine and create personal settings")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
@@ -964,7 +967,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
         require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
-        code = initialize.init(root, ROOT, ask=input if interactive else None)
+        code = initialize.init(root, ROOT, ask=input if interactive else None, accept=args.accept_proposal)
         # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
         if code != 0 or not interactive or not initialize.continue_to_setup(root, ROOT, input):
             return code

@@ -145,6 +145,19 @@ class InitTest(Folder):
         self.assertIn("No tasks yet", out)
         self.assertEqual(calls(self.bin, "model"), [])
 
+    def test_where_nobody_can_answer_the_flag_in_the_command_is_the_yes(self):
+        code, out = self.verrun("init", "--accept-proposal")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Proposed .verrun/verrun.toml, nothing written yet:", out, "shown in full before it is written")
+        self.assertIn("Accepted with --accept-proposal.\nWritten: .verrun/verrun.toml.", out)
+        self.assertEqual(load_config(self.repo / SHARED, include_local=False)["quality"]["checks"][0]["name"], "UNITTEST")
+        self.assertFalse((self.repo / "build").exists(), "init ran none of the commands it proposed")
+        before = (self.repo / SHARED).read_text()
+        code, out = self.verrun("init", "--accept-proposal")
+        self.assertEqual((code, (self.repo / SHARED).read_text()), (0, before), "settings that exist are kept")
+        self.assertNotIn("Accepted with", out)
+        self.assertEqual(calls(self.bin, "model"), [])
+
     def test_anything_but_yes_keeps_the_settings_for_reading_only_and_asks_again_next_time(self):
         for answer in ("", "n"):
             with self.subTest(answer=answer):

@@ -51,7 +51,7 @@ flowchart TD
     T --> V["Verify RED if required"]
     V --> I["Model · Implement change"]
     N -->|No| I
-    I --> G["GREEN · Maven and required consumer checks"]
+    I --> G["GREEN · the project's build checks"]
     G --> F["Model · Review verified diff"]
     F --> A["Approve candidate and commit locally"]
     classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
@@ -259,6 +259,18 @@ When README.md and AGENTS.md exist, that is all: no provider, model or sign-in i
 
 In a repository without Verrun settings, init also writes a minimal shared `.verrun/verrun.toml` that belongs in version control and says that build and test verification is not set up there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Verrun says so rather than offering one.
 
+### Without a terminal
+
+Where no question can be asked, as when another agent or a remote session runs the commands for you, the yes goes in the command itself:
+
+```sh
+verrun init --accept-proposal                                              # prints the proposed build and test settings, then writes them
+verrun new "What you want" --auto --max-calls 4 --subscription-only --authorize-claude
+verrun status                                                              # where it stopped, and the command that continues
+```
+
+`--accept-proposal` writes only the settings init proposes for a Maven or Python `unittest` project and runs none of the commands in them. `--subscription-only` and `--authorize-claude` are your consents for that one command; `setup` in a terminal saves them for the project instead. Drafting README.md or AGENTS.md with a model still needs a terminal, and a task runs without them.
+
 ## Personal settings
 
 ### The build checks are configuration
@@ -275,7 +287,7 @@ java = 21
 name = "MAVEN-JAVA-21"
 argv = ["mvn", "-B", "-ntp", "clean", "verify"]
 java = 21
-reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
+reports = { shop-dsl = "shop-dsl/target/surefire-reports/TEST-*.xml" }
 ```
 
 | Setting | Meaning |
@@ -292,9 +304,9 @@ reports = { httpkt-dsl = "httpkt-dsl/target/surefire-reports/TEST-*.xml" }
 | `{engine_unittest_junit}` | As one whole argument of any command: the path of the engine's unittest runner, a single standard-library file that runs `unittest` tests with the project's own Python and writes JUnit XML. No test at all ends with exit code 5. With `--discover DIR`, `--jobs N` runs each test file in a process of its own, N at a time (`0`: one per processor): the report names the same tests, a test file can no longer lean on what another left behind, and a suite of many slow files finishes sooner. |
 | `suite`, `assertion`, `example` | In `[quality.red]`, optional: one line each that tells the models how this project's test report names a suite, what counts as an assertion, and what an assertion with the marker looks like (`{marker}` stands for it). |
 
-RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; httpkt uses both.
+RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed, every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; A Maven project typically uses both.
 
-A Python project tested with `unittest` needs no Maven and no Java. `verrun/tests/fixtures/python-project/` is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs. Its whole `.verrun/` is a `.gitignore` and a `verrun.toml` with `schema_version`, `project`, `[quality]`, `[workspace]` and `[classification]`; this is the whole file:
+A Python project tested with `unittest` needs no Maven and no Java. `tests/fixtures/python-project/` in the Verrun repository is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs. Its whole `.verrun/` is a `.gitignore` and a `verrun.toml` with `schema_version`, `project`, `[quality]`, `[workspace]` and `[classification]`; this is the whole file:
 
 ```toml
 schema_version = 2
@@ -462,7 +474,7 @@ Historical runs, read from their saved state. None has active time or an engine,
 | F007, repair of that break | standard | 9 | 1302.418 s | 2 / 2 / 2 |
 
 - **Small Fast feature (like F005):** one module, no plan stage. Expected: tests and change in one pass, GREEN, final review approves. Evidence: the new regression test in the module's test suite and a passing GREEN.
-- **Known compatibility break (like F006):** new final methods on `HttpException` can collide with an existing user subclass. Expected: a reviewer or a test finds the collision before final approval. Evidence: a review finding or a failing compatibility test. That test belongs in httpkt, not in the Verrun suite.
+- **Known compatibility break (like F006):** new final methods on a public exception class can collide with a subclass a user already has. Expected: a reviewer or a test finds the collision before final approval. Evidence: a review finding or a failing compatibility test. That test belongs in the project, not in the Verrun suite.
 - **Repair (like F007):** expected: RED shows the subclass compatibility test failing, then GREEN after the fix.
 
 Each comparison holds everything fixed except the variable under test: the same base commit and specification per scenario, a fresh task state per run, the same providers, models and effort levels, and the same cache conditions. For the same cache conditions, start each run at least an hour after the previous one, or alternate the order of the versions. Record each run with `report ID --json` and compare the engine fields first.
@@ -476,7 +488,7 @@ Start with a pilot: the Fast scenario once per version. That is 2 task runs and 
 | Setting | Meaning |
 | --- | --- |
 | `source_extensions` | Extensions of code files. Refinement reads them as context, and only they can be written as code or tests |
-| `production_directories` | Folders with production code. A change there runs the consumer checks and adds `CHANGELOG.md` to the scope |
+| `production_directories` | Folders with production code. A change there also runs the checks marked for production changes and adds `CHANGELOG.md` to the scope |
 | `test_directories` | Folders with tests. A test folder inside a production folder counts as tests |
 | `documentation_extensions` | Extensions of documentation files |
 | `documentation_files` | Documentation files the writers may change, from the repository root |
@@ -508,21 +520,17 @@ documentation_directories = ["docs"]
 
 A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed, and `CHANGELOG.md` joins a change to production code only when these rules allow it. The rules are shared: `verrun.local.toml` cannot change them, and a contradiction is refused with the setting to correct: one folder named as both production and tests, `.` or a blank folder name, or a source extension and a documentation extension where one is the ending of the other (`.ts` and `.test.ts`). A change to them or to `classification.py` invalidates approvals like any other scope change. `approve --baseline` then reuses the saved refinement only while every file in its scope is still allowed by the current rules and `[workspace]`; otherwise it says which file and why, approves nothing and the task needs `verrun refine ID` again.
 
-The checks themselves are configuration too: httpkt runs Maven, and the Python example runs `unittest`. Gradle and Node projects have no tested example yet.
+The checks themselves are configuration too: a Maven project runs Maven, and a Python project runs `unittest`. Gradle and Node projects have no tested example yet.
 
 ## Where things are
 
 | Path | Content | In Git |
 | --- | --- | --- |
-| `verrun` | Entry point in the repository root | yes |
 | `.verrun/verrun.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | The project's shared configuration, rules and role instructions. Each document replaces the engine's default of the same name | yes |
-| `verrun/src/verrun/prompts/`, `verrun/src/verrun/unittest_junit.py` | The engine's prompt wording and its unittest runner, used for every project the engine works on | yes |
-| `verrun/src/verrun/defaults/` | The engine's default settings (`verrun.toml`) and generic project documents, used where a project says nothing of its own | yes |
 | `.verrun/verrun.local.toml` | Your personal settings | no |
 | `.verrun/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
 | `.verrun/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |
-| `.verrun/local/cache/consumers/` | Third-party dependencies of the consumer tests, kept between tasks. Safe to delete | no |
+| `.verrun/local/cache/consumers/` | Dependencies a check downloads, kept between tasks when `cache_env` names the variable. Safe to delete | no |
 | `../<repository>-verrun/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |
-| `verrun/src/verrun/main.py`, `verrun/src/verrun/`, `verrun/tests/` | The controller and its tests | yes |
 
-See [architecture](https://github.com/httpkt/httpkt/blob/master/docs/architecture/AI-FACTORY-ARCHITECTURE.md) for state and security, and the [publication manifest](https://github.com/httpkt/httpkt/blob/master/docs/assessments/AI-FACTORY-PUBLICATION.md) for local and public files.
+The engine itself is not in your repository. In the Verrun installation, `src/verrun/prompts/` holds the prompt wording, `src/verrun/defaults/` the default settings and the generic project documents used where a project says nothing of its own, and `src/verrun/unittest_junit.py` the unittest runner.

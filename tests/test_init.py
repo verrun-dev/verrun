@@ -388,7 +388,7 @@ class DiscoveryTest(Repositories):
 
 class EvidenceLimitTest(Repositories):
     def test_a_repository_with_more_text_than_the_limit_is_read_up_to_the_limit(self):
-        # Live regression: in a full httpkt clone the budget ran out mid-list and the next read got a negative size.
+        # Live regression: in a clone of a larger project the budget ran out mid-list and the next read got a negative size.
         repo = python_repository(self.folder / "calc", readme="# calc\n" + "Words.\n" * 4000,
                                  agents="# Agents\n" + "Rules.\n" * 4000)
         for index in range(8):

@@ -168,7 +168,7 @@ name = "VERRUN-TESTS"
 argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "engine/tests"]
 reports = { tests = "build/tests.xml" }
 
-# The tests read the whole copy: its httpkt profile, documents and modules are fixtures to them.
+# The tests read the whole copy of the engine: its fixtures, documents and modules.
 [workspace]
 files = [".gitignore"]
 prefixes = ["engine/"]

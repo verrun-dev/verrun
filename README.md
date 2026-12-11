@@ -68,5 +68,5 @@ No local model inference, no API-key mode, no automatic merge or push, no server
 
 - [Guide](docs/guide.md): workflows, commands, approvals, settings.
 - [Roadmap](docs/ROADMAP.md): what comes before `v0.1.0`, and what is planned after it.
-- [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had inside the [httpkt](https://github.com/httpkt/httpkt) repository, where it was developed.
+- [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had before 0.1.0.
 - License: [Apache 2.0](LICENSE).

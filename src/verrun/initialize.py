@@ -272,12 +272,14 @@ def prepare_settings(root, engine, out):
     return done
 
 
-def offer_checks(root, ask, out):
+def offer_checks(root, ask, out, accept=False):
     """Before the shared settings are written: propose the project's checks, workspace and classification.
 
     The proposal names commands Verrun would run in every task, so only a yes at a terminal makes it the
     project's settings. It is offered where there are no shared settings yet, or only the ones init wrote for
-    reading. Nothing is run here. Returns True when the proposal was written."""
+    reading. Nothing is run here. Returns True when the proposal was written.
+    accept: the command was typed with --accept-proposal. That is the owner's yes, given in the command, for
+    where no question can be asked; the proposal is printed in full first, as at a terminal."""
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
@@ -295,12 +297,15 @@ def offer_checks(root, ask, out):
     if unignored:
         out(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
             f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.")
-    if ask is None:
-        out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it.\n")
+    if ask is None and not accept:
+        out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it, or "
+            f"{command(root)} init --accept-proposal to accept it as shown.\n")
         return False
     out("\nIn every task Verrun would run these commands in a copy of the repository: "
         + "; ".join(found["commands"]) + ", and the same for one test class or file.")
-    if ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
+    if accept:
+        out("Accepted with --accept-proposal.")
+    elif ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
         out("Not accepted. The repository gets settings for reading and drafting only; run init again to be asked "
             "again.\n")
         return False
@@ -821,7 +826,7 @@ def summary(root, engine, found, settings, cfg):
     if missing:
         lines += ["", f"Not ready: {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
                       f"{'missing or empty' if len(missing) > 1 else found['documents'][missing[0]]}. "
-                      "Nothing was created in their place.",
+                      f"Nothing was created in {'its' if len(missing) == 1 else 'their'} place.",
                   "", "Next",
                   f"  Write {' and '.join(missing)} yourself, then: {cmd} init",
                   f"  Or let a model draft {'it' if len(missing) == 1 else 'them'}: {cmd} init, in a terminal"]
@@ -838,7 +843,7 @@ def summary(root, engine, found, settings, cfg):
     return lines, True
 
 
-def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None):
+def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False):
     """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
     screen: where a draft is previewed; by default the display the owner's settings describe."""
     out(f"Verrun init · {root}")
@@ -846,7 +851,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     found = discover(root)
     out(overview_text(found))
     out("")
-    proposed = offer_checks(root, ask, out)
+    proposed = offer_checks(root, ask, out, accept)
     settings = prepare_settings(root, engine, out)
     if proposed:
         settings[SHARED] = "written from the proposal you accepted"
