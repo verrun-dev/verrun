@@ -12,14 +12,14 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_presentation as presentation
-import factory
-from factory_engine import views
-from factory_engine.core import Blocked
-from factory_engine.providers import ProcessResult, Providers
-from factory_engine.quality import Quality
-from factory_engine.workflow import Workflow
+from verrun import main as app
+from verrun import views
+from verrun.core import Blocked
+from verrun.providers import ProcessResult, Providers
+from verrun.quality import Quality
+from verrun.workflow import Workflow
 
 PASSED = '<testsuite name="pkg.T" tests="2" failures="0" errors="0" skipped="0"/>'
 FAILED = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
@@ -64,8 +64,8 @@ class Checks(unittest.TestCase):
             return ProcessResult(argv, 0, 0.0, "Apache Maven 3.9.11" if argv[0] == "mvn" else "", "")
 
         runtimes = {21: (Path("/fake/21"), "JDK 21"), 11: (Path("/fake/11"), "JDK 11")}
-        with patch("factory_engine.quality.run_process", side_effect=run), \
-                patch("factory_engine.quality.java_runtimes", return_value=runtimes), \
+        with patch("verrun.quality.run_process", side_effect=run), \
+                patch("verrun.quality.java_runtimes", return_value=runtimes), \
                 patch.object(Providers, "invoke", side_effect=AssertionError("a build check called a model")) as model, \
                 redirect_stdout(StringIO()):
             records = action(Quality(self.cfg, self.cache) if self.cache else Quality(self.cfg))
@@ -250,10 +250,10 @@ class SideBySideTest(Checks):
         self.checks(self.green, PASSED, 0)
         self.assertEqual(dict(named)["consumers"], str(self.work / "cache"))
 
-    def test_the_factory_keeps_that_cache_in_its_ignored_local_area(self):
-        with patch("factory.Workflow") as workflow, patch("factory.Providers"):
-            factory.flow_for(Path("/repo"), self.cfg, {}, None, object())
-        self.assertEqual(workflow.call_args.args[-1].cache, Path("/repo/.ai-factory/local/cache/consumers"))
+    def test_the_verrun_keeps_that_cache_in_its_ignored_local_area(self):
+        with patch("verrun.main.Workflow") as workflow, patch("verrun.main.Providers"):
+            app.flow_for(Path("/repo"), self.cfg, {}, None, object())
+        self.assertEqual(workflow.call_args.args[-1].cache, Path("/repo/.verrun/local/cache/consumers"))
 
 
 class FailedBuildTest(presentation.Presentation):
@@ -285,7 +285,7 @@ class FailedBuildTest(presentation.Presentation):
         self.gates.green = green
         self.refined()
         code, output = self.cli("run", "F001")
-        limit = legacy.CFG["factory"]["max_correction_iterations"]
+        limit = legacy.CFG["verrun"]["max_correction_iterations"]
         self.assertEqual(code, 1, output)
         self.assertEqual(self.state()["stage"], "BLOCKED")
         self.assertIn("Correction limit reached", output)

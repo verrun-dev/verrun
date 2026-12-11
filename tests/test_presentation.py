@@ -19,15 +19,15 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_resilience as resilience
-import factory
-from factory_engine import metrics, onboarding, rules, views, worktree
-from factory_engine.core import Blocked, FactoryError, State, identity, load_config
-from factory_engine.intake import load_tasks
-from factory_engine.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
-from factory_engine.timing import TaskTimer, read_timing
-from factory_engine.workflow import Workflow
+from verrun import main as app
+from verrun import metrics, onboarding, rules, views, worktree
+from verrun.core import Blocked, VerrunError, State, identity, load_config
+from verrun.intake import load_tasks
+from verrun.display import Display, find_tool, install_hint, project_commands, settings, viewer_commands
+from verrun.timing import TaskTimer, read_timing
+from verrun.workflow import Workflow
 
 HASH = re.compile(r"\b[0-9a-f]{64}\b")
 MARKDOWN = "# Title\n\nSome text.\n"
@@ -75,7 +75,7 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(used, "glow")
         self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "--style", "light", "-"]])
         self.assertEqual(tools.input, MARKDOWN)
-        self.assertEqual((out, err), ("", ""), "the tool writes to the terminal, the factory adds nothing")
+        self.assertEqual((out, err), ("", ""), "the tool writes to the terminal, Verrun adds nothing")
 
     def test_auto_leaves_the_theme_to_the_tool_and_fits_the_terminal(self):
         for columns, width in ((90, "90"), (240, "120"), (20, "40")):
@@ -85,7 +85,7 @@ class DisplayTest(unittest.TestCase):
 
     def test_theme_can_be_overridden_for_one_shell(self):
         tools = Tools("glow", "delta")
-        screen = tools.display({"theme": "dark"}, env={"FACTORY_THEME": "light"}, columns=100)
+        screen = tools.display({"theme": "dark"}, env={"VERRUN_THEME": "light"}, columns=100)
         captured(lambda: (screen.markdown(MARKDOWN), screen.diff(PATCH)))
         self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "--style", "light", "-"],
                                           ["/tools/delta", "--paging=never", "--light"]])
@@ -248,18 +248,18 @@ class Presentation(resilience.Fixture):
 
         self.err = StringIO()
         out = StringIO()
-        patches = [patch("factory.flow_for", side_effect=build), patch("factory.terminal_confirm", side_effect=confirm)]
+        patches = [patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", side_effect=confirm)]
         if screen:
-            patches.append(patch("factory.Display", return_value=screen))
-        with patches[0], patches[1], patch("factory.terminal_answer", side_effect=answer), \
-                patch("factory.model_confirm", side_effect=models), \
-                patch("factory.at_terminal", side_effect=lambda: self.terminal), \
+            patches.append(patch("verrun.main.Display", return_value=screen))
+        with patches[0], patches[1], patch("verrun.main.terminal_answer", side_effect=answer), \
+                patch("verrun.main.model_confirm", side_effect=models), \
+                patch("verrun.main.at_terminal", side_effect=lambda: self.terminal), \
                 redirect_stdout(out), redirect_stderr(self.err):
             if screen:
                 with patches[2]:
-                    code = factory.main(list(argv), self.root)
+                    code = app.main(list(argv), self.root)
             else:
-                code = factory.main(list(argv), self.root)
+                code = app.main(list(argv), self.root)
         return code, out.getvalue()
 
     def ok(self, *argv, **options):
@@ -269,10 +269,10 @@ class Presentation(resilience.Fixture):
 
     def flow(self, key="F001"):
         """The task as a fresh process sees it, for looking at what the CLI stored."""
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
         load_tasks(self.root, cfg)
         task = cfg["tasks"][key]
-        state = State(self.root / ".ai-factory/local" / key, task)
+        state = State(self.root / ".verrun/local" / key, task)
         return Workflow(self.root, cfg, task, state, self.providers, self.gates)
 
     def refined(self):
@@ -286,9 +286,9 @@ class Presentation(resilience.Fixture):
         return output
 
     def task_files(self):
-        """Every byte the factory keeps for the tasks, to prove that looking changes nothing."""
+        """Every byte Verrun keeps for the tasks, to prove that looking changes nothing."""
         return {path.relative_to(self.root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted((self.root / ".ai-factory/local").rglob("*"))
+                for path in sorted((self.root / ".verrun/local").rglob("*"))
                 if path.is_file() and path.name not in {"lock", "intake.lock"}}
 
     def tree(self):
@@ -314,11 +314,11 @@ class ApprovalTest(Presentation):
         self.assertIn(f"Implementation files: {legacy.PROD_PATH}", scope)
         self.assertIn("Commit title: Fix path encoding", scope)
         self.assertIn("Risk normal · pipeline standard · reviews by separate providers", scope)
-        self.assertIn("./factory show F001", scope)
+        self.assertIn("./verrun show F001", scope)
         self.assertIn("No earlier approval is affected", scope)
         self.assertIn("Plan approval · F001", plan)
         self.assertIn("Reviews: architect APPROVED · tester APPROVED", plan)
-        self.assertIn("./factory show F001 --plan", plan)
+        self.assertIn("./verrun show F001 --plan", plan)
         self.assertIn("Your scope approval of", plan)
         self.assertIn("Final approval · F001", final)
         self.assertIn("The verified candidate: 2 files, +", final)
@@ -326,7 +326,7 @@ class ApprovalTest(Presentation):
         self.assertIn("  new tests failed before the fix (RED)\n", final)
         self.assertIn("  GREEN passed\n", final)
         self.assertIn("Final review: APPROVED", final)
-        self.assertIn("./factory diff F001", final)
+        self.assertIn("./verrun diff F001", final)
         self.assertIn("does not apply anything to your working tree", final)
         self.assertIn("Your scope and plan approvals", final)
         for confirmation in ("Approved: scope for F001 at ", "Approved: plan for F001 at ",
@@ -366,14 +366,14 @@ class ApprovalTest(Presentation):
 
     def test_y_yes_and_approve_in_any_case_approve_and_everything_else_declines(self):
         for answer in ("y\n", "Y\n", "yes\n", "YES\n", " Yes \n", "approve\n", "APPROVE\n", "Approve"):
-            self.assertTrue(factory.affirmative(answer), answer)
+            self.assertTrue(app.affirmative(answer), answer)
         for answer in ("", "\n", "n\n", "N\n", "no\n", "yy\n", "ok\n", "approved\n", "y es\n"):
-            self.assertFalse(factory.affirmative(answer), answer)
+            self.assertFalse(app.affirmative(answer), answer)
         asked = []
-        with patch("factory.terminal_answer", side_effect=lambda question: asked.append(question) or "Yes\n"):
-            self.assertTrue(factory.terminal_confirm("final", {}, "Final approval · F001"))
-        with patch("factory.terminal_answer", return_value="\n"):
-            self.assertFalse(factory.terminal_confirm("final", {}, "Final approval · F001"))
+        with patch("verrun.main.terminal_answer", side_effect=lambda question: asked.append(question) or "Yes\n"):
+            self.assertTrue(app.terminal_confirm("final", {}, "Final approval · F001"))
+        with patch("verrun.main.terminal_answer", return_value="\n"):
+            self.assertFalse(app.terminal_confirm("final", {}, "Final approval · F001"))
         self.assertIn("Final approval · F001", asked[0])
         self.assertTrue(asked[0].endswith("Approve? y or yes approves, Enter or n declines: "))
 
@@ -387,7 +387,7 @@ class ApprovalTest(Presentation):
 
         def ask():
             try:
-                result["answer"] = factory.terminal_answer("Approve? ", os.ttyname(slave))
+                result["answer"] = app.terminal_answer("Approve? ", os.ttyname(slave))
             except Exception as error:  # reported by the test below instead of dying silently in the thread
                 result["error"] = error
 
@@ -405,14 +405,14 @@ class ApprovalTest(Presentation):
         self.assertFalse(owner.is_alive())
         self.assertNotIn("error", result)
         self.assertEqual(result["answer"].strip(), "n")
-        self.assertFalse(factory.affirmative(result["answer"]))
+        self.assertFalse(app.affirmative(result["answer"]))
 
     def test_only_the_owner_at_the_terminal_can_approve(self):
         self.refined()
         build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
-        with patch("factory.flow_for", side_effect=build), patch("builtins.open", side_effect=OSError("no terminal")), \
+        with patch("verrun.main.flow_for", side_effect=build), patch("builtins.open", side_effect=OSError("no terminal")), \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()) as err:
-            self.assertEqual(factory.main(["approve", "F001"], self.root), 1)
+            self.assertEqual(app.main(["approve", "F001"], self.root), 1)
         self.assertIn("Approval requires a human terminal", err.getvalue())
         self.assertEqual(self.state()["approvals"], {})
 
@@ -425,7 +425,7 @@ class ApprovalTest(Presentation):
         status = self.ok("status", "F001")
         self.assertIn("Needs a new baseline approval", status)
         self.assertIn("changed after your approval", status)
-        self.assertIn("./factory approve F001 --baseline", status)
+        self.assertIn("./verrun approve F001 --baseline", status)
         self.assertIn("baseline", self.state()["approvals"], "looking at the status does not clear an approval")
         output = self.ok("approve", "F001", "--baseline")
         kind, binding, summary = self.asked[-1]
@@ -435,13 +435,13 @@ class ApprovalTest(Presentation):
         self.assertIn("Source files in scope changed (2):", summary)
         self.assertIn("  M AGENTS.md", summary)
         self.assertIn("  A README.md", summary)
-        self.assertNotIn("Factory rules changed", summary)
+        self.assertNotIn("Verrun rules changed", summary)
         self.assertNotIn("The specification changed", summary)
         self.assertIn("no new refine call", summary)
         self.assertIn("Earlier scope, plan and final approvals", summary)
         self.assertIsNone(HASH.search(summary))
         self.assertIn("Approved: new baseline for F001 at ", output)
-        self.assertIn("./factory run F001", output)
+        self.assertIn("./verrun run F001", output)
         self.assertEqual(self.providers.count("refine"), refines)
         self.assertEqual(self.state()["approvals"]["baseline"]["binding"]["source_fingerprint"],
                          binding["source_fingerprint"])
@@ -449,10 +449,10 @@ class ApprovalTest(Presentation):
     def test_a_rule_change_is_named_as_the_reason_for_a_new_baseline(self):
         self.refined()
         self.ok("approve", "F001")
-        (self.root / ".ai-factory/policies/security.md").write_text("Changed policy.\n")
+        (self.root / ".verrun/policies/security.md").write_text("Changed policy.\n")
         self.ok("approve", "F001", "--baseline")
         summary = self.asked[-1][2]
-        self.assertIn("Factory rules changed", summary)
+        self.assertIn("Verrun rules changed", summary)
         self.assertNotIn("Source files in scope changed", summary)
 
     def test_no_approval_is_offered_when_the_summary_no_longer_matches_the_source(self):
@@ -481,13 +481,13 @@ class ReviewTest(Presentation):
         self.questions.clear()
 
     def copies(self):
-        review = self.root / ".ai-factory/local/F001/review"
+        review = self.root / ".verrun/local/F001/review"
         return review / "before", review / "after"
 
     def test_the_viewer_gets_read_only_before_and_after_copies_and_nothing_else_changes(self):
         self.awaiting_final_approval()
         tree, production = self.tree(), (self.root / legacy.PROD_PATH).read_text()
-        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        state = (self.root / ".verrun/local/F001/state.json").read_bytes()
         tools = Tools("idea")
         output = self.ok("diff", "F001", "--viewer", "intellij", screen=tools.display())
         before, after = self.copies()
@@ -498,10 +498,10 @@ class ReviewTest(Presentation):
         self.assertEqual((after / legacy.PROD_PATH).read_text(), "implemented\n")
         self.assertEqual((after / legacy.PROD_PATH).stat().st_mode & 0o777, 0o400)
         self.assertIn("Opened the candidate in IntelliJ IDEA:", output)
-        self.assertIn("  after   .ai-factory/local/F001/review/after", output)
+        self.assertIn("  after   .verrun/local/F001/review/after", output)
         self.assertIn("Editing them changes nothing", output)
         self.assertEqual((self.tree(), (self.root / legacy.PROD_PATH).read_text()), (tree, production))
-        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+        self.assertEqual((self.root / ".verrun/local/F001/state.json").read_bytes(), state)
 
     def test_an_edited_copy_changes_neither_the_candidate_nor_what_is_approved(self):
         self.awaiting_final_approval()
@@ -558,7 +558,7 @@ class ReviewTest(Presentation):
         self.ok("approve", "F001")
         self.ok("run", "F001", "--non-interactive")
         self.assertEqual(self.state()["stage"], "PLAN_APPROVAL_REQUIRED")
-        plan = (self.root / ".ai-factory/local/F001" / self.state()["plan"]["path"]).read_text()
+        plan = (self.root / ".verrun/local/F001" / self.state()["plan"]["path"]).read_text()
         self.questions.clear()
         self.look, self.answer = "y\n", False
         code, output = self.cli("approve", "F001", screen=Tools().display())
@@ -585,7 +585,7 @@ class ReviewTest(Presentation):
         self.awaiting_final_approval()
         self.look = "y\n"
         self.answer = False
-        saved = (self.root / ".ai-factory/local/F001/candidate.diff").read_text()
+        saved = (self.root / ".verrun/local/F001/candidate.diff").read_text()
         tools = Tools("delta")
         self.cli("approve", "F001", screen=tools.display())
         self.assertIn("Look at the candidate's changes here before you decide?", self.questions[0])
@@ -600,11 +600,11 @@ class ReviewTest(Presentation):
         output = self.cli("approve", "F001", screen=Tools().display({"diff_viewer": "manual"}))[1]
         self.assertEqual(self.questions, ["final"], "manual asks nothing before the approval")
         self.assertIn("Compare these two folders in the tool you prefer:", output)
-        self.assertIn("  before  .ai-factory/local/F001/review/before", output)
+        self.assertIn("  before  .verrun/local/F001/review/before", output)
         failing = Tools("idea", code=1)
         output = self.ok("diff", "F001", "--open", screen=failing.display({"diff_viewer": "intellij"}))
         self.assertIn("Could not start IntelliJ IDEA. Compare these two folders yourself", output)
-        self.assertIn("./factory diff F001", output)
+        self.assertIn("./verrun diff F001", output)
         missing = Tools()
         output = self.ok("diff", "F001", "--open", screen=missing.display({"diff_viewer": "vscode"}))
         self.assertEqual(missing.commands, [])
@@ -619,9 +619,9 @@ class ReviewTest(Presentation):
         output = self.ok("config", "diff-viewer", "intellij")
         self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", output)
         self.assertTrue(local.read_text().startswith(resilience.SESSION_MODE), "every existing line is kept")
-        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "intellij")
+        self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "intellij")
         self.ok("config", "diff-viewer", "custom", "git", "difftool", "--no-index", "--dir-diff", "{before}", "{after}")
-        display = load_config(self.root / ".ai-factory/factory.toml")["display"]
+        display = load_config(self.root / ".verrun/verrun.toml")["display"]
         self.assertEqual((display["diff_viewer"], display["diff_viewer_command"]),
                          ("custom", ["git", "difftool", "--no-index", "--dir-diff", "{before}", "{after}"]))
         self.assertEqual(local.read_text().count("diff_viewer ="), 1, "changing the setting replaces its line")
@@ -669,14 +669,14 @@ class WorktreeTest(Presentation):
         self.completed()
         self.assertFalse(self.place.parent.exists())
         self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
-        self.assertFalse((self.root / ".ai-factory/local/F001" / worktree.RECORD).exists())
+        self.assertFalse((self.root / ".verrun/local/F001" / worktree.RECORD).exists())
 
     def test_the_worktree_shows_exactly_the_candidate_and_the_owners_tree_is_untouched(self):
         self.refined()
         tree, branches = self.tree(), self.git("branch", "--all", cwd=self.root)
         self.ok("approve", "F001", screen=self.screen)
         output = self.ok("run", "F001", "--non-interactive", screen=self.screen)
-        self.assertEqual(output.count(f"[FACTORY] IDE worktree · {self.place}"), 1,
+        self.assertEqual(output.count(f"[VERRUN] IDE worktree · {self.place}"), 1,
                          "named once, when it is created at the start of the first run")
         self.assertEqual(self.local_changes(), [], "it exists before anything is written")
         self.ok("approve", "F001", screen=self.screen)
@@ -690,7 +690,7 @@ class WorktreeTest(Presentation):
         self.assertEqual(self.git("show", "HEAD:consumer-tests/src/fixture.kt"), "untracked original\n")
         self.assertEqual((self.tree(), (self.root / legacy.PROD_PATH).read_text()), (tree, "dirty original\n"))
         self.assertEqual(self.git("branch", "--all", cwd=self.root), branches, "the baseline commit is on no branch")
-        self.assertFalse((self.place / ".ai-factory").exists(), "no local factory state or settings in the view")
+        self.assertFalse((self.place / ".verrun").exists(), "no local verrun state or settings in the view")
         for prompt in self.providers.inputs:
             self.assertNotIn(str(self.place.parent), prompt, "no provider is told about the worktree")
         flow = self.flow()
@@ -701,7 +701,7 @@ class WorktreeTest(Presentation):
         binding = self.state()["approvals"]["final"]["binding"]
         self.assertEqual((binding["diff_hash"], binding["tested"]), (verified, verified))
 
-    def test_the_candidate_appears_stage_by_stage_while_the_factory_works(self):
+    def test_the_candidate_appears_stage_by_stage_while_the_verrun_works(self):
         seen, real = [], worktree.sync
 
         def watching(*args):
@@ -734,7 +734,7 @@ class WorktreeTest(Presentation):
 
     def test_removal_keeps_a_worktree_that_holds_somebody_elses_work(self):
         self.awaiting_final_approval()
-        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        state = (self.root / ".verrun/local/F001/state.json").read_bytes()
         (self.place / legacy.PROD_PATH).write_text("mine\n")
         code, output = self.cli("worktree", "F001", "--remove")
         self.assertEqual(code, 1)
@@ -745,12 +745,12 @@ class WorktreeTest(Presentation):
         self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"))
         self.assertFalse(self.place.parent.exists())
         self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
-        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+        self.assertEqual((self.root / ".verrun/local/F001/state.json").read_bytes(), state)
         self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"), "asking twice is fine")
 
     def test_a_new_baseline_gives_a_new_worktree_unless_it_holds_somebody_elses_work(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        directory = self.root / ".ai-factory/local/F001"
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        directory = self.root / ".verrun/local/F001"
         first = worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
         self.assertEqual((first["created"], self.local_changes()), (True, [legacy.TEST_PATH]))
         (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
@@ -796,13 +796,13 @@ class WorktreeTest(Presentation):
 
     def test_removal_takes_a_worktree_with_only_the_candidate_and_what_an_editor_generated(self):
         self.awaiting_final_approval()
-        state = (self.root / ".ai-factory/local/F001/state.json").read_bytes()
+        state = (self.root / ".verrun/local/F001/state.json").read_bytes()
         self.ignore(".idea/", "target/", "*.iml")
         self.editor_output()
         self.assertIn("F001 has no IDE worktree now.", self.ok("worktree", "F001", "--remove"))
         self.assertFalse(self.place.parent.exists())
         self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
-        self.assertEqual((self.root / ".ai-factory/local/F001/state.json").read_bytes(), state)
+        self.assertEqual((self.root / ".verrun/local/F001/state.json").read_bytes(), state)
 
     def test_a_name_an_editor_would_generate_is_only_trusted_when_git_ignores_it(self):
         self.awaiting_final_approval()
@@ -814,8 +814,8 @@ class WorktreeTest(Presentation):
 
     def test_only_the_folders_the_project_lists_count_as_build_output(self):
         # A folder with Maven's name is somebody's file in a project whose build folder is called something else.
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        directory = self.root / ".ai-factory/local/F001"
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        directory = self.root / ".verrun/local/F001"
         worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"}, ["build"])
         self.ignore("target/", "build/")
         for name in ("shop-dsl/target/notes.txt", "build/lib/a.py"):
@@ -829,8 +829,8 @@ class WorktreeTest(Presentation):
         self.assertEqual((self.place / "shop-dsl/target/notes.txt").read_text(), "left here\n")
 
     def test_a_new_baseline_keeps_a_worktree_that_holds_a_file_git_ignores(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        directory = self.root / ".ai-factory/local/F001"
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        directory = self.root / ".verrun/local/F001"
         build = cfg["quality"]["build_directories"]
         worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"}, build)
         self.ignore(".env", ".idea/", "target/", "*.iml")
@@ -874,8 +874,8 @@ class WorktreeTest(Presentation):
         self.assertNotIn("final", self.state()["approvals"])
 
     def test_a_worktree_with_a_commit_made_there_is_neither_written_nor_replaced(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        directory = self.root / ".ai-factory/local/F001"
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        directory = self.root / ".verrun/local/F001"
         worktree.sync(self.root, directory, "F001", identity(self.root, cfg), {legacy.TEST_PATH: "a test\n"})
         (self.place / "mine.txt").write_text("my own work\n")
         self.commit_there("mine.txt")
@@ -902,7 +902,7 @@ class WorktreeTest(Presentation):
         self.ok("approve", "F001", screen=self.screen)
         self.ok("run", "F001", "--non-interactive", screen=self.screen)
         self.assertTrue((self.place / ".git").exists())
-        return self.root / ".ai-factory/local/F001" / worktree.RECORD
+        return self.root / ".verrun/local/F001" / worktree.RECORD
 
     def test_an_unreadable_record_never_stops_the_task_and_the_folder_is_left_alone(self):
         record = self.with_a_worktree()
@@ -952,21 +952,21 @@ class WorktreeTest(Presentation):
             sync.assert_not_called()
         self.assertTrue((self.place / ".git").exists())
         self.assertIn("IDE worktree · left as it is: a run owns this task and keeps it up to date", output)
-        self.assertIn("  before  .ai-factory/local/F001/review/before", output, "the copies still show the candidate")
+        self.assertIn("  before  .verrun/local/F001/review/before", output, "the copies still show the candidate")
         self.assertIn("Opened the task's worktree in IntelliJ IDEA:", self.ok("diff", "F001", "--open", screen=self.screen))
 
     def test_a_task_that_needs_a_new_baseline_gets_no_worktree_and_leaves_nothing_behind(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
         baseline = identity(self.root, cfg)
         (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
-        with self.assertRaisesRegex(FactoryError, "changed after the baseline was approved"):
-            worktree.sync(self.root, self.root / ".ai-factory/local/F001", "F001", baseline, {})
+        with self.assertRaisesRegex(VerrunError, "changed after the baseline was approved"):
+            worktree.sync(self.root, self.root / ".verrun/local/F001", "F001", baseline, {})
         self.assertFalse(self.place.parent.exists())
         self.assertEqual(len(self.git("worktree", "list", cwd=self.root).splitlines()), 1)
 
     def test_a_file_the_candidate_no_longer_changes_goes_back_to_the_baseline(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        directory, baseline = self.root / ".ai-factory/local/F001", identity(self.root, cfg)
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        directory, baseline = self.root / ".verrun/local/F001", identity(self.root, cfg)
         added = "shop-dsl/src/test/kotlin/Added.kt"
         worktree.sync(self.root, directory, "F001", baseline, {legacy.PROD_PATH: "changed\n", added: "new\n"})
         self.assertEqual(self.local_changes(), sorted([legacy.PROD_PATH, added]))
@@ -1002,11 +1002,11 @@ class WorktreeTest(Presentation):
         self.assertIn("Look at the candidate's changes in IntelliJ IDEA before you decide?", offers[2])
         self.assertEqual(self.tools.commands, [["/tools/idea", str(self.place)]] * 2)
         self.assertIn("Opened the task's worktree in IntelliJ IDEA:", output)
-        self.assertFalse((self.root / ".ai-factory/local/F001/review").exists())
-        self.assertIn("The IDE worktree is still there. Remove it with ./factory worktree F001 --remove", output)
+        self.assertFalse((self.root / ".verrun/local/F001/review").exists())
+        self.assertIn("The IDE worktree is still there. Remove it with ./verrun worktree F001 --remove", output)
         self.tools.commands.clear()
         self.ok("diff", "F001", "--viewer", "intellij", screen=self.screen)
-        review = self.root / ".ai-factory/local/F001/review"
+        review = self.root / ".verrun/local/F001/review"
         self.assertEqual(self.tools.commands, [["/tools/idea", "diff", str(review / "before"), str(review / "after")]])
         shown = self.ok("worktree", "F001", "--open", screen=self.screen)
         self.assertIn(f"F001 · IDE worktree\n  {self.place}", shown)
@@ -1030,7 +1030,7 @@ class WorktreeTest(Presentation):
         self.assertIn("worktree     off", self.ok("config"))
         self.assertIn("IDE worktree: on.", self.ok("config", "worktree", "on"))
         self.assertTrue(local.read_text().startswith(resilience.SESSION_MODE), "every existing line is kept")
-        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["worktree"], "on")
+        self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["worktree"], "on")
         self.assertIn("worktree     on", self.ok("config"))
         text = local.read_text()
         for wrong in (("worktree", "maybe"), ("worktree",), ("worktree", "on", "extra")):
@@ -1052,8 +1052,8 @@ class TimingTest(unittest.TestCase):
         self.task = {"id": "F001"}
         self.clock = 100.0
         self.wall = 1767225600.0  # 2026-01-01 00:00:00 UTC
-        self.enterContext(patch("factory_engine.timing.monotonic", side_effect=lambda: self.clock))
-        self.enterContext(patch("factory_engine.timing.wall_time", side_effect=lambda: self.wall))
+        self.enterContext(patch("verrun.timing.monotonic", side_effect=lambda: self.clock))
+        self.enterContext(patch("verrun.timing.wall_time", side_effect=lambda: self.wall))
 
     def state(self):
         return State(self.directory, self.task)
@@ -1106,7 +1106,7 @@ class TimingTest(unittest.TestCase):
         data = self.state().data
         data["timing"] = {"active_seconds": 12, "active": {"since": self.clock, "pid": 123}}
         self.clock += 600
-        with patch("factory_engine.timing.os.kill", side_effect=ProcessLookupError):
+        with patch("verrun.timing.os.kill", side_effect=ProcessLookupError):
             timing = read_timing(data, None)
         self.assertEqual((timing["activity"], timing["active_seconds"]), ("idle", 12))
 
@@ -1282,7 +1282,7 @@ class StatusTest(Presentation):
             status = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
             self.assertEqual(status["timing"]["activity"], "working")
             self.assertEqual(status["model_calls"]["by_stage"]["review"], 1)
-            self.assertEqual(status["next"]["commands"], ["./factory status F001"])
+            self.assertEqual(status["next"]["commands"], ["./verrun status F001"])
             self.assertEqual(flow.state.file.read_bytes(), saved)
 
     def test_status_reads_as_text_and_ends_with_the_exact_next_command(self):
@@ -1290,7 +1290,7 @@ class StatusTest(Presentation):
         status = self.ok("status")
         for expected in ("F001 · Keep path encoding stable", "Registered, not refined yet", "standard · bug · P1",
                          "Next model  refiner: codex / gpt-6.2-sol", "Now         Refine",
-                         "./factory setup\n", "./factory refine F001\n"):
+                         "./verrun setup\n", "./verrun refine F001\n"):
             self.assertIn(expected, status + "\n")
         self.assertNotIn("--subscription-only", status, "setup saves the consent; Next no longer adds flags")
         self.assertIsNone(HASH.search(status))
@@ -1303,39 +1303,39 @@ class StatusTest(Presentation):
         self.assertEqual((timing["activity"], timing["approval"]), ("waiting_for_approval", "scope"))
         self.assertGreaterEqual(timing["active_seconds"], 0)
         self.assertIn("Approve     the scope is waiting for you", status)
-        self.assertIn("./factory show F001\n", status)
-        self.assertIn("./factory approve F001\n", status)
+        self.assertIn("./verrun show F001\n", status)
+        self.assertIn("./verrun approve F001\n", status)
         self.assertIn("Model use   1 call so far (refine 1)", status)
         self.ok("approve", "F001")
         status = self.ok("status", "F001")
         self.assertIn("Specification approved, ready to plan", status)
         self.assertIn("Done        Refine, Scope approval", status)
-        self.assertIn("First give this project your consent: ./factory setup.", status)
-        self.assertIn("./factory run F001\n", status + "\n")
+        self.assertIn("First give this project your consent: ./verrun setup.", status)
+        self.assertIn("./verrun run F001\n", status + "\n")
         self.assertNotIn("--authorize-claude", status)
 
     def test_setup_comes_first_until_every_consent_the_next_call_needs_is_saved(self):
-        local = self.root / ".ai-factory/factory.local.toml"
-        local.write_text("[factory]\nsubscription_confirmed = true\n" + resilience.SESSION_MODE)
+        local = self.root / ".verrun/verrun.local.toml"
+        local.write_text("[verrun]\nsubscription_confirmed = true\n" + resilience.SESSION_MODE)
         self.refined()
         self.ok("approve", "F001")
         status = self.ok("status", "F001")
-        self.assertIn("./factory setup\n", status, "Claude reviews the plan and is not authorized yet")
-        local.write_text("[factory]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+        self.assertIn("./verrun setup\n", status, "Claude reviews the plan and is not authorized yet")
+        local.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n"
                          + resilience.SESSION_MODE)
         status = self.ok("status", "F001")
-        self.assertNotIn("./factory setup", status)
-        self.assertIn("./factory run F001\n", status + "\n")
+        self.assertNotIn("./verrun setup", status)
+        self.assertIn("./verrun run F001\n", status + "\n")
         self.ok("run", "F001", "--provider", "claude", "--non-interactive")
         status = self.ok("status", "F001")
         self.assertIn("Plan reviewed, waiting for your approval", status)
-        self.assertIn("./factory approve F001\n", status + "\n")
+        self.assertIn("./verrun approve F001\n", status + "\n")
         self.assertNotIn("--authorize-claude", status)
 
     def test_a_new_task_is_followed_by_its_next_command(self):
         output = self.ok("new", "feature", "Support HTTP HEAD requests")
         self.assertIn("F001 · registered", output)
-        self.assertIn("  ./factory setup\n  ./factory refine F001\n", output + "\n")
+        self.assertIn("  ./verrun setup\n  ./verrun refine F001\n", output + "\n")
 
     def test_list_is_generated_from_the_tasks_with_open_work_first(self):
         self.assertIn("No tasks yet", self.ok("list"))
@@ -1351,18 +1351,18 @@ class StatusTest(Presentation):
         output = self.run_until_codex_quota()
         for expected in ("Blocked at: Implementation", "Stopped     developer: quota",
                          "nothing switches to paid usage",
-                         "./factory setup\n", "./factory resume F001 --provider claude\n",
-                         "./factory resume F001 --provider gemini\n"):
+                         "./verrun setup\n", "./verrun resume F001 --provider claude\n",
+                         "./verrun resume F001 --provider gemini\n"):
             self.assertIn(expected, output)
         self.assertNotIn("--provider codex", output)
-        self.assertIn("./factory resume F001 --provider claude", self.ok("status", "F001"))
+        self.assertIn("./verrun resume F001 --provider claude", self.ok("status", "F001"))
 
     def test_reused_results_are_counted_as_avoided_model_calls(self):
         self.refined()
         self.ok("approve", "F001")
         self.ok("run", "F001", "--non-interactive")
         calls = len(self.providers.seen)
-        (self.root / ".ai-factory/policies/security.md").write_text("Changed policy.\n")
+        (self.root / ".verrun/policies/security.md").write_text("Changed policy.\n")
         self.ok("approve", "F001", "--baseline")
         output = self.ok("run", "F001", "--non-interactive")
         self.assertEqual(len(self.providers.seen), calls, "plan and both reviews come from the saved results")
@@ -1377,13 +1377,13 @@ class StatusTest(Presentation):
         self.assertIn("No plan yet.", self.ok("show", "F001", "--plan"))
         self.ok("approve", "F001")
         self.ok("run", "F001", "--non-interactive")
-        self.assertIn("There is a plan: ./factory show F001 --plan", self.ok("show", "F001"))
+        self.assertIn("There is a plan: ./verrun show F001 --plan", self.ok("show", "F001"))
         plan = self.ok("show", "F001", "--plan")
         self.assertIn("Synthetic report.", plan)
         self.assertNotIn("# F001 · canonical", plan)
         verbose = self.ok("show", "F001", "--verbose")
         self.assertRegex(verbose, r"Source +[0-9a-f]{40} / [0-9a-f]{64}")
-        self.assertRegex(verbose, r"Evidence +\.ai-factory/local/F001\n")
+        self.assertRegex(verbose, r"Evidence +\.verrun/local/F001\n")
         dry = self.ok("run", "F001", "--dry-run")
         self.assertIn("Dry run: no model was called", dry)
 
@@ -1398,7 +1398,7 @@ class StatusTest(Presentation):
 class CandidateTest(Presentation):
     def test_diff_shows_the_candidate_and_changes_nothing(self):
         self.completed()
-        saved = (self.root / ".ai-factory/local/F001/candidate.diff").read_text()
+        saved = (self.root / ".verrun/local/F001/candidate.diff").read_text()
         files, tree, production = self.task_files(), self.tree(), (self.root / legacy.PROD_PATH).read_text()
         stat = self.ok("diff", "F001", "--stat")
         self.assertIn("F001 · candidate, verified by the build checks", stat)
@@ -1419,7 +1419,7 @@ class CandidateTest(Presentation):
         tools = Tools("delta")
         output = self.ok("diff", "F001", "--side-by-side", screen=tools.display())
         self.assertEqual(tools.commands, [["/tools/delta", "--paging=never", "--side-by-side"]])
-        self.assertEqual(tools.input, (self.root / ".ai-factory/local/F001/candidate.diff").read_text())
+        self.assertEqual(tools.input, (self.root / ".verrun/local/F001/candidate.diff").read_text())
         self.assertIn("2 files, +4 -1", output)
         self.assertIn("Nothing was applied. Your working tree is unchanged.", output)
 
@@ -1453,7 +1453,7 @@ class CandidateTest(Presentation):
         self.completed()
         report = self.ok("report", "F001")
         for expected in ("# F001 · Fix path encoding", "## Candidate changes", "## Model calls",
-                         "| RED | passed |", "## Approvals", "- final · ", "Saved as .ai-factory/local/F001/REPORT.md"):
+                         "| RED | passed |", "## Approvals", "- final · ", "Saved as .verrun/local/F001/REPORT.md"):
             self.assertIn(expected, report)
         self.assertIsNone(HASH.search(report))
         verbose = self.ok("report", "F001", "--verbose")
@@ -1488,17 +1488,17 @@ class CleanOutputTest(Presentation):
         for argv in (("list", "--json"), ("status", "--json"), ("status", "F001", "--json", "--verbose"),
                      ("show", "F001", "--json"), ("diff", "F001", "--json"), ("report", "F001", "--json")):
             with self.subTest(argv=argv):
-                with patch("factory.Display", side_effect=lambda cfg, plain=False: Display(
+                with patch("verrun.main.Display", side_effect=lambda cfg, plain=False: Display(
                         cfg, plain=plain, env={}, which=tools.which, run=tools.run, tty=True)):
                     output = self.ok(*argv)
                 document = json.loads(output)
                 self.assertIsInstance(document, dict)
                 self.assertNotIn("\x1b", output)
-                self.assertNotIn("[FACTORY]", output)
+                self.assertNotIn("[VERRUN]", output)
                 self.assertEqual(self.err.getvalue(), "")
         self.assertEqual(tools.commands, [], "--json never starts a presentation tool, even on a terminal")
         status = json.loads(self.ok("status", "F002", "--json"))["tasks"][0]
-        self.assertEqual(status["next"]["commands"], ["./factory setup", "./factory refine F002"])
+        self.assertEqual(status["next"]["commands"], ["./verrun setup", "./verrun refine F002"])
         self.assertEqual((status["now"], status["needs_approval"]), ("Refine", None))
         self.assertIn("source_fingerprint", status["technical"])
 
@@ -1520,7 +1520,7 @@ class CleanOutputTest(Presentation):
                  "recommended": {"glow": None, "delta": None, "bat": None, "rg": None}, "install_hint": None,
                  "local_configuration": False, "pipelines": ["fast", "standard"], "subscription_confirmed": False,
                  "claude_authorized": False, "display_problems": [], "credential_names_excluded": []}
-        with patch("factory.survey", return_value=found):
+        with patch("verrun.main.survey", return_value=found):
             for argv in (("list",), ("status",), ("status", "F001", "--verbose"), ("show", "F001"),
                          ("show", "F001", "--plan"), ("diff", "F001"), ("diff", "F001", "--stat"),
                          ("status", "--json"), ("run", "F001", "--dry-run"), ("backlog",)):
@@ -1574,16 +1574,16 @@ class OnboardingTest(Presentation):
                                     which=Tools("brew").which if brew else Tools().which, out=said.append)
         return code, "\n".join(said), ran
 
-    PERSONAL = ("# Personal factory settings for this machine. Gitignored.\n"
+    PERSONAL = ("# Personal Verrun settings for this machine. Gitignored.\n"
                 "# Reviews on Codex while the Claude limit is low.  <- the owner's own note\n"
-                "[factory]\ninteractive = true  # ask me\ncontext_budget_bytes = 30000\n\n"
+                "[verrun]\ninteractive = true  # ask me\ncontext_budget_bytes = 30000\n\n"
                 '[quality.jdk_homes]\n"21" = "/opt/jdk-21"\n\n'
                 '[providers.gemini]\nexecutable = "agy"\n\n'
                 '[roles.test_writer]\nmodel = "gemini-4-hydrogen-medium"\n\n'
                 + resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\nworktree = "on"\n')
 
     def consents(self):
-        return {name: load_config(self.root / ".ai-factory/factory.toml")["factory"].get(name, False)
+        return {name: load_config(self.root / ".verrun/verrun.toml")["verrun"].get(name, False)
                 for name in onboarding.CONSENTS}
 
     def test_setup_adds_missing_consents_to_existing_settings_and_keeps_every_other_line(self):
@@ -1592,7 +1592,7 @@ class OnboardingTest(Presentation):
         local.chmod(0o640)
         _, said, _ = self.setup_with(machine(local=True), ["y", "y"])
         self.assertIn("subscription_confirmed: no · claude_authorized: no", said, "what is saved now is shown first")
-        self.assertIn("Saving in .ai-factory/factory.local.toml: subscription_confirmed = true, "
+        self.assertIn("Saving in .verrun/verrun.local.toml: subscription_confirmed = true, "
                       "claude_authorized = true", said, "and what will be saved, before it is")
         self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": True})
         text = local.read_text()
@@ -1610,7 +1610,7 @@ class OnboardingTest(Presentation):
         before = local.read_text()
         _, said, _ = self.setup_with(machine(local=True), ["", ""])
         self.assertIn("Take back the confirmation", said)
-        self.assertIn("Revoke Factory's permission to use your Claude subscription", said)
+        self.assertIn("Revoke Verrun's permission to use your Claude subscription", said)
         self.assertEqual(local.read_text(), before)
 
     def test_setup_takes_back_a_consent_and_changes_only_that_line(self):
@@ -1633,7 +1633,7 @@ class OnboardingTest(Presentation):
     def test_a_failed_write_leaves_the_old_file_as_it_was(self):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(self.PERSONAL)
-        with patch("factory_engine.core.os.replace", side_effect=OSError("disk full")):
+        with patch("verrun.core.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.setup_with(machine(local=True), ["y", "y"])
         self.assertEqual(local.read_text(), self.PERSONAL)
@@ -1643,9 +1643,9 @@ class OnboardingTest(Presentation):
     def test_settings_that_would_not_load_are_never_written(self):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(self.PERSONAL)
-        with self.assertRaises(FactoryError):
+        with self.assertRaises(VerrunError):
             onboarding.save_local(self.root, self.PERSONAL,
-                                  onboarding.with_setting(self.PERSONAL, "factory", "claude_authorized", 1))
+                                  onboarding.with_setting(self.PERSONAL, "verrun", "claude_authorized", 1))
         self.assertEqual(local.read_text(), self.PERSONAL)
 
     def test_a_file_changed_meanwhile_is_not_overwritten_with_what_was_read(self):
@@ -1662,7 +1662,7 @@ class OnboardingTest(Presentation):
         self.addCleanup(shutil.rmtree, outside.parent)
         outside.write_text(self.PERSONAL)
         (self.root / onboarding.LOCAL_FILE).symlink_to(outside)
-        with self.assertRaises(FactoryError):
+        with self.assertRaises(VerrunError):
             onboarding.save_local(self.root, self.PERSONAL,
                                   onboarding.with_consents(self.PERSONAL, {"claude_authorized": True}))
         self.assertEqual(outside.read_text(), self.PERSONAL)
@@ -1700,7 +1700,7 @@ class OnboardingTest(Presentation):
         return said.split("\nNext\n")[-1].splitlines()
 
     def test_a_first_setup_needs_only_the_providers_it_saved(self):
-        start = ['  ./factory new "Describe your change" --auto']
+        start = ['  ./verrun new "Describe your change" --auto']
         cases = (("only codex", ("codex",), ["codex", "y", "y", ""], ["codex"]),
                  ("only claude, both consents", ("claude",), ["claude", "y", "y", "y", ""], ["claude"]),
                  ("only gemini, a catalog", ("gemini",), ["gemini", "y", "y", ""], ["gemini"]),
@@ -1709,7 +1709,7 @@ class OnboardingTest(Presentation):
             with self.subTest(name):
                 (self.root / onboarding.LOCAL_FILE).unlink(missing_ok=True)
                 code, said, found = self.first_setup(installed, answers)
-                self.assertIn("Wrote .ai-factory/factory.local.toml.", said)
+                self.assertIn("Wrote .verrun/verrun.local.toml.", said)
                 self.assertEqual((code, found["used"], found["problems"]), (0, used, []), said[-400:])
                 self.assertEqual(self.next_lines(said), start)
 
@@ -1719,7 +1719,7 @@ class OnboardingTest(Presentation):
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
         self.assertEqual((code, found["used"]), (1, ["claude", "codex", "gemini"]))
         self.assertIn("claude: not installed", found["problems"])
-        self.assertEqual(self.next_lines(said), ["  ./factory setup"])
+        self.assertEqual(self.next_lines(said), ["  ./verrun setup"])
 
     def test_existing_personal_settings_decide_what_is_needed(self):
         local = self.root / onboarding.LOCAL_FILE
@@ -1737,7 +1737,7 @@ class OnboardingTest(Presentation):
         code, said, found = self.first_setup(("codex",), ["n", "codex", "y", "y", ""],
                                              states={"codex": "sign-in required"})
         self.assertEqual((code, found["problems"]), (1, ["codex: sign-in required"]))
-        self.assertEqual(self.next_lines(said), ["  ./factory setup"])
+        self.assertEqual(self.next_lines(said), ["  ./verrun setup"])
 
     def test_a_provider_the_saved_settings_now_use_is_asked_before_it_counts(self):
         found = machine(providers=("codex", "gemini"))
@@ -1751,11 +1751,11 @@ class OnboardingTest(Presentation):
 
     def test_setup_and_a_later_doctor_auth_agree_on_the_saved_settings(self):
         code, said, found = self.first_setup(("codex",), ["codex", "y", "y", ""])
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
 
         def capabilities(root, cfg, name):
             if name != "codex":
-                raise FactoryError(f"Executable not found: {name}")
+                raise VerrunError(f"Executable not found: {name}")
             return "/bin/codex", "1.0.0"
 
         with patch.object(onboarding, "capabilities", side_effect=capabilities), \
@@ -1769,7 +1769,7 @@ class OnboardingTest(Presentation):
     def test_a_declined_sign_in_starts_nothing_and_setup_goes_on(self):
         _, said, ran = self.setup_with(self.signed_out("codex"), ["n", "", ""])
         self.assertIn("Sign in to Codex using your browser? [y/N]", said)
-        self.assertIn("Codex stays signed out. Factory stops before any call to it until you sign in.", said)
+        self.assertIn("Codex stays signed out. Verrun stops before any call to it until you sign in.", said)
         self.assertEqual(ran, [])
         self.assertIn("Consents unchanged.", said, "setup went on to the consents")
 
@@ -1819,19 +1819,19 @@ class OnboardingTest(Presentation):
                 return legacy.ProcessResult(argv, 0, 0, " ".join(sum(onboarding.EXPECTED_FLAGS.values(), [])), "")
             return legacy.ProcessResult(argv, 0, 0, "Logged in using an API key - sk-" + "b2" * 12, "")
 
-        with patch("factory_engine.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
-                patch("factory_engine.onboarding.metadata", side_effect=cli), \
-                patch("factory_engine.providers.metadata", side_effect=cli), \
-                patch("factory_engine.providers.run_streaming", side_effect=AssertionError("a model was called")):
+        with patch("verrun.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
+                patch("verrun.onboarding.metadata", side_effect=cli), \
+                patch("verrun.providers.metadata", side_effect=cli), \
+                patch("verrun.providers.run_streaming", side_effect=AssertionError("a model was called")):
             plain = onboarding.survey(self.root, self.base.cfg)
             found = onboarding.survey(self.root, self.base.cfg, auth=True)
         self.assertNotIn("sign_in", plain["providers"]["codex"], "not checked, so not reported")
-        self.assertIn("sign-in not checked (./factory doctor --auth)", onboarding.doctor_text(self.root, plain))
+        self.assertIn("sign-in not checked (./verrun doctor --auth)", onboarding.doctor_text(self.root, plain))
         self.assertEqual(found["providers"]["codex"]["sign_in"], {"state": "invalid sign-in mode", "detail": "not ChatGPT"})
         text = onboarding.doctor_text(self.root, found) + json.dumps(found)
         self.assertNotIn("sk-", text)
         self.assertIn("codex    9.9.9 · /bin/codex · invalid sign-in mode (not ChatGPT)", text)
-        self.assertNotIn("./factory new", text.split("Next\n")[1], "unclear and refused sign-ins are not ready")
+        self.assertNotIn("./verrun new", text.split("Next\n")[1], "unclear and refused sign-ins are not ready")
         self.assertIn("claude   9.9.9 · /bin/claude · could not verify", text, "a status that is not JSON")
         allowed = {("--version",), ("--help",), ("login", "status"), ("auth", "status", "--json"), ("models",)}
         self.assertTrue(all(any(tuple(argv[-len(tail):]) == tail for tail in allowed) for argv in asked), asked)
@@ -1847,7 +1847,7 @@ class OnboardingTest(Presentation):
         with patch.dict(os.environ, made_up, clear=True), \
                 patch.object(onboarding, "sign_in_status", return_value=("signed in", "ChatGPT")):
             self.setup_with(self.signed_out("codex"), ["y", "", ""])
-            self.assertEqual(dict(os.environ), made_up, "the factory's own environment is unchanged")
+            self.assertEqual(dict(os.environ), made_up, "Verrun's own environment is unchanged")
         self.assertEqual(dict(os.environ), before)
         env, = self.environments
         for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_BASE_URL",
@@ -1865,7 +1865,7 @@ class OnboardingTest(Presentation):
         self.assertIn("The Codex sign-in ended with exit code 1.", said)
         self.assertIn("Codex: sign-in required (not signed in).", said)
         self.assertNotIn("Codex: signed in", said)
-        self.assertTrue(said.endswith("Next\n  ./factory setup"), said[-200:])
+        self.assertTrue(said.endswith("Next\n  ./verrun setup"), said[-200:])
 
     def test_a_sign_in_that_cannot_start_is_reported(self):
         def missing(argv, **options):
@@ -1880,10 +1880,10 @@ class OnboardingTest(Presentation):
         self.assertEqual(code, 1)
 
     def test_setup_ends_with_the_next_step_the_saved_settings_allow(self):
-        cases = (("consents declined", (), "", ["", ""], ["./factory setup"]),
-                 ("ready", (), "", ["y", "y"], ['./factory new "Describe your change" --auto']),
-                 ("a status unclear", ("codex",), "could not verify", ["y", "y"], ["./factory doctor --auth"]),
-                 ("gemini signed out", ("gemini",), "sign-in required", ["y", "y"], ["agy", "./factory setup"]))
+        cases = (("consents declined", (), "", ["", ""], ["./verrun setup"]),
+                 ("ready", (), "", ["y", "y"], ['./verrun new "Describe your change" --auto']),
+                 ("a status unclear", ("codex",), "could not verify", ["y", "y"], ["./verrun doctor --auth"]),
+                 ("gemini signed out", ("gemini",), "sign-in required", ["y", "y"], ["agy", "./verrun setup"]))
         for name, names, state, answers, expected in cases:
             with self.subTest(name):
                 found = self.signed_out(*names, state=state)  # a fresh personal file without consents
@@ -1900,22 +1900,22 @@ class OnboardingTest(Presentation):
         self.assertNotIn("delta", required)
         self.assertIn("delta    MISSING · diff rendering", recommended)
         self.assertIn("Install: brew install git-delta bat", recommended)
-        self.assertIn("./factory setup", text)
+        self.assertIn("./verrun setup", text)
         self.assertIn("\nReady.\n", text, "one provider and no display tools is a working setup")
-        self.assertTrue(text.endswith("Next\n  ./factory setup"), "no subscription consent is saved yet")
+        self.assertTrue(text.endswith("Next\n  ./verrun setup"), "no subscription consent is saved yet")
         self.assertFalse(onboarding.healthy(machine(providers=())))
         self.assertIn("Not ready: install what is marked MISSING under AI providers (one is enough).\n",
                       onboarding.doctor_text(self.root, machine(providers=())), "only the section that lacks something")
 
     def test_doctor_json_is_the_same_survey(self):
         found = machine()
-        with patch("factory.survey", return_value=found):
+        with patch("verrun.main.survey", return_value=found):
             self.assertEqual(json.loads(self.ok("doctor", "--json")), found)
 
     def test_without_a_terminal_setup_reports_and_changes_nothing(self):
         code, said, ran = self.setup_with(machine(providers=("claude",), tools=()), [])
         self.assertEqual(code, 0)
-        self.assertIn("Run ./factory setup in a terminal", said)
+        self.assertIn("Run ./verrun setup in a terminal", said)
         self.assertIn("brew install glow git-delta bat", said)
         self.assertEqual(ran, [])
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
@@ -1928,9 +1928,9 @@ class OnboardingTest(Presentation):
         self.assertFalse(local.exists())
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y", "y"])
         self.assertIn("Review independence is reduced to separate sessions", said)
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        self.assertTrue(cfg["factory"]["subscription_confirmed"])
-        self.assertTrue(cfg["factory"]["claude_authorized"])
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        self.assertTrue(cfg["verrun"]["subscription_confirmed"])
+        self.assertTrue(cfg["verrun"]["claude_authorized"])
         for name in cfg["pipelines"]:
             self.assertEqual(cfg["pipelines"][name]["independence"], "session")
             for role in cfg["roles"]:
@@ -1942,7 +1942,7 @@ class OnboardingTest(Presentation):
         # Moved roles used to land on the provider's heaviest model, and those whose old provider named no
         # effort ran at the adapter's silent high: nine of ten roles on the top model at high effort.
         self.setup_with(machine(providers=("claude",)), ["", "y", "y", "y"])
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
         moved = {role: onboarding.profile(cfg, role) for role in
                  ("refiner", "planner", "orchestrator", "developer", "test_writer", "documentation", "tester")}
         middle = cfg["providers"]["claude"]["default_model"]
@@ -1966,24 +1966,24 @@ class OnboardingTest(Presentation):
         self.assertNotIn("subscription_confirmed", text)
         self.assertNotIn("claude_authorized", text)
         self.assertIn("add --subscription-only to each live command", said)
-        saved = load_config(self.root / ".ai-factory/factory.toml")["factory"]
+        saved = load_config(self.root / ".verrun/verrun.toml")["verrun"]
         self.assertFalse(saved.get("subscription_confirmed", False) or saved.get("claude_authorized", False))
 
     def test_setup_that_is_not_finished_says_why_after_its_last_question(self):
         # The owner declined the subscription question and pressed Enter at the review question. Setup then
         # ended with itself as the next step and no reason, which read as if Enter had been refused.
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["claude", "n", "y", "y", ""])
-        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "terminal")
+        self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "terminal")
         self.assertIn("Reviewing in the terminal.", said)
         reason = said.index("Setup is not finished: subscription use not confirmed.")
         self.assertLess(said.index("Where do you want to review a candidate's changes?"), reason)
         self.assertLess(reason, said.index("answer y to the subscription question, or add --subscription-only"))
-        self.assertLess(reason, said.rindex("./factory setup"))
+        self.assertLess(reason, said.rindex("./verrun setup"))
         # With every consent given, nothing is left to explain.
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["y", "", ""])
-        self.assertTrue(load_config(self.root / ".ai-factory/factory.toml")["factory"]["subscription_confirmed"])
+        self.assertTrue(load_config(self.root / ".verrun/verrun.toml")["verrun"]["subscription_confirmed"])
         self.assertNotIn("Setup is not finished", said)
-        self.assertIn('./factory new "Describe your change" --auto', said)
+        self.assertIn('./verrun new "Describe your change" --auto', said)
 
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
         _, said, _ = self.setup_with(machine(), ["", "n"])
@@ -2016,7 +2016,7 @@ class OnboardingTest(Presentation):
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "IntelliJ"])
         self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\n')
-        self.assertEqual(load_config(self.root / ".ai-factory/factory.toml")["display"]["diff_viewer"], "intellij")
+        self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "intellij")
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "vscode"])
         self.assertNotIn("Where do you want to review", said, "a choice already made is not asked for again")
 
@@ -2053,14 +2053,14 @@ class DoctorAuthTest(Presentation):
     """doctor --auth is ready only when every provider a role uses is signed in and the consents are saved."""
 
     def doctor(self, found, *argv):
-        with patch("factory.survey", side_effect=lambda root, cfg, auth=False: found):
+        with patch("verrun.main.survey", side_effect=lambda root, cfg, auth=False: found):
             return self.cli("doctor", "--auth", *argv)
 
     def test_ready_when_every_used_provider_is_signed_in_and_both_consents_are_saved(self):
         code, output = self.doctor(checked())
         self.assertEqual(code, 0, output)
         self.assertIn("Status: READY", output)
-        self.assertTrue(output.rstrip().endswith('./factory new "Describe your change" --auto'))
+        self.assertTrue(output.rstrip().endswith('./verrun new "Describe your change" --auto'))
 
     def test_each_missing_piece_is_setup_required_with_exit_one(self):
         cases = {"a used provider signed out": (checked({"claude": "sign-in required"}), "claude: sign-in required"),
@@ -2075,13 +2075,13 @@ class DoctorAuthTest(Presentation):
                 self.assertIn("Status: SETUP REQUIRED", output)
                 self.assertIn(reason, output)
                 self.assertNotIn("\nReady.", output)
-                self.assertTrue(output.rstrip().endswith("./factory setup"), output[-200:])
+                self.assertTrue(output.rstrip().endswith("./verrun setup"), output[-200:])
 
     def test_an_unknown_status_or_a_network_error_is_not_ready_and_says_check_again(self):
         code, output = self.doctor(checked({"claude": "could not verify"}))
         self.assertEqual(code, 1)
         self.assertIn("claude: could not verify", output)
-        self.assertTrue(output.rstrip().endswith("./factory doctor --auth"))
+        self.assertTrue(output.rstrip().endswith("./verrun doctor --auth"))
 
     def test_a_missing_build_tool_is_installed_first_and_then_checked_again(self):
         for name, change in (("maven", lambda found: found["build"].update(mvn=None)),
@@ -2092,7 +2092,7 @@ class DoctorAuthTest(Presentation):
                 code, output = self.doctor(found)
                 self.assertEqual(code, 1)
                 self.assertTrue(output.rstrip().endswith(
-                    "Next\n  Install what is marked MISSING, then: ./factory doctor --auth"), output[-200:])
+                    "Next\n  Install what is marked MISSING, then: ./verrun doctor --auth"), output[-200:])
 
     def test_a_provider_no_role_uses_does_not_matter(self):
         found = checked(missing=("gemini",))
@@ -2103,7 +2103,7 @@ class DoctorAuthTest(Presentation):
         self.assertEqual(self.doctor(checked({"gemini": "model catalog available"}))[0], 0)
         code, output = self.doctor(checked({"gemini": "sign-in required"}))
         self.assertEqual(code, 1)
-        self.assertTrue(output.rstrip().endswith("Next\n  agy\n  ./factory setup"), output[-100:])
+        self.assertTrue(output.rstrip().endswith("Next\n  agy\n  ./verrun setup"), output[-100:])
 
     def test_json_is_one_document_with_the_same_verdict(self):
         for found, code in ((checked(), 0), (checked({"claude": "sign-in required"}), 1)):
@@ -2115,8 +2115,8 @@ class DoctorAuthTest(Presentation):
                 self.assertEqual(document["providers"]["codex"]["sign_in"], {"state": "signed in", "detail": "fake"})
 
     def test_plain_doctor_asks_no_cli_about_sign_ins_and_claims_none(self):
-        with patch("factory_engine.onboarding.capabilities", side_effect=lambda root, cfg, name: (f"/bin/{name}", "9.9.9")), \
-                patch("factory_engine.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
+        with patch("verrun.onboarding.capabilities", side_effect=lambda root, cfg, name: (f"/bin/{name}", "9.9.9")), \
+                patch("verrun.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
             code, output = self.cli("doctor")
         self.assertNotIn("Status: READY", output)
-        self.assertIn("sign-in not checked (./factory doctor --auth)", output)
+        self.assertIn("sign-in not checked (./verrun doctor --auth)", output)

@@ -10,5 +10,5 @@ AGENTS.md, when requested, is for the coding agent: the folders that matter and 
 
 Return JSON with the fields readme and agents. Set a requested document's field to its complete Markdown text, and set the field of a document that was not requested to null. Write nothing outside the JSON.
 
-Repository evidence, collected by Factory without running any command:
+Repository evidence, collected by Verrun without running any command:
 $evidence

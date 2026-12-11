@@ -1,4 +1,4 @@
-"""./factory commit: the approved candidate as one local commit on its own branch.
+"""./verrun commit: the approved candidate as one local commit on its own branch.
 
 Every test runs in the synthetic repository of the other suites, a real Git repository in a temporary
 folder, with fake agents and gates: no model, no Maven, no remote.
@@ -10,14 +10,14 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_presentation as presentation
-import factory
-from factory_engine import commit, rules, worktree
-from factory_engine.core import Blocked, FactoryError, State
-from factory_engine.intake import validate_refinement
+from verrun import main as app
+from verrun import commit, rules, worktree
+from verrun.core import Blocked, VerrunError, State
+from verrun.intake import validate_refinement
 
-BRANCH = "factory/F001"
+BRANCH = "verrun/F001"
 
 
 class Committing(presentation.Presentation):
@@ -79,10 +79,10 @@ class CommitTest(Committing):
         self.ok("commit", "F001")
         message = self.git("log", "-1", "--format=%B", BRANCH)
         self.assertEqual(message.splitlines()[0], "fix(dsl): Fix path encoding")
-        self.assertIn("Factory task F001 (standard): Fix path encoding", message)
+        self.assertIn("Verrun task F001 (standard): Fix path encoding", message)
         self.assertIn("Final approval by the owner: ", message)
-        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Task,valueonly)", BRANCH), "F001")
-        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Factory-Candidate,valueonly)", BRANCH),
+        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Task,valueonly)", BRANCH), "F001")
+        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Candidate,valueonly)", BRANCH),
                          self.state()["approvals"]["final"]["binding"]["diff_hash"])
         self.assertEqual(self.git("log", "-1", "--format=%an <%ae>", BRANCH), "Owner <owner@example.invalid>")
 
@@ -91,7 +91,7 @@ class CommitTest(Committing):
         self.ok("commit", "F001", "--message", "fix(dsl): keep the path encoding stable")
         message = self.git("log", "-1", "--format=%B", BRANCH)
         self.assertEqual(message.splitlines()[0], "fix(dsl): keep the path encoding stable")
-        self.assertIn("Factory-Candidate: ", message)
+        self.assertIn("Verrun-Candidate: ", message)
         self.git("branch", "-D", BRANCH)
         self.assertIn("one line", self.fail_to_commit("--message", "two\nlines"))
 
@@ -199,7 +199,7 @@ class CommitTest(Committing):
 
     def test_a_candidate_that_is_not_the_approved_one_is_refused(self):
         self.completed()
-        path = self.root / ".ai-factory/local/F001/state.json"
+        path = self.root / ".verrun/local/F001/state.json"
         approved = path.read_text()
         state = json.loads(approved)
         state["edits"][legacy.PROD_PATH] += "// slipped in after the approval\n"
@@ -231,7 +231,7 @@ class CommitTest(Committing):
 
     def test_status_names_the_command_and_the_module_is_outside_the_policy_hash(self):
         self.completed()
-        self.assertIn("./factory commit F001", self.ok("status", "F001"))
+        self.assertIn("./verrun commit F001", self.ok("status", "F001"))
         self.assertNotIn("commit.py", rules.GUARDED)
 
 
@@ -291,26 +291,26 @@ class ApproveAndCommitTest(Committing):
         self.ok("approve", "F001")
         self.assertEqual(self.offers[-1], ("baseline", None))
         asked = []
-        with patch("factory.terminal_answer", side_effect=lambda question: asked.append(question) or "C\n"):
-            self.assertEqual(factory.terminal_confirm("final", {}, "Final approval · F001", commit=BRANCH), "commit")
-            self.assertIs(factory.terminal_confirm("final", {}, "Final approval · F001"), False,
+        with patch("verrun.main.terminal_answer", side_effect=lambda question: asked.append(question) or "C\n"):
+            self.assertEqual(app.terminal_confirm("final", {}, "Final approval · F001", commit=BRANCH), "commit")
+            self.assertIs(app.terminal_confirm("final", {}, "Final approval · F001"), False,
                           "c approves nothing where no commit was offered")
         self.assertTrue(asked[0].endswith(f"Approve? y or yes approves, c approves and commits it locally on {BRANCH}, "
                                           "Enter or n declines: "))
         self.assertTrue(asked[1].endswith("Approve? y or yes approves, Enter or n declines: "))
         for answer, expected in (("commit\n", "commit"), ("y\n", True), ("\n", False), ("cc\n", False)):
-            with patch("factory.terminal_answer", return_value=answer):
-                self.assertEqual(factory.terminal_confirm("final", {}, "x", commit=BRANCH), expected)
+            with patch("verrun.main.terminal_answer", return_value=answer):
+                self.assertEqual(app.terminal_confirm("final", {}, "x", commit=BRANCH), expected)
 
     def test_a_commit_that_fails_never_takes_the_approval_back(self):
         self.awaiting_final_approval()
         self.answer = "commit"
-        with patch("factory_engine.commit.create", side_effect=FactoryError("no identity configured")):
+        with patch("verrun.commit.create", side_effect=VerrunError("no identity configured")):
             output = self.ok("approve", "F001")
         self.assertEqual(self.state()["stage"], "COMPLETED")
         self.assertIn("Approved: final candidate", output)
         self.assertIn("Not committed: no identity configured", self.err.getvalue())
-        self.assertIn("./factory commit F001", self.err.getvalue())
+        self.assertIn("./verrun commit F001", self.err.getvalue())
         self.assertNotIn(BRANCH, self.branches())
 
 
@@ -365,13 +365,13 @@ class WorktreeCleanupTest(Committing):
 
     def gone(self):
         return (not self.place.exists() and len(self.git("worktree", "list").splitlines()) == 1
-                and not (self.root / ".ai-factory/local/F001" / worktree.RECORD).exists())
+                and not (self.root / ".verrun/local/F001" / worktree.RECORD).exists())
 
     def test_the_commit_removes_a_worktree_that_holds_only_the_candidate(self):
         self.with_a_worktree()
         output = self.ok("commit", "F001")
         self.assertTrue(self.gone())
-        self.assertIn(f"[FACTORY] IDE worktree · removed: {self.place}", output)
+        self.assertIn(f"[VERRUN] IDE worktree · removed: {self.place}", output)
         self.assertEqual(self.git("rev-parse", f"{BRANCH}^"), self.state()["baseline"]["commit"])
 
     def test_without_a_worktree_nothing_is_said_about_one(self):
@@ -382,7 +382,7 @@ class WorktreeCleanupTest(Committing):
         self.with_a_worktree()
         (self.place / "notes.txt").write_text("mine\n")
         output = self.ok("commit", "F001")
-        self.assertIn("IDE worktree · kept, because the factory did not write these", output)
+        self.assertIn("IDE worktree · kept, because Verrun did not write these", output)
         self.assertIn("  notes.txt", output)
         self.assertEqual((self.place / "notes.txt").read_text(), "mine\n")
         made = self.git("rev-parse", BRANCH)
@@ -403,7 +403,7 @@ class WorktreeCleanupTest(Committing):
 
     def test_a_cleanup_that_fails_is_reported_and_never_undoes_the_commit(self):
         self.with_a_worktree()
-        with patch("factory_engine.worktree.remove", side_effect=OSError("disk says no")):
+        with patch("verrun.worktree.remove", side_effect=OSError("disk says no")):
             output = self.ok("commit", "F001")
         self.assertIn("IDE worktree · not removed: disk says no", output)
         self.assertIn(f"on {BRANCH}", output)
@@ -459,7 +459,7 @@ class ReviewFindingsTest(Committing):
         self.assertEqual([offer for offer in self.offers if offer[1]], [("final", BRANCH)], "offered once, at the end")
 
     def test_an_interrupt_after_the_approval_leaves_the_task_completed(self):
-        for target in ("factory_engine.commit.create", "factory_engine.worktree.remove"):
+        for target in ("verrun.commit.create", "verrun.worktree.remove"):
             with self.subTest(interrupted=target):
                 self.setUp()
                 self.refined()
@@ -514,11 +514,11 @@ class ReviewFindingsTest(Committing):
         self.answer = "commit"
         output = self.ok("approve", "F001")
         made = self.git("rev-parse", BRANCH)
-        self.assertNotIn("./factory commit F001", output)
+        self.assertNotIn("./verrun commit F001", output)
         status = self.ok("status", "F001")
         self.assertIn(f"Committed as {made[:10]}", status)
         self.assertIn(BRANCH, status)
-        self.assertNotIn("./factory commit F001", status)
+        self.assertNotIn("./verrun commit F001", status)
 
     def test_a_new_file_and_an_executable_file_keep_the_right_modes(self):
         script = self.root / "scripts/release.sh"
@@ -528,7 +528,7 @@ class ReviewFindingsTest(Committing):
         self.git("add", "scripts/release.sh")
         self.git("commit", "-qm", "an executable file")
         base = self.git("rev-parse", "HEAD")
-        planned = {"base": base, "branch": "factory/modes", "message": "test\n",
+        planned = {"base": base, "branch": "verrun/modes", "message": "test\n",
                    "edits": {"scripts/release.sh": "#!/bin/sh\necho changed\n",
                              "shop-dsl/src/main/kotlin/Brand New.kt": "class New\n"}}
         made = commit.create(self.root, planned)
@@ -541,7 +541,7 @@ class ReviewFindingsTest(Committing):
     def test_a_commit_never_runs_beside_another_controller_of_the_same_task(self):
         self.completed()
         task = self.flow().task
-        with State(self.root / ".ai-factory/local/F001", task).lock():
+        with State(self.root / ".verrun/local/F001", task).lock():
             with self.assertRaisesRegex(Blocked, "Another controller owns this task"):
                 self.cli("commit", "F001")
         self.assertNotIn(BRANCH, self.branches())

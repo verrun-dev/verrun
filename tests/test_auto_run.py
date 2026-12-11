@@ -14,16 +14,16 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_fast_flow as fast
-import factory
-from factory_engine.core import Blocked, load_config
-from factory_engine.providers import SignInRequired
-from factory_engine.rules import OWNER
+from verrun import main as app
+from verrun.core import Blocked, load_config
+from verrun.providers import SignInRequired
+from verrun.rules import OWNER
 import test_resilience as resilience
 
 NEW = ("new", "bug", "Keep path encoding stable", "--auto")
-TYPED = "./factory new bug 'Keep path encoding stable' --auto"
+TYPED = "./verrun new bug 'Keep path encoding stable' --auto"
 
 
 class AutoRun(fast.FastFlow):
@@ -35,7 +35,7 @@ class AutoRun(fast.FastFlow):
         return {kind: item["actor"] for kind, item in self.state()["approvals"].items()}
 
     def committed(self):
-        return bool(self.git("for-each-ref", "refs/heads/factory/F001"))
+        return bool(self.git("for-each-ref", "refs/heads/verrun/F001"))
 
 
 class FromOneSentenceTest(AutoRun):
@@ -60,13 +60,13 @@ class FromOneSentenceTest(AutoRun):
     def test_the_commit_message_says_the_final_approval_was_automatic(self):
         # Regression: the message said "Final approval by the owner" for an approval --auto gave.
         self.auto(*NEW)
-        message = self.git("log", "-1", "--format=%B", "factory/F001")
+        message = self.git("log", "-1", "--format=%B", "verrun/F001")
         self.assertIn(f"Final approval by an automatic run ({TYPED}): ", " ".join(message.split()))
         self.assertNotIn("by the owner", message)
 
     def test_what_was_approved_is_printed_as_a_person_would_have_read_it(self):
         _, output = self.auto(*NEW)
-        self.assertIn(f"[FACTORY] Automatic run · {TYPED}", output)
+        self.assertIn(f"[VERRUN] Automatic run · {TYPED}", output)
         self.assertIn("Stops for a person at:", output)
         self.assertIn("Scope approval · F001", output)
         self.assertIn("Approving also says yes to these 3 model calls", output)
@@ -86,8 +86,8 @@ class FromOneSentenceTest(AutoRun):
         self.registered()
         code, output = self.auto("run", "F001", "--auto")
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
-        self.assertEqual(self.actors()["final"], "automatic · ./factory run F001 --auto")
-        self.assertEqual(output.count("[FACTORY] Automatic run · ./factory run F001 --auto"), 1)
+        self.assertEqual(self.actors()["final"], "automatic · ./verrun run F001 --auto")
+        self.assertEqual(output.count("[VERRUN] Automatic run · ./verrun run F001 --auto"), 1)
 
     def test_an_approval_a_person_gave_is_still_stored_as_theirs(self):
         self.terminal, self.answer = True, "commit"
@@ -100,7 +100,7 @@ class StopsForAPersonTest(AutoRun):
         code, output = self.auto(*argv)
         data = self.flow().data
         self.assertEqual((code, data["stage"], sorted(data["approvals"])),
-                         (factory.STOPPED, stage, sorted(approvals)), output)
+                         (app.STOPPED, stage, sorted(approvals)), output)
         self.assertFalse(self.committed())
         self.assertEqual(self.questions, [], "it stops; it does not ask")
         return output
@@ -109,8 +109,8 @@ class StopsForAPersonTest(AutoRun):
         self.providers.claude = False
         output = self.stopped(*NEW, stage="BACKLOG")
         self.assertEqual(self.stages(), [], "no model was called")
-        self.assertIn("[FACTORY] Factory setup required", output)
-        self.assertIn("Run:\n  ./factory setup", output)
+        self.assertIn("[VERRUN] Verrun setup required", output)
+        self.assertIn("Run:\n  ./verrun setup", output)
         self.assertIn("No model call was started.", output)
 
     def test_a_run_says_the_same_before_the_scope_is_approved(self):
@@ -118,7 +118,7 @@ class StopsForAPersonTest(AutoRun):
         self.providers.claude = False
         output = self.stopped("run", "F001", "--auto")
         self.assertEqual(self.stages(), [])
-        self.assertIn("Then:\n  ./factory run F001 --auto\n", output)
+        self.assertIn("Then:\n  ./verrun run F001 --auto\n", output)
 
     def test_a_specification_that_is_not_ready(self):
         self.providers.detail.update(outcome="needs_clarification")
@@ -131,7 +131,7 @@ class StopsForAPersonTest(AutoRun):
         output = self.stopped(*NEW)
         self.assertEqual(self.stages(), ["refine"], "nothing was planned or written")
         self.assertIn("stopped before this approval: the task's risk is deep", output)
-        self.assertIn("./factory approve F001", output)
+        self.assertIn("./verrun approve F001", output)
 
     def test_risk_security_goes_by_itself_and_keeps_its_independent_security_reviews(self):
         # The owner's decision of 2026-12-10, after F001 stopped for nine minutes at its scope: only the
@@ -173,7 +173,7 @@ class StopsForAPersonTest(AutoRun):
         self.providers.detail.update(risk="deep", pipeline="standard")
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.state()["stage"], self.actors(), self.stages()),
-                         (factory.STOPPED, "REFINED", {}, ["refine"]), output)
+                         (app.STOPPED, "REFINED", {}, ["refine"]), output)
         self.assertEqual([kind for kind, _, _ in self.asked], ["baseline"])
         self.assertIn("Not approved. Nothing was changed.", output)
 
@@ -181,23 +181,23 @@ class StopsForAPersonTest(AutoRun):
         self.providers.detail.update(risk="deep", pipeline="standard")
         self.registered()
         # No terminal, or a terminal with interactive use switched off in the owner's settings.
-        for terminal, settings in ((False, None), (True, "[factory]\ninteractive = false\n")):
+        for terminal, settings in ((False, None), (True, "[verrun]\ninteractive = false\n")):
             with self.subTest(terminal=terminal):
                 self.terminal = terminal
                 if settings:
-                    local = self.root / ".ai-factory/factory.local.toml"
+                    local = self.root / ".verrun/verrun.local.toml"
                     local.write_text((local.read_text() if local.exists() else "") + "\n" + settings)
                 code, output = self.auto("run", "F001", "--auto")
-                self.assertEqual((code, self.asked, self.actors(), self.stages()), (factory.STOPPED, [], {}, []), output)
+                self.assertEqual((code, self.asked, self.actors(), self.stages()), (app.STOPPED, [], {}, []), output)
                 self.assertIn("stopped before this approval: the task's risk is deep", output)
-                self.assertIn("./factory approve F001", output)
+                self.assertIn("./verrun approve F001", output)
 
     def test_the_question_replaces_only_the_risk_stop_and_never_an_ordinary_approval(self):
         # The call limit of the command holds with the owner there: the run stops, it does not ask.
         self.terminal = True
         self.providers.detail.update(risk="deep", pipeline="standard")
         code, output = self.auto(*NEW, "--max-calls", "2")
-        self.assertEqual((code, self.asked, self.actors()), (factory.STOPPED, [], {}), output)
+        self.assertEqual((code, self.asked, self.actors()), (app.STOPPED, [], {}), output)
         self.assertIn("this command allows (--max-calls)", output)
         # A task of ordinary risk is approved by the rules of Auto, with or without the owner at the terminal.
         self.tearDown()
@@ -212,7 +212,7 @@ class StopsForAPersonTest(AutoRun):
         self.ok("approve", "F001")
         (self.root / legacy.PROD_PATH).write_text("the owner went on working\n")
         code, output = self.auto("run", "F001", "--auto")
-        self.assertEqual((code, self.stages(), self.committed()), (factory.STOPPED, [], False), output)
+        self.assertEqual((code, self.stages(), self.committed()), (app.STOPPED, [], False), output)
         self.assertEqual(self.actors(), {}, "the change invalidated the approval, and no automatic one replaced it")
         self.assertIn("approve F001 --baseline", output)
 
@@ -241,8 +241,8 @@ class StopsForAPersonTest(AutoRun):
                 self.cli(*argv)
 
     def test_auto_is_a_flag_and_no_settings_file_can_turn_it_on(self):
-        local = self.root / ".ai-factory/factory.local.toml"
-        local.write_text("[factory]\nauto = true\n")
+        local = self.root / ".verrun/verrun.local.toml"
+        local.write_text("[verrun]\nauto = true\n")
         with self.assertRaises(Blocked):
             self.cli("status")
         local.unlink()
@@ -271,7 +271,7 @@ class OneRoundTest(AutoRun):
         self.providers.detail.update(risk="normal", pipeline="standard")
         self.providers.forced_verdicts.update({"review": "CHANGES_REQUIRED", "final-review": "CHANGES_REQUIRED"})
         code, output = self.auto(*NEW)
-        self.assertEqual((code, self.committed()), (factory.STOPPED, False), output)
+        self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
         self.assertEqual(self.stages().count("correct"), 0, "no model call was bought for the second round")
         self.assertIn("3 model calls beyond the 6 approved · allowed as the one round", output)
         self.assertIn("2 model calls beyond the 6 approved · not allowed: the task has had its one round, and "
@@ -284,7 +284,7 @@ class OneRoundTest(AutoRun):
         self.providers.detail.update(risk="security", pipeline="standard")
         self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
         code, output = self.auto(*NEW, "--max-calls", "10")
-        self.assertEqual((code, self.committed()), (factory.STOPPED, False), output)
+        self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
         self.assertEqual(self.stages().count("consolidate"), 0, "a revision whose reviews do not fit is not bought")
         self.assertIn("4 model calls beyond the 8 approved · not allowed within the limit of 10", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 0)
@@ -318,7 +318,7 @@ class OneRoundTest(AutoRun):
 
         self.providers.invoke = invoke
         code, output = self.auto(*NEW)
-        self.assertEqual((code, self.committed()), (factory.STOPPED, False), output)
+        self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
         self.assertEqual(len(reviews), 2, "the first review and the one of the correction")
         self.assertIn("not allowed: the task has had its one round", output)
         self.assertNotIn("final", self.state()["approvals"])
@@ -328,14 +328,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
-LOCAL = ".ai-factory/factory.local.toml"
-BOTH = "[factory]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+LOCAL = ".verrun/verrun.local.toml"
+BOTH = "[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n"
 WITHOUT_CLAUDE = "".join(f'[roles.{role}]\nprovider = "codex"\nmodel = "gpt-6.2-sol"\n'
                          for role in ("architect", "security_reviewer", "code_reviewer"))
 
 
 class Consenting(AutoRun):
-    """The consents setup saves, as each command sees them: from its flags or from factory.local.toml, nothing else.
+    """The consents setup saves, as each command sees them: from its flags or from verrun.local.toml, nothing else.
 
     The fake agents refuse a call the real ones would refuse, so a command that reached a model without the
     consent it needs fails here as it would at the CLI.
@@ -355,7 +355,7 @@ class Consenting(AutoRun):
         self.providers.invoke = invoke
 
     def consented(self, cfg, args):
-        self.providers.subscription, self.providers.claude = factory.permissions(cfg, args)
+        self.providers.subscription, self.providers.claude = app.permissions(cfg, args)
         return self.providers
 
     def local(self, text=None):
@@ -367,9 +367,9 @@ class Consenting(AutoRun):
     def stopped_for_setup(self, *argv, stage):
         code, output = self.auto(*argv)
         self.assertEqual((code, self.state()["stage"] if self.state_file().exists() else None),
-                         (factory.STOPPED if "--auto" in argv else code, stage), output)
-        self.assertIn("[FACTORY] Factory setup required", output)
-        self.assertIn("Run:\n  ./factory setup\n", output)
+                         (app.STOPPED if "--auto" in argv else code, stage), output)
+        self.assertIn("[VERRUN] Verrun setup required", output)
+        self.assertIn("Run:\n  ./verrun setup\n", output)
         self.assertIn("No model call was started.", output)
         self.assertEqual((self.stages(), self.refused), ([], []))
         return output
@@ -381,13 +381,13 @@ class Consenting(AutoRun):
         self.providers.seen.clear()
 
     def state_file(self):
-        return self.root / ".ai-factory/local/F001/state.json"
+        return self.root / ".verrun/local/F001/state.json"
 
 
 class ConsentTest(Consenting):
     def test_without_personal_settings_nothing_is_consented(self):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
-        self.assertEqual(factory.permissions(cfg, object()), (False, False))
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        self.assertEqual(app.permissions(cfg, object()), (False, False))
         output = self.stopped_for_setup(*NEW, stage=None)  # registered, with no task state yet
         self.assertIn(f"Then:\n  {TYPED}\n", output)
 
@@ -412,35 +412,35 @@ class ConsentTest(Consenting):
         self.ok("approve", key)
         self.ok("plan", key)
         self.ok("review-plan", key)
-        self.assertEqual(json.loads((self.root / f".ai-factory/local/{key}/state.json").read_text())["stage"],
+        self.assertEqual(json.loads((self.root / f".verrun/local/{key}/state.json").read_text())["stage"],
                          "PLAN_APPROVAL_REQUIRED")
         self.assertIn(("review", "claude"), [(stage, provider) for stage, provider, _ in self.providers.seen])
         self.assertEqual(self.refused, [])
 
     def test_a_subscription_consent_alone_is_enough_where_no_role_runs_on_claude(self):
-        self.local("[factory]\nsubscription_confirmed = true\n" + WITHOUT_CLAUDE)
+        self.local("[verrun]\nsubscription_confirmed = true\n" + WITHOUT_CLAUDE)
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertNotIn("claude", {provider for _, provider, _ in self.providers.seen})
         self.assertFalse(self.providers.claude)
 
     def test_without_the_claude_consent_a_claude_call_is_never_started(self):
-        self.local("[factory]\nsubscription_confirmed = true\n")
+        self.local("[verrun]\nsubscription_confirmed = true\n")
         self.refined()
         output = self.stopped_for_setup("run", "F001", "--auto", stage="REFINED")
         self.assertIn("Claude is configured for code_reviewer, but this project has no saved authorization", output)
-        self.assertIn("Then:\n  ./factory run F001 --auto\n", output)
+        self.assertIn("Then:\n  ./verrun run F001 --auto\n", output)
         self.assertEqual(self.state()["approvals"], {}, "the checkpoint is kept and nothing is approved")
 
     def test_a_task_taken_up_again_stops_before_its_claude_call(self):
-        self.local("[factory]\nsubscription_confirmed = true\n")
+        self.local("[verrun]\nsubscription_confirmed = true\n")
         self.refined()
         self.providers.failures.append(("final-review", "claude", "quota"))
         self.auto("run", "F001", "--auto", "--authorize-claude")
         self.assertEqual((self.state()["stage"], self.state()["resume_stage"]), ("BLOCKED", "FINAL_REVIEW"))
         self.providers.seen.clear()
         output = self.stopped_for_setup("resume", "F001", "--auto", "--max-calls", "6", stage="FINAL_REVIEW")
-        self.assertIn("Then:\n  ./factory resume F001 --auto --max-calls 6\n", output, "the limit still leaves room")
+        self.assertIn("Then:\n  ./verrun resume F001 --auto --max-calls 6\n", output, "the limit still leaves room")
         self.assertEqual(sorted(self.state()["approvals"]), ["baseline"], "the approval is kept")
 
     def test_one_command_flags_still_work_and_are_never_saved(self):
@@ -448,18 +448,18 @@ class ConsentTest(Consenting):
         code, output = self.auto(*NEW, "--subscription-only", "--authorize-claude")
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertIsNone(self.local(), "a flag is for one command: no personal file was written")
-        saved = self.local("[factory]\ninteractive = true\n")
+        saved = self.local("[verrun]\ninteractive = true\n")
         self.auto("new", "Support HTTP HEAD requests", "--auto", "--subscription-only", "--authorize-claude")
         self.assertEqual(self.local(), saved)
 
     def test_the_shared_configuration_cannot_give_a_personal_consent(self):
-        shared = self.root / ".ai-factory/factory.toml"
+        shared = self.root / ".verrun/verrun.toml"
         for name in ("subscription_confirmed", "claude_authorized"):
             with self.subTest(name=name):
                 original = shared.read_text()
                 try:
-                    shared.write_text(original.replace("[factory]\n", f"[factory]\n{name} = true\n", 1))
-                    with self.assertRaisesRegex(Blocked, f"Remove {name} from factory.toml"):
+                    shared.write_text(original.replace("[verrun]\n", f"[verrun]\n{name} = true\n", 1))
+                    with self.assertRaisesRegex(Blocked, f"Remove {name} from verrun.toml"):
                         load_config(shared)
                     with self.assertRaisesRegex(Blocked, "consent to use a subscription is personal"):
                         self.cli(*NEW)
@@ -468,19 +468,19 @@ class ConsentTest(Consenting):
                     shared.write_text(original)
 
     def test_a_consent_must_be_true_or_false(self):
-        for text in ('[factory]\nclaude_authorized = "yes"\n', "[factory]\nsubscription_confirmed = 1\n"):
+        for text in ('[verrun]\nclaude_authorized = "yes"\n', "[verrun]\nsubscription_confirmed = 1\n"):
             with self.subTest(text=text):
                 self.local(text)
                 with self.assertRaises(Blocked):
-                    load_config(self.root / ".ai-factory/factory.toml")
+                    load_config(self.root / ".verrun/verrun.toml")
 
     def test_next_shows_setup_first_until_the_consents_are_saved(self):
         self.refined()
         self.ok("approve", "F001")
-        self.assertIn("./factory setup\n              ./factory run F001\n", self.ok("status", "F001"))
+        self.assertIn("./verrun setup\n              ./verrun run F001\n", self.ok("status", "F001"))
         self.local(BOTH)
         status = self.ok("status", "F001")
-        self.assertNotIn("./factory setup", status)
+        self.assertNotIn("./verrun setup", status)
         self.assertNotIn("--subscription-only", status)
         self.assertNotIn("--authorize-claude", status)
 
@@ -493,11 +493,11 @@ class ConsentTest(Consenting):
         self.assertEqual(self.stages(), ["refine"])
 
     def test_no_setting_turns_on_an_automatic_run(self):
-        for text in ("[factory]\nauto = true\n", "[factory]\nautomatic = true\n"):
+        for text in ("[verrun]\nauto = true\n", "[verrun]\nautomatic = true\n"):
             with self.subTest(text=text):
                 self.local(text)
-                with self.assertRaisesRegex(Blocked, "Unsupported local factory options"):
-                    load_config(self.root / ".ai-factory/factory.toml")
+                with self.assertRaisesRegex(Blocked, "Unsupported local verrun options"):
+                    load_config(self.root / ".verrun/verrun.toml")
         self.local(BOTH)
         output = self.ok("new", "bug", "Keep path encoding stable")
         self.assertIn("F001 · registered", output)
@@ -519,10 +519,10 @@ class SignInDuringATaskTest(Consenting):
         self.providers.failures.append(("final-review", "claude", "authentication"))
         code, output = self.auto(*NEW)
         data = self.state()
-        self.assertEqual((code, data["stage"], data["resume_stage"]), (factory.STOPPED, "BLOCKED", "FINAL_REVIEW"))
-        for expected in ("[FACTORY] Authentication required", "  Provider   Claude", "  Task       F001",
-                         "  Stage      Final review", "Run:\n  ./factory setup\n",
-                         "Continue:\n  ./factory resume F001 --auto"):
+        self.assertEqual((code, data["stage"], data["resume_stage"]), (app.STOPPED, "BLOCKED", "FINAL_REVIEW"))
+        for expected in ("[VERRUN] Authentication required", "  Provider   Claude", "  Task       F001",
+                         "  Stage      Final review", "Run:\n  ./verrun setup\n",
+                         "Continue:\n  ./verrun resume F001 --auto"):
             self.assertIn(expected, output)
         self.assertEqual(sorted(data["approvals"]), ["baseline"], "the scope approval is kept")
         self.assertTrue(data["edits"], "the candidate is kept")
@@ -539,12 +539,12 @@ class SignInDuringATaskTest(Consenting):
         self.signed_out_at("claude")
         code, output = self.auto(*NEW)
         data = self.state()
-        self.assertEqual((code, data["stage"], data["resume_stage"]), (factory.STOPPED, "BLOCKED", "FINAL_REVIEW"))
+        self.assertEqual((code, data["stage"], data["resume_stage"]), (app.STOPPED, "BLOCKED", "FINAL_REVIEW"))
         self.assertEqual(data["model_calls"]["started"].get("final-review", 0), 0, "nothing was counted")
         self.assertNotIn("final-review", [run["stage"] for run in data.get("runs", [])])
-        self.assertEqual(list((self.root / ".ai-factory/local/F001").glob("final-review-*")), [], "no run was recorded")
+        self.assertEqual(list((self.root / ".verrun/local/F001").glob("final-review-*")), [], "no run was recorded")
         self.assertIn("Claude sign-in required", output)
-        self.assertIn("[FACTORY] Authentication required", output)
+        self.assertIn("[VERRUN] Authentication required", output)
 
     def test_no_sign_in_is_started_by_a_live_command(self):
         self.local(BOTH)
@@ -555,12 +555,12 @@ class SignInDuringATaskTest(Consenting):
             self.assertFalse({"login", "auth"} & set(map(str, argv)), argv)
             return original(argv, *args, **kwargs)
 
-        with patch("factory_engine.onboarding.offer_sign_in", side_effect=AssertionError("sign-in offered")), \
+        with patch("verrun.onboarding.offer_sign_in", side_effect=AssertionError("sign-in offered")), \
                 patch("subprocess.run", side_effect=run):
             code, _ = self.auto(*NEW)
-            self.assertEqual(code, factory.STOPPED)
+            self.assertEqual(code, app.STOPPED)
             code, _ = self.auto("resume", "F001", "--auto")
-            self.assertEqual(code, factory.STOPPED)
+            self.assertEqual(code, app.STOPPED)
             self.assertEqual(self.ok("status", "F001").count("Authentication required"), 0)
 
     def test_status_and_json_still_say_where_the_task_is(self):
@@ -569,16 +569,16 @@ class SignInDuringATaskTest(Consenting):
         self.auto(*NEW)
         status = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
         self.assertEqual((status["stage"], status["resume_stage"]), ("BLOCKED", "FINAL_REVIEW"))
-        self.assertEqual(status["next"]["commands"], ["./factory resume F001"])
+        self.assertEqual(status["next"]["commands"], ["./verrun resume F001"])
         self.assertIn("Claude sign-in required", status["stopped"])
 
-    def test_a_new_factory_process_uses_the_saved_consents(self):
+    def test_a_new_verrun_process_uses_the_saved_consents(self):
         self.local(BOTH)
-        probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import factory; "
-                 "from factory_engine.core import load_config; "
-                 "cfg = load_config(Path(sys.argv[2]) / '.ai-factory/factory.toml'); "
-                 "print(factory.permissions(cfg, object()))")
-        answer = subprocess.run([sys.executable, "-B", "-c", probe, str(legacy.SCRIPTS), str(self.root)],
+        probe = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from verrun import main as app; "
+                 "from verrun.core import load_config; "
+                 "cfg = load_config(Path(sys.argv[2]) / '.verrun/verrun.toml'); "
+                 "print(app.permissions(cfg, object()))")
+        answer = subprocess.run([sys.executable, "-B", "-c", probe, str(legacy.SCRIPTS / "src"), str(self.root)],
                                 capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(answer.stdout.strip(), "(True, True)")
 
@@ -593,21 +593,21 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
         self.local(BOTH)
         self.providers.failures.append(("final-review", "claude", "authentication"))
         _, output = self.auto(*NEW, "--max-calls", "6")
-        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 6")
+        self.assertEqual(self.continue_line(output), "./verrun resume F001 --auto --max-calls 6")
 
     def test_the_limit_is_repeated_when_it_is_used_up(self):
         self.local(BOTH)
         self.providers.failures.append(("final-review", "claude", "authentication"))
         _, output = self.auto(*NEW, "--max-calls", "4")
         self.assertEqual(len(self.state()["runs"]), 4, "the failed review was a call")
-        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 4")
+        self.assertEqual(self.continue_line(output), "./verrun resume F001 --auto --max-calls 4")
 
     def test_the_limit_is_repeated_when_made_and_planned_calls_reach_it(self):
         self.local(BOTH)
         SignInDuringATaskTest.signed_out_at(self, "claude")
         _, output = self.auto(*NEW, "--max-calls", "4")
         self.assertEqual(len(self.state()["runs"]), 3)
-        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto --max-calls 4")
+        self.assertEqual(self.continue_line(output), "./verrun resume F001 --auto --max-calls 4")
 
     def test_resume_starts_no_call_past_the_limit_and_keeps_the_task(self):
         self.local(BOTH)
@@ -617,13 +617,13 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
         approvals, edits = self.state()["approvals"], self.state()["edits"]
         self.providers.seen.clear()
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
-        for expected in ("[FACTORY] Model call limit reached", "  Task         F001", "  Calls used   3",
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
+        for expected in ("[VERRUN] Model call limit reached", "  Task         F001", "  Calls used   3",
                          "  Limit        3", "  Next step    Final review", "No additional model call was started.",
                          "To continue, explicitly increase --max-calls."):
             self.assertIn(expected, output)
         self.assertEqual((self.state()["approvals"], self.state()["edits"]), (approvals, edits))
-        self.assertIn("./factory resume F001 --auto --max-calls 3", output, "never a higher or missing limit")
+        self.assertIn("./verrun resume F001 --auto --max-calls 3", output, "never a higher or missing limit")
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
         self.assertEqual((code, self.state()["stage"], self.stages()), (0, "COMPLETED", ["final-review"]), output)
 
@@ -633,20 +633,20 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
         self.auto(*NEW, "--max-calls", "4")
         self.providers.seen.clear()
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
-        self.assertIn("./factory resume F001 --auto --max-calls 4", output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
+        self.assertIn("./verrun resume F001 --auto --max-calls 4", output)
 
     def test_without_a_typed_limit_nothing_changes(self):
         self.local(BOTH)
         self.providers.failures.append(("final-review", "claude", "authentication"))
         _, output = self.auto(*NEW)
-        self.assertEqual(self.continue_line(output), "./factory resume F001 --auto")
+        self.assertEqual(self.continue_line(output), "./verrun resume F001 --auto")
         code, output = self.auto("resume", "F001", "--auto")
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
 
     def test_a_saved_result_is_reused_without_using_the_limit(self):
         self.local(BOTH)
-        original, stopped = factory.Workflow.check_delivery, []
+        original, stopped = app.Workflow.check_delivery, []
 
         def check_delivery(flow, payload, report, binding, stage, *args, cached=False, **kwargs):
             if stage == "final-review" and not cached and not stopped:
@@ -654,7 +654,7 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
                 raise Blocked("simulated stop after the review result was saved")
             return original(flow, payload, report, binding, stage, *args, cached=cached, **kwargs)
 
-        with patch.object(factory.Workflow, "check_delivery", check_delivery):
+        with patch.object(app.Workflow, "check_delivery", check_delivery):
             self.auto(*NEW, "--max-calls", "4")
             self.assertEqual(len(self.state()["runs"]), 4)
             self.providers.seen.clear()
@@ -670,8 +670,8 @@ class ExplicitBudgetTest(SignInDuringATaskTest.__base__):
         self.assertEqual(len(self.state()["runs"]), 2)
         self.providers.seen.clear()
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), "one review fits, two do not: neither starts")
-        self.assertIn("[FACTORY] Model call limit reached", output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), "one review fits, two do not: neither starts")
+        self.assertIn("[VERRUN] Model call limit reached", output)
         self.assertEqual(len(self.state()["runs"]), 2)
 
 
@@ -686,17 +686,17 @@ class AutomaticRefinementTest(SignInDuringATaskTest.__base__):
         self.signed_out()
         code, output = self.auto(*NEW, "--max-calls", "4")
         self.assertEqual((code, self.state()["stage"], self.state()["resume_stage"]),
-                         (factory.STOPPED, "BLOCKED", "REFINING"), output)
+                         (app.STOPPED, "BLOCKED", "REFINING"), output)
         for expected in ("  Provider   Codex", "  Stage      Refine",
-                         "Continue:\n  ./factory resume F001 --auto --max-calls 4"):
+                         "Continue:\n  ./verrun resume F001 --auto --max-calls 4"):
             self.assertIn(expected, output)
 
     def test_a_sign_in_that_ends_during_the_refinement_says_the_same(self):
         self.local(BOTH)
         self.providers.failures.append(("refine", "codex", "authentication"))
         code, output = self.auto(*NEW, "--max-calls", "5")
-        self.assertEqual(code, factory.STOPPED, output)
-        self.assertIn("Continue:\n  ./factory resume F001 --auto --max-calls 5", output)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("Continue:\n  ./verrun resume F001 --auto --max-calls 5", output)
 
     def test_resume_after_setup_goes_on_to_a_commit_without_new_task_or_extra_call(self):
         self.local(BOTH)
@@ -706,7 +706,7 @@ class AutomaticRefinementTest(SignInDuringATaskTest.__base__):
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"], "each call once")
-        self.assertEqual(sorted((self.root / ".ai-factory/local").glob("F00*")), [self.root / ".ai-factory/local/F001"])
+        self.assertEqual(sorted((self.root / ".verrun/local").glob("F00*")), [self.root / ".verrun/local/F001"])
 
     def test_a_resume_without_auto_stays_manual(self):
         self.local(BOTH)
@@ -724,21 +724,21 @@ class AutomaticRefinementTest(SignInDuringATaskTest.__base__):
         del self.providers.ready
         self.providers.detail.update(outcome="needs_clarification")
         code, output = self.auto("resume", "F001", "--auto")
-        self.assertEqual((code, self.state()["stage"], self.state()["approvals"]), (factory.STOPPED, "REFINED", {}))
+        self.assertEqual((code, self.state()["stage"], self.state()["approvals"]), (app.STOPPED, "REFINED", {}))
         self.assertIn("the refinement says needs_clarification, not ready", output)
 
 
-# A command the factory prints on a line of its own, or after "with", ": " or "· ", up to a full stop or the line end.
-PRINTED = re.compile(r"(?:^[ \t]*|with |: |· )(\./factory(?: (?:[\w-]+|\"[^\"\n]*\"|'[^'\n]*'))*)", re.MULTILINE)
+# A command Verrun prints on a line of its own, or after "with", ": " or "· ", up to a full stop or the line end.
+PRINTED = re.compile(r"(?:^[ \t]*|with |: |· )(\./verrun(?: (?:[\w-]+|\"[^\"\n]*\"|'[^'\n]*'))*)", re.MULTILINE)
 
 
 class GeneratedCommandTest(Consenting):
-    """Every ./factory command a run prints is one the factory's own parser accepts. None of them is run here."""
+    """Every ./verrun command a run prints is one Verrun's own parser accepts. None of them is run here."""
 
     def parsed(self, output):
         printed = PRINTED.findall(output)
         self.assertTrue(printed, output)
-        parser = factory.build_parser()
+        parser = app.build_parser()
         for line in printed:
             words = shlex.split(line)
             with self.subTest(line):
@@ -746,7 +746,7 @@ class GeneratedCommandTest(Consenting):
                     with contextlib.redirect_stderr(io.StringIO()):
                         parser.parse_args(words[1:])
                 except SystemExit:
-                    self.fail(f"the factory printed a command its parser refuses: {line}")
+                    self.fail(f"Verrun printed a command its parser refuses: {line}")
                 self.assertLessEqual((words.count("--auto"), words.count("--max-calls")), (1, 1))
                 if "--max-calls" in words:
                     self.assertIn("--auto", words)
@@ -756,10 +756,10 @@ class GeneratedCommandTest(Consenting):
         self.local(BOTH)
         self.refined()
         code, output = self.auto(*NEW, "--max-calls", "4")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
         self.assertIn("duplicate of existing task", output)
-        self.assertIn("Continue it with ./factory resume F001 --auto --max-calls 4\n", output)
-        self.assertEqual(sorted(path.name for path in (self.root / ".ai-factory/local").iterdir()
+        self.assertIn("Continue it with ./verrun resume F001 --auto --max-calls 4\n", output)
+        self.assertEqual(sorted(path.name for path in (self.root / ".verrun/local").iterdir()
                                 if path.name.startswith("F")), ["F001"], "no second task")
         self.parsed(output)
 
@@ -767,8 +767,8 @@ class GeneratedCommandTest(Consenting):
         self.local(BOTH)
         self.refined()
         code, output = self.auto(*NEW)
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
-        self.assertIn("Continue it with ./factory resume F001 --auto\n", output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
+        self.assertIn("Continue it with ./verrun resume F001 --auto\n", output)
 
     def test_a_manual_duplicate_stays_manual(self):
         self.local(BOTH)
@@ -782,24 +782,24 @@ class GeneratedCommandTest(Consenting):
         self.local(BOTH)
         self.providers.detail.update(outcome="needs_clarification")
         code, output = self.auto(*NEW, "--max-calls", "4")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, ["refine"]), output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, ["refine"]), output)
         printed = self.parsed(output)
-        self.assertIn("./factory show F001", printed)
-        self.assertIn("./factory refine F001", printed)
+        self.assertIn("./verrun show F001", printed)
+        self.assertIn("./verrun refine F001", printed)
 
     def test_an_automatic_run_on_a_backlog_task_names_a_plain_refine(self):
         self.local(BOTH)
         self.auto("new", "bug", "Keep path encoding stable")
         code, output = self.auto("run", "F001", "--auto", "--max-calls", "4")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
-        self.assertIn("it is not refined yet: ./factory refine F001.", output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
+        self.assertIn("it is not refined yet: ./verrun refine F001.", output)
         self.parsed(output)
 
     def test_an_interrupted_refinement_continues_with_resume_auto_and_its_limit(self):
         self.local(BOTH)
         SignInDuringATaskTest.signed_out_at(self, "codex")
         _, output = self.auto(*NEW, "--max-calls", "4")
-        self.assertIn("./factory resume F001 --auto --max-calls 4", self.parsed(output))
+        self.assertIn("./verrun resume F001 --auto --max-calls 4", self.parsed(output))
 
     def test_a_run_stopped_at_its_limit_prints_only_commands_that_parse(self):
         self.local(BOTH)
@@ -807,7 +807,7 @@ class GeneratedCommandTest(Consenting):
         self.auto(*NEW)
         del self.providers.ready
         _, output = self.auto("resume", "F001", "--auto", "--max-calls", "3")
-        self.assertIn("./factory resume F001 --auto --max-calls 3", self.parsed(output))
+        self.assertIn("./verrun resume F001 --auto --max-calls 3", self.parsed(output))
 
     def test_a_manual_task_gets_no_automatic_flags(self):
         self.local(BOTH)
@@ -833,11 +833,11 @@ class SavedReviewTest(SignInDuringATaskTest.__base__):
         self.ok("approve", "F001")
         self.ok("plan", "F001")
         self.ok("review-plan", "F001")
-        path = self.root / ".ai-factory/local/F001/state.json"
+        path = self.root / ".verrun/local/F001/state.json"
         data = json.loads(path.read_text())
         data.update(stage="PLAN_REVIEW", reviews={})
         path.write_text(json.dumps(data))
-        for deliverable in (self.root / ".ai-factory/local/F001/deliverables").glob("*.json"):
+        for deliverable in (self.root / ".verrun/local/F001/deliverables").glob("*.json"):
             role = json.loads(deliverable.read_text())["artifact"]["path"].split("-")[1]
             if deliverable.read_text().count('"path": "review-') and role not in saved:
                 deliverable.unlink()  # this reviewer's result was never saved
@@ -850,14 +850,14 @@ class SavedReviewTest(SignInDuringATaskTest.__base__):
     def test_two_reviews_that_need_a_call_and_room_for_one_start_none(self):
         self.reviewed_then_stopped()
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "5")
-        self.assertEqual((code, self.stages()), (factory.STOPPED, []), output)
+        self.assertEqual((code, self.stages()), (app.STOPPED, []), output)
         self.assertIn("  Calls used   4\n  Limit        5", output)
 
     def test_a_saved_review_needs_no_room_so_the_other_one_starts(self):
         self.reviewed_then_stopped("architect")
         # Only the saved call was counted as started, so the missing one is within the approved calls: what is
         # tested is the limit. A missing call that was counted already is an extra call, which Auto leaves to a person.
-        path = self.root / ".ai-factory/local/F001/state.json"
+        path = self.root / ".verrun/local/F001/state.json"
         data = json.loads(path.read_text())
         data["model_calls"]["started"]["review"] = 1
         path.write_text(json.dumps(data))
@@ -870,13 +870,13 @@ class SavedReviewTest(SignInDuringATaskTest.__base__):
         self.reviewed_then_stopped("architect", "tester")
         SignInDuringATaskTest.signed_out_at(self, "claude")
         code, output = self.auto("resume", "F001", "--auto", "--max-calls", "4")
-        self.assertEqual((code, self.stages(), self.reviewed()), (factory.STOPPED, [], ["architect", "tester"]), output)
+        self.assertEqual((code, self.stages(), self.reviewed()), (app.STOPPED, [], ["architect", "tester"]), output)
         self.assertNotIn("Authentication required", output)
         self.assertIn("  Calls used   4\n  Limit        4", output, "it stops at the next call, after the reviews")
 
     def test_a_changed_saved_review_is_refused(self):
         self.reviewed_then_stopped("architect", "tester")
-        for deliverable in (self.root / ".ai-factory/local/F001/deliverables").glob("*.json"):
+        for deliverable in (self.root / ".verrun/local/F001/deliverables").glob("*.json"):
             saved = json.loads(deliverable.read_text())
             if saved["artifact"]["path"].startswith("review-architect"):
                 saved["result"]["verdict"] = "APPROVED" if saved["result"]["verdict"] != "APPROVED" else "BLOCKED"

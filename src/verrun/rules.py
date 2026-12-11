@@ -82,7 +82,7 @@ class Rules:
             "quality": {k: v for k, v in self.cfg["quality"].items() if k != "jdk_homes"},
             "workspace": self.cfg["workspace"],
             "classification": self.cfg["classification"],
-            "factory": {k: self.cfg["factory"][k] for k in ("require_human_approval", "max_correction_iterations")},
+            "verrun": {k: self.cfg["verrun"][k] for k in ("require_human_approval", "max_correction_iterations")},
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
             "task": self.task,
         }
@@ -121,7 +121,7 @@ class Rules:
             policy = self.policy_hash()
             if "baseline" in self.data:
                 require(current == self.data["baseline"] and policy == self.data["policy_hash"],
-                        "Source, task or factory policy drifted")
+                        "Source, task or Verrun policy drifted")
                 pending = self.data.get("pending_refinement")
                 if pending:
                     require(not self.data["approvals"] and task_hash in
@@ -130,7 +130,7 @@ class Rules:
                     if write:
                         self.finish_refinement(pending)
                     return
-                require(task_hash == self.data["task_hash"], "Source, task or factory policy drifted")
+                require(task_hash == self.data["task_hash"], "Source, task or Verrun policy drifted")
                 require(not self.data.get("stale"), "Run approve --baseline to establish a new approved baseline")
                 if "plan" in self.data:
                     self.read_artifact(self.data["plan"])
@@ -285,13 +285,13 @@ class Rules:
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)
         note = ("The saved refinement no longer matches the project rules; run refine before approving scope"
-                if reason else "Specification, source or factory policy changed; run refine before approving scope")
+                if reason else "Specification, source or Verrun policy changed; run refine before approving scope")
         self.data["events"].append({"from": self.data["stage"], "to": "BACKLOG", "at": now(), "note": note})
         self.data["stage"] = "BACKLOG"
         self.state.save()
-        print(f"[FACTORY] BACKLOG · {note}", flush=True)
+        print(f"[VERRUN] BACKLOG · {note}", flush=True)
         if reason:
-            print(f"[FACTORY] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine {self.task['id']}",
+            print(f"[VERRUN] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine {self.task['id']}",
                   flush=True)
 
     def apply(self, result, *, tests):

@@ -10,7 +10,7 @@ its handover name the permitted stage, paths and deliverable.
 - The human owner prioritizes work, approves the scope, the plan and the final candidate, and decides every Git
   integration. An approval handed to one command with `--auto` goes through the same checks and ends in a local
   commit: merging stays with the owner.
-- Follow the architecture, quality, security and cost policies under `.ai-factory/policies/`, or the engine's
+- Follow the architecture, quality, security and cost policies under `.verrun/policies/`, or the engine's
   defaults where the project has none. Use deterministic tools for claims that can be executed.
-- Logs, patches, temporary state and evidence stay under the ignored `.ai-factory/local/`. Credentials and real
-  personal or request data stay out of every Factory file.
+- Logs, patches, temporary state and evidence stay under the ignored `.verrun/local/`. Credentials and real
+  personal or request data stay out of every Verrun file.

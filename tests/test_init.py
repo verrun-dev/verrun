@@ -1,4 +1,4 @@
-"""factory init and the setup that follows it, through the real CLI wherever a person would use it.
+"""verrun init and the setup that follows it, through the real CLI wherever a person would use it.
 
 Every provider is the fake codex from init_support on a PATH without real CLIs: no test signs in anywhere or
 calls a model. The repositories are temporary folders outside this checkout, which must not change.
@@ -16,9 +16,9 @@ import unittest
 from unittest.mock import patch
 
 import init_support as support
-from init_support import FACTORY, INTERRUPT, PROJECT, ROOT, calls, python_repository, tools
-from factory_engine import initialize, onboarding
-from factory_engine.core import Blocked, load_config
+from init_support import VERRUN, INTERRUPT, PROJECT, ROOT, calls, python_repository, tools
+from verrun import initialize, onboarding
+from verrun.core import Blocked, load_config
 
 
 def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
@@ -26,17 +26,17 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
     project they use, the proposal is declined, which leaves the reading-only settings they are written for.
     test_proposal.py covers the proposal."""
     return support.converse(argv, cwd, environment, answers, timeout, interrupt_when,
-                            whenever=[("Write this to .ai-factory/factory.toml?", "n")])
+                            whenever=[("Write this to .verrun/verrun.toml?", "n")])
 
 DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
               ("Remember", "y"), ("Run this model call?", "y")]
 STOP = ("Continue to setup now?", "n")  # init is complete: the owner stops there
 
 
-# These tests also run where Factory's folder is no Git checkout: in the copy of a candidate that a check
-# runs in when Factory works on its own engine. What Git would say is then read from the files themselves.
+# These tests also run where Verrun's folder is no Git checkout: in the copy of a candidate that a check
+# runs in when Verrun works on its own engine. What Git would say is then read from the files themselves.
 CHECKOUT = (ROOT / ".git").exists()
-NOT_SOURCE = {"local", "build", "__pycache__", "factory.local.toml", ".DS_Store"}
+NOT_SOURCE = {"local", "build", "__pycache__", "verrun.local.toml", ".DS_Store"}
 
 
 def engine_files(*names):
@@ -63,7 +63,7 @@ def engine_state():
         status = sorted((path.relative_to(ROOT).as_posix(), path.stat().st_size, path.stat().st_mtime_ns)
                         for path in ROOT.rglob("*")
                         if path.is_file() and not {"build", "__pycache__"} & set(path.relative_to(ROOT).parts))
-    own = ROOT / ".ai-factory"  # the engine's repository may use the engine itself, or not
+    own = ROOT / ".verrun"  # the engine's repository may use the engine itself, or not
     return status, sorted(path.name for path in own.iterdir()) if own.is_dir() else []
 
 
@@ -84,10 +84,10 @@ class Repositories(unittest.TestCase):
         self.before = engine_state()
 
     def tearDown(self):
-        self.assertEqual(engine_state(), self.before, "nothing is written in Factory's own checkout")
+        self.assertEqual(engine_state(), self.before, "nothing is written in Verrun's own checkout")
 
-    def factory(self, repo, *argv):
-        done = subprocess.run([str(FACTORY), *argv], cwd=repo, env=self.env, stdin=subprocess.DEVNULL,
+    def verrun(self, repo, *argv):
+        done = subprocess.run([str(VERRUN), *argv], cwd=repo, env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout, done.stderr
 
@@ -102,84 +102,84 @@ class TargetRepositoryTest(Repositories):
     def test_init_by_full_path_works_on_the_repository_it_is_run_in(self):
         repo = python_repository(self.folder / "calc")
         gitignore = (repo / ".gitignore").read_bytes()
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual(code, 1, out + err)
-        self.assertIn(f"Factory init · {repo}", out)
+        self.assertIn(f"Verrun init · {repo}", out)
         self.assertIn("README.md: missing · AGENTS.md: missing", out)
         self.assertIn("Write README.md and AGENTS.md yourself", out)
         self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists(), "no placeholder files")
-        self.assertIn('build_verification = "unsupported"', (repo / ".ai-factory/factory.toml").read_text())
-        self.assertTrue((repo / ".ai-factory/factory.local.toml").is_file())
-        self.assertTrue(self.ignored(repo, ".ai-factory/factory.local.toml"))
-        self.assertTrue(self.ignored(repo, ".ai-factory/local/init/draft.json"))
-        self.assertFalse(self.ignored(repo, ".ai-factory/factory.toml"), "shared settings belong in version control")
+        self.assertIn('build_verification = "unsupported"', (repo / ".verrun/verrun.toml").read_text())
+        self.assertTrue((repo / ".verrun/verrun.local.toml").is_file())
+        self.assertTrue(self.ignored(repo, ".verrun/verrun.local.toml"))
+        self.assertTrue(self.ignored(repo, ".verrun/local/init/draft.json"))
+        self.assertFalse(self.ignored(repo, ".verrun/verrun.toml"), "shared settings belong in version control")
         self.assertEqual((repo / ".gitignore").read_bytes(), gitignore, "the project's own ignore rules stay")
         self.assertEqual(calls(self.bin), [], "inspection asks no provider anything")
 
-        code, out, err = self.factory(repo, "setup")
+        code, out, err = self.verrun(repo, "setup")
         self.assertEqual(code, 1)
-        self.assertIn(f"Factory setup · {repo}", out)
+        self.assertIn(f"Verrun setup · {repo}", out)
         self.assertIn("setup in a terminal", out)
-        code, out, err = self.factory(repo, "status")
+        code, out, err = self.verrun(repo, "status")
         self.assertEqual(code, 1)
         self.assertIn("cannot run status in this repository yet", err)
-        self.assertIn("To run tasks here, replace .ai-factory/factory.toml with one that has [quality], [workspace] "
+        self.assertIn("To run tasks here, replace .verrun/verrun.toml with one that has [quality], [workspace] "
                       "and [classification]", err)
-        self.assertIn(f"{FACTORY} init, {FACTORY} setup, {FACTORY} doctor and {FACTORY} models", err)
-        self.assertNotIn("factory new", out + err)
+        self.assertIn(f"{VERRUN} init, {VERRUN} setup, {VERRUN} doctor and {VERRUN} models", err)
+        self.assertNotIn("verrun new", out + err)
 
-    def test_a_repository_without_factory_settings_starts_with_init(self):
+    def test_a_repository_without_verrun_settings_starts_with_init(self):
         repo = python_repository(self.folder / "calc")
-        code, out, err = self.factory(repo, "status")
+        code, out, err = self.verrun(repo, "status")
         self.assertEqual(code, 1)
-        self.assertIn(f"Start with: {FACTORY} init", err)
-        self.assertFalse((repo / ".ai-factory").exists())
+        self.assertIn(f"Start with: {VERRUN} init", err)
+        self.assertFalse((repo / ".verrun").exists())
 
-    def test_factory_on_the_path_through_a_link_works_on_the_repository_it_is_run_in(self):
+    def test_verrun_on_the_path_through_a_link_works_on_the_repository_it_is_run_in(self):
         repo = python_repository(self.folder / "calc")
         links = self.folder / "links"
         links.mkdir()
-        (self.bin / "factory").symlink_to(FACTORY)               # ln -s .../factory ~/.local/bin/factory
-        (links / "factory").symlink_to(Path("../bin/factory"))  # and a relative link to that link
+        (self.bin / "verrun").symlink_to(VERRUN)               # ln -s .../verrun ~/.local/bin/verrun
+        (links / "verrun").symlink_to(Path("../bin/verrun"))  # and a relative link to that link
         for folder in (self.bin, links):
             with self.subTest(folder=folder.name):
-                done = subprocess.run(["factory", "init"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
+                done = subprocess.run(["verrun", "init"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
                                       text=True, timeout=120, env={**self.env, "PATH": f"{folder}:{self.env['PATH']}"})
-                self.assertIn(f"Factory init · {repo}", done.stdout, done.stdout + done.stderr)
-                self.assertIn("then: factory init", done.stdout, "the next command is the name on PATH")
-                self.assertNotIn(str(FACTORY), done.stdout + done.stderr)
-                self.assertNotIn("./factory", done.stdout + done.stderr, "which does not exist in this repository")
+                self.assertIn(f"Verrun init · {repo}", done.stdout, done.stdout + done.stderr)
+                self.assertIn("then: verrun init", done.stdout, "the next command is the name on PATH")
+                self.assertNotIn(str(VERRUN), done.stdout + done.stderr)
+                self.assertNotIn("./verrun", done.stdout + done.stderr, "which does not exist in this repository")
         self.assertEqual(calls(self.bin), [])
 
     def test_every_hint_names_the_command_as_it_was_started(self):
         repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
-        (self.bin / "factory").symlink_to(FACTORY)
-        on_path = lambda *argv, cwd=repo: subprocess.run(["factory", *argv], cwd=cwd, env=self.env, text=True,
+        (self.bin / "verrun").symlink_to(VERRUN)
+        on_path = lambda *argv, cwd=repo: subprocess.run(["verrun", *argv], cwd=cwd, env=self.env, text=True,
                                                          stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-        self.assertIn("usage: factory COMMAND", on_path("--help").stdout)
-        self.assertIn("Start with: factory init", on_path("status").stderr)
+        self.assertIn("usage: verrun COMMAND", on_path("--help").stdout)
+        self.assertIn("Start with: verrun init", on_path("status").stderr)
         on_path("init")
         for argv in (("doctor",), ("models",), ("status",), ("setup",)):
             with self.subTest(argv=argv):
                 done = on_path(*argv)
-                self.assertNotIn("./factory", done.stdout + done.stderr)
-                self.assertNotIn(str(FACTORY), done.stdout + done.stderr)
-        code, out, err = self.factory(ROOT, "--help")
-        self.assertIn("usage: ./factory COMMAND", out, "at the top of Factory's own checkout")
+                self.assertNotIn("./verrun", done.stdout + done.stderr)
+                self.assertNotIn(str(VERRUN), done.stdout + done.stderr)
+        code, out, err = self.verrun(ROOT, "--help")
+        self.assertIn("usage: ./verrun COMMAND", out, "at the top of Verrun's own checkout")
 
     def test_doctor_and_models_read_a_repository_init_prepared_and_say_what_tasks_need(self):
         repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
-        self.factory(repo, "init")
-        code, out, err = self.factory(repo, "doctor")
+        self.verrun(repo, "init")
+        code, out, err = self.verrun(repo, "doctor")
         self.assertEqual(code, 1, out + err)
-        self.assertIn(f"Factory check · {repo}", out)
+        self.assertIn(f"Verrun check · {repo}", out)
         self.assertIn("codex    0.200.0 · ", out)
-        self.assertIn(f"{FACTORY} setup saves it", out, "started by full path: the full path")
-        self.assertNotIn("./factory", out + err)
-        self.assertIn("none configured: this project's factory.toml does not say how to build and test it", out)
-        self.assertIn("replace .ai-factory/factory.toml with one that has [quality], [workspace] and [classification]", out)
+        self.assertIn(f"{VERRUN} setup saves it", out, "started by full path: the full path")
+        self.assertNotIn("./verrun", out + err)
+        self.assertIn("none configured: this project's verrun.toml does not say how to build and test it", out)
+        self.assertIn("replace .verrun/verrun.toml with one that has [quality], [workspace] and [classification]", out)
         self.assertNotIn(" new ", out, "no task is offered")
-        code, out, err = self.factory(repo, "models")
+        code, out, err = self.verrun(repo, "models")
         self.assertEqual(code, 0, out + err)
         self.assertIn("developer", out)
         self.assertIn("These are the engine's defaults.", out)
@@ -188,42 +188,40 @@ class TargetRepositoryTest(Repositories):
     def test_init_outside_a_git_repository_is_refused(self):
         plain = self.folder / "plain"
         plain.mkdir()
-        code, out, err = self.factory(plain, "init")
+        code, out, err = self.verrun(plain, "init")
         self.assertEqual(code, 1)
         self.assertIn("init works on a Git repository", err)
         self.assertEqual(list(plain.iterdir()), [])
 
-    def test_no_command_works_on_factorys_own_checkout_from_outside_any_git_repository(self):
+    def test_no_command_works_on_verruns_own_checkout_from_outside_any_git_repository(self):
         plain = self.folder / "plain"
         plain.mkdir()
         for command in ("doctor", "status", "models", "backlog"):
             with self.subTest(command=command):
-                code, out, err = self.factory(plain, command)
+                code, out, err = self.verrun(plain, command)
                 self.assertEqual(code, 1, out + err)
                 self.assertIn(f"{command} works on a Git repository", err)
-                self.assertNotIn(str(ROOT), out + err, "nothing is said about Factory's own checkout")
+                self.assertNotIn(str(ROOT), out + err, "nothing is said about Verrun's own checkout")
         self.assertEqual(list(plain.iterdir()), [])
         self.assertEqual(calls(self.bin), [])
 
     def test_a_task_command_works_on_the_checkout_the_owner_stands_in(self):
         if CHECKOUT:  # a candidate copy lies inside the repository of its task, which is then what Git finds
-            self.assertEqual(initialize.target_root(ROOT / "scripts"), ROOT)
+            self.assertEqual(initialize.target_root(ROOT / "src"), ROOT)
         self.assertIsNone(initialize.target_root(self.folder))
         repo = python_repository(self.folder / "calc")
         (repo / "src").mkdir(exist_ok=True)
         self.assertEqual(initialize.target_root(repo / "src"), repo)
-        self.assertEqual(initialize.command(ROOT, cwd=ROOT), "./factory")
-        self.assertEqual(initialize.command(ROOT, cwd=ROOT / "scripts"), str(FACTORY), "./factory is not there")
-        self.assertEqual(initialize.command(repo, cwd=repo), str(FACTORY))
+        self.assertEqual(initialize.command(ROOT, cwd=ROOT), "./verrun")
+        self.assertEqual(initialize.command(ROOT, cwd=ROOT / "src"), str(VERRUN), "./verrun is not there")
+        self.assertEqual(initialize.command(repo, cwd=repo), str(VERRUN))
 
     def test_init_and_setup_in_a_linked_worktree_prepare_that_worktree(self):
-        # Regression: init and setup run by full path from a linked worktree of Factory's own repository
-        # prepared the checkout Factory was started from instead of the one the owner stood in.
+        # Regression: init and setup run by full path from a linked worktree of Verrun's own repository
+        # prepared the checkout Verrun was started from instead of the one the owner stood in.
         engine = self.folder / "engine"
         shutil.copytree(PROJECT, engine)  # the engine's repository is itself a project that uses the engine
-        for name in engine_files("factory", "scripts"):
-            if name.startswith("scripts/factory_tests/"):
-                continue
+        for name in engine_files("verrun", "src"):
             (engine / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, engine / name)
         git = lambda *args, cwd=engine: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
@@ -235,54 +233,54 @@ class TargetRepositoryTest(Repositories):
         linked = self.folder / "linked"
         git("worktree", "add", "-q", "-b", "trial", str(linked))
         engine_before = git("status", "--porcelain", "--untracked-files=all", "--ignored")
-        program = engine / "factory"
+        program = engine / "verrun"
         # Regression: a worktree of the engine's own repository was taken for the engine, so a stable engine
         # could not work on a candidate of itself. The engine that runs is never the code it works on.
         self.assertEqual(initialize.target_root(linked, engine), linked, "the worktree is the target, not the engine")
-        self.assertEqual(initialize.target_root(linked / "scripts", engine), linked)
+        self.assertEqual(initialize.target_root(linked / "src", engine), linked)
         self.assertEqual(initialize.target_root(engine, engine), engine)
 
-        for where in (linked, linked / "scripts"):
+        for where in (linked, linked / "src"):
             done = subprocess.run([str(program), "init"], cwd=where, env=self.env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn(f"Factory init · {linked}", done.stdout)
+            self.assertIn(f"Verrun init · {linked}", done.stdout)
             self.assertIn(f"  {program} setup", done.stdout, "Next runs from where the owner stands")
-        self.assertTrue((linked / ".ai-factory/factory.local.toml").is_file(), "the worktree got the settings")
-        self.assertTrue(self.ignored(linked, ".ai-factory/factory.local.toml"))
-        self.assertFalse((engine / ".ai-factory/factory.local.toml").exists(), "Factory's checkout got none")
+        self.assertTrue((linked / ".verrun/verrun.local.toml").is_file(), "the worktree got the settings")
+        self.assertTrue(self.ignored(linked, ".verrun/verrun.local.toml"))
+        self.assertFalse((engine / ".verrun/verrun.local.toml").exists(), "Verrun's checkout got none")
 
         next_line = [line.strip() for line in done.stdout.splitlines() if line.strip().endswith(" setup")][-1]
-        done = subprocess.run(shlex.split(next_line), cwd=linked / "scripts", env=self.env, stdin=subprocess.DEVNULL,
+        done = subprocess.run(shlex.split(next_line), cwd=linked / "src", env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
-        self.assertIn(f"Factory check · {linked}", done.stdout, done.stdout + done.stderr)
+        self.assertIn(f"Verrun check · {linked}", done.stdout, done.stdout + done.stderr)
         self.assertEqual(git("status", "--porcelain", "--untracked-files=all", "--ignored"), engine_before,
-                         "Factory's own checkout is untouched")
+                         "Verrun's own checkout is untouched")
         self.assertEqual(calls(self.bin, "model") + calls(self.bin, "login"), [])
 
 
 class MavenProjectTest(Repositories):
     def test_init_keeps_the_documents_and_shared_settings_and_creates_ignored_personal_settings(self):
         repo = project_copy(self.folder / "shop")
-        kept = ("README.md", "AGENTS.md", ".ai-factory/factory.toml", ".ai-factory/.gitignore")
+        kept = ("README.md", "AGENTS.md", ".verrun/verrun.toml", ".verrun/.gitignore")
         before = self.snapshot(repo, *kept)
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual(code, 0, out + err)
         self.assertEqual(self.snapshot(repo, *kept), before)
-        local = repo / ".ai-factory/factory.local.toml"
-        self.assertTrue(self.ignored(repo, ".ai-factory/factory.local.toml"))
+        local = repo / ".verrun/verrun.local.toml"
+        self.assertTrue(self.ignored(repo, ".verrun/verrun.local.toml"))
         settings = tomllib.loads(local.read_text())
-        self.assertEqual(settings["factory"]["subscription_confirmed"], False)
-        self.assertEqual(settings["factory"]["claude_authorized"], False)
+        self.assertEqual(settings["verrun"]["subscription_confirmed"], False)
+        self.assertEqual(settings["verrun"]["claude_authorized"], False)
         self.assertEqual(oct(local.stat().st_mode & 0o777), "0o600")
         self.assertIn("present, kept as it is", out)
-        self.assertIn("Factory can run complete tasks in this repository once setup", out)
+        self.assertIn("Verrun can run complete tasks in this repository once setup", out)
         self.assertEqual(calls(self.bin), [], "no model call and no sign-in from init")
-        load_config(repo / ".ai-factory/factory.toml")  # the next command reads it as it is
+        load_config(repo / ".verrun/verrun.toml")  # the next command reads it as it is
 
         local.write_text(local.read_text() + '\n[roles.test_writer]\nmodel = "gemini-4-carbon-medium"\n')
         edited = local.read_bytes()
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual((code, local.read_bytes()), (0, edited), "init again keeps every byte of your settings")
         self.assertEqual(self.snapshot(repo, *kept), before)
 
@@ -296,60 +294,60 @@ class SettingsTest(Repositories):
     def test_a_foreign_repository_gets_only_settings_init_and_setup_can_read(self):
         repo = python_repository(self.folder / "calc")
         self.init(repo)
-        shared = (repo / ".ai-factory/factory.toml").read_text()
-        local = (repo / ".ai-factory/factory.local.toml").read_text()
+        shared = (repo / ".verrun/verrun.toml").read_text()
+        local = (repo / ".verrun/verrun.local.toml").read_text()
         for text in (shared, local):
             for foreign in ("gpt-", "gemini-4", "claude-fable", "mvn", "java", "shop-dsl", "F001"):
                 self.assertNotIn(foreign, text)
         cfg = initialize.load_project(repo)
         self.assertTrue(cfg["context_only"])
-        self.assertEqual({name: cfg["factory"][name] for name in ("subscription_confirmed", "claude_authorized")},
+        self.assertEqual({name: cfg["verrun"][name] for name in ("subscription_confirmed", "claude_authorized")},
                          {"subscription_confirmed": False, "claude_authorized": False})
         self.assertNotIn("default_model", cfg["providers"]["codex"])
         self.assertEqual(cfg["init"], {})
 
     def test_init_again_keeps_every_file_and_adds_no_rule_twice(self):
         repo = python_repository(self.folder / "calc")
-        (repo / ".ai-factory").mkdir()
-        (repo / ".ai-factory/.gitignore").write_text("/notes/\n")
+        (repo / ".verrun").mkdir()
+        (repo / ".verrun/.gitignore").write_text("/notes/\n")
         self.init(repo)
-        self.assertEqual((repo / ".ai-factory/.gitignore").read_text(), "/notes/\n/factory.local.toml\n/local/\n")
-        local = repo / ".ai-factory/factory.local.toml"
+        self.assertEqual((repo / ".verrun/.gitignore").read_text(), "/notes/\n/verrun.local.toml\n/local/\n")
+        local = repo / ".verrun/verrun.local.toml"
         local.write_text(local.read_text() + "# my own note\n[init]\nprovider = \"codex\"\nmodel = \"fake-large\"\n")
-        names = (".ai-factory/.gitignore", ".ai-factory/factory.toml", ".ai-factory/factory.local.toml")
+        names = (".verrun/.gitignore", ".verrun/verrun.toml", ".verrun/verrun.local.toml")
         before = self.snapshot(repo, *names)
         code, out = self.init(repo)
         self.assertEqual(self.snapshot(repo, *names), before)
-        self.assertIn("factory.local.toml: kept", out)
+        self.assertIn("verrun.local.toml: kept", out)
 
     def test_personal_settings_that_git_tracks_are_refused_and_left_as_they_are(self):
         repo = python_repository(self.folder / "calc")
-        (repo / ".ai-factory").mkdir()
-        local = repo / ".ai-factory/factory.local.toml"
-        local.write_text("[factory]\nsubscription_confirmed = false\n")
-        subprocess.run(["git", "add", "-f", ".ai-factory/factory.local.toml"], cwd=repo, check=True)
+        (repo / ".verrun").mkdir()
+        local = repo / ".verrun/verrun.local.toml"
+        local.write_text("[verrun]\nsubscription_confirmed = false\n")
+        subprocess.run(["git", "add", "-f", ".verrun/verrun.local.toml"], cwd=repo, check=True)
         with self.assertRaisesRegex(Blocked, "Git does not ignore"):
             self.init(repo)
-        self.assertEqual(local.read_text(), "[factory]\nsubscription_confirmed = false\n")
+        self.assertEqual(local.read_text(), "[verrun]\nsubscription_confirmed = false\n")
 
     def test_a_negated_ignore_rule_is_kept_and_overruled_only_for_the_personal_files(self):
         repo = python_repository(self.folder / "calc")
-        (repo / ".ai-factory").mkdir()
-        (repo / ".ai-factory/.gitignore").write_text("!/factory.local.toml\n")
+        (repo / ".verrun").mkdir()
+        (repo / ".verrun/.gitignore").write_text("!/verrun.local.toml\n")
         self.init(repo)
-        self.assertEqual((repo / ".ai-factory/.gitignore").read_text(),
-                         "!/factory.local.toml\n/factory.local.toml\n/local/\n")
-        self.assertTrue(self.ignored(repo, ".ai-factory/factory.local.toml"))
+        self.assertEqual((repo / ".verrun/.gitignore").read_text(),
+                         "!/verrun.local.toml\n/verrun.local.toml\n/local/\n")
+        self.assertTrue(self.ignored(repo, ".verrun/verrun.local.toml"))
 
     def test_a_symlinked_settings_file_is_refused(self):
         repo = python_repository(self.folder / "calc")
-        (repo / ".ai-factory").mkdir()
+        (repo / ".verrun").mkdir()
         outside = self.folder / "outside.toml"
-        outside.write_text("[factory]\n")
-        (repo / ".ai-factory/factory.local.toml").symlink_to(outside)
+        outside.write_text("[verrun]\n")
+        (repo / ".verrun/verrun.local.toml").symlink_to(outside)
         with self.assertRaisesRegex(Blocked, "Symlink"):
             self.init(repo)
-        self.assertEqual(outside.read_text(), "[factory]\n")
+        self.assertEqual(outside.read_text(), "[verrun]\n")
 
     def test_an_empty_document_is_explained_and_left_as_it_is_without_a_terminal(self):
         repo = python_repository(self.folder / "calc", readme="", agents="# Agents\n")
@@ -376,7 +374,7 @@ class DiscoveryTest(Repositories):
         found = initialize.discover(repo)
         self.assertIn("pyproject.toml", found["texts"])
         self.assertIn("tests/test_calc.py", found["texts"], "untracked files of a new repository count")
-        for skipped in (".env", "credentials.json", "build/out.py", ".ai-factory/factory.local.toml"):
+        for skipped in (".env", "credentials.json", "build/out.py", ".verrun/verrun.local.toml"):
             self.assertNotIn(skipped, found["texts"])
         self.assertNotIn("src/calc/keys.py", found["texts"], "a file holding something like a key is never sent")
         observed = {line for line, _ in found["observed"]}
@@ -425,7 +423,7 @@ class LargeDocumentTest(Repositories):
         self.assertLessEqual(len(found["texts"].get("README.md", "").encode()), limit + 64)
         self.assertEqual(initialize.wanted_documents(found), [], "never offered for replacement")
 
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual(code, 0, out + err)
         self.assertEqual(readme.read_bytes(), before)
         self.assertEqual(calls(self.bin), [])
@@ -443,7 +441,7 @@ class LargeDocumentTest(Repositories):
         repo = python_repository(self.folder / "calc", readme="# calc\n")
         (repo / "AGENTS.md").mkdir()
         (repo / "AGENTS.md/notes.txt").write_text("kept\n")
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual(code, 1)
         self.assertIn(f"{repo / 'AGENTS.md'} is a folder, not a file", err)
         self.assertEqual(len(err.strip().splitlines()), 1, "a short message, no traceback")
@@ -468,7 +466,7 @@ class InterruptTest(Repositories):
         (self.bin / "codex.hang").write_text("yes")
         running = self.bin / "codex.running"
         started = __import__("time").monotonic()
-        code, text = converse([str(FACTORY), "init"], repo, self.env,
+        code, text = converse([str(VERRUN), "init"], repo, self.env,
                               [("Draft now or write yourself?", "d"), ("Model: ", "1"),
                                ("Remember", "y"), ("Run this model call?", "y")],
                               timeout=30, interrupt_when=running)
@@ -491,7 +489,7 @@ class InterruptTest(Repositories):
         self.assertEqual(len(calls(self.bin, "model")), 1)
 
         (self.bin / "codex.hang").unlink()
-        code, text = converse([str(FACTORY), "init"], repo, self.env,
+        code, text = converse([str(VERRUN), "init"], repo, self.env,
                               [("Draft now or write yourself?", "d"), ("Run this model call?", "n")], timeout=30)
         self.assertIn("No model was called. Nothing was written.", text)
         self.assertNotIn("matches the repository as it is now", text)
@@ -501,7 +499,7 @@ class InterruptTest(Repositories):
 
 class DocumentsTest(Repositories):
     def init(self, repo, answers, timeout=90):
-        return converse([str(FACTORY), "init"], repo, self.env, answers, timeout)
+        return converse([str(VERRUN), "init"], repo, self.env, answers, timeout)
 
     def test_one_approved_call_drafts_both_documents_and_writes_them_after_a_preview(self):
         repo = python_repository(self.folder / "calc")
@@ -526,13 +524,13 @@ class DocumentsTest(Repositories):
         self.assertFalse((repo / initialize.DRAFT).exists())
         self.assertEqual(initialize.load_project(repo)["init"], {"provider": "codex", "model": "fake-large"})
         self.assertIn("Documentation and personal settings are ready.", out)
-        self.assertIn("Factory cannot run a complete task in this repository yet", out)
-        self.assertNotIn("factory new", out)
+        self.assertIn("Verrun cannot run a complete task in this repository yet", out)
+        self.assertNotIn("verrun new", out)
 
-        written = self.snapshot(repo, "README.md", "AGENTS.md", ".ai-factory/factory.local.toml")
+        written = self.snapshot(repo, "README.md", "AGENTS.md", ".verrun/verrun.local.toml")
         code, out = self.init(repo, [STOP])
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.snapshot(repo, "README.md", "AGENTS.md", ".ai-factory/factory.local.toml"), written)
+        self.assertEqual(self.snapshot(repo, "README.md", "AGENTS.md", ".verrun/verrun.local.toml"), written)
         self.assertEqual(len(calls(self.bin, "model")), 1, "a complete repository needs no model")
 
     def test_one_missing_document_is_drafted_with_the_other_as_context(self):
@@ -610,7 +608,7 @@ class PreviewTest(Repositories):
                         "print(sys.stdin.read().replace('# ', 'RENDERED '))\n")
         glow.chmod(0o755)
         repo = python_repository(self.folder / "calc")
-        code, out = converse([str(FACTORY), "init"], repo, self.env,
+        code, out = converse([str(VERRUN), "init"], repo, self.env,
                              [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP], 90)
         self.assertEqual(code, 0, out)
         for name, title in (("README.md", "Draft README"), ("AGENTS.md", "Draft AGENTS")):
@@ -631,27 +629,27 @@ class InitToSetupTest(Repositories):
 
     def test_enter_goes_on_to_setup_where_no_task_can_run_yet(self):
         repo = self.ready()
-        code, out = converse([str(FACTORY), "init"], repo, self.env, [
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [
             ("Continue to setup now? [Y/n]", ""), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
-        self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Factory setup · {repo}"))
+        self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Verrun setup · {repo}"))
         self.assertNotIn("Which provider", out)
         settings = initialize.load_project(repo)
         self.assertEqual(settings["init"], {"provider": "codex", "model": "fake-small"})
-        self.assertTrue(settings["factory"]["subscription_confirmed"])
+        self.assertTrue(settings["verrun"]["subscription_confirmed"])
         self.assertEqual(calls(self.bin, "model"), [], "existing documents and setup need no model")
 
     def test_yes_goes_on_to_the_ordinary_setup_of_a_configured_repository(self):
         repo = project_copy(self.folder / "shop")
-        code, out = converse([str(FACTORY), "init"], repo, self.env, [
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [
             ("Continue to setup now? [Y/n]", "y"), ("Which signed-in providers do you want to use?", ""),
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
             ("Where do you want to review a candidate's changes?", "")])
-        self.assertLess(out.index("Continue to setup now?"), out.index(f"Factory check · {repo}"), out)
+        self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun check · {repo}"), out)
         self.assertIn(f"Wrote {onboarding.LOCAL_FILE}.", out)
         settings = tomllib.loads((repo / onboarding.LOCAL_FILE).read_text())
-        self.assertTrue(settings["factory"]["subscription_confirmed"])
+        self.assertTrue(settings["verrun"]["subscription_confirmed"])
         self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
         self.assertNotIn("Traceback", out)
         self.assertEqual(calls(self.bin, "model"), [])
@@ -660,31 +658,31 @@ class InitToSetupTest(Repositories):
         repo = self.ready()
         for answer in ("n", "later"):
             with self.subTest(answer=answer):
-                code, out = converse([str(FACTORY), "init"], repo, self.env, [("Continue to setup now?", answer)])
+                code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now?", answer)])
                 self.assertEqual(code, 0, out)
-                self.assertIn(f"Next\n  {FACTORY} setup", out)
-                self.assertIn(f"Setup was not started. Run it when you are ready: {FACTORY} setup", out)
-                self.assertNotIn("Factory setup ·", out)
+                self.assertIn(f"Next\n  {VERRUN} setup", out)
+                self.assertIn(f"Setup was not started. Run it when you are ready: {VERRUN} setup", out)
+                self.assertNotIn("Verrun setup ·", out)
         self.assertEqual(calls(self.bin), [], "no sign-in check, no model")
 
     def test_without_a_terminal_init_ends_as_before(self):
         repo = self.ready()
-        code, out, err = self.factory(repo, "init")
+        code, out, err = self.verrun(repo, "init")
         self.assertEqual((code, err), (0, ""), out)
         self.assertNotIn("Continue to setup", out)
-        self.assertNotIn("Factory setup ·", out)
-        self.assertTrue(out.rstrip().endswith(f"{FACTORY} setup    choose your provider and model, sign in and save "
+        self.assertNotIn("Verrun setup ·", out)
+        self.assertTrue(out.rstrip().endswith(f"{VERRUN} setup    choose your provider and model, sign in and save "
                                               "your consents"), out[-300:])
 
     def test_ctrl_c_at_the_question_or_in_the_setup_that_follows_ends_cleanly(self):
         repo = self.ready()
-        self.factory(repo, "init")
+        self.verrun(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         before = local.read_bytes()
         for answers in ([("Continue to setup now?", INTERRUPT)],
                         [("Continue to setup now?", ""), ("Model: ", INTERRUPT)]):
             with self.subTest(at=answers[-1][0]):
-                code, out = converse([str(FACTORY), "init"], repo, self.env, answers, 30)
+                code, out = converse([str(VERRUN), "init"], repo, self.env, answers, 30)
                 self.assertEqual(code, 130, out)
                 self.assertNotIn("Traceback", out)
                 self.assertEqual(local.read_bytes(), before, "nothing half written")
@@ -696,7 +694,7 @@ class SignInTest(Repositories):
     def test_a_signed_out_cli_is_offered_its_own_sign_in_before_the_call(self):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.state").write_text("signed-out")
-        code, out = converse([str(FACTORY), "init"], repo, self.env, [
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [
             ("Draft now or write yourself?", "d"),
             ("Sign in to Codex using your browser?", "y"), ("Model: ", "1"), ("Remember", ""),
             ("Run this model call?", "y"), ("Save README.md and AGENTS.md", "y"), STOP])
@@ -712,7 +710,7 @@ class SignInTest(Repositories):
                 (self.bin / "codex.state").write_text("signed-out")
                 (self.bin / "codex.login").write_text(login)
                 (self.bin / "calls.jsonl").unlink(missing_ok=True)
-                code, out = converse([str(FACTORY), "init"], repo, self.env, [
+                code, out = converse([str(VERRUN), "init"], repo, self.env, [
                     ("Draft now or write yourself?", "d"),
                     ("Sign in to Codex using your browser?", answer)])
                 self.assertEqual(code, 1, out)
@@ -754,7 +752,7 @@ class ProviderChoiceTest(Repositories):
             code = initialize.init(repo, ask=lambda question: next(answers))
         text = out.getvalue()
         self.assertEqual(code, 0, text)
-        self.assertIn("Claude has no model list Factory can read without a model call. Enter a model ID", text)
+        self.assertIn("Claude has no model list Verrun can read without a model call. Enter a model ID", text)
         self.assertIn("authorizes your Claude subscription for it", text)
         self.assertIn("Provider: Claude, the only supported CLI installed here.", text)
         self.assertNotIn("Continue to setup", text, "the offer belongs to the command in a terminal")
@@ -785,22 +783,22 @@ class ProviderChoiceTest(Repositories):
         said = []
         found = {"providers": {"gemini": {"ok": True, "path": "/bin/agy",
                                           "sign_in": {"state": "sign-in required", "detail": "fake"}}}}
-        onboarding.offer_sign_in(self.folder, found, lambda question: True, None, said.append, then="/x/factory init")
+        onboarding.offer_sign_in(self.folder, found, lambda question: True, None, said.append, then="/x/verrun init")
         self.assertEqual(said, ["Gemini: run `agy` in a terminal and sign in with Google OAuth, using your personal "
-                                "Google account. Then run /x/factory init again."])
+                                "Google account. Then run /x/verrun init again."])
 
 
 class SetupAfterInitTest(Repositories):
     def test_setup_after_init_asks_as_the_first_time_and_keeps_the_starter_lines(self):
         repo = project_copy(self.folder / "shop")
-        self.factory(repo, "init")
+        self.verrun(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         starter = local.read_text()
         found = support_machine()
         answers = iter(["codex", "y", "y", ""])
         said = []
         with patch.object(onboarding, "survey", return_value=found):
-            code = onboarding.setup(repo, load_config(repo / ".ai-factory/factory.toml"),
+            code = onboarding.setup(repo, load_config(repo / ".verrun/verrun.toml"),
                                     ask=lambda question: said.append(question) or next(answers, ""),
                                     run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
                                     out=said.append)
@@ -814,20 +812,20 @@ class SetupAfterInitTest(Repositories):
         comments = [line for line in starter.splitlines() if line.startswith("#")]
         self.assertTrue(all(line in written.splitlines() for line in comments), "init's comments stay")
         settings = tomllib.loads(written)
-        self.assertEqual(settings["factory"]["subscription_confirmed"], True)
+        self.assertEqual(settings["verrun"]["subscription_confirmed"], True)
         self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
         self.assertEqual(settings["pipelines"]["standard"]["independence"], "session")
         self.assertEqual(code, 0, text[-600:])
 
     def test_setup_shows_and_keeps_settings_the_owner_already_made(self):
         repo = project_copy(self.folder / "shop")
-        self.factory(repo, "init")
+        self.verrun(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         local.write_text(local.read_text() + '\n# mine\n[roles.test_writer]\nmodel = "gemini-4-carbon-medium"\n')
         before = local.read_text()
         said = []
         with patch.object(onboarding, "survey", return_value=support_machine()):
-            onboarding.setup(repo, load_config(repo / ".ai-factory/factory.toml"), ask=lambda question: "",
+            onboarding.setup(repo, load_config(repo / ".verrun/verrun.toml"), ask=lambda question: "",
                              run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
                              out=said.append)
         text = "\n".join(said)
@@ -837,30 +835,30 @@ class SetupAfterInitTest(Repositories):
 
     def test_setup_in_a_foreign_repository_chooses_one_provider_and_model_and_saves_consents(self):
         repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
-        self.factory(repo, "init")
-        local = repo / ".ai-factory/factory.local.toml"
+        self.verrun(repo, "init")
+        local = repo / ".verrun/verrun.local.toml"
         starter = local.read_text()
-        code, out = converse([str(FACTORY), "setup"], repo, self.env, [
+        code, out = converse([str(VERRUN), "setup"], repo, self.env, [
             ("Model: ", "2"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
         settings = initialize.load_project(repo)
         self.assertEqual(settings["init"], {"provider": "codex", "model": "fake-small"})
-        self.assertTrue(settings["factory"]["subscription_confirmed"])
-        self.assertFalse(settings["factory"]["claude_authorized"])
+        self.assertTrue(settings["verrun"]["subscription_confirmed"])
+        self.assertFalse(settings["verrun"]["claude_authorized"])
         self.assertTrue(all(line in local.read_text().splitlines() for line in starter.splitlines()
                             if line.startswith("#")))
-        self.assertIn("Factory cannot run a complete task in this repository yet", out)
-        self.assertNotIn("factory new", out)
+        self.assertIn("Verrun cannot run a complete task in this repository yet", out)
+        self.assertNotIn("verrun new", out)
         self.assertEqual(calls(self.bin, "model"), [])
 
         local.write_text(local.read_text() + '\n# my CLI\n[providers.gemini]\nexecutable = "agy"\n')
         before = local.read_text()
-        code, out = converse([str(FACTORY), "setup"], repo, self.env, [
+        code, out = converse([str(VERRUN), "setup"], repo, self.env, [
             ("Take back the confirmation", "")])
         self.assertEqual(code, 0, out)
         self.assertIn('providers.gemini.executable = "agy"', out)
-        self.assertIn("Provider and model from .ai-factory/factory.local.toml: Codex / fake-small", out)
+        self.assertIn("Provider and model from .verrun/verrun.local.toml: Codex / fake-small", out)
         self.assertEqual(local.read_text(), before)
         self.assertEqual(calls(self.bin, "model"), [])
 

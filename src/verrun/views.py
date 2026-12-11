@@ -11,7 +11,7 @@ import subprocess
 
 from . import commit
 from .cli import cli
-from .core import Blocked, FactoryError, INTERRUPTED, State, identity
+from .core import Blocked, VerrunError, INTERRUPTED, State, identity
 from .display import effort_text
 from .providers import effort_of
 from .metrics import benchmark, benchmark_lines
@@ -49,7 +49,7 @@ WORKING = {
 }
 INTERRUPTION = {"BLOCKED": "Blocked", "FAILED": "Failed", "PAUSED": "Paused", "CANCELLED": "Cancelled"}
 APPROVAL_NAMES = {"baseline": "scope", "plan": "plan", "final": "final"}
-DRIFT = "The source, the specification or the factory rules changed after your approval"
+DRIFT = "The source, the specification or the Verrun rules changed after your approval"
 
 
 def effective_stage(data):
@@ -177,14 +177,14 @@ def calls_text(calls):
 
 
 def live_flags(flow, provider=None):
-    """The one-command flags a live command would need here: the consents ./factory setup has not saved.
+    """The one-command flags a live command would need here: the consents ./verrun setup has not saved.
 
     With `provider`, the command itself names the provider for the remaining stages (--provider), which
     for Claude is also its authorization. A provider remembered for the task is not: it never takes the
     place of a consent that was not given or was taken back.
     """
     flags = []
-    if not flow.cfg["factory"].get("subscription_confirmed", False):
+    if not flow.cfg["verrun"].get("subscription_confirmed", False):
         flags.append("--subscription-only")
     if provider:
         return flags
@@ -196,7 +196,7 @@ def live_flags(flow, provider=None):
         roles.append("security_reviewer")
     if stage in {"BACKLOG", "REFINING"}:
         roles = ["refiner"]
-    if (not flow.cfg["factory"].get("claude_authorized", False)
+    if (not flow.cfg["verrun"].get("claude_authorized", False)
             and any(item["provider"] == "claude" for item in models(flow, roles))):
         flags.append("--authorize-claude")
     return flags
@@ -211,7 +211,7 @@ AUTOMATIC = {"run", "resume"}  # the task commands that take --auto and --max-ca
 def command(flow, verb, *extra, live=False):
     """A command for this task. live: it calls a model, so in an automatic run, run and resume go on automatically.
 
-    Consents are never added as flags: ./factory setup saves them once (next_step puts it first when needed).
+    Consents are never added as flags: ./verrun setup saves them once (next_step puts it first when needed).
     Other commands, refine included, have no --auto: a person decides on them.
     """
     more = getattr(flow, "auto_flags", None) if live and verb in AUTOMATIC else None
@@ -233,7 +233,7 @@ def stopped_reason(data, attention=None):
 def next_step(flow, attention=None):
     """What the owner does next: one sentence and the exact commands, most useful first.
 
-    A command that calls a model comes after ./factory setup while this project lacks a consent it needs.
+    A command that calls a model comes after ./verrun setup while this project lacks a consent it needs.
     """
     step = following(flow, attention)
     if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
@@ -284,7 +284,7 @@ def following(flow, attention):
         path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
         try:
             made = commit.recorded(flow.root, flow.candidate_hash())
-        except (FactoryError, KeyError, OSError, subprocess.SubprocessError):
+        except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
             made = None  # status never fails on Git: it then names the command, which checks again
         if made:
             return {"text": f"Committed as {made[0][:10]}" + (f", in {', '.join(made[1])}" if made[1] else "")
@@ -321,7 +321,7 @@ def status(flow, attention=None):
     stage = effective_stage(data)
     approval = pending_approval(data, attention)
     timing = read_timing(data, approval)
-    following = ({"text": "Factory is working. Refresh this view to follow the running task.",
+    following = ({"text": "Verrun is working. Refresh this view to follow the running task.",
                   "commands": [command(flow, "status")]}
                  if timing["activity"] == "working" and not attention else next_step(flow, attention))
     return {
@@ -592,7 +592,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         old = data.get("baseline", {})
         reasons = []
         if binding["policy_hash"] != data.get("policy_hash"):
-            reasons.append("Factory rules changed: a controller module that enforces approvals, a policy or "
+            reasons.append("Verrun rules changed: a controller module that enforces approvals, a policy or "
                            "instruction file, or the gate and scope configuration.")
         if binding["task_hash"] != data.get("task_hash"):
             reasons.append("The specification changed.")
@@ -608,7 +608,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
             reasons.append("The saved state no longer matched its recorded evidence.")
         kept = ["The refined specification and its scope, so no new refine call.",
                 "Saved agent results are reused where their inputs are unchanged."]
-        pairs = [("Why", ["An approval is tied to the exact source, specification and factory rules it was given for.",
+        pairs = [("Why", ["An approval is tied to the exact source, specification and Verrun rules it was given for.",
                           *reasons]),
                  ("You approve", [f"The working tree as it is now as the new starting point: commit "
                                   f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
@@ -700,7 +700,7 @@ def approved_text(flow, kind):
 
 
 def measurements(flow, info):
-    """The task's measurements for comparing Factory versions, from the same state as the report."""
+    """The task's measurements for comparing Verrun versions, from the same state as the report."""
     return benchmark(flow.data, info["timing"], candidate(flow), flow.cfg["file_rules"], changes)
 
 

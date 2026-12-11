@@ -13,14 +13,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_intake as phase3
-import factory
-from factory_engine import rules, views
-from factory_engine.core import Blocked, State, load_config
-from factory_engine.intake import load_tasks
-from factory_engine.providers import ProcessFailure
-from factory_engine.workflow import Workflow
+from verrun import main as app
+from verrun import rules, views
+from verrun.core import Blocked, State, load_config
+from verrun.intake import load_tasks
+from verrun.providers import ProcessFailure
+from verrun.workflow import Workflow
 
 SESSION_MODE = "".join(f'[pipelines.{name}]\nindependence="session"\n' for name in legacy.CFG["pipelines"])
 RED_FAILURE = {"passed": False, "exit_code": 1, "tests": 3, "failures": 1, "errors": 0,
@@ -81,17 +81,17 @@ class Fixture(unittest.TestCase):
         out = StringIO()
         # The owner approves every boundary, says yes to model calls beyond the approved number, and
         # presses Enter at the offer to look at the candidate first.
-        with patch("factory.flow_for", side_effect=build), patch("factory.terminal_confirm", return_value=True), \
-                patch("factory.model_confirm", return_value=True), \
-                patch("factory.terminal_answer", return_value="\n"), redirect_stdout(out), redirect_stderr(out):
-            code = factory.main(list(argv), self.root)
+        with patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", return_value=True), \
+                patch("verrun.main.model_confirm", return_value=True), \
+                patch("verrun.main.terminal_answer", return_value="\n"), redirect_stdout(out), redirect_stderr(out):
+            code = app.main(list(argv), self.root)
         return code, out.getvalue()
 
     def state(self):
-        return json.loads((self.root / ".ai-factory/local/F001/state.json").read_text())
+        return json.loads((self.root / ".verrun/local/F001/state.json").read_text())
 
     def session_mode(self):
-        (self.root / ".ai-factory/factory.local.toml").write_text(SESSION_MODE)
+        (self.root / ".verrun/verrun.local.toml").write_text(SESSION_MODE)
 
     def run_until_codex_quota(self):
         """Register F001 and run it until Codex, the configured developer, runs out of quota."""
@@ -110,7 +110,7 @@ class ProviderSwitchTest(Fixture):
         # Live regression: Codex ran out of quota mid-task and continuing meant editing role configuration.
         self.session_mode()
         output = self.run_until_codex_quota()
-        self.assertIn("./factory resume F001 --provider claude", output)
+        self.assertIn("./verrun resume F001 --provider claude", output)
         self.assertIn("nothing switches to paid usage", output)
         approvals = self.state()["approvals"]
 
@@ -124,9 +124,9 @@ class ProviderSwitchTest(Fixture):
 
         self.providers.claude = False
         code, output = self.cli("resume", "F001", "--auto")
-        self.assertEqual(code, factory.STOPPED, "a remembered provider is not a consent: nobody is asked under --auto")
-        self.assertIn("[FACTORY] Factory setup required", output)
-        self.assertIn("./factory resume F001 --auto", output)
+        self.assertEqual(code, app.STOPPED, "a remembered provider is not a consent: nobody is asked under --auto")
+        self.assertIn("[VERRUN] Verrun setup required", output)
+        self.assertIn("./verrun resume F001 --auto", output)
         self.assertFalse(self.providers.claude)
         self.assertEqual(self.state()["provider_override"], {"provider": "claude", "model": None})
         code, _ = self.cli("resume", "F001")
@@ -184,7 +184,7 @@ class PolicyScopeTest(Fixture):
     def controller_copy(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        copy = Path(folder.name) / "factory_engine"
+        copy = Path(folder.name) / "verrun"
         shutil.copytree(rules.CONTROLLER, copy, ignore=shutil.ignore_patterns("__pycache__"))
         return copy
 
@@ -219,12 +219,12 @@ class PolicyScopeTest(Fixture):
     def test_model_and_timeout_settings_keep_approvals_but_policy_and_review_mode_do_not(self):
         for change, drifts in (
                 (lambda flow: flow.cfg["roles"]["developer"].update(provider="codex", model="another-model"), False),
-                (lambda flow: flow.cfg["factory"].update(timeout_seconds=60, context_budget_bytes=4096), False),
+                (lambda flow: flow.cfg["verrun"].update(timeout_seconds=60, context_budget_bytes=4096), False),
                 (lambda flow: flow.cfg["quality"].update(jdk_homes={"21": "/opt/jdk-21"}), False),
                 (lambda flow: flow.cfg["pipelines"][flow.pipeline].update(independence="session"), True),
-                (lambda flow: flow.cfg["factory"].update(max_correction_iterations=5), True),
+                (lambda flow: flow.cfg["verrun"].update(max_correction_iterations=5), True),
                 (lambda flow: flow.cfg["quality"].update(java_versions=[21]), True),
-                (lambda flow: (self.root / ".ai-factory/policies/security.md").write_text("Relaxed.\n"), True)):
+                (lambda flow: (self.root / ".verrun/policies/security.md").write_text("Relaxed.\n"), True)):
             with self.subTest(drifts=drifts):
                 fixture = Fixture("setUp")
                 fixture.setUp()
@@ -250,7 +250,7 @@ class PolicyScopeTest(Fixture):
             flow.advance()
         self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
         calls = len(self.providers.seen)
-        (self.root / ".ai-factory/policies/quality.md").write_text("A stricter rule.\n")
+        (self.root / ".verrun/policies/quality.md").write_text("A stricter rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()
@@ -566,7 +566,7 @@ class TestCorrectionRouteTest(Fixture):
 
     def test_a_new_baseline_drops_the_production_changes_that_were_set_aside(self):
         flow = self.stopped_with_changed_tests_that_pass_before_the_fix()
-        workflow = self.root / ".ai-factory/WORKFLOW.md"
+        workflow = self.root / ".verrun/WORKFLOW.md"
         workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
@@ -577,7 +577,7 @@ class TestCorrectionRouteTest(Fixture):
 
     def test_a_rule_change_reuses_the_plan_and_all_three_review_rounds(self):
         # F002's shape: the architect required changes twice, so the plan went through three review rounds
-        # and two consolidations. A changed factory rule needs a new baseline, not new model calls for those.
+        # and two consolidations. A changed verrun rule needs a new baseline, not new model calls for those.
         self.green_only()
         self.script(architect=["CHANGES_REQUIRED", "CHANGES_REQUIRED"],
                     final=[("CHANGES_REQUIRED", True), ("APPROVED", False)])
@@ -590,7 +590,7 @@ class TestCorrectionRouteTest(Fixture):
             flow.advance()
         self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
         calls = len(self.providers.seen)
-        workflow = self.root / ".ai-factory/WORKFLOW.md"
+        workflow = self.root / ".verrun/WORKFLOW.md"
         workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
@@ -992,10 +992,10 @@ class FastPipelineTest(Fixture):
 
     def flow(self, key="F001"):
         """The task as a fresh process sees it."""
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
         load_tasks(self.root, cfg)
         task = cfg["tasks"][key]
-        return Workflow(self.root, cfg, task, State(self.root / ".ai-factory/local" / key, task),
+        return Workflow(self.root, cfg, task, State(self.root / ".verrun/local" / key, task),
                         self.providers, self.gates)
 
     def test_fast_makes_three_model_calls_after_the_specification_is_approved(self):
@@ -1030,7 +1030,7 @@ class FastPipelineTest(Fixture):
                 self.assertEqual(self.cli("new", "bug", f"Change with {risk} risk")[0], 0)
                 code, output = self.cli("refine", key)
                 self.assertEqual(code, 0, output)
-                self.assertEqual(output.count(f"[FACTORY] Pipeline standard instead of the recommended fast: the "
+                self.assertEqual(output.count(f"[VERRUN] Pipeline standard instead of the recommended fast: the "
                                               f"refinement rated this task {risk}, and fast takes low risk only."), 1)
                 data = self.flow(key).data
                 self.assertEqual((data["stage"], data["pipeline"], data["refinement"]["pipeline"],
@@ -1065,7 +1065,7 @@ class FastPipelineTest(Fixture):
         self.assertEqual(code, 1)
         self.assertIn("Selected pipeline does not satisfy the task risk: fast has no plan stage and takes low risk "
                       "only, and the refinement rated this task normal.", output)
-        self.assertIn("./factory refine F001 --pipeline standard", output)
+        self.assertIn("./verrun refine F001 --pipeline standard", output)
         calls = len(self.providers.seen)
         code, output = self.cli("refine", "F001", "--pipeline", "standard")  # the command the message gives
         self.assertEqual((code, self.flow().data["stage"], self.flow().data["pipeline"]), (0, "REFINED", "standard"),
@@ -1111,7 +1111,7 @@ class FastPipelineTest(Fixture):
         self.assertEqual(self.cli("approve", "F001")[0], 0)
         self.assertEqual(self.cli("run", "F001", "--non-interactive")[0], 0)
         self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED")
-        path = self.root / ".ai-factory/local/F001/state.json"
+        path = self.root / ".verrun/local/F001/state.json"
         state = json.loads(path.read_text())
         state["approvals"]["baseline"]["binding"]["risk"] = "normal"
         path.write_text(json.dumps(state))
@@ -1144,7 +1144,7 @@ class FastPipelineTest(Fixture):
         for command in ("plan", "review-plan"):
             code, output = self.cli(command, "F001")
             self.assertEqual(code, 1)
-            self.assertIn("Pipeline fast has no plan stage. Use: ./factory run F001", output)
+            self.assertIn("Pipeline fast has no plan stage. Use: ./verrun run F001", output)
         self.assertEqual(self.state()["stage"], "REFINED")
         self.assertEqual(self.stages(), ["refine"])
 
@@ -1173,11 +1173,11 @@ class FastPipelineTest(Fixture):
         before = flow.policy_hash()
         flow.cfg["pipelines"]["fast"]["plan"] = True
         self.assertNotEqual(flow.policy_hash(), before, "an approval is bound to whether the pipeline plans")
-        config = self.root / ".ai-factory/factory.toml"
-        (config.parent / "factory.local.toml").write_text("[pipelines.standard]\nplan = false\n")
+        config = self.root / ".verrun/verrun.toml"
+        (config.parent / "verrun.local.toml").write_text("[pipelines.standard]\nplan = false\n")
         with self.assertRaisesRegex(Blocked, "Invalid local pipeline override"):
             load_config(config)
-        (config.parent / "factory.local.toml").unlink()
+        (config.parent / "verrun.local.toml").unlink()
         config.write_text(config.read_text().replace("plan = false", 'plan = "no"'))
         with self.assertRaisesRegex(Blocked, "Invalid plan setting in fast"):
             load_config(config)

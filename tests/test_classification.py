@@ -1,6 +1,6 @@
 """Which files are production code, tests or documentation, and what each answer decides.
 
-The rules come from [classification] in factory.toml. A category is not a permission: the controller uses
+The rules come from [classification] in verrun.toml. A category is not a permission: the controller uses
 files for different purposes (context for refinement, test writing, implementation, documentation,
 statistics, consumer checks and the changelog), and these tests keep those purposes apart.
 
@@ -17,15 +17,15 @@ import shutil
 import tempfile
 import unittest
 
-import test_factory as legacy
+import test_verrun as legacy
 from init_support import PROJECT
 import test_intake as intake_suite
-from factory_engine import metrics, rules
-from factory_engine.classification import FileRules, file_rules
-from factory_engine.core import Blocked, State, load_config
-from factory_engine.intake import HEADINGS, load_tasks, validate_refinement, validate_scope
-from factory_engine.quality import red_command
-from factory_engine.workflow import Workflow
+from verrun import metrics, rules
+from verrun.classification import FileRules, file_rules
+from verrun.core import Blocked, State, load_config
+from verrun.intake import HEADINGS, load_tasks, validate_refinement, validate_scope
+from verrun.quality import red_command
+from verrun.workflow import Workflow
 
 
 TASK = {"id": "F001", "kind": "feature"}
@@ -110,7 +110,7 @@ class MavenCategoryTest(unittest.TestCase):
         for path in ("README.md", "AGENTS.md", "CHANGELOG.md", "docs/a/b.md"):
             with self.subTest(path=path):
                 self.assertTrue(rules.writable_documentation(path))
-        closed = {"shop-dsl/README.md": "documentation", ".ai-factory/README.md": "documentation",
+        closed = {"shop-dsl/README.md": "documentation", ".verrun/README.md": "documentation",
                   "shop-dsl/src/main/kotlin/notes.md": "production", "docs/diagram.png": "other",
                   "LICENSE": "other", "README.MD": "other"}
         for path, category in closed.items():
@@ -161,16 +161,16 @@ class PythonProjectTest(unittest.TestCase):
         self.assertFalse(nested.writable_production("src/tests/test_calculator.py"))
 
     def test_the_engine_takes_a_python_scope_from_configuration_alone(self):
-        shared = (PROJECT / ".ai-factory/factory.toml").read_text()
+        shared = (PROJECT / ".verrun/verrun.toml").read_text()
         table = "[classification]\n" + "".join(f"{key} = {value!r}\n".replace("'", '"') for key, value in PYTHON.items())
         shared = re.sub(r"\[classification\]\n(?:\w+ = .*\n)+", table, shared)
         shared = re.sub(r"\[workspace\]\n(?:\w+ = .*\n)+",
                         '[workspace]\nfiles = ["README.md", "pyproject.toml"]\nprefixes = ["src/", "tests/", "docs/"]\n',
                         shared)
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / ".ai-factory").mkdir()
-            (Path(folder) / ".ai-factory/factory.toml").write_text(shared)
-            cfg = load_config(Path(folder) / ".ai-factory/factory.toml", include_local=False)
+            (Path(folder) / ".verrun").mkdir()
+            (Path(folder) / ".verrun/verrun.toml").write_text(shared)
+            cfg = load_config(Path(folder) / ".verrun/verrun.toml", include_local=False)
             self.assertEqual(cfg["file_rules"], self.rules)
             accepted = scope(production=["src/calculator.py", "docs/usage.md"])
             self.assertEqual(validate_refinement(Path(folder), cfg, TASK, accepted, SPEC)["implementation_files"],
@@ -262,9 +262,9 @@ class ConfigurationTest(unittest.TestCase):
         self.refused("LICENSE has no documentation extension", documentation_files=["README.md", "LICENSE"])
 
     def test_the_configuration_flow_reports_the_problem_and_keeps_it_shared(self):
-        shared = (PROJECT / ".ai-factory/factory.toml").read_text()
+        shared = (PROJECT / ".verrun/verrun.toml").read_text()
         with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / "factory.toml"
+            file = Path(folder) / "verrun.toml"
             file.write_text(shared.replace('test_directories = ["*/src/test"]', 'test_directories = ["*/src/main"]'))
             with self.assertRaisesRegex(Blocked, "both a production and a test directory"):
                 load_config(file)
@@ -272,7 +272,7 @@ class ConfigurationTest(unittest.TestCase):
             with self.assertRaisesRegex(Blocked, r"no \[classification\] section"):
                 load_config(file)
             file.write_text(shared)
-            (Path(folder) / "factory.local.toml").write_text('[classification]\nsource_extensions = [".md"]\n')
+            (Path(folder) / "verrun.local.toml").write_text('[classification]\nsource_extensions = [".md"]\n')
             with self.assertRaisesRegex(Blocked, "Unsupported local configuration section"):
                 load_config(file)
 
@@ -337,7 +337,7 @@ class MavenScopeTest(unittest.TestCase):
         self.refused(SEPARATE, production=["shop-dsl/src/notes.md"])
         self.refused(SEPARATE, production=["shop-dsl/src/main/kotlin/notes.md"])
         self.refused(SEPARATE, production=["docs/diagram.png"])
-        self.refused(OUTSIDE, production=[".ai-factory/README.md"])
+        self.refused(OUTSIDE, production=[".verrun/README.md"])
 
     def test_other_project_files_are_not_writable(self):
         for path in ("pom.xml", "LICENSE", ".github/workflows/maven-test.yml", "scripts/test-consumers.sh"):
@@ -506,7 +506,7 @@ class ReportTest(unittest.TestCase):
         diff = "".join(f"diff --git a/{path} b/{path}\n" for path in (
             "shop-dsl/src/main/kotlin/A.kt", "shop-dsl/src/main/resources/app.properties",
             "shop-dsl/src/test/kotlin/ATest.kt", "shop-dsl/src/main/kotlin/A.kt", "README.md",
-            ".ai-factory/notes.md", "pom.xml"))
+            ".verrun/notes.md", "pom.xml"))
         changes = lambda text: [{"path": line.split(" b/", 1)[1]} for line in text.splitlines()]
         found = metrics.files({"verified": True, "diff": diff}, changes, legacy.CFG["file_rules"])
         self.assertEqual({kind: found[kind] for kind in metrics.FILE_KINDS},
@@ -524,8 +524,8 @@ class ReportTest(unittest.TestCase):
 class SavedScopeTest(unittest.TestCase):
     """A new baseline reuses the saved refinement only while its scope is still allowed by today's rules.
 
-    Each change is written to the fixture's factory.toml and read back by a new Workflow, as the next
-    ./factory command would: the rules the engine enforces, not a dictionary patched in memory.
+    Each change is written to the fixture's verrun.toml and read back by a new Workflow, as the next
+    ./verrun command would: the rules the engine enforces, not a dictionary patched in memory.
     """
 
     def setUp(self):
@@ -546,16 +546,16 @@ class SavedScopeTest(unittest.TestCase):
         return flow.task["id"]
 
     def change_config(self, old, new):
-        config = self.root / ".ai-factory/factory.toml"
+        config = self.root / ".verrun/verrun.toml"
         text = config.read_text()
         self.assertIn(old, text)
         config.write_text(text.replace(old, new, 1))
 
     def reopen(self, key):
-        cfg = load_config(self.root / ".ai-factory/factory.toml")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
         load_tasks(self.root, cfg)
         task = cfg["tasks"][key]
-        return Workflow(self.root, cfg, task, State(self.root / ".ai-factory/local" / key, task),
+        return Workflow(self.root, cfg, task, State(self.root / ".verrun/local" / key, task),
                         self.suite.providers, self.suite.gates)
 
     def new_baseline(self, key):
@@ -576,7 +576,7 @@ class SavedScopeTest(unittest.TestCase):
         self.assertNotIn("refinement", flow.data)
         self.assertIn("no longer matches the project rules", printed)
         self.assertIn(path, printed)
-        self.assertIn(f"./factory refine {key}", printed)
+        self.assertIn(f"./verrun refine {key}", printed)
         self.assertTrue(list((flow.state.directory / "history").glob("*.json")), "the old state is kept")
         # The next command, in a new process, sees the same reset task and cannot approve it either.
         again = self.reopen(key)
@@ -630,7 +630,7 @@ class SavedScopeTest(unittest.TestCase):
         self.assert_reused(key)
         self.asked.clear()
         self.change_config('"docs", "guides"]', '"docs"]')
-        workflow = self.root / ".ai-factory/WORKFLOW.md"
+        workflow = self.root / ".verrun/WORKFLOW.md"
         workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
         self.assert_reused(key)
 
@@ -649,7 +649,7 @@ class PolicyHashTest(unittest.TestCase):
         self.assertIn("classification.py", rules.GUARDED)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        copy_ = Path(folder.name) / "factory_engine"
+        copy_ = Path(folder.name) / "verrun"
         shutil.copytree(rules.CONTROLLER, copy_, ignore=shutil.ignore_patterns("__pycache__"))
         before = rules.guarded_sources(copy_)
         (copy_ / "classification.py").write_text((copy_ / "classification.py").read_text() + "# wider scope\n")

@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from .cli import cli
-from .core import (STAGE_ROLES, Blocked, FactoryError, assigned_role, atomic_write, cross_provider,
+from .core import (STAGE_ROLES, Blocked, VerrunError, assigned_role, atomic_write, cross_provider,
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
@@ -30,20 +30,20 @@ EXPECTED_FLAGS = {
 }
 INSTALL = {"mvn": "install Maven"}  # what to do about a missing program a check starts
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
-LOCAL_FILE = ".ai-factory/factory.local.toml"
-EXAMPLE_FILE = ".ai-factory/factory.local.example.toml"
-LOCAL_HEADER = ["# Personal factory settings for this machine. Gitignored.",
+LOCAL_FILE = ".verrun/verrun.local.toml"
+EXAMPLE_FILE = ".verrun/verrun.local.example.toml"
+LOCAL_HEADER = ["# Personal Verrun settings for this machine. Gitignored.",
                 "# Never store tokens, keys or account identifiers here."]
 # The personal settings init writes where a project has no example of its own. Every example is a setting a
 # repository without build verification can use: consents, the model init drafts with, a provider's CLI.
 GENERIC_STARTER = """\
-# Personal Factory settings for this checkout, created by init. Git ignores this file.
+# Personal Verrun settings for this checkout, created by init. Git ignores this file.
 # Never store tokens, keys or account names here.
 
 # Consents for this checkout. setup asks for them, and takes them back on request.
 # subscription_confirmed: your subscriptions may be used, with paid overages and extra API spending off.
-# claude_authorized: Factory may use your Claude subscription in this repository until you set it to false.
-[factory]
+# claude_authorized: Verrun may use your Claude subscription in this repository until you set it to false.
+[verrun]
 subscription_confirmed = false
 claude_authorized = false
 
@@ -64,8 +64,8 @@ CONSENTS = {
         "Use your existing subscriptions for this project, with paid overages and additional API spending disabled?",
         "Take back the confirmation that your subscriptions may be used for this project?"),
     "claude_authorized": (
-        "Allow Factory to use your Claude subscription for this project until you revoke permission?",
-        "Revoke Factory's permission to use your Claude subscription for this project?"),
+        "Allow Verrun to use your Claude subscription for this project until you revoke permission?",
+        "Revoke Verrun's permission to use your Claude subscription for this project?"),
 }
 
 
@@ -78,7 +78,7 @@ def starter_text(root):
     if not example.is_file() or example.is_symlink():
         return GENERIC_STARTER
     lines = example.read_text().splitlines()
-    return "\n".join(["# Personal Factory settings for this checkout, created by init from factory.local.example.toml.",
+    return "\n".join(["# Personal Verrun settings for this checkout, created by init from verrun.local.example.toml.",
                       "# Git ignores this file. Never store tokens, keys or account identifiers here.",
                       *lines[1:]]) + "\n"
 
@@ -103,7 +103,7 @@ def override_lines(text):
             name = f"{prefix}.{key}" if prefix else key
             if isinstance(value, dict):
                 walk(name, value)
-            elif name.removeprefix("factory.") not in CONSENTS:
+            elif name.removeprefix("verrun.") not in CONSENTS:
                 lines.append(f"  {name} = {json.dumps(value)}")
 
     walk("", tomllib.loads(text))
@@ -140,7 +140,7 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         try:
             path, version = capabilities(root, cfg, name)
             providers[name] = {"ok": True, "version": version, "path": path}
-        except FactoryError as error:
+        except VerrunError as error:
             providers[name] = {"ok": False, "detail": str(error)}
         if auth and providers[name]["ok"] and name in used:
             check_sign_in(root, name, providers[name])
@@ -158,8 +158,8 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         "install_hint": install_hint([name for name in TOOLS if not find_tool(name, which)], which),
         "local_configuration": (root / LOCAL_FILE).is_file(),
         "pipelines": sorted(cfg["pipelines"]),
-        "subscription_confirmed": cfg["factory"].get("subscription_confirmed", False),
-        "claude_authorized": cfg["factory"].get("claude_authorized", False),
+        "subscription_confirmed": cfg["verrun"].get("subscription_confirmed", False),
+        "claude_authorized": cfg["verrun"].get("claude_authorized", False),
         "used": used,
         "auth_checked": auth,
         "display_problems": problems,
@@ -239,7 +239,7 @@ def doctor_text(root, found, next_step=True):
     def line(name, value, missing):
         return f"  {name.ljust(8)} {value if value else 'MISSING · ' + missing}"
 
-    lines = [f"Factory check · {root}", "Version and help probes only: no model call, no account usage check.", "",
+    lines = [f"Verrun check · {root}", "Version and help probes only: no model call, no account usage check.", "",
              "Required",
              line("python", found["python"], ""),
              line("git", found["required"]["git"], "install Git")]
@@ -252,12 +252,12 @@ def doctor_text(root, found, next_step=True):
         lines.append(f"  Not every provider is installed. `{cli()} setup` moves their roles to one you have.")
     lines += ["", "Build checks (needed for RED and GREEN)"]
     if not found["build"]["java"] and len(found["build"]) == 1:
-        lines.append("  none configured: this project's factory.toml does not say how to build and test it")
+        lines.append("  none configured: this project's verrun.toml does not say how to build and test it")
     lines += [line(name, path, INSTALL.get(name, f"install {name}; a configured check starts it"))
               for name, path in found["build"].items() if name != "java"]
     lines += [line(f"java {version}", detail, "install this JDK; a candidate cannot complete without it")
               for version, detail in found["build"]["java"].items()]
-    lines += ["", "Recommended (the factory works without them, output is then plain text)"]
+    lines += ["", "Recommended (Verrun works without them, output is then plain text)"]
     lines += [line(name, found["recommended"][name], PURPOSE[name]) for name in TOOLS]
     lines.append(line("rg", found["recommended"]["rg"], "faster, better targeted refinement context"))
     if found["install_hint"]:
@@ -335,13 +335,13 @@ def models_text(cfg, names):
         text = ", ".join(name if len(notes) == 1 or not note else f"{name} ({note})" for name, note in where)
         table.append((*row, text + (f" · {next(iter(notes))}" if len(notes) == 1 and None not in notes else "")))
     widths = [max(len(row[column]) for row in table) for column in range(4)]
-    lines = ["[FACTORY] Models · who runs each role. Set per role, the same in every pipeline.",
+    lines = ["[VERRUN] Models · who runs each role. Set per role, the same in every pipeline.",
              *("  " + "  ".join([*(row[column].ljust(widths[column]) for column in range(4)), row[4]]) for row in table)]
     if any(row[3] == "model preset" for row in table):
         lines.append("  model preset: the provider has no effort setting, the model name carries the level.")
-    lines += ["  Change one: [roles.NAME] provider, model, effort in .ai-factory/factory.local.toml (yours) "
-              "or factory.toml (shared).",
-              "[FACTORY] Pipelines · the steps a task goes through. Chosen per task, never changes a model or its effort."]
+    lines += ["  Change one: [roles.NAME] provider, model, effort in .verrun/verrun.local.toml (yours) "
+              "or verrun.toml (shared).",
+              "[VERRUN] Pipelines · the steps a task goes through. Chosen per task, never changes a model or its effort."]
     width = max(len(name) for name in names)
     lines += [f"  {name.ljust(width)}  {pipeline_steps(cfg['pipelines'][name])}" for name in names]
     lines.append(f"  Choose one: the refinement recommends per task, and {cli()} refine ID --pipeline "
@@ -364,14 +364,14 @@ def show_models(root, cfg, args):
             try:
                 executable, _ = capabilities(root, cfg, provider)
                 print(f"[{provider.upper()}] {model} · {ADAPTERS[provider].check(executable, root, item)}")
-            except FactoryError as error:
+            except VerrunError as error:
                 print(f"[{provider.upper()}] {error}")
                 failed = True
     return int(failed)
 
 
 def local_configuration(cfg, usable):
-    """A personal factory.local.toml for a developer who uses only the providers in `usable`.
+    """A personal verrun.local.toml for a developer who uses only the providers in `usable`.
 
     Roles on other providers move to the first usable one with its default model and a stated effort. A pipeline that then
     has a writer and its reviewer on one provider is switched to separate review sessions, and says so.
@@ -386,7 +386,7 @@ def local_sections(cfg, usable):
     target = usable[0]
     model = cfg["providers"][target].get("default_model")
     if any(name not in usable for name in cfg["providers"]) and not model:
-        raise Blocked(f"Set default_model for {target} in factory.toml first")
+        raise Blocked(f"Set default_model for {target} in verrun.toml first")
     lines = []
     moved = [role for role, item in cfg["roles"].items() if item["provider"] not in usable]
     for role in moved:
@@ -408,12 +408,12 @@ def local_sections(cfg, usable):
 
 
 def validated(root, text):
-    """Load the shared configuration together with the proposed personal file, exactly as the factory will."""
+    """Load the shared configuration together with the proposed personal file, exactly as Verrun will."""
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        shutil.copyfile(root / ".ai-factory/factory.toml", directory / "factory.toml")
-        (directory / "factory.local.toml").write_text(text)
-        return load_config(directory / "factory.toml")
+        shutil.copyfile(root / ".verrun/verrun.toml", directory / "verrun.toml")
+        (directory / "verrun.local.toml").write_text(text)
+        return load_config(directory / "verrun.toml")
 
 
 def save_local(root, before, text):
@@ -438,7 +438,7 @@ def consent_changes(cfg, yes):
     claude = any(item["provider"] == "claude" for item in cfg["roles"].values())
     changes = {}
     for name, (give, take_back) in CONSENTS.items():
-        current = cfg["factory"].get(name, False)
+        current = cfg["verrun"].get(name, False)
         if name == "claude_authorized" and not (claude or current):
             continue
         if yes(take_back if current else give):
@@ -448,7 +448,7 @@ def consent_changes(cfg, yes):
 
 def with_consents(text, changes):
     for name, value in changes.items():
-        text = with_setting(text, "factory", name, value)
+        text = with_setting(text, "verrun", name, value)
     return text
 
 
@@ -471,7 +471,7 @@ def with_setting(text, section, key, value):
 
 
 def configure(root, cfg, words, out=print):
-    """Show the personal settings, or change one: ./factory config diff-viewer intellij."""
+    """Show the personal settings, or change one: ./verrun config diff-viewer intellij."""
     local = root / LOCAL_FILE
     usage = [f"  {cli()} config diff-viewer " + "|".join(name for name in VIEWERS if name != "custom"),
              f"  {cli()} config diff-viewer custom <command> [{{before}} {{after}}]"]
@@ -491,7 +491,7 @@ def configure(root, cfg, words, out=print):
         out(f"  models       provider, model and effort per role, the same in every pipeline · {cli()} models")
         out("\n".join(["", "Change where you review a candidate before the final approval:", *usage,
                        "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
-                       "", "Follow a task as local changes in your IDE while the factory works:", follow,
+                       "", "Follow a task as local changes in your IDE while Verrun works:", follow,
                        "", "Change who runs a role: edit [roles.NAME] (provider, model, effort) in " + LOCAL_FILE + ".",
                        f"Choose a pipeline for a task: {cli()} refine ID --pipeline " + "|".join(pipelines)]))
         return 0
@@ -518,7 +518,7 @@ def configure(root, cfg, words, out=print):
 def offer_sign_in(root, found, yes, run, out, then=None):
     """For each CLI a role uses that is not signed in: its official sign-in, after an explicit yes.
 
-    The CLI opens the browser and keeps its own tokens; the factory only asks its status again afterwards.
+    The CLI opens the browser and keeps its own tokens; Verrun only asks its status again afterwards.
     agy has no sign-in subcommand, so it gets the documented steps instead. No time limit: it is the owner's.
     """
     for name, item in found["providers"].items():
@@ -539,7 +539,7 @@ def offer_sign_in(root, found, yes, run, out, then=None):
             check_sign_in(root, name, item)  # only this check says whether it worked
             out(f"{NAMES[name]}: {item['sign_in']['state']} ({item['sign_in']['detail']}).")
         else:
-            out(f"{NAMES[name]} stays signed out. Factory stops before any call to it until you sign in.")
+            out(f"{NAMES[name]} stays signed out. Verrun stops before any call to it until you sign in.")
 
 
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print):
@@ -566,7 +566,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         if own:
             out("  Your settings, kept as they are:\n" + "\n".join(own))
         current = validated(root, before)  # what the file says now, not what this command started with
-        out("  " + consent_text(current["factory"]))
+        out("  " + consent_text(current["verrun"]))
         changes = consent_changes(current, yes)
         if changes:
             out("Saving in " + LOCAL_FILE + ": " + ", ".join(f"{name} = {str(value).lower()}"
@@ -630,9 +630,9 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out(f"Kept the terminal. Change it later with {cli()} config diff-viewer, which also takes your own command.")
         else:  # Enter is an answer too, and the owner sees that it was taken
             out(f"Reviewing in the terminal. Change it later with {cli()} config diff-viewer.")
-    saved = load_config(root / ".ai-factory/factory.toml")  # what setup saved, not what it started with
-    found.update(subscription_confirmed=saved["factory"].get("subscription_confirmed", False),
-                 claude_authorized=saved["factory"].get("claude_authorized", False), used=used_providers(saved))
+    saved = load_config(root / ".verrun/verrun.toml")  # what setup saved, not what it started with
+    found.update(subscription_confirmed=saved["verrun"].get("subscription_confirmed", False),
+                 claude_authorized=saved["verrun"].get("claude_authorized", False), used=used_providers(saved))
     for name in found["used"]:
         item = found["providers"][name]
         if found.get("auth_checked") and item["ok"] and "sign_in" not in item:

@@ -11,16 +11,16 @@ from pathlib import Path
 
 import test_fast_flow as fast
 import test_presentation as presentation
-from factory_engine import onboarding, views
-from factory_engine.core import Blocked, load_config
-from factory_engine.providers import ADAPTERS, effort_of
+from verrun import onboarding, views
+from verrun.core import Blocked, load_config
+from verrun.providers import ADAPTERS, effort_of
 
 
 class ShownApartTest(fast.FastFlow):
     def test_models_answers_who_runs_a_role_and_which_steps_a_pipeline_has(self):
         output = self.ok("models")
-        roles, pipelines = output.split("[FACTORY] Pipelines · ")
-        self.assertIn("[FACTORY] Models · who runs each role. Set per role, the same in every pipeline.", roles)
+        roles, pipelines = output.split("[VERRUN] Pipelines · ")
+        self.assertIn("[VERRUN] Models · who runs each role. Set per role, the same in every pipeline.", roles)
         self.assertRegex(roles, r"role\s+provider\s+model\s+effort\s+used in\n")
         self.assertRegex(roles, r"developer\s+codex\s+gpt-6\.2-sol\s+medium\s+fast, standard\n")
         self.assertRegex(roles, r"test_writer\s+gemini\s+gemini-4-hydrogen-medium\s+model preset\s+fast, standard\n")
@@ -41,7 +41,7 @@ class ShownApartTest(fast.FastFlow):
     def test_a_role_that_names_no_effort_is_shown_with_what_its_provider_is_sent(self):
         # Regression: a role moved to Claude without an effort was shown as "model preset" and run at high.
         self.ok("new", "bug", "Keep path encoding stable")
-        cfg, flow = load_config(self.root / ".ai-factory/factory.toml"), self.flow()
+        cfg, flow = load_config(self.root / ".verrun/verrun.toml"), self.flow()
         with tempfile.TemporaryDirectory() as folder:
             schema = Path(folder) / "schema.json"
             schema.write_text("{}")
@@ -78,7 +78,7 @@ class ShownApartTest(fast.FastFlow):
         config = self.ok("config")
         self.assertIn("pipelines    fast, standard · the steps a task goes through, chosen per task", config)
         self.assertIn("models       provider, model and effort per role, the same in every pipeline", config)
-        self.assertIn("Choose a pipeline for a task: ./factory refine ID --pipeline fast|standard", config)
+        self.assertIn("Choose a pipeline for a task: ./verrun refine ID --pipeline fast|standard", config)
         doctor = onboarding.doctor_text(self.root, presentation.machine())
         self.assertIn("Pipelines, the steps a task goes through: fast, standard", doctor)
         self.assertIn("Models, who runs each role (provider, model, effort), the same in every pipeline", doctor)

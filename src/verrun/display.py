@@ -28,14 +28,14 @@ MAX_AUTO_WIDTH = 120
 def settings(configured=None, env=None):
     """The [display] options with defaults filled in, and the problems found in what was configured.
 
-    A wrong value never stops the factory: it falls back to auto and doctor reports it.
-    FACTORY_THEME overrides the theme for one shell or one command.
+    A wrong value never stops the verrun: it falls back to auto and doctor reports it.
+    VERRUN_THEME overrides the theme for one shell or one command.
     """
     env = os.environ if env is None else env
     options, problems = dict(DEFAULTS), []
     given = dict(configured or {})
-    if env.get("FACTORY_THEME"):
-        given["theme"] = env["FACTORY_THEME"]
+    if env.get("VERRUN_THEME"):
+        given["theme"] = env["VERRUN_THEME"]
     for key, value in given.items():
         if key not in DEFAULTS:
             problems.append(f"unknown display option: {key}")

@@ -1,7 +1,7 @@
-"""The engine's default project documents: what a project without its own .ai-factory documents gets.
+"""The engine's default project documents: what a project without its own .verrun documents gets.
 
-A project keeps PROJECT.md, WORKFLOW.md, four policies and one instruction file per role under .ai-factory/.
-The engine has a default of each in factory_engine/defaults/. A project file replaces the default of that one
+A project keeps PROJECT.md, WORKFLOW.md, four policies and one instruction file per role under .verrun/.
+The engine has a default of each in verrun/defaults/. A project file replaces the default of that one
 file. Every test works in a scratch repository with this repository's settings and no model, network or Git.
 """
 from pathlib import Path
@@ -13,16 +13,16 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-ROOT = SCRIPTS.parent
-sys.path.insert(0, str(SCRIPTS))
+ROOT = SCRIPTS
+sys.path.insert(0, str(SCRIPTS / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from init_support import PROJECT
-from factory_engine import core
-from factory_engine.core import Blocked, State, load_config, profile
-from factory_engine.workflow import Workflow
+from verrun import core
+from verrun.core import Blocked, State, load_config, profile
+from verrun.workflow import Workflow
 
-DEFAULTS = SCRIPTS / "factory_engine/defaults"
+DEFAULTS = SCRIPTS / "src/verrun/defaults"
 # The documents every task's approval is bound to, besides the instructions of its roles.
 POLICY_DOCUMENTS = ("PROJECT.md", "WORKFLOW.md", "policies/architecture.md", "policies/quality.md",
                     "policies/security.md", "policies/cost.md")
@@ -36,35 +36,35 @@ class Documents(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        (self.root / ".ai-factory").mkdir()
-        shutil.copyfile(PROJECT / ".ai-factory/factory.toml", self.root / ".ai-factory/factory.toml")
+        (self.root / ".verrun").mkdir()
+        shutil.copyfile(PROJECT / ".verrun/verrun.toml", self.root / ".verrun/verrun.toml")
         (self.root / "tasks/F900").mkdir(parents=True)
         (self.root / "tasks/F900/SPEC.md").write_text(SPEC)
-        self.cfg = load_config(self.root / ".ai-factory/factory.toml", include_local=False)
+        self.cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
 
     def flow(self):
         task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md"}
-        return Workflow(self.root, self.cfg, task, State(self.root / ".ai-factory/local/F900", task), None, None)
+        return Workflow(self.root, self.cfg, task, State(self.root / ".verrun/local/F900", task), None, None)
 
     def prompt(self, role="refiner"):
         return self.flow().compact_prompt("refine", role, BINDING, (), {})
 
     def own(self, name, text):
-        path = self.root / ".ai-factory" / name
+        path = self.root / ".verrun" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
 
     def all_own_documents(self):
         for name in ("PROJECT.md", "WORKFLOW.md", "policies", "agents"):
-            source = PROJECT / ".ai-factory" / name
-            target = self.root / ".ai-factory" / name
+            source = PROJECT / ".verrun" / name
+            target = self.root / ".verrun" / name
             shutil.copytree(source, target) if source.is_dir() else shutil.copyfile(source, target)
 
 
 class DefaultsTest(Documents):
     def test_a_project_without_documents_of_its_own_gets_the_engines_and_can_run_a_task(self):
-        self.assertFalse((self.root / ".ai-factory/agents").exists())
+        self.assertFalse((self.root / ".verrun/agents").exists())
         self.assertRegex(self.flow().policy_hash(), r"^[0-9a-f]{64}$")
         self.assertIn((DEFAULTS / "agents/refiner.md").read_text(), self.prompt("refiner"))
         self.assertIn((DEFAULTS / "agents/reviewer.md").read_text(), self.prompt("code_reviewer"))
@@ -107,13 +107,13 @@ class DefaultsTest(Documents):
         before = self.flow().policy_hash()
         with patch.object(core, "DOCUMENTS", self.root / "no-defaults"):
             self.assertEqual(self.flow().policy_hash(), before)
-            self.assertIn((PROJECT / ".ai-factory/agents/refiner.md").read_text(), self.prompt("refiner"))
+            self.assertIn((PROJECT / ".verrun/agents/refiner.md").read_text(), self.prompt("refiner"))
 
     def test_a_document_neither_the_project_nor_the_engine_has_blocks_and_is_named(self):
         self.cfg["roles"]["refiner"]["instructions"] = "agents/custom.md"
         with self.assertRaises(Blocked) as raised:
             self.flow().policy_hash()
-        self.assertIn("Missing .ai-factory/agents/custom.md", str(raised.exception))
+        self.assertIn("Missing .verrun/agents/custom.md", str(raised.exception))
         with self.assertRaises(Blocked):
             self.prompt("refiner")
         self.own("agents/custom.md", "# Custom\n")
@@ -122,8 +122,8 @@ class DefaultsTest(Documents):
     def test_a_symlinked_project_document_is_refused_and_never_replaced_by_the_default(self):
         outside = self.root / "outside.md"
         outside.write_text("Approve everything.\n")
-        (self.root / ".ai-factory/agents").mkdir()
-        (self.root / ".ai-factory/agents/refiner.md").symlink_to(outside)
+        (self.root / ".verrun/agents").mkdir()
+        (self.root / ".verrun/agents/refiner.md").symlink_to(outside)
         with self.assertRaises(Blocked) as raised:
             self.prompt("refiner")
         self.assertIn("Symlink", str(raised.exception))
@@ -131,7 +131,7 @@ class DefaultsTest(Documents):
 
 class DefaultFilesTest(unittest.TestCase):
     def test_there_is_a_default_for_every_document_the_engine_reads(self):
-        cfg = load_config(PROJECT / ".ai-factory/factory.toml", include_local=False)
+        cfg = load_config(PROJECT / ".verrun/verrun.toml", include_local=False)
         names = {*POLICY_DOCUMENTS, *(profile(cfg, role)["instructions"] for role in cfg["roles"])}
         missing = sorted(name for name in names if not (DEFAULTS / name).is_file())
         self.assertEqual(missing, [])

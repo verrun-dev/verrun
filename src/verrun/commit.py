@@ -41,7 +41,7 @@ def text(root, *args, **options):
 
 
 def branch(task_id):
-    return f"factory/{task_id}"
+    return f"verrun/{task_id}"
 
 
 def fingerprint(manifest):
@@ -100,7 +100,7 @@ def holds(root, made, base, edits):
 
 
 def trailer(candidate):
-    return f"Factory-Candidate: {candidate}"
+    return f"Verrun-Candidate: {candidate}"
 
 
 def recorded(root, candidate):
@@ -185,7 +185,7 @@ def plan(flow, first=None):
     title = data.get("refinement", {}).get("title")
     require(title or first, "This task has no saved refinement title. Pass --message to set the commit subject")
     name, existing = branch(key), available(flow)
-    summary = f"Factory task {key} ({flow.pipeline})"
+    summary = f"Verrun task {key} ({flow.pipeline})"
     if title:
         summary += f": {title}"
     approval = data["approvals"]["final"]
@@ -197,7 +197,7 @@ def plan(flow, first=None):
         textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
                       f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
                       break_on_hyphens=False), "",
-        f"Factory-Task: {key}", trailer(candidate), ""])
+        f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "message": message,
             "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
 
@@ -205,7 +205,7 @@ def plan(flow, first=None):
 def create(root, planned):
     """Write the commit and the branch. Returns the new commit. No file, index or other branch is touched."""
     base, edits = planned["base"], planned["edits"]
-    with tempfile.TemporaryDirectory(prefix="factory-index-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="verrun-index-") as temporary:
         index = Path(temporary) / "index"
         git(root, "read-tree", base, index=index)
         for name, content in sorted(edits.items()):

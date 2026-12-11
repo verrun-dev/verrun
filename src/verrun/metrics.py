@@ -1,4 +1,4 @@
-"""Measurements of one task for comparing Factory versions: time, model calls, tokens and changed files.
+"""Measurements of one task for comparing Verrun versions: time, model calls, tokens and changed files.
 
 Read-only and computed from saved state alone. A value that was never recorded is None, never an estimate:
 active time is not rebuilt from timestamps or from the sum of model calls. Outside the policy hash.
@@ -28,7 +28,7 @@ FILE_KINDS = CATEGORIES
 def engine_identity():
     """A short digest of the controller code that runs this process, recorded with each model call."""
     digest = hashlib.sha256()
-    for path in [*sorted(CONTROLLER.glob("*.py")), CONTROLLER.parent / "factory.py"]:
+    for path in sorted(CONTROLLER.glob("*.py")):
         digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
 

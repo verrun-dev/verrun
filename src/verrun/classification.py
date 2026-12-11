@@ -1,6 +1,6 @@
 """Which files of a project are production code, tests or documentation.
 
-The rules come from [classification] in factory.toml, so the controller itself knows no language, build
+The rules come from [classification] in verrun.toml, so the controller itself knows no language, build
 tool or directory layout. A category describes a file and grants nothing: whether a writer may change a
 file is answered by the writable_* methods, and only after the workspace allowlist and the path checks in
 core have accepted the path.
@@ -78,9 +78,9 @@ def starts_with(folders: tuple[str, ...], directory: Directory) -> bool:
 def file_rules(section: object) -> FileRules:
     """The rules of a [classification] table, or ValueError naming the setting to correct."""
     if not isinstance(section, dict):
-        raise ValueError("factory.toml has no [classification] section. Add one that names the source file "
-                         "extensions and the production, test and documentation folders; .ai-factory/README.md "
-                         "shows the one for this project and one for a Python project.")
+        raise ValueError("verrun.toml has no [classification] section. Add one that names the source file "
+                         "extensions and the production, test and documentation folders; Verrun's guide, "
+                         "docs/guide.md, shows one for a Maven project and one for a Python project.")
     for name in sorted(set(section) - set(FIELDS)):
         hint = get_close_matches(name, FIELDS, n=1)
         raise ValueError(f"Unknown setting [classification].{name}"

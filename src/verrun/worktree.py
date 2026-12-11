@@ -1,4 +1,4 @@
-"""An optional Git worktree per task, so the owner can follow the candidate in an IDE while the factory works.
+"""An optional Git worktree per task, so the owner can follow the candidate in an IDE while Verrun works.
 
 The worktree is a view and nothing more. The candidate is the edit set in the task state: that is what
 the build checks run on and what an approval is bound to. This module writes that candidate into a
@@ -14,7 +14,7 @@ import os
 import subprocess
 from pathlib import PurePosixPath
 
-from .core import FactoryError, safe_path, write_json
+from .core import VerrunError, safe_path, write_json
 
 
 RECORD = "worktree.json"  # in the task's local directory: what the controller last wrote, per file
@@ -26,14 +26,14 @@ def git(cwd, *args):
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                           "-c", "commit.gpgsign=false", "-c", "user.name=Factory",
-                           "-c", "user.email=factory@localhost", *args],
+                           "-c", "commit.gpgsign=false", "-c", "user.name=Verrun",
+                           "-c", "user.email=verrun@localhost", *args],
                           cwd=cwd, env=environment, timeout=60, check=True, capture_output=True).stdout
 
 
 def location(root, task_id):
     """Beside the repository, not inside it, so an IDE with the repository open does not index a second copy."""
-    return root.parent / f"{root.name}-factory" / task_id
+    return root.parent / f"{root.name}-verrun" / task_id
 
 
 def digest(path):
@@ -56,7 +56,7 @@ def load(directory):
     except (ValueError, KeyError, TypeError, AttributeError):
         readable = False
     if not readable:
-        raise FactoryError(f"{path} is unreadable, so the factory cannot tell its own files in the worktree from "
+        raise VerrunError(f"{path} is unreadable, so Verrun cannot tell its own files in the worktree from "
                            "yours. The folder is left as it is. When you have looked at it, delete the folder and "
                            "that file, and it is written again")
     return record
@@ -76,7 +76,7 @@ def displaced(tree, record):
     staged = [name for name in os.fsdecode(git(tree, "diff", "--cached", "--name-only", "-z")).split("\0") if name]
     if head == record["head"] and not staged:
         return None
-    what = (f"a commit was made there (HEAD is {head[:10]}, the factory left it at {record['head'][:10]})"
+    what = (f"a commit was made there (HEAD is {head[:10]}, Verrun left it at {record['head'][:10]})"
             if head != record["head"] else f"files are staged there ({', '.join(staged)})")
     return f"{what}. git -C {tree} reset {record['head'][:10]} puts HEAD and the index back and keeps every file."
 
@@ -116,14 +116,14 @@ def create(root, tree, task_id, baseline):
     push it by accident.
     """
     if tree.exists():
-        raise FactoryError(f"{tree} already exists and is not this task's worktree")
+        raise VerrunError(f"{tree} already exists and is not this task's worktree")
     sources = {}
     for name, entry in sorted(baseline["manifest"].items()):
         if entry["kind"] in {"F", "X"}:
             sources[name] = safe_path(root, name).read_bytes()
             if hashlib.sha256(sources[name]).hexdigest() != entry["sha256"]:
                 # Checked before anything is created, so a task that needs a new baseline leaves nothing behind.
-                raise FactoryError(f"{name} changed after the baseline was approved")
+                raise VerrunError(f"{name} changed after the baseline was approved")
     tree.parent.mkdir(parents=True, exist_ok=True)
     # --force only takes over a registration whose folder was deleted by hand.
     git(root, "worktree", "add", "--force", "--detach", "--quiet", str(tree), "HEAD")
@@ -145,7 +145,7 @@ def create(root, tree, task_id, baseline):
             git(tree, "add", "--", *staged)
         if git(tree, "status", "--porcelain"):
             git(tree, "commit", "--quiet", "--no-verify", "-m",
-                f"Factory baseline for {task_id}: the owner's working tree, local only")
+                f"Verrun baseline for {task_id}: the owner's working tree, local only")
     except BaseException:
         discard(root, tree)  # half a view is worse than none
         raise
@@ -169,7 +169,7 @@ def retire(root, tree, record, build=()):
     """
     moved = displaced(tree, record)
     if moved:
-        raise FactoryError(moved)
+        raise VerrunError(moved)
     kept = foreign(tree, record["written"], ignored=True, build=build)
     if not kept:
         discard(root, tree)
@@ -226,7 +226,7 @@ def remove(root, directory, task_id, build=()):
     if tree.exists():
         record = load(directory) if (tree / ".git").exists() else None
         if not record:
-            raise FactoryError(f"{tree} exists, but the factory has no record of writing it, so it is left as it "
+            raise VerrunError(f"{tree} exists, but Verrun has no record of writing it, so it is left as it "
                                "is. Delete the folder yourself when you have looked at it")
         kept = retire(root, tree, record, build)
         if kept:

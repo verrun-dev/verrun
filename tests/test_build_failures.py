@@ -1,7 +1,7 @@
 """A build that fails without the task's change, and a build check run again without a model call.
 
 The case behind it (F008): a broken local Maven cache stopped every WireMock test class while it loaded.
-Surefire reported errors, not failures, and the factory offered a model call to correct a candidate that
+Surefire reported errors, not failures, and Verrun offered a model call to correct a candidate that
 was right. Fake agents and gates throughout, except where Quality's own decisions are under test.
 """
 from pathlib import Path
@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_fast_flow as fast
-from factory_engine.providers import ProcessResult
-from factory_engine.quality import Quality, expected_red, junit
+from verrun.providers import ProcessResult
+from verrun.quality import Quality, expected_red, junit
 
 CLASS_INIT_ERROR = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="com.example.shop.dsl.DslTest" tests="1" failures="0" errors="1" skipped="0">
@@ -71,7 +71,7 @@ class BaselineDecisionTest(unittest.TestCase):
         quality.baseline = lambda check, before, evidence, runtime: built.append(check["name"]) or {"passed": False}
         task = {"test_files": [legacy.TEST_PATH], "production_changed": False}
         runtimes = {major: (Path("/jdk"), f"java {major}") for major in legacy.CFG["quality"]["java_versions"]}
-        with tempfile.TemporaryDirectory() as temporary, patch("factory_engine.quality.java_runtimes",
+        with tempfile.TemporaryDirectory() as temporary, patch("verrun.quality.java_runtimes",
                                                                return_value=runtimes):
             records = quality.green(task, Path(temporary), Path(temporary), Path(temporary) / "before", {})
         return records, built
@@ -113,7 +113,7 @@ class SourceFailsTest(fast.FastFlow):
                       "org/eclipse/jetty/util/thread/ThreadPool", output)
         self.assertIn("MAVEN-JAVA-21 also fails without this task's changes", output)
         self.assertIn(f"The build said: {HINT}", output)
-        self.assertIn("Evidence: .ai-factory/local/F001/green-evidence-", output)
+        self.assertIn("Evidence: .verrun/local/F001/green-evidence-", output)
 
         # The environment is fixed: a plain resume builds again, and the task goes on as approved.
         self.ok("resume", "F001")

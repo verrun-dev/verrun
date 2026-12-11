@@ -1,8 +1,8 @@
 """One engine, another language: a Python project goes from a sentence to a local commit.
 
-The repository is the fixture in fixtures/python-project: two functions, their unittest tests, and a factory.toml
+The repository is the fixture in fixtures/python-project: two functions, their unittest tests, and a verrun.toml
 that names only the project's checks, workspace and classification. Providers, roles, pipelines and every
-governance document are the engine's defaults. It holds no Factory prompt file and no Factory code. The models are
+governance document are the engine's defaults. It holds no Verrun prompt file and no Verrun code. The models are
 fake; every build and test process is real: Git, python3 and the engine's unittest runner. No model is called.
 """
 from contextlib import redirect_stderr, redirect_stdout
@@ -19,13 +19,13 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS / "src"))
 
-import factory
-from factory_engine.intake import HEADINGS
-from factory_engine.providers import AgentResult, ProcessResult
-from factory_engine.quality import Quality
-from factory_engine.workflow import Workflow
+from verrun import main as app
+from verrun.intake import HEADINGS
+from verrun.providers import AgentResult, ProcessResult
+from verrun.quality import Quality
+from verrun.workflow import Workflow
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
 TEST, PRODUCTION = "tests/test_calc.py", "src/calc.py"
@@ -96,16 +96,16 @@ class PythonProject(unittest.TestCase):
 
     def cli(self, *argv, answer=True):
         def build(root, cfg, task, state, args):
-            quality = Quality(cfg, root / cfg["factory"]["local_directory"] / "cache/checks")
+            quality = Quality(cfg, root / cfg["verrun"]["local_directory"] / "cache/checks")
             for name in ("red", "green"):
                 setattr(quality, name, self.recording(getattr(quality, name)))
             return Workflow(root, cfg, task, state, self.models, quality)
 
         out = StringIO()
-        with patch("factory.flow_for", side_effect=build), patch("factory.terminal_confirm", return_value=answer), \
-                patch("factory.model_confirm", return_value=True), patch("factory.terminal_answer", return_value="y\n"), \
-                patch("factory.at_terminal", return_value=False), redirect_stdout(out), redirect_stderr(out):
-            code = factory.main(list(argv), self.root)
+        with patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", return_value=answer), \
+                patch("verrun.main.model_confirm", return_value=True), patch("verrun.main.terminal_answer", return_value="y\n"), \
+                patch("verrun.main.at_terminal", return_value=False), redirect_stdout(out), redirect_stderr(out):
+            code = app.main(list(argv), self.root)
         return code, out.getvalue()
 
     def recording(self, run):
@@ -121,7 +121,7 @@ class PythonProject(unittest.TestCase):
         return output
 
     def state(self):
-        return json.loads((self.root / ".ai-factory/local/F001/state.json").read_text())
+        return json.loads((self.root / ".verrun/local/F001/state.json").read_text())
 
     def gates(self):
         return [(record["gate"], record["passed"]) for record in self.records]
@@ -129,8 +129,8 @@ class PythonProject(unittest.TestCase):
 
 class WholeFlowTest(PythonProject):
     def test_a_sentence_becomes_a_tested_local_commit_with_real_red_and_green(self):
-        self.assertFalse((self.root / ".ai-factory/prompts").exists(), "the project holds no Factory prompt")
-        self.assertEqual(list(self.root.rglob("factory_engine")), [], "and no Factory code")
+        self.assertFalse((self.root / ".verrun/prompts").exists(), "the project holds no Verrun prompt")
+        self.assertEqual(list(self.root.rglob("verrun")), [], "and no Verrun code")
         before = self.git("rev-parse", "HEAD")
         self.ok("new", "bug", "add subtracts instead of adding")
         self.ok("refine", "F001")
@@ -165,10 +165,10 @@ class WholeFlowTest(PythonProject):
         # The owner's checkout is untouched until the local commit, which is a branch of its own.
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (before, ""))
         self.assertIn("Committed ", self.ok("commit", "F001"))
-        self.assertEqual(self.git("rev-parse", "factory/F001^"), before)
-        self.assertEqual(sorted(self.git("diff", "--name-only", before, "factory/F001").splitlines()), [PRODUCTION, TEST])
-        self.assertIn("return a + b", self.git("show", f"factory/F001:{PRODUCTION}"))
-        self.assertIn(MARKER, self.git("show", f"factory/F001:{TEST}"))
+        self.assertEqual(self.git("rev-parse", "verrun/F001^"), before)
+        self.assertEqual(sorted(self.git("diff", "--name-only", before, "verrun/F001").splitlines()), [PRODUCTION, TEST])
+        self.assertIn("return a + b", self.git("show", f"verrun/F001:{PRODUCTION}"))
+        self.assertIn(MARKER, self.git("show", f"verrun/F001:{TEST}"))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("symbolic-ref", "--short", "HEAD")), (before, "main"))
         self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"], "the commit called no model")
 
@@ -233,7 +233,7 @@ class NothingElsePassesTest(PythonProject):
                 self.assertTrue(green and not any(record["passed"] for record in green), output)
                 self.assertNotEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
                 self.assertNotIn("final-review", self.models.stages, "nothing is reviewed that did not pass")
-                self.assertNotIn("refs/heads/factory/F001", self.git("for-each-ref", "--format=%(refname)"))
+                self.assertNotIn("refs/heads/verrun/F001", self.git("for-each-ref", "--format=%(refname)"))
                 self.doCleanups()
 
 

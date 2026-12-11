@@ -10,18 +10,18 @@ allow_paid_apis = false
 allow_overages = false
 allow_new_subscriptions = false
 
-[factory]
+[verrun]
 parallel_reviews = true
 timeout_seconds = 1800
 heartbeat_seconds = 15
 max_correction_iterations = 2
 resume = "checkpoint"
-local_directory = ".ai-factory/local"
+local_directory = ".verrun/local"
 require_human_approval = true
 interactive = true
 context_budget_bytes = 10240
 
-[factory.context_budgets]
+[verrun.context_budgets]
 refine = 12288
 implement = 10240
 tests = 8192
@@ -129,7 +129,7 @@ plan = false
 # How output looks on an interactive terminal. Nothing here affects a task or an approval.
 # Glow, Delta and Bat are optional: without them, and whenever output is redirected, text is plain.
 # "auto" leaves theme and width to the tool and the terminal. Use theme = "light" or "dark" when the
-# automatic choice gives poor contrast, or FACTORY_THEME=light for one shell.
+# automatic choice gives poor contrast, or VERRUN_THEME=light for one shell.
 [display]
 markdown = "auto"             # auto | glow | plain
 diff = "auto"                 # auto | delta | plain
@@ -137,10 +137,10 @@ syntax_highlighting = "auto"  # auto | never
 theme = "auto"                # auto | light | dark
 width = "auto"                # auto | number of columns
 # Where you review a candidate before the final approval. A personal choice: set it with
-# ./factory config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
+# ./verrun config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
 diff_viewer = "terminal"
 # "on" also writes each task's candidate to a Git worktree beside the repository, so an IDE shows it as
-# local changes while the factory works. A personal choice: ./factory config worktree on|off.
+# local changes while Verrun works. A personal choice: ./verrun config worktree on|off.
 worktree = "off"
 
 # The local checks. RED runs [quality.red] on the tests alone; GREEN runs every [[quality.checks]] entry in

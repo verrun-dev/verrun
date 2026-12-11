@@ -7,13 +7,13 @@ import sys
 from threading import Event
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 from init_support import PROJECT
-import factory
-from factory_engine.core import Blocked, State, load_config, profile, sha
-from factory_engine.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
-from factory_engine.providers import AgentResult, ProcessResult, run_streaming, tool_activity
-from factory_engine.workflow import Workflow
+from verrun import main as app
+from verrun.core import Blocked, State, load_config, profile, sha
+from verrun.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
+from verrun.providers import AgentResult, ProcessResult, run_streaming, tool_activity
+from verrun.workflow import Workflow
 import unittest
 
 
@@ -100,7 +100,7 @@ class PhaseThreeTest(unittest.TestCase):
 
     def flow(self, key):
         task = self.cfg["tasks"][key]
-        state = State(self.root / ".ai-factory/local" / key, task)
+        state = State(self.root / ".verrun/local" / key, task)
         return Workflow(self.root, self.cfg, task, state, self.providers, self.gates)
 
     def approved_flow(self):
@@ -114,15 +114,15 @@ class PhaseThreeTest(unittest.TestCase):
 
     def test_cli_new_feature_and_bug_markdown_and_duplicates(self):
         with redirect_stdout(StringIO()) as out:
-            self.assertEqual(factory.main(["new", "feature", "Add HEAD support"], self.root), 0)
-            self.assertEqual(factory.main(["new", "feature", "Add HEAD support!"], self.root), 0)
+            self.assertEqual(app.main(["new", "feature", "Add HEAD support"], self.root), 0)
+            self.assertEqual(app.main(["new", "feature", "Add HEAD support!"], self.root), 0)
             spec = self.root / "bug.md"
             spec.write_text("# Preserve query encoding\n\nA space should be escaped.\n")
-            self.assertEqual(factory.main(["intake", str(spec), "--kind", "bug", "--depends-on", "F001"], self.root), 0)
+            self.assertEqual(app.main(["intake", str(spec), "--kind", "bug", "--depends-on", "F001"], self.root), 0)
         self.assertIn("F001 · duplicate", out.getvalue())
         self.assertIn("F002 · registered", out.getvalue())
-        self.assertEqual((self.root / ".ai-factory/local/tasks/F002/SPEC.md").read_text(), spec.read_text())
-        self.assertFalse((self.root / ".ai-factory/local/F001/state.json").exists())
+        self.assertEqual((self.root / ".verrun/local/tasks/F002/SPEC.md").read_text(), spec.read_text())
+        self.assertFalse((self.root / ".verrun/local/F001/state.json").exists())
 
     def test_full_flow_compact_patches_and_stage_models(self):
         flow = self.approved_flow()
@@ -286,7 +286,7 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertIn("not on an exception or compile error", prompts["tests"])
         self.assertIn("every existing test must still pass", prompts["tests"])
         for role in ("developer", "tester"):
-            text = (PROJECT / f".ai-factory/agents/{role}.md").read_text()
+            text = (PROJECT / f".verrun/agents/{role}.md").read_text()
             self.assertIn("do not run builds yourself", text)
 
     def test_refinement_resumes_after_spec_write_without_another_agent(self):
@@ -364,8 +364,8 @@ class PhaseThreeTest(unittest.TestCase):
         # The real CLI with fake agents and gates in place of live providers and Maven.
         self.providers.subscription = True
         build = lambda root, cfg, task, state, args: Workflow(root, cfg, task, state, self.providers, self.gates)
-        with patch("factory.flow_for", side_effect=build), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-            return factory.main(list(argv), self.root)
+        with patch("verrun.main.flow_for", side_effect=build), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            return app.main(list(argv), self.root)
 
     def interrupted_refinement(self, key):
         flow = self.flow(key)
@@ -392,8 +392,8 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertEqual(sum(stage == "refine" for stage, _, _ in self.providers.calls), 1)
 
     def test_claude_replaces_codex_only_with_session_independence(self):
-        config = self.root / ".ai-factory/factory.toml"
-        local = config.parent / "factory.local.toml"
+        config = self.root / ".verrun/verrun.toml"
+        local = config.parent / "verrun.local.toml"
         roles = "".join(f'[roles.{role}]\nprovider="claude"\nmodel="claude-opus-5-5"\n'
                         for role in ("refiner", "planner", "orchestrator", "developer"))
         local.write_text(roles)
@@ -489,16 +489,16 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertEqual(self.gates.calls, ["red", "green", "green"])
 
     def test_local_overrides_do_not_modify_portable_defaults(self):
-        config = self.root / ".ai-factory/factory.toml"
+        config = self.root / ".verrun/verrun.toml"
         digest = sha(config.read_bytes())
-        (config.parent / "factory.local.toml").write_text(
-            '[factory]\nsubscription_confirmed=true\n[roles.test_writer]\nmodel="gemini-4-carbon-medium"\n'
+        (config.parent / "verrun.local.toml").write_text(
+            '[verrun]\nsubscription_confirmed=true\n[roles.test_writer]\nmodel="gemini-4-carbon-medium"\n'
             '[quality.jdk_homes]\n"11"="/opt/java-11"\n')
         self.assertEqual(load_config(config)["roles"]["test_writer"]["model"], "gemini-4-carbon-medium")
         self.assertEqual(load_config(config, include_local=False)["roles"]["test_writer"]["model"],
                          "gemini-4-hydrogen-medium")
         self.assertEqual(sha(config.read_bytes()), digest)
-        (config.parent / "factory.local.toml").write_text("[budget]\nallow_paid_apis=true\n")
+        (config.parent / "verrun.local.toml").write_text("[budget]\nallow_paid_apis=true\n")
         with self.assertRaises(Blocked):
             load_config(config)
 
@@ -507,20 +507,20 @@ class PhaseThreeTest(unittest.TestCase):
         cfg = copy.deepcopy(self.cfg)
         second, _ = register(self.root, cfg, "Second task", "feature", "P0", [first])
         calls = []
-        original = factory.main
+        original = app.main
         def invoke(argv, root):
             if argv[0] == "run":
                 key = argv[1]
                 calls.append(key)
                 if key == first:
-                    fresh = load_config(root / ".ai-factory/factory.toml")
+                    fresh = load_config(root / ".verrun/verrun.toml")
                     load_tasks(root, fresh)
-                    state = State(root / ".ai-factory/local" / first, fresh["tasks"][first])
+                    state = State(root / ".verrun/local" / first, fresh["tasks"][first])
                     state.data["stage"] = "COMPLETED"
                     state.save()
                 return 0
             return original(argv, root)
-        with patch("factory.main", side_effect=invoke), redirect_stdout(StringIO()) as output:
+        with patch("verrun.main.main", side_effect=invoke), redirect_stdout(StringIO()) as output:
             original(["run-all", "--dry-run"], self.root)
             self.assertIn(f"waiting for {first}", output.getvalue())
             self.assertEqual(calls, [])
@@ -532,8 +532,8 @@ class PhaseThreeTest(unittest.TestCase):
 
     def test_backlog_ids_and_archived_completion(self):
         with redirect_stdout(StringIO()) as output:
-            self.assertEqual(factory.main(["show", "R1"], self.root), 0)
-            self.assertEqual(factory.main(["show", "R12"], self.root), 0)
+            self.assertEqual(app.main(["show", "R1"], self.root), 0)
+            self.assertEqual(app.main(["show", "R12"], self.root), 0)
         self.assertIn("R1", output.getvalue())
         self.assertIn("R12", output.getvalue())
         flow = self.approved_flow()
@@ -545,8 +545,8 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertEqual(flow.state.file.read_bytes(), before)
 
     def test_independent_sessions_require_explicit_mode(self):
-        config = self.root / ".ai-factory/factory.toml"
-        local = config.parent / "factory.local.toml"
+        config = self.root / ".verrun/verrun.toml"
+        local = config.parent / "verrun.local.toml"
         roles = ("architect", "tester", "test_writer", "documentation", "code_reviewer", "security_reviewer")
         overrides = "".join(f'[roles.{role}]\nprovider="codex"\nmodel="gpt-6.2-sol"\n' for role in roles)
         for name in ("standard", "fast"):

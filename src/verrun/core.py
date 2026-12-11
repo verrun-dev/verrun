@@ -15,11 +15,11 @@ from .cli import cli
 from .classification import file_rules
 
 
-class FactoryError(Exception):
+class VerrunError(Exception):
     pass
 
 
-class Blocked(FactoryError):
+class Blocked(VerrunError):
     pass
 
 
@@ -197,25 +197,25 @@ def safe_path(root, name):
     current = root
     for part in relative_path(name).parts:
         current = current / part
-        require(not current.is_symlink(), f"Symlink is outside factory scope: {name}")
+        require(not current.is_symlink(), f"Symlink is outside Verrun scope: {name}")
     return current
 
 
 DOCUMENTS = ENGINE / "defaults"
-SETTINGS = DOCUMENTS / "factory.toml"
+SETTINGS = DOCUMENTS / "verrun.toml"
 POLICY_DOCUMENTS = ("PROJECT.md", "WORKFLOW.md", *(f"policies/{name}.md" for name in
                                                   ("architecture", "quality", "security", "cost")))
 
 
 def project_document(root, name):
-    """A document under .ai-factory/, such as policies/security.md or a role's agents/tester.md: the project's own
+    """A document under .verrun/, such as policies/security.md or a role's agents/tester.md: the project's own
     file when it has one, otherwise the engine's default of the same name. Returns the name an approval records
     for it, which says where it came from, and the file to read."""
-    own = safe_path(root, f".ai-factory/{name}")
+    own = safe_path(root, f".verrun/{name}")
     if own.is_file():
-        return f".ai-factory/{name}", own
+        return f".verrun/{name}", own
     default = DOCUMENTS / relative_path(name)
-    require(default.is_file(), f"Missing .ai-factory/{name}: the project has no such file and the engine no default")
+    require(default.is_file(), f"Missing .verrun/{name}: the project has no such file and the engine no default")
     return f"engine:defaults/{name}", default
 
 
@@ -242,22 +242,22 @@ def write_json(path, value):
     atomic_write(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
 
 
-# Consent to use the owner's subscriptions belongs to one checkout on one machine: only factory.local.toml gives it.
+# Consent to use the owner's subscriptions belongs to one checkout on one machine: only verrun.local.toml gives it.
 CONSENTS = ("subscription_confirmed", "claude_authorized")
 
 
 def local_overrides(cfg, root):
-    local = safe_path(root, "factory.local.toml")
+    local = safe_path(root, "verrun.local.toml")
     if not local.is_file():
         return
     with local.open("rb") as source:
         overrides = tomllib.load(source)
-    require(set(overrides) <= {"factory", "quality", "providers", "roles", "pipelines", "display", "init"},
+    require(set(overrides) <= {"verrun", "quality", "providers", "roles", "pipelines", "display", "init"},
             "Unsupported local configuration section")
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
-    # Presentation only, and checked leniently where it is used: a wrong value never stops the factory.
+    # Presentation only, and checked leniently where it is used: a wrong value never stops the verrun.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
-    options = {"factory": {*CONSENTS, "interactive", "context_budget_bytes", "context_budgets"},
+    options = {"verrun": {*CONSENTS, "interactive", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
         changes = overrides.get(section, {})
@@ -286,11 +286,11 @@ def local_overrides(cfg, root):
 
 
 def init_choice(cfg, choice):
-    """The provider and model the owner chose for init's drafts, from [init] in factory.local.toml. Never a role."""
+    """The provider and model the owner chose for init's drafts, from [init] in verrun.local.toml. Never a role."""
     require(isinstance(choice, dict) and set(choice) <= {"provider", "model"}
             and choice.get("provider", "codex") in cfg["providers"]
             and re.fullmatch(r"[A-Za-z0-9._-]+", choice.get("model", "unset"))
-            and (("provider" in choice) == ("model" in choice)), "Invalid [init] in factory.local.toml: "
+            and (("provider" in choice) == ("model" in choice)), "Invalid [init] in verrun.local.toml: "
             "provider must be one of the configured providers and model a model ID, both or neither")
     return dict(choice)
 
@@ -312,16 +312,16 @@ def merged(base, override):
 
 
 def load_config(path, *, include_local=True):
-    """The engine's default settings, the project's factory.toml over them, and the owner's factory.local.toml
+    """The engine's default settings, the project's verrun.toml over them, and the owner's verrun.local.toml
     over that. Only the project says what its checks, workspace and classification are."""
     with path.open("rb") as source:
         project = tomllib.load(source)
-    require(project.get("schema_version") == 2, "Unsupported factory.toml schema")
+    require(project.get("schema_version") == 2, "Unsupported verrun.toml schema")
     require("tasks" not in project,
-            "Remove [tasks] from factory.toml: tasks are registered in .ai-factory/local/tasks.")
-    shared = sorted(set(CONSENTS) & set(project.get("factory", {})))
+            "Remove [tasks] from verrun.toml: tasks are registered in .verrun/local/tasks.")
+    shared = sorted(set(CONSENTS) & set(project.get("verrun", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
-                        f"and is given with {cli()} setup in factory.local.toml.")
+                        f"and is given with {cli()} setup in verrun.local.toml.")
     # [classification] has no default either; file_rules names it, with what to put in it, when it is missing.
     missing = [name for name in ("quality", "workspace") if name not in project]
     require(not missing, f"Add [{'], ['.join(missing)}] to {path.name}: the engine has no default for the "
@@ -337,21 +337,21 @@ def load_config(path, *, include_local=True):
             and all(budget.get(k) is False for k in
                     ("allow_api_keys", "allow_paid_apis", "allow_overages", "allow_new_subscriptions")),
             "Only zero-additional-cost subscription mode is implemented")
-    settings = cfg["factory"]
+    settings = cfg["verrun"]
     require(settings["require_human_approval"] is True and settings["resume"] == "checkpoint"
             and type(settings["parallel_reviews"]) is bool
             and all(type(settings[k]) is int and settings[k] > 0
                     for k in ("timeout_seconds", "heartbeat_seconds"))
             and type(settings["max_correction_iterations"]) is int
             and settings["max_correction_iterations"] >= 0,
-            "Invalid factory policy or correction limit")
+            "Invalid Verrun policy or correction limit")
     require(all(type(settings.get(key, default)) is bool for key, default in
                 (("interactive", True), *((name, False) for name in CONSENTS)))
             and type(settings.get("context_budget_bytes", 10240)) is int
             and 2048 <= settings.get("context_budget_bytes", 10240) <= 100000
             and all(type(n) is int and 2048 <= n <= 100000 for n in settings.get("context_budgets", {}).values()),
             "Invalid local consent, interactive setting or context budget")
-    require(settings["local_directory"] == ".ai-factory/local", "State must stay in the ignored local area")
+    require(settings["local_directory"] == ".verrun/local", "State must stay in the ignored local area")
     interfaces = {
         "codex": (["exec"], "read-only", "chatgpt"),
         "claude": (["-p"], "read-only", "claude.ai"),
@@ -399,7 +399,7 @@ def load_config(path, *, include_local=True):
         require(not build_output(path, quality["build_directories"]),
                 f"Workspace path is inside a folder listed in build_directories: {path}")
     require(all(p.endswith("/") for p in workspace["prefixes"]), "Workspace prefixes must end with /")
-    # Read once here; factory.local.toml has no [classification], so personal settings never change scope.
+    # Read once here; verrun.local.toml has no [classification], so personal settings never change scope.
     try:
         cfg["file_rules"] = file_rules(cfg.get("classification"))
     except ValueError as error:
@@ -572,4 +572,4 @@ class State:
         self.data["stage"] = stage
         self.data["events"].append({"from": old, "to": stage, "at": now(), "note": note})
         self.save()
-        print(f"[FACTORY] {stage} · {note}", flush=True)
+        print(f"[VERRUN] {stage} · {note}", flush=True)

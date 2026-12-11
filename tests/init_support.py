@@ -1,4 +1,4 @@
-"""Test doubles for factory init: a fake official CLI on PATH and a terminal to answer the real CLI's questions.
+"""Test doubles for verrun init: a fake official CLI on PATH and a terminal to answer the real CLI's questions.
 
 The fake `codex` answers the same commands the adapter sends to the real one: --version, --help, login status,
 login, debug models --bundled and exec. It never calls a model; it records every command in calls.jsonl next to
@@ -14,11 +14,11 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
-FACTORY = ROOT / "factory"
-# A two-module Maven library as a project that uses Factory: settings, role instructions and policies.
+ROOT = Path(__file__).resolve().parents[1]
+VERRUN = ROOT / "verrun"
+# A two-module Maven library as a project that uses Verrun: settings, role instructions and policies.
 PROJECT = Path(__file__).resolve().parent / "fixtures/maven-project"
-sys.path.insert(0, str(ROOT / "scripts"))  # factory_engine, as the CLI imports it
+sys.path.insert(0, str(ROOT / "src"))  # verrun, as the CLI imports it
 
 FAKE_CODEX = r'''
 import json, sys, pathlib
@@ -118,7 +118,7 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
     answers: (text the question contains, answer) pairs. Returns the exit code and everything printed.
     A question that is not asked in time fails with the output so far. The answer INTERRUPT sends SIGINT.
     interrupt_when: a file; once it exists the command gets SIGINT, as Ctrl-C gives it. Provider CLIs run in a
-    session of their own, so the terminal's Ctrl-C reaches only Factory, which must stop them itself.
+    session of their own, so the terminal's Ctrl-C reaches only Verrun, which must stop them itself.
     whenever: (text, answer) pairs for a question that may or may not come, answered each time it does.
     """
     leader, follower = pty.openpty()

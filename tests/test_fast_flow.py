@@ -7,10 +7,10 @@ step calls no model.
 import re
 import unittest
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_commit as committing
-import factory
-from factory_engine.core import Blocked
+from verrun import main as app
+from verrun.core import Blocked
 
 FAILED = [{"gate": "MAVEN-JAVA-21", "passed": False, "exit_code": 1, "tests": 2, "failures": 1, "errors": 0,
            "failure_details": [{"suite": "pkg.Other", "test": "redaction", "type": "org.opentest4j.AssertionFailedError",
@@ -63,11 +63,11 @@ class OneCommandTest(FastFlow):
         self.assertEqual(self.state()["stage"], "COMPLETED")
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review"])
         self.assertEqual([kind for kind, _ in self.model_questions], ["start"], "one question before the first call")
-        self.assertEqual(self.offers, [("baseline", None), ("final", "factory/F001")])
+        self.assertEqual(self.offers, [("baseline", None), ("final", "verrun/F001")])
         decisions = [question for question in self.questions if "Look at the candidate" not in question]
         self.assertEqual(len(decisions), 3, "the first model call, the scope with its calls, the result")
         self.assertEqual(len(self.questions), 4, "and the standing offer to look at the candidate first")
-        self.assertTrue(self.git("rev-parse", "--verify", "refs/heads/factory/F001"))
+        self.assertTrue(self.git("rev-parse", "--verify", "refs/heads/verrun/F001"))
         self.assertIn("Committed ", output)
 
         # Before the first call: which model, as which role, for what, and how many.
@@ -90,11 +90,11 @@ class OneCommandTest(FastFlow):
                           "started": {"tests": 1, "implement": 1, "final-review": 1}, "extra": 0})
 
         # After each call: the result and the existing Markdown report, as a path from the repository root.
-        self.assertIn("Specification · .ai-factory/local/tasks/F001/SPEC.md", output)
+        self.assertIn("Specification · .verrun/local/tasks/F001/SPEC.md", output)
         for stage, fact in (("refine", ""), ("tests", " · 1 file changed"), ("implement", " · 1 file changed"),
                             ("final-review", "")):
             verdict = "APPROVED" if stage == "final-review" else "DELIVERED"
-            found = re.search(rf"\[MODEL\] {stage} · {verdict} · \d+ s{fact} · (\.ai-factory/local/F001/\S+/report\.md)",
+            found = re.search(rf"\[MODEL\] {stage} · {verdict} · \d+ s{fact} · (\.verrun/local/F001/\S+/report\.md)",
                               output)
             self.assertIsNotNone(found, stage)
             self.assertTrue((self.root / found.group(1)).is_file(), "the report is where the line says")
@@ -113,7 +113,7 @@ class OneCommandTest(FastFlow):
         output = self.ok("new", "bug", "Keep path encoding stable")
         self.assertEqual((self.stages(), self.model_questions, self.asked), ([], [], []))
         self.assertIn("F001 · registered", output)
-        self.assertIn("./factory refine F001", output)
+        self.assertIn("./verrun refine F001", output)
 
     def test_the_first_yes_also_authorizes_claude_when_the_question_named_it(self):
         self.terminal, self.providers.claude, self.answer = True, False, "commit"
@@ -148,7 +148,7 @@ class OneCommandTest(FastFlow):
         self.assertIn("Claude is the model for code_reviewer. Your yes authorizes this Claude account", question)
         self.assertIn("Nothing was approved.", output)
         self.assertIn("No model call was started.", output)
-        self.assertIn("Run:\n  ./factory setup\n\nThen:\n  ./factory run F001\n", output)
+        self.assertIn("Run:\n  ./verrun setup\n\nThen:\n  ./verrun run F001\n", output)
         self.assertNotIn("model_calls", self.state())
         self.assertFalse(self.providers.claude)
 
@@ -165,9 +165,9 @@ class OneCommandTest(FastFlow):
 
     def test_new_refuses_a_kind_without_a_sentence_and_more_than_one_sentence(self):
         for words in (["bug"], ["bug", "one", "two"], ["one", "two"], ["  "]):
-            with self.subTest(words=words), self.assertRaisesRegex(Blocked, 'Use: ./factory new "what you want"'):
+            with self.subTest(words=words), self.assertRaisesRegex(Blocked, 'Use: ./verrun new "what you want"'):
                 self.cli("new", *words)
-        self.assertFalse((self.root / ".ai-factory/local/tasks/F001").exists(), "nothing was registered")
+        self.assertFalse((self.root / ".verrun/local/tasks/F001").exists(), "nothing was registered")
 
 
 class HelpTest(FastFlow):
@@ -175,13 +175,13 @@ class HelpTest(FastFlow):
         code, output = self.cli()
         self.assertEqual(code, 0)
         self.assertLess(output.index("Two commands to remember"), output.index("Everyday"))
-        subcommands = factory.build_parser()._subparsers._group_actions[0].choices
+        subcommands = app.build_parser()._subparsers._group_actions[0].choices
         for name in subcommands:
             self.assertRegex(output, rf"(?m)^  .*\b{re.escape(name)}\b", name)
 
     def test_every_command_names_itself_as_it_is_typed(self):
-        for name, sub in factory.build_parser()._subparsers._group_actions[0].choices.items():
-            self.assertTrue(sub.format_usage().startswith(f"usage: ./factory {name}"), name)
+        for name, sub in app.build_parser()._subparsers._group_actions[0].choices.items():
+            self.assertTrue(sub.format_usage().startswith(f"usage: ./verrun {name}"), name)
 
 
 class ExtraCallsTest(FastFlow):
@@ -200,7 +200,7 @@ class ExtraCallsTest(FastFlow):
         self.assertIn("Stopped     Waiting for your yes to 1 model call beyond the 3 approved with the scope: "
                       "correct by developer on codex/gpt-6.2-sol", output)
         self.assertIn("Waiting for approval · extra model calls", output)
-        self.assertIn("./factory resume F001", output)
+        self.assertIn("./verrun resume F001", output)
 
         self.models["extra"], self.answer = True, True
         self.ok("resume", "F001")
@@ -286,7 +286,7 @@ class DisplayTest(FastFlow):
         self.ok("approve", "F001")
         loud = self.ok("run", "F001", "--verbose")
         self.assertRegex(loud, r"\[MODEL\] F001 · tests · .* · writes the tests · \d+ B\n")
-        self.assertRegex(loud, r"\[MODEL\] tests · DELIVERED · \d+ s · 1 file changed · usage unreported · \.ai-factory/")
+        self.assertRegex(loud, r"\[MODEL\] tests · DELIVERED · \d+ s · 1 file changed · usage unreported · \.verrun/")
 
 
 if __name__ == "__main__":

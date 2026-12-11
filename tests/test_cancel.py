@@ -1,11 +1,11 @@
 """Cancelling and pausing a task whose source has moved on since it was refined or approved.
 
-The case behind it: ./factory cancel F003 answered "Identity drift invalidated reviews and approvals" and
+The case behind it: ./verrun cancel F003 answered "Identity drift invalidated reviews and approvals" and
 left the task open, because the identity check ran before the command did.
 """
 import unittest
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_fast_flow as fast
 
 
@@ -19,7 +19,7 @@ class CancelTest(fast.FastFlow):
         code, output = self.cli("cancel", "F001")
         state = self.state()
         self.assertEqual((code, state["stage"], state["resume_stage"]), (0, "CANCELLED", "REFINED"), output)
-        self.assertIn("[FACTORY] CANCELLED · Requested from terminal", output)
+        self.assertIn("[VERRUN] CANCELLED · Requested from terminal", output)
         self.assertNotIn("Identity drift", output + self.err.getvalue())
         self.assertEqual((self.providers.seen, self.model_questions), ([], []), "no model, no question")
 

@@ -1,9 +1,9 @@
-"""A proposed factory.toml for a repository init reads: its checks, workspace and classification.
+"""A proposed verrun.toml for a repository init reads: its checks, workspace and classification.
 
 Nothing here runs a command. A proposal is text with the evidence for each part, shown to the owner, and it
 becomes the project's settings only when the owner says yes at a terminal. Two shapes are recognised, the two
 that are verified end to end: a Maven project and a Python project tested with unittest. Anything else gets no
-proposal, and init keeps the settings that only let Factory read the repository.
+proposal, and init keeps the settings that only let Verrun read the repository.
 """
 import json
 from pathlib import Path
@@ -27,9 +27,9 @@ def existing(root, names):
 
 
 def header(project):
-    return ["# Shared Factory settings for this repository. Commit this file.",
+    return ["# Shared Verrun settings for this repository. Commit this file.",
             "# Proposed by init from the files named in its output, and accepted by a person at a terminal.",
-            "# Providers, roles and pipelines are the engine's defaults; factory.local.toml holds personal settings.",
+            "# Providers, roles and pipelines are the engine's defaults; verrun.local.toml holds personal settings.",
             "schema_version = 2", f"project = {json.dumps(project)}", ""]
 
 
@@ -50,7 +50,7 @@ def python_unittest(root, names, read, project):
     folder = folders[0]
     texts = [read(name) or "" for name in tests[:20]]
     if any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts):
-        return "its tests use pytest, and so far Factory verifies Python projects tested with unittest"
+        return "its tests use pytest, and so far Verrun verifies Python projects tested with unittest"
     if not any(re.search(r"^\s*(import|from)\s+unittest\b", text, re.M) for text in texts):
         return "its Python tests do not import unittest"
     sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")

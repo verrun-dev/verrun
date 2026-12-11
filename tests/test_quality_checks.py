@@ -1,4 +1,4 @@
-"""The checks RED and GREEN run are the project's, written in [quality] of factory.toml.
+"""The checks RED and GREEN run are the project's, written in [quality] of verrun.toml.
 
 The controller holds them to a form it can run and to evidence it can read: a program with its arguments,
 never a shell line, and JUnit XML with at least one run test in every group of reports. What is proved here
@@ -14,13 +14,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import test_factory as legacy
+import test_verrun as legacy
 import test_fast_flow as fast
-from factory_engine import onboarding
-from factory_engine.core import Blocked, FactoryError, check_programs, quality_checks
-from factory_engine.providers import ProcessResult
-from factory_engine.quality import Quality, expected_red, junit, red_command
-from factory_engine.workflow import Workflow
+from verrun import onboarding
+from verrun.core import Blocked, VerrunError, check_programs, quality_checks
+from verrun.providers import ProcessResult
+from verrun.quality import Quality, expected_red, junit, red_command
+from verrun.workflow import Workflow
 
 PASSED = '<testsuite name="tests.test_a.A" tests="2" failures="0" errors="0" skipped="0"/>'
 EMPTY = '<testsuite name="tests.test_a.A" tests="0" failures="0" errors="0" skipped="0"/>'
@@ -46,7 +46,7 @@ class ContractTest(unittest.TestCase):
     def refused(self, message, change, quality=None):
         quality = quality or maven_project()
         change(quality)
-        with self.assertRaisesRegex(FactoryError, message):
+        with self.assertRaisesRegex(VerrunError, message):
             quality_checks(quality)
 
     def test_the_projects_own_settings_and_a_project_without_java_are_both_accepted(self):
@@ -179,7 +179,7 @@ class Runs(unittest.TestCase):
     def quality(self, settings, writes, code=0, output=""):
         cfg = {"quality": {"build_directories": [], **settings,
                            "java_versions": [c["java"] for c in settings["checks"] if "java" in c]},
-               "factory": {"timeout_seconds": 60, "heartbeat_seconds": 15}}
+               "verrun": {"timeout_seconds": 60, "heartbeat_seconds": 15}}
 
         def run(argv, cwd, **options):
             self.started.append(list(argv))
@@ -192,8 +192,8 @@ class Runs(unittest.TestCase):
 
     def green(self, settings, writes, code=0, output="", task=None, runtimes=None):
         cfg, run = self.quality(settings, writes, code, output)
-        with patch("factory_engine.quality.run_process", side_effect=run), \
-                patch("factory_engine.quality.java_runtimes", return_value=runtimes or {}), redirect_stdout(StringIO()):
+        with patch("verrun.quality.run_process", side_effect=run), \
+                patch("verrun.quality.java_runtimes", return_value=runtimes or {}), redirect_stdout(StringIO()):
             return Quality(cfg).green(task or {"production_changed": True, "test_files": ["tests/test_a.py"]},
                                       self.work / "candidate", self.work / "evidence", self.work / "before",
                                       {"src/a.py": "edited"})
@@ -240,7 +240,7 @@ class OtherProjectTest(Runs):
                   f'{MARKER} expected 1"/></testcase></testsuite></testsuites>')
         task = {"test_files": ["tests/test_a.py"], "red_suite": "tests.test_a", "red_marker": MARKER}
         cfg, run = self.quality(python_project(), lambda argv: {"build/red.xml": failed}, code=1)
-        with patch("factory_engine.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
+        with patch("verrun.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
             record, = Quality(cfg).red(task, self.work / "candidate", self.work / "evidence")
         self.assertEqual(self.started, [["python3", "-m", "pytest", "tests/test_a.py", "--junitxml=build/red.xml"]])
         self.assertEqual((record["gate"], record["passed"], record["assertions"]), ("TEST-RED", True, ["fixed"]))
@@ -302,7 +302,7 @@ class ReportIntegrityTest(Runs):
         (self.work / "candidate/build/red.xml").write_text(failed)
         task = {"test_files": ["tests/test_a.py"], "red_suite": "tests.test_a", "red_marker": MARKER}
         cfg, run = self.quality(python_project(), lambda argv: None, code=1)
-        with patch("factory_engine.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
+        with patch("verrun.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
             record, = Quality(cfg).red(task, self.work / "candidate", self.work / "evidence")
         self.assertEqual((record["passed"], record["tests"]), (False, 0))
 
@@ -417,8 +417,8 @@ class BuildFolderTest(Runs):
             if argv[0] == "ruff":
                 seen.append((Path(cwd).parent.name.startswith("other-checks-"), (Path(cwd) / "build/stale.xml").exists()))
             return run(argv, cwd, **options)
-        with patch("factory_engine.quality.run_process", side_effect=watched), \
-                patch("factory_engine.quality.java_runtimes", return_value={}), redirect_stdout(StringIO()):
+        with patch("verrun.quality.run_process", side_effect=watched), \
+                patch("verrun.quality.java_runtimes", return_value={}), redirect_stdout(StringIO()):
             Quality(cfg).green({"production_changed": True, "test_files": []}, self.work / "candidate",
                                self.work / "evidence", self.work / "before", {})
         self.assertEqual(seen, [(True, False)], "the lint ran in a copy that held no earlier build output")
@@ -511,7 +511,7 @@ class SourceInBuildFolderTest(fast.FastFlow):
     and again before a check runs for a scope that was approved under other settings."""
 
     def settings(self, folders):
-        path = self.root / ".ai-factory/factory.toml"
+        path = self.root / ".verrun/verrun.toml"
         path.write_text(path.read_text().replace('build_directories = ["target"]', f"build_directories = {folders}"))
 
     def test_a_refinement_whose_files_are_inside_a_build_folder_is_refused(self):
@@ -544,7 +544,7 @@ class DoctorTest(unittest.TestCase):
                           "build_directories": ["build"]}
         cfg["quality"]["checks"].append({"name": "LINT", "argv": ["ruff", "check"],
                                          "reports": {"lint": "build/lint.xml"}})
-        with tempfile.TemporaryDirectory() as folder, patch("factory_engine.onboarding.capabilities",
+        with tempfile.TemporaryDirectory() as folder, patch("verrun.onboarding.capabilities",
                                                             return_value={"ok": False, "detail": "not installed"}):
             found = onboarding.survey(Path(folder), cfg, {"git": "/bin/git", "python3": "/bin/python3"}.get)
             text = onboarding.doctor_text(Path(folder), found)

@@ -1,4 +1,4 @@
-"""init proposes a runnable factory.toml for a Maven project and for a Python project tested with unittest.
+"""init proposes a runnable verrun.toml for a Maven project and for a Python project tested with unittest.
 
 A proposal is text and evidence. It becomes the project's settings only after a yes at a terminal, and nothing
 in it is run by init. Providers are the fake codex from init_support: no test signs in or calls a model.
@@ -12,15 +12,15 @@ import tomllib
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS / "src"))
 
 import test_python_project as python_project
-from factory_engine.core import load_config
-from factory_engine.proposal import propose
-from init_support import FACTORY, calls, converse, python_repository, tools
+from verrun.core import load_config
+from verrun.proposal import propose
+from init_support import VERRUN, calls, converse, python_repository, tools
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
-SHARED = ".ai-factory/factory.toml"
+SHARED = ".verrun/verrun.toml"
 STOP = ("Continue to setup now?", "n")
 POM = ("<project><properties><java.version>21</java.version></properties>{modules}</project>\n")
 TEST_CLASS = "package demo\nimport kotlin.test.Test\nclass OrderTest {{ @Test fun works() {{}} }}\n"
@@ -36,7 +36,7 @@ def tree(root, files):
 
 def proposal(root):
     names = sorted(str(path.relative_to(root)) for path in root.rglob("*")
-                   if path.is_file() and ".git" not in path.parts and ".ai-factory" not in path.parts)
+                   if path.is_file() and ".git" not in path.parts and ".verrun" not in path.parts)
     return propose(root, names, lambda name: (root / name).read_text())
 
 
@@ -52,7 +52,7 @@ class Folder(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def loads(self, text):
-        path = self.folder / "check" / "factory.toml"
+        path = self.folder / "check" / "verrun.toml"
         path.parent.mkdir(exist_ok=True)
         path.write_text(text)
         return load_config(path, include_local=False)
@@ -61,7 +61,7 @@ class Folder(unittest.TestCase):
 class ShapeTest(Folder):
     def test_the_python_fixture_gets_the_settings_its_whole_task_runs_on(self):
         root = self.folder / "calc"
-        shutil.copytree(FIXTURE, root, ignore=shutil.ignore_patterns("build", "__pycache__", ".ai-factory"))
+        shutil.copytree(FIXTURE, root, ignore=shutil.ignore_patterns("build", "__pycache__", ".verrun"))
         found = proposal(root)
         self.assertEqual(found["shape"], "a Python project tested with unittest")
         self.assertEqual(sections(found["text"]), sections((FIXTURE / SHARED).read_text()))
@@ -125,22 +125,22 @@ class InitTest(Folder):
         self.env = tools(self.bin)
         self.repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
 
-    def factory(self, *argv):
-        done = subprocess.run([str(FACTORY), *argv], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+    def verrun(self, *argv):
+        done = subprocess.run([str(VERRUN), *argv], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
 
     def test_a_yes_at_the_terminal_writes_the_proposal_and_the_repository_can_run_tasks(self):
-        code, out = converse([str(FACTORY), "init"], self.repo, self.env, [("Write this to", "y"), STOP])
+        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "y"), STOP])
         self.assertEqual(code, 0, out)
         self.assertIn("this looks like a Python project tested with unittest", out)
         self.assertIn("because: 1 test file in tests/ that import unittest", out)
         self.assertIn("Git does not ignore build/ here", out)
-        self.assertIn("Factory can run complete tasks in this repository", out)
+        self.assertIn("Verrun can run complete tasks in this repository", out)
         data = load_config(self.repo / SHARED, include_local=False)
         self.assertEqual(data["quality"]["checks"][0]["name"], "UNITTEST")
         self.assertFalse((self.repo / "build").exists(), "init ran none of the commands it proposed")
-        code, out = self.factory("status")
+        code, out = self.verrun("status")
         self.assertEqual(code, 0, out)
         self.assertIn("No tasks yet", out)
         self.assertEqual(calls(self.bin, "model"), [])
@@ -148,30 +148,30 @@ class InitTest(Folder):
     def test_anything_but_yes_keeps_the_settings_for_reading_only_and_asks_again_next_time(self):
         for answer in ("", "n"):
             with self.subTest(answer=answer):
-                code, out = converse([str(FACTORY), "init"], self.repo, self.env, [("Write this to", answer), STOP])
+                code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", answer), STOP])
                 self.assertIn("Not accepted", out)
                 self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
-        code, out = converse([str(FACTORY), "init"], self.repo, self.env, [("Write this to", "yes"), STOP])
+        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "yes"), STOP])
         self.assertEqual(code, 0, out)
         self.assertNotIn("build_verification", (self.repo / SHARED).read_text())
 
     def test_without_a_terminal_the_proposal_is_shown_and_not_accepted(self):
-        code, out = self.factory("init")
-        self.assertIn("Proposed .ai-factory/factory.toml, nothing written yet", out)
+        code, out = self.verrun("init")
+        self.assertIn("Proposed .verrun/verrun.toml, nothing written yet", out)
         self.assertIn("Not accepted: nobody can answer here", out)
         self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
 
     def test_settings_the_project_already_has_are_kept_and_nothing_is_proposed(self):
         own = (FIXTURE / SHARED).read_text()
-        (self.repo / ".ai-factory").mkdir()
+        (self.repo / ".verrun").mkdir()
         (self.repo / SHARED).write_text(own)
-        code, out = self.factory("init")
+        code, out = self.verrun("init")
         self.assertNotIn("Proposed", out)
         self.assertEqual((self.repo / SHARED).read_text(), own)
 
     def test_a_repository_of_another_shape_is_told_why_and_keeps_the_reading_settings(self):
         shutil.rmtree(self.repo / "tests")
-        code, out = self.factory("init")
+        code, out = self.verrun("init")
         self.assertIn("No build and test checks are proposed for this repository: it is neither", out)
         self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
 

@@ -191,10 +191,10 @@ class Quality:
         maven = "maven" in uses
         build_tool = next(iter(run_process([BUILD_TOOLS["maven"], "-version"], cwd, label="mvn-version", timeout=25,
                                            env=env, progress=False).stdout.splitlines()), None) if maven else None
-        settings = self.cfg["factory"]
-        # The factory only needs Maven Central for public dependencies. Suppress user settings
+        settings = self.cfg["verrun"]
+        # Verrun only needs Maven Central for public dependencies. Suppress user settings
         # and use the distribution defaults without reading local repository credentials.
-        with tempfile.TemporaryDirectory(prefix="factory-maven-", dir="/tmp") as temporary:
+        with tempfile.TemporaryDirectory(prefix="verrun-maven-", dir="/tmp") as temporary:
             if maven:
                 settings_path = Path(temporary) / "settings.xml"
                 settings_path.write_text("<settings/>\n")

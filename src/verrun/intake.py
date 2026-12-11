@@ -54,7 +54,7 @@ def intake_lock(local):
 
 
 def load_tasks(root, cfg):
-    parent = safe_path(root, ".ai-factory/local/tasks")
+    parent = safe_path(root, ".verrun/local/tasks")
     for directory in sorted(parent.glob("F[0-9]*")):
         require(not directory.is_symlink(), "Task directory symlink is unsafe")
         meta = directory / "intake.json"
@@ -80,7 +80,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
     summary = next((line.lstrip("# ").strip() for line in text.splitlines() if line.strip("# ")), "")
     title = title or summary[:140]
     require(title_key(title), "Task title is required")
-    local = safe_path(root, ".ai-factory/local")
+    local = safe_path(root, ".verrun/local")
     with intake_lock(local):
         cfg["tasks"].clear()
         load_tasks(root, cfg)
@@ -120,12 +120,12 @@ def discovery(root, cfg, task, spec):
         -sum(word in Path(p).stem.lower() for word in terms), p not in matches, p))
     paths = candidates[:8]
     excerpts = []
-    for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".ai-factory/BACKLOG.md", *paths]:
+    for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".verrun/BACKLOG.md", *paths]:
         source = safe_path(root, path)
         if not source.is_file():
             continue
         lines = source.read_text(errors="replace").splitlines()
-        if path == ".ai-factory/BACKLOG.md":
+        if path == ".verrun/BACKLOG.md":
             lines = [line for line in lines if line.startswith("## R")]
         hits = [i for i, line in enumerate(lines)
                 if any(re.search(r"\b" + re.escape(term) + r"\b", line, re.I) for term in terms)]

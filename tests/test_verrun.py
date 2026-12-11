@@ -14,24 +14,24 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-ROOT = SCRIPTS.parent
-sys.path.insert(0, str(SCRIPTS))
+ROOT = SCRIPTS
+sys.path.insert(0, str(SCRIPTS / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from init_support import PROJECT
-from factory_engine import views
-from factory_engine.core import Blocked, State, identity, load_config, profile, sha
-from factory_engine.intake import HEADINGS, load_tasks, register
-from factory_engine.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
+from verrun import views
+from verrun.core import Blocked, State, identity, load_config, profile, sha
+from verrun.intake import HEADINGS, load_tasks, register
+from verrun.providers import (CATALOG, INVALID_MODE, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                                      SignInRequired, sign_in_status,
                                      AgentResult, AntigravityProvider, ClaudeProvider, CodexProvider,
                                      ProcessFailure, ProcessResult, Providers, SCHEMA, environment,
                                      failure_kind, redact, run_process)
-from factory_engine.quality import Quality, expected_red, junit, passed
-from factory_engine.workflow import LimitReached, Workflow, validate_result
+from verrun.quality import Quality, expected_red, junit, passed
+from verrun.workflow import LimitReached, Workflow, validate_result
 
 
-CFG = load_config(PROJECT / ".ai-factory/factory.toml", include_local=False)
+CFG = load_config(PROJECT / ".verrun/verrun.toml", include_local=False)
 RED = CFG["quality"]["red"]  # what counts as an expected failure in this project
 TEST_PATH = "shop-dsl/src/test/kotlin/T.kt"
 PROD_PATH = "shop-dsl/src/main/kotlin/P.kt"
@@ -136,7 +136,7 @@ class SignInTest(unittest.TestCase):
     """Each CLI's own status, read without inference: signed in, sign-in required, wrong mode, or not known."""
 
     def status(self, adapter, result):
-        with patch("factory_engine.providers.metadata", return_value=result) as metadata:
+        with patch("verrun.providers.metadata", return_value=result) as metadata:
             found = adapter.sign_in("cli", ROOT)
         return found, metadata.call_args.args[0]
 
@@ -148,11 +148,11 @@ class SignInTest(unittest.TestCase):
     def test_claude_without_a_sign_in_needs_one_and_says_so_before_any_call(self):
         result = answered(json.dumps({"loggedIn": False}), code=1)
         self.assertEqual(self.status(ClaudeProvider(), result)[0], (SIGN_IN_REQUIRED, "not signed in"))
-        with patch("factory_engine.providers.metadata", return_value=result):
+        with patch("verrun.providers.metadata", return_value=result):
             with self.assertRaises(SignInRequired) as raised:
                 ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
         self.assertEqual(raised.exception.provider, "claude")
-        self.assertIn("Run ./factory setup", str(raised.exception))
+        self.assertIn("Run ./verrun setup", str(raised.exception))
 
     def test_claude_on_api_billing_or_an_unknown_plan_is_refused_not_offered_a_sign_in(self):
         for change in ({"authMethod": "api_key"}, {"apiProvider": "bedrock"}, {"subscriptionType": "free"},
@@ -160,7 +160,7 @@ class SignInTest(unittest.TestCase):
             with self.subTest(change=change):
                 result = answered(json.dumps({**CLAUDE_STATUS, **change}))
                 self.assertEqual(self.status(ClaudeProvider(), result)[0][0], INVALID_MODE)
-                with patch("factory_engine.providers.metadata", return_value=result):
+                with patch("verrun.providers.metadata", return_value=result):
                     with self.assertRaisesRegex(Blocked, "first-party") as raised:
                         ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
                 self.assertNotIsInstance(raised.exception, SignInRequired)
@@ -174,7 +174,7 @@ class SignInTest(unittest.TestCase):
             with self.subTest(name):
                 state, detail = self.status(ClaudeProvider(), result)[0]
                 self.assertEqual(state, UNVERIFIED)
-                with patch("factory_engine.providers.metadata", return_value=result):
+                with patch("verrun.providers.metadata", return_value=result):
                     with self.assertRaisesRegex(Blocked, "Could not verify the Claude sign-in") as raised:
                         ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
                 self.assertNotIsInstance(raised.exception, SignInRequired)
@@ -209,20 +209,20 @@ class SignInTest(unittest.TestCase):
         self.assertEqual(self.status(AntigravityProvider(), signed_out)[0], (SIGN_IN_REQUIRED, "not signed in"))
         broken = answered("", "internal error", 1)
         self.assertEqual(self.status(AntigravityProvider(), broken)[0], (UNVERIFIED, "unexpected answer"))
-        with patch("factory_engine.providers.metadata", return_value=broken):
+        with patch("verrun.providers.metadata", return_value=broken):
             with self.assertRaisesRegex(Blocked, "Could not verify the Gemini sign-in"):
                 AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
 
     def test_a_network_error_or_a_timeout_is_never_read_as_an_expired_sign_in(self):
         refused = answered("", "error sending request: connection refused", 1)
         self.assertEqual(self.status(CodexProvider(), refused)[0], (UNVERIFIED, "network error"))
-        with patch("factory_engine.providers.metadata", return_value=refused):
+        with patch("verrun.providers.metadata", return_value=refused):
             with self.assertRaisesRegex(Blocked, r"Could not verify the Codex sign-in \(network error\)") as raised:
                 CodexProvider().check("codex", ROOT, {"model": "gpt-6.2-sol"})
         self.assertNotIsInstance(raised.exception, SignInRequired)
-        with patch("factory_engine.providers.metadata", side_effect=ProcessFailure("timeout", "codex")):
+        with patch("verrun.providers.metadata", side_effect=ProcessFailure("timeout", "codex")):
             self.assertEqual(sign_in_status("codex", "codex", ROOT), (UNVERIFIED, "timed out"))
-        with patch("factory_engine.providers.metadata", side_effect=Blocked("could not start executable")):
+        with patch("verrun.providers.metadata", side_effect=Blocked("could not start executable")):
             self.assertEqual(sign_in_status("claude", "claude", ROOT), (UNVERIFIED, "could not start the CLI"))
 
     def test_a_missing_cli_or_model_and_an_exhausted_quota_stay_what_they_are(self):
@@ -230,7 +230,7 @@ class SignInTest(unittest.TestCase):
         missing["providers"]["codex"]["executable"] = "codex-not-installed-here"
         with self.assertRaisesRegex(Blocked, "Executable not found"):
             Providers(missing, subscription=True).ready({"provider": "codex", "model": "gpt-6.2-sol"}, ROOT)
-        with patch("factory_engine.providers.metadata", return_value=answered("Logged in using ChatGPT")), \
+        with patch("verrun.providers.metadata", return_value=answered("Logged in using ChatGPT")), \
                 patch.object(CodexProvider, "catalog", return_value={"gpt-6.2-sol": ["high"]}):
             with self.assertRaisesRegex(Blocked, "unavailable in catalog"):
                 CodexProvider().check("codex", ROOT, {"model": "gpt-retired"})
@@ -239,8 +239,8 @@ class SignInTest(unittest.TestCase):
     def test_a_passed_check_serves_parallel_calls_of_one_command_and_is_never_stored(self):
         providers = Providers(CFG, subscription=True, claude=True)
         model = {"provider": "claude", "model": "claude-fable-5-2", "effort": "high"}
-        with patch("factory_engine.providers.executable_for", return_value="claude"), \
-                patch("factory_engine.providers.metadata", return_value=answered(json.dumps(CLAUDE_STATUS))) as status:
+        with patch("verrun.providers.executable_for", return_value="claude"), \
+                patch("verrun.providers.metadata", return_value=answered(json.dumps(CLAUDE_STATUS))) as status:
             providers.ready(model, ROOT)
             providers.ready(model, ROOT)
             self.assertEqual(status.call_count, 1)
@@ -262,35 +262,35 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             self.assertEqual(set(CFG["pipelines"][name]) - {"workflow", "independence", "plan"}, set(), name)
 
     def test_a_pipeline_cannot_carry_a_model_and_personal_settings_cannot_add_a_pipeline(self):
-        original = (PROJECT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".verrun/verrun.toml").read_text()
         refused = [
             (original + '\n[pipelines.fast.overrides.developer]\neffort = "high"\n', "",
              "Unsupported pipeline setting in fast"),
             (original, '[pipelines.standard.overrides.developer]\nmodel = "gpt-6.2-sol"\n',
              "Invalid local pipeline override"),
             (original, '[pipelines.medium]\nindependence = "session"\n',
-             r"\[pipelines\.medium\] in factory\.local\.toml is not one of this project's pipelines: fast, standard\."),
+             r"\[pipelines\.medium\] in verrun\.local\.toml is not one of this project's pipelines: fast, standard\."),
             (original.replace('default_pipeline = "standard"', 'default_pipeline = "security"'), "",
              "Unknown default pipeline"),
-            (original + "\n[tasks]\n", "", r"Remove \[tasks\] from factory\.toml"),
+            (original + "\n[tasks]\n", "", r"Remove \[tasks\] from verrun\.toml"),
         ]
         for shared, personal, message in refused:
             with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
-                (Path(folder) / "factory.toml").write_text(shared)
-                (Path(folder) / "factory.local.toml").write_text(personal)
+                (Path(folder) / "verrun.toml").write_text(shared)
+                (Path(folder) / "verrun.local.toml").write_text(personal)
                 with self.assertRaisesRegex(Blocked, message):
-                    load_config(Path(folder) / "factory.toml")
+                    load_config(Path(folder) / "verrun.toml")
         # Effort is the role's own setting: changed once, it holds in both pipelines.
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "factory.toml").write_text(original)
-            (Path(folder) / "factory.local.toml").write_text('[roles.developer]\neffort = "high"\n')
-            cfg = load_config(Path(folder) / "factory.toml")
+            (Path(folder) / "verrun.toml").write_text(original)
+            (Path(folder) / "verrun.local.toml").write_text('[roles.developer]\neffort = "high"\n')
+            cfg = load_config(Path(folder) / "verrun.toml")
             self.assertEqual(profile(cfg, "developer")["effort"], "high")
 
     def test_an_unknown_local_pipeline_or_role_is_named_with_the_ones_that_exist(self):
         # Regression: a typing error such as [roles.final_reviewer] was answered with "that role no longer
         # exists", as if the name had once been a role. A retired name and a mistyped one get the same help.
-        original = (PROJECT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".verrun/verrun.toml").read_text()
         roles = ", ".join(sorted(CFG["roles"]))
         unknown = [
             ('[pipelines.security]\nindependence = "session"\n', "pipelines", "security", "fast, standard"),
@@ -303,23 +303,23 @@ class ConfigAndAdaptersTest(unittest.TestCase):
         self.assertIn("code_reviewer", roles)
         for personal, kind, name, known in unknown:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
-                (Path(folder) / "factory.toml").write_text(original)
-                (Path(folder) / "factory.local.toml").write_text(personal)
+                (Path(folder) / "verrun.toml").write_text(original)
+                (Path(folder) / "verrun.local.toml").write_text(personal)
                 with self.assertRaises(Blocked) as caught:
-                    load_config(Path(folder) / "factory.toml")
-                self.assertEqual(str(caught.exception), f"[{kind}.{name}] in factory.local.toml is not one of this "
+                    load_config(Path(folder) / "verrun.toml")
+                self.assertEqual(str(caught.exception), f"[{kind}.{name}] in verrun.local.toml is not one of this "
                                  f"project's {kind}: {known}. Rename it or remove it.")
                 self.assertNotIn("no longer exists", str(caught.exception))
 
     def test_invalid_configuration(self):
-        original = (PROJECT / ".ai-factory/factory.toml").read_text()
+        original = (PROJECT / ".verrun/verrun.toml").read_text()
         for old, new in [("additional_api_budget = 0", "additional_api_budget = 1"),
                          ("max_correction_iterations = 2", "max_correction_iterations = -1"),
                          ('arguments = ["exec"]', 'arguments = ["exec", "--oss"]'),
                          ('permissions = "read-only"', 'permissions = "full"'),
                          ('workflow = "tdd"', 'workflow = "nonsense"')]:
             with self.subTest(old=old), tempfile.TemporaryDirectory() as folder:
-                file = Path(folder) / "factory.toml"
+                file = Path(folder) / "verrun.toml"
                 file.write_text(original.replace(old, new, 1))
                 with self.assertRaises(Blocked):
                     load_config(file)
@@ -360,7 +360,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
 
     def test_unavailable_models_and_invalid_login_fail_closed(self):
         result = ProcessResult([], 0, 0.01, "Logged in using ChatGPT", "")
-        with patch("factory_engine.providers.metadata", return_value=result), \
+        with patch("verrun.providers.metadata", return_value=result), \
                 patch.object(CodexProvider, "catalog", return_value={}):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 CodexProvider().check("codex", ROOT, {"model": "missing"})
@@ -369,7 +369,7 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             with self.assertRaisesRegex(Blocked, "unavailable"):
                 AntigravityProvider().check("agy", ROOT, {"model": "gemini-4-carbon-high"})
         result.stdout = '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","subscriptionType":"team"}'
-        with patch("factory_engine.providers.metadata", return_value=result):
+        with patch("verrun.providers.metadata", return_value=result):
             with self.assertRaisesRegex(Blocked, "first-party"):
                 ClaudeProvider().check("claude", ROOT, {"model": "claude-fable-5-2"})
 
@@ -453,7 +453,7 @@ class VerificationTest(unittest.TestCase):
             return ProcessResult(argv, 0, 0, message, ""), {"gate": name, "exit_code": 0}
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch("factory_engine.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch("verrun.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
                 patch.object(quality, "process", side_effect=fake_process):
             path = Path(folder)
             findings = quality.green({"production_changed": True}, path / "candidate", path / "evidence",
@@ -481,7 +481,7 @@ class VerificationTest(unittest.TestCase):
             return ProcessResult(argv, int(name == "MAVEN-JAVA-21"), 0, "", ""), {"gate": name, "exit_code": 0}
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch("factory_engine.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
+                patch("verrun.quality.java_runtimes", return_value={21: (Path("/fake"), "JDK21")}), \
                 patch.object(quality, "process", side_effect=fake_process):
             path = Path(folder)
             findings = quality.green({"production_changed": False, "test_files": [TEST_PATH]}, path / "candidate",
@@ -531,13 +531,13 @@ class WorkflowTest(unittest.TestCase):
         (self.root / PROD_PATH).write_text("dirty original\n")
         (self.root / "consumer-tests/src").mkdir(parents=True)
         (self.root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
-        # Only the public factory files, so the suite behaves the same in a clean checkout.
-        shutil.copytree(PROJECT / ".ai-factory", self.root / ".ai-factory",
-                        ignore=shutil.ignore_patterns("local", "runs", "factory.local.toml"))
+        # Only the public Verrun files, so the suite behaves the same in a clean checkout.
+        shutil.copytree(PROJECT / ".verrun", self.root / ".verrun",
+                        ignore=shutil.ignore_patterns("local", "runs", "verrun.local.toml"))
         self.providers = FakeProviders()
         self.quality = FakeQuality()
         self.cfg = copy.deepcopy(CFG)
-        self.state_path = self.root / ".ai-factory/local/F001"
+        self.state_path = self.root / ".verrun/local/F001"
         self._flow = None
 
     @property
@@ -752,7 +752,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(self.providers.calls), calls_before + 1)
 
     def test_resume_keeps_successful_independent_review(self):
-        self.cfg["factory"]["parallel_reviews"] = False
+        self.cfg["verrun"]["parallel_reviews"] = False
         self.refined()
         self.flow.approve("baseline", self.confirm)
         self.providers.outcomes[("review", "tester")] = ProcessFailure("quota", "fake")

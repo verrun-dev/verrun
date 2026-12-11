@@ -3,7 +3,7 @@ project = "calc"
 default_pipeline = "fast"
 
 # Providers, roles, pipelines and the cost and approval settings are the engine's defaults
-# (scripts/factory_engine/defaults/factory.toml). This project says only what the engine cannot know:
+# (verrun/src/verrun/defaults/verrun.toml). This project says only what the engine cannot know:
 # its checks, the files a task may read and change, and which folders hold code, tests and documentation.
 
 [quality]

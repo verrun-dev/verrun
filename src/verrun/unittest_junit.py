@@ -1,6 +1,6 @@
 """Run unittest tests and write what happened as JUnit XML.
 
-Standard library only, and nothing from the rest of Factory: this file is started with the Python of the
+Standard library only, and nothing from the rest of Verrun: this file is started with the Python of the
 project under test, in that project's folder, and must work there on its own.
 
     python3 unittest_junit.py --output build/tests.xml --discover tests

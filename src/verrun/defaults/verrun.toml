@@ -1,5 +1,5 @@
-# The engine's default shared settings. A project's .ai-factory/factory.toml is laid over them, and the owner's
-# factory.local.toml over that. A table in the project file is merged key by key into the table of the same name
+# The engine's default shared settings. A project's .verrun/verrun.toml is laid over them, and the owner's
+# verrun.local.toml over that. A table in the project file is merged key by key into the table of the same name
 # here, so a project changes one role's model by naming only that model; any other value replaces the default.
 # Not here, because only the project can say them: [quality], [workspace] and [classification].
 
@@ -13,18 +13,18 @@ allow_paid_apis = false
 allow_overages = false
 allow_new_subscriptions = false
 
-[factory]
+[verrun]
 parallel_reviews = true
 timeout_seconds = 1800
 heartbeat_seconds = 15
 max_correction_iterations = 2
 resume = "checkpoint"
-local_directory = ".ai-factory/local"
+local_directory = ".verrun/local"
 require_human_approval = true
 interactive = true
 context_budget_bytes = 10240
 
-[factory.context_budgets]
+[verrun.context_budgets]
 refine = 12288
 implement = 10240
 tests = 8192

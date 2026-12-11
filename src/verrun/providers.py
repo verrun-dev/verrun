@@ -11,7 +11,7 @@ from threading import Event, Lock
 import time
 
 from .cli import cli
-from .core import Blocked, FactoryError, require
+from .core import Blocked, VerrunError, require
 
 
 # Keep only operating-system and build variables. The official clients find their own
@@ -69,7 +69,7 @@ NAMES = {"codex": "Codex", "claude": "Claude", "gemini": "Gemini"}
 
 
 class SignInRequired(Blocked):
-    """The provider's CLI is not signed in. Only ./factory setup offers its official sign-in."""
+    """The provider's CLI is not signed in. Only ./verrun setup offers its official sign-in."""
 
     def __init__(self, provider):
         super().__init__(f"{NAMES.get(provider, provider)} sign-in required. Run {cli()} setup to sign in. "
@@ -100,7 +100,7 @@ def require_signed_in(name, state, detail, invalid):
                                            "No model call was started; try again.")
 
 
-class ProcessFailure(FactoryError):
+class ProcessFailure(VerrunError):
     def __init__(self, kind, label, result=None):
         super().__init__(f"{label}: {kind}")
         self.kind = kind
@@ -475,17 +475,17 @@ def executable_for(provider):
     return executable
 
 
-SUBSCRIPTION_MISSING = ("Factory setup required: this project has no saved confirmation that your subscriptions may be "
+SUBSCRIPTION_MISSING = ("Verrun setup required: this project has no saved confirmation that your subscriptions may be "
                         f"used with paid overages and additional API spending disabled. Run {cli()} setup, or add "
                         "--subscription-only to this one command.")
-CLAUDE_MISSING = ("Factory setup required: Claude is configured for this task, but this project has no saved "
+CLAUDE_MISSING = ("Verrun setup required: Claude is configured for this task, but this project has no saved "
                   f"authorization to use your Claude subscription. Run {cli()} setup, or add --authorize-claude "
                   "to this one command.")
 
 
 class Providers:
     """The official CLIs for one command. subscription and claude: the consents this command has, from its
-    flags or from ./factory setup. A signed-in CLI alone is never taken as either."""
+    flags or from ./verrun setup. A signed-in CLI alone is never taken as either."""
 
     REUSE = 60  # seconds a passed check serves this command again: two reviews in parallel, not a cache
 
@@ -526,7 +526,7 @@ class Providers:
         print(f"[{label}] {model['model']} · {'effort ' + effort if effort else 'model preset'} · starting", flush=True)
         print(f"[{label}] {detail}", flush=True)
         argv = adapter.command(executable, spec["arguments"], model, schema)
-        settings = self.cfg["factory"]
+        settings = self.cfg["verrun"]
         result = run_streaming(argv, cwd, label, settings["timeout_seconds"], settings["heartbeat_seconds"],
                                adapter.prompt(prompt), environment(), self.cancel)
         if "requires approval" in result.stderr.lower() or "permission denied" in result.stderr.lower():

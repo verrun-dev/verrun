@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from .core import (Blocked, FactoryError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
+from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from . import prompts
 from .display import effort_text
@@ -114,7 +114,7 @@ class Workflow(Rules):
             return model
         provider = choice["provider"]
         name = choice.get("model") or self.cfg["providers"][provider].get("default_model")
-        require(name, f"Set default_model for {provider} in factory.toml or pass --model")
+        require(name, f"Set default_model for {provider} in verrun.toml or pass --model")
         moved = {**model, "provider": provider, "model": name}
         if provider == "gemini":
             moved.pop("effort", None)
@@ -147,10 +147,10 @@ class Workflow(Rules):
                 raise Blocked(
                     f"Running the remaining stages on {choice['provider']} gives a writer and its reviewer the same "
                     f"provider, and pipeline {self.pipeline} requires cross-provider review. No model was called. "
-                    f'Set independence = "session" under [pipelines.{self.pipeline}] in .ai-factory/factory.local.toml '
+                    f'Set independence = "session" under [pipelines.{self.pipeline}] in .verrun/verrun.local.toml '
                     "and approve again, or keep the configured providers.")
         if choice != current:
-            print(f"[FACTORY] Remaining model stages use {choice['provider']} / "
+            print(f"[VERRUN] Remaining model stages use {choice['provider']} / "
                   f"{choice['model'] or 'configured or default model'}. Completed stages are kept.", flush=True)
         return choice
 
@@ -305,7 +305,7 @@ class Workflow(Rules):
         needed = planned_instead(self.cfg, self.task, detail)
         if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):
             self.replaced = (detail["pipeline"], needed)
-            print(f"[FACTORY] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
+            print(f"[VERRUN] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
                   f"{risk_source(self.task, detail)}, and {detail['pipeline']} takes low risk only.", flush=True)
         return {**detail, "pipeline": needed} if needed else detail
 
@@ -373,7 +373,7 @@ class Workflow(Rules):
         for name, text in context.items():
             parts.append(f"{name}:\n{text}")
         prompt = "\n\n".join(parts)
-        config = self.cfg["factory"]
+        config = self.cfg["verrun"]
         budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))
         size = len(prompt.encode())
         if size > budget and report and self.verbose:
@@ -626,7 +626,7 @@ class Workflow(Rules):
                 raise Rejected(str(error)) from error
             unchanged = sum(change["before"] == change["after"] for change in proposed)
             if unchanged:
-                print(f"[FACTORY] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
+                print(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
                       f"change{'s' * (unchanged == 1)} nothing", flush=True)
             # An implementation writer may answer a failed check in the task's own tests without a change.
             hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
@@ -642,7 +642,7 @@ class Workflow(Rules):
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.
             self.data.setdefault("reused", []).append(stage)
-            print(f"[FACTORY] {stage} · reused saved result, no model call · {self.shown(artifact['path'])}",
+            print(f"[VERRUN] {stage} · reused saved result, no model call · {self.shown(artifact['path'])}",
                   flush=True)
         return {"binding": binding, "artifact": artifact, "verdict": payload["verdict"],
                 "changes": payload["changes"], **({"refinement": detail} if detail else {}),
@@ -662,7 +662,7 @@ class Workflow(Rules):
     def reviews(self, stage):
         reviews = self.current_reviews(stage)
         pending = [role for role in self.review_roles() if role not in reviews]
-        if self.cfg["factory"]["parallel_reviews"] and pending:
+        if self.cfg["verrun"]["parallel_reviews"] and pending:
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
             # A saved result of the same call is reused without a model call, so only the others are counted.
             binding = {**self.binding(), "stage": stage}
@@ -728,7 +728,7 @@ class Workflow(Rules):
         if verified:
             records = self.checked_quality_records(verified)
             self.data.setdefault("reused", []).append("check:" + stage)
-            print(f"[FACTORY] Reused {stage.upper()} evidence for identical candidate", flush=True)
+            print(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate", flush=True)
             return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir=self.state.directory) as temporary:
             directory = Path(temporary)
@@ -787,7 +787,7 @@ class Workflow(Rules):
 
     def retry_tests(self, reason, limit=None):
         """Send a rejected test proposal back to the test writer, a bounded number of times."""
-        budget = self.cfg["factory"]["max_correction_iterations"]
+        budget = self.cfg["verrun"]["max_correction_iterations"]
         budget = budget if limit is None else min(budget, limit)
         used = self.data.get("red_corrections", 0)
         require(used < budget, f"RED assertion was not demonstrated after {used} test correction(s). {reason}")
@@ -799,7 +799,7 @@ class Workflow(Rules):
         note = f"Test correction {used + 1}/{budget}: {reason[:160]}"
         if self.data["stage"] == "TEST_IMPLEMENTATION":
             self.state.save()
-            print(f"[FACTORY] TEST_IMPLEMENTATION · {note}", flush=True)
+            print(f"[VERRUN] TEST_IMPLEMENTATION · {note}", flush=True)
         else:
             self.state.move("TEST_IMPLEMENTATION", note)
 
@@ -994,7 +994,7 @@ class Workflow(Rules):
                                               "the correction is given back")
 
     def correction(self, reason, *, tests=False, failing=None, source=None):
-        budget = self.cfg["factory"]["max_correction_iterations"]
+        budget = self.cfg["verrun"]["max_correction_iterations"]
         require(self.data["corrections"] < budget, "Correction limit reached; inspect the evidence")
         self.data["corrections"] += 1
         self.data.pop("test_failures", None)
@@ -1017,8 +1017,8 @@ class Workflow(Rules):
     def advance(self, stop=None):
         interrupted = self.interrupted_calls()
         if interrupted:
-            print(f"[FACTORY] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} interrupted "
-                  "before its result was saved. Factory cannot tell whether the provider finished it, so it counts "
+            print(f"[VERRUN] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} interrupted "
+                  "before its result was saved. Verrun cannot tell whether the provider finished it, so it counts "
                   "as made.", flush=True)
         with self.timer.work():
             self._advance(stop)
@@ -1059,7 +1059,7 @@ class Workflow(Rules):
                     self.data["consolidation_from"] = round_name
                     self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
             elif stage == "CHANGES_REQUIRED":
-                require(self.data["plan_revisions"] < 1 + self.cfg["factory"]["max_correction_iterations"],
+                require(self.data["plan_revisions"] < 1 + self.cfg["verrun"]["max_correction_iterations"],
                         "Plan revision limit reached")
                 reviews = self.current_reviews(self.data["consolidation_from"])
                 require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
@@ -1158,7 +1158,7 @@ class Workflow(Rules):
                     "writer, your production changes are kept, and the checks and the final review run again.")
             # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
             # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
-            attempts = 1 + self.cfg["factory"]["max_correction_iterations"]
+            attempts = 1 + self.cfg["verrun"]["max_correction_iterations"]
             because = None
             for attempt in range(1, attempts + 1):
                 try:
@@ -1169,7 +1169,7 @@ class Workflow(Rules):
                     because = f"the controller refused the previous proposal: {str(error)[:160]}"
                     require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "
                                                 f"The last reason: {error}")
-                    print(f"[FACTORY] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
+                    print(f"[VERRUN] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
                           f"writer: {str(error)[:200]}", flush=True)
                     context = {**context,
                                "The controller refused your previous proposal and applied none of it. Send the "
@@ -1185,7 +1185,7 @@ class Workflow(Rules):
                         "add --retry-agent to ask again.")
                 self.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
                                 f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
-                                f"Correction {self.data['corrections']}/{self.cfg['factory']['max_correction_iterations']}: "
+                                f"Correction {self.data['corrections']}/{self.cfg['verrun']['max_correction_iterations']}: "
                                 f"the implementation writer points at a test defect ({names}); "
                                 "the tests return to the test writer")
                 return

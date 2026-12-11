@@ -1,6 +1,6 @@
-"""factory init: make a repository ready for Factory, without a model wherever that is possible.
+"""verrun init: make a repository ready for Verrun, without a model wherever that is possible.
 
-init reads the repository it is run in, never the one Factory is installed in: it shows what the repository
+init reads the repository it is run in, never the one Verrun is installed in: it shows what the repository
 holds and which files say so, makes sure the personal settings exist and are ignored by Git, and checks
 README.md and AGENTS.md. Only a missing or empty document can lead to a model call, one for both, after the
 owner chose a provider and a model, signed in and said yes to exactly that call.
@@ -21,18 +21,31 @@ import tomllib
 from . import prompts
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
-from .core import (SETTINGS, FactoryError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
+from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
 from .display import Display
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, offer_sign_in, override_lines,
                          starter_text, untouched, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
-ENGINE = Path(__file__).resolve().parents[2]  # the checkout Factory runs from: its provider interfaces
-SHARED = ".ai-factory/factory.toml"
-IGNORE_FILE = ".ai-factory/.gitignore"
-IGNORED = ("/factory.local.toml", "/local/")
-DRAFT = ".ai-factory/local/init/draft.json"
+ENGINE = Path(__file__).resolve().parents[2]  # the checkout Verrun runs from: its provider interfaces
+SHARED = ".verrun/verrun.toml"
+EARLIER = ".ai-factory"  # the folder of Factory, the name this tool had before it was Verrun
+
+
+def earlier_settings(root):
+    """What to say in a repository that still has Factory's folder: Verrun reads and changes nothing in it."""
+    return (f"{root} has settings from Factory, the earlier name of Verrun, in {EARLIER}/. Verrun does not read "
+            "them and has changed nothing. Approvals and open tasks do not carry over: finish or cancel them with "
+            "the Factory checkout that made them, then move the settings:\n"
+            f"  git mv {EARLIER} .verrun\n"
+            "  git mv .verrun/factory.toml .verrun/verrun.toml\n"
+            "  mv .verrun/factory.local.toml .verrun/verrun.local.toml   (if you have one)\n"
+            "In verrun.toml and verrun.local.toml, rename the table [factory] to [verrun] and every "
+            f"{EARLIER} to .verrun; in .verrun/.gitignore, /factory.local.toml to /verrun.local.toml.")
+IGNORE_FILE = ".verrun/.gitignore"
+IGNORED = ("/verrun.local.toml", "/local/")
+DRAFT = ".verrun/local/init/draft.json"
 DOCUMENTS = {"README.md": "readme", "AGENTS.md": "agents"}
 CONTEXT_ONLY = "unsupported"  # build_verification in a shared file init wrote: no complete task can run yet
 
@@ -40,7 +53,7 @@ SCHEMA = {"type": "object", "additionalProperties": False,
           "properties": {"readme": {"type": ["string", "null"]}, "agents": {"type": ["string", "null"]}},
           "required": ["readme", "agents"]}
 
-# What discovery never reads: Git's own data, personal Factory settings and state, secrets, build output, caches.
+# What discovery never reads: Git's own data, personal Verrun settings and state, secrets, build output, caches.
 SKIPPED_FOLDERS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".nox",
                    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".gradle", ".idea", ".vscode", "target", "build",
                    "dist", "out", "coverage", "htmlcov", ".next", ".cache", ".eggs"}
@@ -89,7 +102,7 @@ def target_root(cwd, engine=ENGINE):
 
 
 def command(root, engine=ENGINE, cwd=None):
-    """How the owner starts Factory from where they stand: ./factory at the top of Factory's own checkout,
+    """How the owner starts Verrun from where they stand: ./verrun at the top of Verrun's own checkout,
     its full path anywhere else, a subfolder or another worktree included, so a Next line runs as shown."""
     return cli() if cwd is None and cli() != LOCAL else started_as(LOCAL, engine, cwd)
 
@@ -97,7 +110,7 @@ def command(root, engine=ENGINE, cwd=None):
 # ---------------------------------------------------------------- configuration
 
 def context_only(root):
-    """True when the shared settings are the minimal ones init writes: Factory can read the repository,
+    """True when the shared settings are the minimal ones init writes: Verrun can read the repository,
     draft its documents and keep personal settings, but cannot verify a build, so it runs no complete task."""
     path = root / SHARED
     if not path.is_file():
@@ -109,11 +122,11 @@ def context_only(root):
 def shared_text(root):
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-") or "project"
     return "\n".join([
-        "# Shared Factory settings for this repository. Commit this file.",
-        "# Personal settings, such as your provider and model, are in factory.local.toml, which Git ignores.",
+        "# Shared Verrun settings for this repository. Commit this file.",
+        "# Personal settings, such as your provider and model, are in verrun.local.toml, which Git ignores.",
         "schema_version = 2",
         f'project = "{name}"',
-        "# Factory can read this repository, draft README.md and AGENTS.md, and keep your personal settings.",
+        "# Verrun can read this repository, draft README.md and AGENTS.md, and keep your personal settings.",
         "# It cannot run a complete task here yet: build and test verification is not supported for this project.",
         f'build_verification = "{CONTEXT_ONLY}"',
     ]) + "\n"
@@ -132,24 +145,24 @@ def load_context(root, engine=ENGINE, *, include_local=True):
     cfg = {"project": shared.get("project"), "context_only": True, "tasks": {}, "display": {}, "init": {},
            "providers": {name: {k: v for k, v in spec.items() if k != "default_model"}
                          for name, spec in base["providers"].items()},
-           "factory": {"timeout_seconds": base["factory"]["timeout_seconds"],
-                       "heartbeat_seconds": base["factory"]["heartbeat_seconds"], "interactive": True}}
+           "verrun": {"timeout_seconds": base["verrun"]["timeout_seconds"],
+                       "heartbeat_seconds": base["verrun"]["heartbeat_seconds"], "interactive": True}}
     local = safe_path(root, LOCAL_FILE)
     if not include_local or not local.is_file():
         return cfg
     with local.open("rb") as source:
         overrides = tomllib.load(source)
-    require(set(overrides) <= {"factory", "providers", "init", "display"},
-            f"{LOCAL_FILE} has a section this repository cannot use yet: only [factory], [init], [providers.NAME] "
+    require(set(overrides) <= {"verrun", "providers", "init", "display"},
+            f"{LOCAL_FILE} has a section this repository cannot use yet: only [verrun], [init], [providers.NAME] "
             "and [display] apply where build verification is not supported")
-    factory = overrides.get("factory", {})
-    require(set(factory) <= {*CONSENTS, "interactive"} and all(type(v) is bool for v in factory.values()),
-            "Invalid [factory] in factory.local.toml")
-    cfg["factory"].update(factory)
+    verrun = overrides.get("verrun", {})
+    require(set(verrun) <= {*CONSENTS, "interactive"} and all(type(v) is bool for v in verrun.values()),
+            "Invalid [verrun] in verrun.local.toml")
+    cfg["verrun"].update(verrun)
     for name, changes in overrides.get("providers", {}).items():
         require(name in cfg["providers"] and set(changes) <= {"executable"}
                 and isinstance(changes.get("executable", "x"), str) and changes.get("executable", "x")
-                and not changes.get("executable", "x").startswith("-"), "Invalid provider override in factory.local.toml")
+                and not changes.get("executable", "x").startswith("-"), "Invalid provider override in verrun.local.toml")
         cfg["providers"][name].update(changes)
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     cfg["display"] = dict(overrides.get("display", {}))
@@ -168,8 +181,8 @@ def context_report(root, engine=ENGINE):
             "quality": {"java_versions": [], "checks": [], "red": {"argv": ["/not-configured"]}}}
 
 
-NO_CHECKS = ("To run tasks here, replace .ai-factory/factory.toml with one that has [quality], [workspace] and "
-             "[classification], as the Python example in Factory's .ai-factory/README.md shows.")
+NO_CHECKS = ("To run tasks here, replace .verrun/verrun.toml with one that has [quality], [workspace] and "
+             "[classification], as the Python example in Verrun's guide, docs/guide.md, shows.")
 
 
 def load_project(root, engine=ENGINE):
@@ -180,7 +193,7 @@ def checked(root, engine, text):
     """Load the shared settings with a proposed personal file, exactly as the next command will."""
     with tempfile.TemporaryDirectory() as temporary:
         copy = Path(temporary)
-        (copy / ".ai-factory").mkdir()
+        (copy / ".verrun").mkdir()
         (copy / SHARED).write_bytes((root / SHARED).read_bytes())
         (copy / LOCAL_FILE).write_text(text)
         return load_context(copy, engine) if context_only(root) else load_config(copy / SHARED)
@@ -219,8 +232,8 @@ def ignored(root, name):
 
 def ensure_ignored(root, out):
     """Make Git ignore the personal settings and the local state before either exists. Existing rules stay;
-    missing lines are added to .ai-factory/.gitignore, which belongs in version control."""
-    names = (LOCAL_FILE, ".ai-factory/local/state.json")
+    missing lines are added to .verrun/.gitignore, which belongs in version control."""
+    names = (LOCAL_FILE, ".verrun/local/state.json")
     if all(ignored(root, name) for name in names):
         return False
     path = safe_path(root, IGNORE_FILE)
@@ -239,7 +252,7 @@ def ensure_ignored(root, out):
 def prepare_settings(root, engine, out):
     """The shared and personal settings init needs. Returns what happened to each file, for the summary."""
     done = {}
-    require(not (root / ".ai-factory").is_symlink(), "Symlink is outside factory scope: .ai-factory")
+    require(not (root / ".verrun").is_symlink(), "Symlink is outside Verrun scope: .verrun")
     shared = safe_path(root, SHARED)
     if shared.is_file():
         done[SHARED] = "kept"
@@ -262,7 +275,7 @@ def prepare_settings(root, engine, out):
 def offer_checks(root, ask, out):
     """Before the shared settings are written: propose the project's checks, workspace and classification.
 
-    The proposal names commands Factory would run in every task, so only a yes at a terminal makes it the
+    The proposal names commands Verrun would run in every task, so only a yes at a terminal makes it the
     project's settings. It is offered where there are no shared settings yet, or only the ones init wrote for
     reading. Nothing is run here. Returns True when the proposal was written."""
     shared = safe_path(root, SHARED)
@@ -273,8 +286,8 @@ def offer_checks(root, ask, out):
         out(f"No build and test checks are proposed for this repository: {found}.\n")
         return False
     with tempfile.TemporaryDirectory() as folder:  # the engine's own check of the settings, before anyone is asked
-        (Path(folder) / "factory.toml").write_text(found["text"])
-        load_config(Path(folder) / "factory.toml", include_local=False)
+        (Path(folder) / "verrun.toml").write_text(found["text"])
+        load_config(Path(folder) / "verrun.toml", include_local=False)
     out(f"Proposed build and test checks · this looks like {found['shape']}")
     out("\n".join(f"  because: {line}" for line in found["evidence"]))
     out(f"Proposed {SHARED}, nothing written yet:\n")
@@ -287,14 +300,14 @@ def offer_checks(root, ask, out):
     if ask is None:
         out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it.\n")
         return False
-    out("\nIn every task Factory would run these commands in a copy of the repository: "
+    out("\nIn every task Verrun would run these commands in a copy of the repository: "
         + "; ".join(found["commands"]) + ", and the same for one test class or file.")
     if ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
         out("Not accepted. The repository gets settings for reading and drafting only; run init again to be asked "
             "again.\n")
         return False
-    require(not shared.is_symlink() and not (root / ".ai-factory").is_symlink(),
-            "Symlink is outside factory scope: .ai-factory")
+    require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
+            "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)
     out(f"Written: {SHARED}. Read it through and commit it.\n")
     return True
@@ -304,9 +317,9 @@ def offer_checks(root, ask, out):
 
 def readable(name):
     parts = name.split("/")
-    # Factory's own files are not what the project is about, and init writes some of them itself.
+    # Verrun's own files are not what the project is about, and init writes some of them itself.
     return not (any(part in SKIPPED_FOLDERS for part in parts[:-1]) or any(SECRET.search(part) for part in parts)
-                or name.startswith(".ai-factory/") or BINARY.search(name)
+                or name.startswith(".verrun/") or BINARY.search(name)
                 or any(part.startswith(".") and part not in {".github", ".gitlab-ci.yml", ".circleci"}
                        for part in parts))
 
@@ -322,7 +335,7 @@ def text_of(root, name, limit):
     """At most `limit` bytes of a UTF-8 file, or None for anything else: a symlink, binary data, a secret."""
     try:
         path = safe_path(root, name)
-    except FactoryError:
+    except VerrunError:
         return None
     if path.is_symlink() or not path.is_file():
         return None
@@ -504,7 +517,7 @@ def installed(root, cfg):
     for name in cfg["providers"]:
         try:
             found[name] = capabilities(root, cfg, name)[0]
-        except FactoryError:
+        except VerrunError:
             continue
     return found
 
@@ -527,7 +540,7 @@ def model_choices(root, name, executable):
             return ADAPTERS["codex"].catalog(executable, root)
         if name == "gemini":
             return {model: [] for model in sorted(ADAPTERS["gemini"].catalog(executable, root))}
-    except FactoryError:
+    except VerrunError:
         return {}
     return {}
 
@@ -568,7 +581,7 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
         out(f"Models {NAMES[name]} lists for this account (read from the CLI, no model call):")
         out("\n".join(f"  {index}. {model}" for index, model in enumerate(list(listed)[:25], 1)))
     else:
-        out(f"{NAMES[name]} has no model list Factory can read without a model call. Enter a model ID"
+        out(f"{NAMES[name]} has no model list Verrun can read without a model call. Enter a model ID"
             + (", such as claude-opus-5-5" if name == "claude" else "") + ".")
     answer = ask("Model" + (f" ({default})" if default else "") + ": ").strip()
     if answer.isdigit() and listed and 1 <= int(answer) <= min(len(listed), 25):
@@ -614,8 +627,8 @@ def prompt_for(engine, found, wanted):
 
 
 def draft(root, cfg, model, prompt, wanted):
-    """The one model call. The model returns text; Factory decides which two files it may become."""
-    with tempfile.TemporaryDirectory(prefix="factory-init-") as temporary:
+    """The one model call. The model returns text; Verrun decides which two files it may become."""
+    with tempfile.TemporaryDirectory(prefix="verrun-init-") as temporary:
         folder = Path(temporary)
         schema = folder / "schema.json"
         schema.write_text(json.dumps(SCHEMA))
@@ -677,7 +690,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
     yes = lambda question: ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
     for name in wanted:
         if found["documents"][name] == "empty":
-            out(f"{name} exists but is empty. Factory replaces an empty file only with your yes below, "
+            out(f"{name} exists but is empty. Verrun replaces an empty file only with your yes below, "
                 "and only while it is still empty.")
     prompt = prompt_for(engine, found, wanted)
     digest = hashlib.sha256(prompt.encode()).hexdigest()
@@ -718,7 +731,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
                                             "model": model["model"], "documents": drafts,
                                             "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     for name, text in drafts.items():
-        # Rendered as the rest of Factory shows Markdown: Glow on a terminal that has it, the source otherwise.
+        # Rendered as the rest of Verrun shows Markdown: Glow on a terminal that has it, the source otherwise.
         out(f"\n----- Draft {name} ({len(text.splitlines())} lines) -----")
         screen.markdown(text.rstrip() + "\n")
         out(f"----- End of {name} -----")
@@ -759,10 +772,10 @@ def summary(root, engine, found, settings, cfg):
     lines.append("")
     lines.append("Documentation and personal settings are ready.")
     if full:
-        lines += ["Factory can run complete tasks in this repository once setup has checked your providers and "
+        lines += ["Verrun can run complete tasks in this repository once setup has checked your providers and "
                   "saved your consents.", "", "Next", f"  {cmd} setup"]
     else:
-        lines += ["Factory cannot run a complete task in this repository yet: build and test verification is not "
+        lines += ["Verrun cannot run a complete task in this repository yet: build and test verification is not "
                   "supported for this project.", "", "Next",
                   f"  {cmd} setup    choose your provider and model, sign in and save your consents"]
     return lines, True
@@ -771,7 +784,7 @@ def summary(root, engine, found, settings, cfg):
 def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None):
     """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
     screen: where a draft is previewed; by default the display the owner's settings describe."""
-    out(f"Factory init · {root}")
+    out(f"Verrun init · {root}")
     out("Reads the repository without running any of its commands. No model is called without your yes.\n")
     found = discover(root)
     out(overview_text(found))
@@ -816,8 +829,8 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     is shown and kept, and only the choices changed here are written, line by line.
     """
     cmd = command(root, engine)
-    out(f"Factory setup · {root}")
-    out("Build and test verification is not supported for this project yet, so setup prepares what Factory can "
+    out(f"Verrun setup · {root}")
+    out("Build and test verification is not supported for this project yet, so setup prepares what Verrun can "
         "do here: your provider and model, its sign-in and your consents.\n")
     prepare_settings(root, engine, out)
     cfg = load_project(root, engine)
@@ -828,7 +841,7 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
         own = override_lines(before)
         out(f"Personal settings: {LOCAL_FILE} exists" + (". Your settings, kept as they are:\n" + "\n".join(own)
                                                          if own else "."))
-    consents = " · ".join(f"{name}: {'yes' if cfg['factory'].get(name) else 'no'}" for name in CONSENTS)
+    consents = " · ".join(f"{name}: {'yes' if cfg['verrun'].get(name) else 'no'}" for name in CONSENTS)
     out("  " + consents)
     if ask is None:
         out(f"Nothing was changed. Run {cmd} setup in a terminal to choose a provider and save your consents.")
@@ -844,11 +857,11 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
         text = with_setting(with_setting(text, "init", "provider", model["provider"]), "init", "model", model["model"])
     provider = model["provider"] if model else cfg["init"].get("provider")
     for name, (give, take_back) in CONSENTS.items():
-        current = cfg["factory"].get(name, False)
+        current = cfg["verrun"].get(name, False)
         if name == "claude_authorized" and provider != "claude" and not current:
             continue
         if yes(take_back if current else give):
-            text = with_setting(text, "factory", name, not current)
+            text = with_setting(text, "verrun", name, not current)
     if text != before:
         out(f"\nChanges to {LOCAL_FILE}:")
         out("\n".join(f"  {line}" for line in text.splitlines() if line not in before.splitlines()) or "  (values only)")
@@ -865,11 +878,11 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     chosen = saved["init"].get("provider")
     lines = ["", "Status",
              f"  Provider and model: {(NAMES[chosen] + ' / ' + saved['init']['model']) if chosen else 'not chosen'}",
-             "  Subscription use confirmed: " + ("yes" if saved["factory"].get("subscription_confirmed") else "no"),
+             "  Subscription use confirmed: " + ("yes" if saved["verrun"].get("subscription_confirmed") else "no"),
              "  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()),
-             "Factory cannot run a complete task in this repository yet: build and test verification is not "
+             "Verrun cannot run a complete task in this repository yet: build and test verification is not "
              "supported for this project."]
     if missing:
         lines += ["", "Next", f"  {cmd} init    draft or check {' and '.join(missing)}"]
     out("\n".join(lines))
-    return 0 if chosen and saved["factory"].get("subscription_confirmed") and not missing else 1
+    return 0 if chosen and saved["verrun"].get("subscription_confirmed") and not missing else 1

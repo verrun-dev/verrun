@@ -15,10 +15,10 @@ import unittest
 import xml.etree.ElementTree as ET
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS / "src"))
 
-from factory_engine.core import ENGINE, ENGINE_FILES, Blocked, engine_argv, quality_checks
-from factory_engine.quality import Quality, junit
+from verrun.core import ENGINE, ENGINE_FILES, Blocked, engine_argv, quality_checks
+from verrun.quality import Quality, junit
 
 RUNNER = ENGINE / "unittest_junit.py"
 MARKER = "[F001 regression]"
@@ -56,7 +56,7 @@ class Project(unittest.TestCase):
 class RunnerTest(Project):
     def test_it_is_one_file_that_imports_nothing_but_the_standard_library(self):
         source = RUNNER.read_text()
-        self.assertNotIn("factory_engine", source.replace("unittest_junit.py", ""))
+        self.assertNotIn("verrun", source.replace("unittest_junit.py", ""))
         imported = {line.split()[1].split(".")[0] for line in source.splitlines() if line.startswith(("import ", "from "))}
         self.assertLessEqual(imported, set(sys.stdlib_module_names))
         # Started by path with any Python, from the project's folder: the engine is not on its import path.
@@ -201,7 +201,7 @@ class JobsTest(Project):
                 self.assertIn("--- test_other.py (exit code 1)", together.stderr, "what a failing file printed is kept")
 
     def test_nothing_but_the_report_is_written_in_the_project_and_only_when_the_tests_are_done(self):
-        # The Factory tests read their repository's Git status: parts of the report that came and went in the
+        # The Verrun tests read their repository's Git status: parts of the report that came and went in the
         # project made tests in another process fail, though nothing they tested had changed.
         self.write_tests(HEAD + KEPT)
         self.write_tests(textwrap.dedent("""
@@ -274,7 +274,7 @@ class EnginePathTest(unittest.TestCase):
     def test_the_placeholder_is_one_whole_argument_and_becomes_a_path_into_the_running_engine(self):
         quality_checks(self.settings())
         started = engine_argv(["python3", "{engine_unittest_junit}", "--output", "build/t.xml"])
-        self.assertEqual(Path(started[1]), SCRIPTS / "factory_engine/unittest_junit.py")
+        self.assertEqual(Path(started[1]), SCRIPTS / "src/verrun/unittest_junit.py")
         self.assertTrue(Path(started[1]).is_file())
         self.assertEqual(set(ENGINE_FILES.values()), {"unittest_junit.py"}, "a fixed list, never a path a project wrote")
 
@@ -307,7 +307,7 @@ class VerdictTest(Project):
 
     def cfg(self):
         python = [sys.executable, "-B", "{engine_unittest_junit}", "--path", "src"]
-        return {"factory": {"timeout_seconds": 60, "heartbeat_seconds": 15},
+        return {"verrun": {"timeout_seconds": 60, "heartbeat_seconds": 15},
                 "quality": {"diff": ["git", "diff", "--check"], "build_directories": ["build"], "java_versions": [],
                             "red": {"argv": [*python, "--output", "build/red.xml", "{test_file}"],
                                     "reports": "build/red.xml", "failure_types": ["AssertionError"]},

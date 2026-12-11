@@ -1,10 +1,9 @@
-#!/usr/bin/env python3
-"""Terminal entry point for the local factory."""
+"""The verrun command."""
 
 import sys
 
 if sys.version_info < (3, 11):
-    sys.exit(f"The factory needs Python 3.11 or newer. This is Python {sys.version.split()[0]}, the first python3 "
+    sys.exit(f"Verrun needs Python 3.11 or newer. This is Python {sys.version.split()[0]}, the first python3 "
              "on your PATH. Install a newer one (on macOS: brew install python@3.13) and put it first on PATH.")
 
 import argparse
@@ -19,36 +18,36 @@ import subprocess
 import termios
 import tomllib
 
-from factory_engine import commit, initialize, views, worktree
-from factory_engine.cli import cli, started_as, use
-from factory_engine.core import (Blocked, FactoryError, INTERRUPTED, State, atomic_write, load_config, require,
+from . import __version__, commit, initialize, views, worktree
+from .cli import INSTALLED, cli, started_as, use
+from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
-from factory_engine.display import Display, VIEWERS
-from factory_engine.intake import KINDS, PRIORITIES, load_tasks, register
-from factory_engine.onboarding import configure, doctor_text, ready, setup, show_models, survey
-from factory_engine.providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
-from factory_engine.quality import Quality
-from factory_engine.workflow import LimitReached, Unauthorized, Workflow
+from .display import Display, VIEWERS
+from .intake import KINDS, PRIORITIES, load_tasks, register
+from .onboarding import configure, doctor_text, ready, setup, show_models, survey
+from .providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
+from .quality import Quality
+from .workflow import LimitReached, Unauthorized, Workflow
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]  # a source checkout's top; of no interest once installed
 
 HELP = """\
-The local AI factory: from one sentence to a tested, reviewed change you approve.
+Verrun: from one sentence to a tested, reviewed change you approve. Automate the work, keep the control.
 
 Two commands to remember:
   new "what you want"   start a task and answer its questions
   status                where every task is, and the exact command that comes next
 
 Add --auto to new, run or resume and the command answers the approvals itself, up to a local commit
-on factory/ID. It stops for you at anything unexpected, and merging is still yours.
+on verrun/ID. It stops for you at anything unexpected, and merging is still yours.
 
 Everyday:
   new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
   status [ID]           one task, or all of them
   resume ID             continue a task that stopped
   diff ID               the change, in the terminal or with --open in your diff viewer
-  commit ID             the approved change as one local commit on factory/ID
+  commit ID             the approved change as one local commit on verrun/ID
 
 First time on this machine:
   init                  read this repository, create your personal settings, check README.md and AGENTS.md
@@ -137,7 +136,7 @@ AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk de
 PERSON_RISKS = {"deep"}
 
 
-AUTO_HELP = ("answer the approvals for this one command and end in a local commit on factory/ID; nothing is "
+AUTO_HELP = ("answer the approvals for this one command and end in a local commit on verrun/ID; nothing is "
              "merged or pushed, and it stops for a person at anything unexpected")
 MAX_CALLS_HELP = ("with --auto: the most model calls the task may use in total; by default the planned ones and "
                   "one round more, a plan revision or a correction with its reviews")
@@ -189,7 +188,7 @@ class Auto:
         asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are."""
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
-            return "the source, the specification or the factory rules changed since the last approval"
+            return "the source, the specification or the Verrun rules changed since the last approval"
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
         if calls is not None and not self.within(flow, planned=calls):
@@ -213,7 +212,7 @@ class Auto:
                 allowed = not flow.data["model_calls"]["extra"]
                 rule = ("allowed as the one round an automatic run takes by itself" if allowed
                         else "not allowed: the task has had its one round, and another waits for you")
-            print(f"[FACTORY] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
+            print(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
                   f"{approved} approved · {rule} · why: {reason}", flush=True)
             return allowed
         return answer
@@ -233,7 +232,7 @@ def ask_for_more(flow):
 
 def setup_required(reason, then):
     """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
-    print("\n".join(["", "[FACTORY] Factory setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
+    print("\n".join(["", "[VERRUN] Verrun setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
                      "Then:", f"  {then}", "", "No model call was started."]), flush=True)
 
 
@@ -255,7 +254,7 @@ def step_name(flow):
 
 def limit_reached(flow, error):
     """The typed --max-calls is used up: nothing more starts, and only the owner can raise it."""
-    print("\n".join(["", "[FACTORY] Model call limit reached", "", f"  Task         {flow.task['id']}",
+    print("\n".join(["", "[VERRUN] Model call limit reached", "", f"  Task         {flow.task['id']}",
                      f"  Calls used   {error.made}", f"  Limit        {error.limit}", f"  Next step    {step_name(flow)}",
                      "", "No additional model call was started.", "Your task and candidate are saved.", "",
                      "To continue, explicitly increase --max-calls."]), flush=True)
@@ -263,7 +262,7 @@ def limit_reached(flow, error):
 
 def sign_in_required(flow, provider):
     """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
-    print("\n".join(["", "[FACTORY] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
+    print("\n".join(["", "[VERRUN] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
                      f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
                      "The task, its approvals, the candidate and earlier build results are saved. Nothing "
                      "switches to paid usage or to another provider.", "", "Run:", f"  {cli()} setup", "",
@@ -280,7 +279,7 @@ def permissions(cfg, args):
 
     Nothing else gives them: not the shared configuration, not a signed-in CLI, not a provider remembered for a task.
     """
-    saved = cfg["factory"]
+    saved = cfg["verrun"]
     return (getattr(args, "subscription_only", False) or saved.get("subscription_confirmed", False),
             getattr(args, "authorize_claude", False) or saved.get("claude_authorized", False))
 
@@ -344,14 +343,14 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
     def say(message):
         if getattr(flow, "worktree_said", None) != message:
             flow.worktree_said = message
-            print(f"[FACTORY] IDE worktree · {message}", flush=True)
+            print(f"[VERRUN] IDE worktree · {message}", flush=True)
 
     try:
         shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
                               flow.data["edits"], flow.cfg["quality"]["build_directories"])
     except Exception as error:  # whatever it is, the view is not worth a stopped run
         detail = getattr(error, "stderr", None)
-        known = isinstance(error, (FactoryError, OSError, subprocess.SubprocessError))
+        known = isinstance(error, (VerrunError, OSError, subprocess.SubprocessError))
         say("not updated: " + (detail.decode(errors="replace").strip() if detail else
                                str(error) if known else f"{type(error).__name__}: {error}"))
         return None
@@ -455,8 +454,8 @@ def commit_offer(flow):
     try:
         if commit.available(flow) is None:
             return commit.branch(flow.task["id"])
-    except (FactoryError, OSError, subprocess.SubprocessError) as error:
-        print(f"[FACTORY] No local commit is offered: {error}", flush=True)
+    except (VerrunError, OSError, subprocess.SubprocessError) as error:
+        print(f"[VERRUN] No local commit is offered: {error}", flush=True)
     return None
 
 
@@ -485,8 +484,8 @@ def commit_command(flow, first=None, *, approved=False):
             made = commit.create(flow.root, planned)
             print(f"Committed {made[:10]} on {planned['branch']}. Nothing was merged or pushed.")
         print(planned["position"])
-    except (FactoryError, OSError, subprocess.SubprocessError) as error:
-        print(f"[FACTORY] Not committed: {error}", file=sys.stderr)
+    except (VerrunError, OSError, subprocess.SubprocessError) as error:
+        print(f"[VERRUN] Not committed: {error}", file=sys.stderr)
         if approved:
             print(f"The approval stands. When that is solved: {views.command(flow, 'commit')}", file=sys.stderr)
         return 1
@@ -497,22 +496,22 @@ def commit_command(flow, first=None, *, approved=False):
 def retire_worktree(flow):
     """After a commit the IDE worktree has done its job. It goes, unless it holds something the owner made.
 
-    The same check as ./factory worktree ID --remove. Whatever happens here, the commit stands.
+    The same check as ./verrun worktree ID --remove. Whatever happens here, the commit stands.
     """
     key, place = flow.task["id"], worktree.location(flow.root, flow.task["id"])
     if not place.exists():
         return
     try:
         kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
-    except (FactoryError, OSError, subprocess.SubprocessError) as error:
-        print(f"[FACTORY] IDE worktree · not removed: {error}", flush=True)
+    except (VerrunError, OSError, subprocess.SubprocessError) as error:
+        print(f"[VERRUN] IDE worktree · not removed: {error}", flush=True)
         return
     if kept:
-        print("\n".join([f"[FACTORY] IDE worktree · kept, because the factory did not write these: {place}",
+        print("\n".join([f"[VERRUN] IDE worktree · kept, because Verrun did not write these: {place}",
                          *("  " + name for name in kept),
                          f"Move or restore them, then: {views.command(flow, 'worktree', '--remove')}"]), flush=True)
     else:
-        print(f"[FACTORY] IDE worktree · removed: {place}", flush=True)
+        print(f"[VERRUN] IDE worktree · removed: {place}", flush=True)
 
 
 def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None):
@@ -534,17 +533,17 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
                 summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls)
                 planned[:] = [calls] if calls is not None and summary else []
-            except (FactoryError, KeyError, OSError):
+            except (VerrunError, KeyError, OSError):
                 # The explanation is a convenience. The exact identity can always be approved as it is.
                 summary = False
             if summary is None:
-                print("[FACTORY] The source changed while this approval was prepared. Nothing was approved; "
+                print("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
                       "run the command again.", flush=True)
                 return False
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk))] if reason]
             if auto and risk and not refused:
-                print(f"\n[FACTORY] Automatic run · the task's risk is {risk}, which a person approves. "
+                print(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                       "You are asked here; nothing is approved without your answer.", flush=True)
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
             elif auto:
@@ -570,7 +569,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 print(flush=True)
                 commit_command(flow, approved=True)
         elif refused:
-            print(f"\n[FACTORY] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
+            print(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
                   f"A person decides from here: {views.command(flow, 'approve')}", flush=True)
         elif asked:
             print("\nNot approved. Nothing was changed.", flush=True)
@@ -611,11 +610,12 @@ def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
 def build_parser():
     parser = argparse.ArgumentParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"verrun {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
-    commands.add_parser("init", help="read the repository you are in and prepare it for Factory")
+    commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
     commands.add_parser("setup", help="check this machine and create personal settings")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
@@ -676,7 +676,7 @@ def build_parser():
         if name == "worktree":
             sub.add_argument("--open", action="store_true", help=f"open the worktree in your editor ({cli()} config)")
             sub.add_argument("--remove", action="store_true",
-                             help="remove the worktree, unless it holds changes the factory did not write")
+                             help="remove the worktree, unless it holds changes Verrun did not write")
         if name == "commit":
             sub.add_argument("--message", help="the first line of the commit message instead of the generated one")
         if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
@@ -721,7 +721,7 @@ def flow_for(root, cfg, task, state, args):
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
     # Dependencies a check downloads stay here between tasks, in the ignored local area (cache_env).
-    kept = root / cfg["factory"]["local_directory"] / "cache/consumers"
+    kept = root / cfg["verrun"]["local_directory"] / "cache/consumers"
     return Workflow(root, cfg, task, state, providers, Quality(cfg, kept))
 
 
@@ -782,7 +782,7 @@ def diff(flow, screen, args):
                 with flow.state.lock():
                     shown = mirror(flow, screen)
             except Blocked:
-                print("[FACTORY] IDE worktree · left as it is: a run owns this task and keeps it up to date")
+                print("[VERRUN] IDE worktree · left as it is: a run owns this task and keeps it up to date")
         review(flow, screen, found, args.viewer, shown)
         return 0
     if not screen.rich():
@@ -805,14 +805,14 @@ def worktree_command(flow, screen, args):
             kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
             if kept:
                 print("\n".join([f"Kept {worktree.location(flow.root, key)}.",
-                                 "The factory did not write these, so it does not delete them:",
+                                 "Verrun did not write these, so it does not delete them:",
                                  *("  " + name for name in kept),
                                  "Move or restore them, then run the command again."]))
                 return 1
             print(f"{key} has no IDE worktree now. The candidate and its approvals are unchanged.")
             return 0
-    except (FactoryError, OSError, subprocess.SubprocessError) as error:
-        print(f"[FACTORY] IDE worktree · not removed: {error}", file=sys.stderr)
+    except (VerrunError, OSError, subprocess.SubprocessError) as error:
+        print(f"[VERRUN] IDE worktree · not removed: {error}", file=sys.stderr)
         return 1
     if "baseline" not in flow.data:
         print(f"{key} has no approved starting point yet, so there is nothing to show.")
@@ -845,13 +845,13 @@ def auto_result(flow):
     key = flow.task["id"]
     try:
         made = flow.data["stage"] == "COMPLETED" and commit.recorded(flow.root, flow.candidate_hash())
-    except (FactoryError, KeyError, OSError, subprocess.SubprocessError):
+    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         made = None
     if made:
-        print(f"\n[FACTORY] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
+        print(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
               "Nothing was merged or pushed: read it, then merge it yourself.", flush=True)
         return 0
-    print(f"\n[FACTORY] Automatic run stopped for you at {key}. See Next above.", flush=True)
+    print(f"\n[VERRUN] Automatic run stopped for you at {key}. See Next above.", flush=True)
     return STOPPED
 
 
@@ -878,7 +878,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
         setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
         return STOPPED
     if auto:
-        print(f"[FACTORY] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+        print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
     else:
         try:
             go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
@@ -894,7 +894,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
-            print(f"\n[FACTORY] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+            print(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
                   "not ready. Nothing was approved.")
         return STOPPED if auto and state.data["stage"] != "FAILED" else code
     print(f"\nSpecification · {flow.spec_path.relative_to(root).as_posix()}\n", flush=True)
@@ -906,8 +906,8 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
 
 
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
-    """root: the repository to work on. None: the Git repository the owner stands in, so Factory started by its
-    full path works on that one; Factory's own checkout outside any repository, as before.
+    """root: the repository to work on. None: the Git repository the owner stands in, so Verrun started by its
+    full path works on that one; Verrun's own checkout outside any repository, as before.
     session: the model calls of the command the owner typed, shared by the commands it runs in turn.
     chained: this command is one of those, so the next one says what there is to say.
     typed: the command the owner typed, when this one was started by it.
@@ -927,24 +927,26 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
     auto = Auto(typed, limit) if wants_auto else carried
     session = [] if session is None else session
     # init and setup prepare the checkout the owner stands in, a linked worktree included. Task commands keep
-    # working on Factory's own checkout for its own repository and its worktrees, as before.
+    # working on Verrun's own checkout for its own repository and its worktrees, as before.
     standing = (initialize.git_root(Path.cwd()) if args.command in {"init", "setup"}
                 else initialize.target_root(Path.cwd(), ROOT)) if root is None else root
-    # Outside any Git repository only Factory's own folder is a place to work in (a candidate copy of the engine
-    # has no .git): anywhere else a command would quietly work on Factory's checkout instead of the owner's.
+    # Outside any Git repository only Verrun's own folder is a place to work in (a candidate copy of the engine
+    # has no .git): anywhere else a command would quietly work on Verrun's checkout instead of the owner's.
     require(standing is not None or Path.cwd().resolve().is_relative_to(ROOT.resolve()),
             f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
+        require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
         code = initialize.init(root, ROOT, ask=input if interactive else None)
         # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
         if code != 0 or not interactive or not initialize.continue_to_setup(root, ROOT, input):
             return code
         args.command = "setup"
-    if not (root / ".ai-factory/factory.toml").is_file():
-        raise Blocked(f"Factory is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
+    if not (root / ".verrun/verrun.toml").is_file():
+        require(not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
+        raise Blocked(f"Verrun is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
     if initialize.context_only(root):
         if args.command == "setup":
             return initialize.context_setup(root, ROOT, ask=input if interactive else None)
@@ -958,19 +960,19 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             code = show_models(root, initialize.context_report(root, ROOT), args)
             print("\nThese are the engine's defaults. " + initialize.NO_CHECKS)
             return code
-        raise Blocked(f"Factory cannot run {args.command} in this repository yet: .ai-factory/factory.toml does not "
+        raise Blocked(f"Verrun cannot run {args.command} in this repository yet: .verrun/verrun.toml does not "
                       f"say how to build and test it. What works here now: {cmd} init, {cmd} setup, {cmd} doctor and "
                       f"{cmd} models. " + initialize.NO_CHECKS)
-    cfg = load_config(root / ".ai-factory/factory.toml")
+    cfg = load_config(root / ".verrun/verrun.toml")
     load_tasks(root, cfg)
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False))
-    local = safe_path(root, cfg["factory"]["local_directory"])
+    local = safe_path(root, cfg["verrun"]["local_directory"])
     if command in {"new", "intake"}:
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
         key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake")
-        print(f"[FACTORY] {key} · {'registered' if created else 'duplicate of existing task'}")
+        print(f"[VERRUN] {key} · {'registered' if created else 'duplicate of existing task'}")
         cfg["tasks"].clear()
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
@@ -979,11 +981,11 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             setup_required(SUBSCRIPTION_REASON, typed)
             return STOPPED
         if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
-            print("[FACTORY] Automatic run not started: the task already exists and is past its registration. "
+            print("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
                   f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
-                auto or (cfg["factory"].get("interactive", True) and at_terminal())):
+                auto or (cfg["verrun"].get("interactive", True) and at_terminal())):
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
@@ -1004,7 +1006,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         emit({"tasks": entries}) if args.json else print(views.list_text(entries))
         return 0
     if command == "backlog":
-        backlog = root / ".ai-factory/BACKLOG.md"  # optional: a project's own list of recommendations
+        backlog = root / ".verrun/BACKLOG.md"  # optional: a project's own list of recommendations
         if backlog.is_file():
             screen.markdown(backlog.read_text())
         print("\n" + views.list_text([e for e in views.task_list(root, cfg, local)]))
@@ -1020,7 +1022,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             for key, task in pending:
                 stage = State(safe_path(local, task["id"]), task).data["stage"]
                 waiting = set(task.get("dependencies", [])) - completed
-                print(f"[FACTORY] Batch preview · {key} · {stage}"
+                print(f"[VERRUN] Batch preview · {key} · {stage}"
                       + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
             return 0
         while pending:
@@ -1029,14 +1031,14 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             require(eligible is not None, "Batch has unmet dependencies")
             key, task = eligible
             pending.remove(eligible)
-            print(f"[FACTORY] Batch · {key}")
+            print(f"[VERRUN] Batch · {key}")
             flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
                      if getattr(args, opt.replace("-", "_"), False)]
             if args.pipeline:
                 flags += ["--pipeline", args.pipeline]
             result = main(["run", key, "--non-interactive", *flags], root)
             if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
-                print(f"[FACTORY] Batch stopped at {key}")
+                print(f"[VERRUN] Batch stopped at {key}")
                 return result
             completed.add(key)
         return 0
@@ -1064,7 +1066,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         return 0
     task = find(args.task)
     if not task and command == "show" and re.fullmatch(r"R(?:[1-9]|1[0-2])", args.task):
-        backlog = root / ".ai-factory/BACKLOG.md"
+        backlog = root / ".verrun/BACKLOG.md"
         for section in re.split(r"(?=^## R\d+\b)", backlog.read_text() if backlog.is_file() else "", flags=re.M):
             if section.startswith("## " + args.task + " "):
                 screen.markdown(section.strip())
@@ -1124,7 +1126,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             flow.prepare()
             if getattr(args, "recheck", False) and (refusal := flow.recheck_refusal()):
                 # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
-                print(f"[FACTORY] {refusal}", file=sys.stderr)
+                print(f"[VERRUN] {refusal}", file=sys.stderr)
                 return 1
             if command == "report":
                 flow.collect_runs()
@@ -1153,7 +1155,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                     choice = flow.choose_provider(args.provider, args.model)
                 except Blocked as error:
                     # A refused switch changes nothing: the task stays at its checkpoint with its approvals.
-                    print(f"[FACTORY] {error}", file=sys.stderr)
+                    print(f"[VERRUN] {error}", file=sys.stderr)
                     return 1
                 # Naming Claude in this command is the owner's explicit choice of that account for it. A
                 # provider remembered from an earlier command is not: a consent taken back stays taken back.
@@ -1178,12 +1180,12 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                     return 0
             if command in {"plan", "review-plan"} and not flow.planned():
                 # A wrong command is not a reason to stop the task: say what to run instead.
-                print(f"[FACTORY] Pipeline {flow.pipeline} has no plan stage. "
+                print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
                       f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
                 return 1
             interactive = getattr(args, "interactive", None)
             if interactive is None:
-                interactive = cfg["factory"].get("interactive", True)
+                interactive = cfg["verrun"].get("interactive", True)
             if auto:
                 # A risk only a person approves is asked of the owner when they are there; --non-interactive,
                 # interactive = false or no terminal keep the stop.
@@ -1191,7 +1193,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                 # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
                 interactive = True
                 if direct:
-                    print(f"[FACTORY] Automatic run · {typed}\n  {AUTO_STOPS}", flush=True)
+                    print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}", flush=True)
                 unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
                            + views.command(flow, "refine", live=True)
                            or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
@@ -1200,7 +1202,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                            and "its scope was approved before model calls were counted, so no limit can be kept")
                 if unready:
                     describe(flow, verbose=verbose)
-                    print(f"\n[FACTORY] Automatic run stopped: {unready}. Nothing was approved.")
+                    print(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
             elif interactive:
@@ -1266,9 +1268,9 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                 if flow.data["stage"] != stop_stage or not flow.data["events"]:
                     state.move(stop_stage, str(error))
             else:
-                print(f"[FACTORY] {error}", file=sys.stderr)
+                print(f"[VERRUN] {error}", file=sys.stderr)
             if isinstance(error, ProcessFailure) and error.kind == "quota":
-                print(f"[FACTORY] {getattr(error, 'provider', None) or 'The provider'} is out of quota. "
+                print(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota. "
                       "The checkpoint is saved and nothing switches to paid usage.", flush=True)
             if stopped:
                 # Why it stopped and the exact command that continues it. Never let this hide the error.
@@ -1279,10 +1281,10 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                         sign_in_required(flow, signed_out(error))
                     if isinstance(error, LimitReached):
                         limit_reached(flow, error)
-                except (FactoryError, KeyError, OSError):
+                except (VerrunError, KeyError, OSError):
                     pass
             if auto and flow.data["stage"] != "FAILED":
-                print(f"\n[FACTORY] Automatic run stopped for you: {error}", flush=True)
+                print(f"\n[VERRUN] Automatic run stopped for you: {error}", flush=True)
                 return STOPPED
             return 1
         finally:
@@ -1291,18 +1293,25 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                 state.save()
 
 
-if __name__ == "__main__":
-    if os.environ.get("FACTORY_STARTED_AS"):  # set by the launcher script: how the owner started it
-        use(started_as(os.environ["FACTORY_STARTED_AS"], ROOT))
+def run():
+    """The installed command and python3 -m verrun."""
+    if os.environ.get("VERRUN_STARTED_AS"):  # set by the launcher script of a source checkout: how it was started
+        use(started_as(os.environ["VERRUN_STARTED_AS"], ROOT))
+    else:
+        use(INSTALLED)
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        print("\n[FACTORY] Interrupted.", file=sys.stderr)
+        print("\n[VERRUN] Interrupted.", file=sys.stderr)
         sys.exit(130)
-    except BrokenPipeError:  # the reader went away, as in ./factory backlog | head
+    except BrokenPipeError:  # the reader went away, as in ./verrun backlog | head
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(0)
-    except (FactoryError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
+    except (VerrunError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
             subprocess.SubprocessError) as error:
-        print(f"[FACTORY] {error}", file=sys.stderr)
+        print(f"[VERRUN] {error}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()

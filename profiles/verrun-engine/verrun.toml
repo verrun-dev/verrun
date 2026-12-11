@@ -1,9 +1,9 @@
-# Factory working on its own engine. Not read where it lies: it is the .ai-factory folder of a small
+# Verrun working on its own engine. Not read where it lies: it is the .verrun folder of a small
 # repository of its own, the candidate, which holds a copy of this checkout in the folder engine/. A second,
-# stable checkout of Factory runs the task there. The Factory tests in engine/ keep their own example
-# project, engine/.ai-factory, untouched. How to set this up: .ai-factory/profiles/factory-engine/README.md.
+# stable checkout of Verrun runs the task there. The Verrun tests in engine/ keep their own example
+# project, engine/.verrun, untouched. How to set this up: .verrun/profiles/verrun-engine/README.md.
 schema_version = 2
-project = "factory-engine"
+project = "verrun-engine"
 default_pipeline = "fast"
 
 [budget]
@@ -14,18 +14,18 @@ allow_paid_apis = false
 allow_overages = false
 allow_new_subscriptions = false
 
-[factory]
+[verrun]
 parallel_reviews = true
 timeout_seconds = 1800
 heartbeat_seconds = 15
 max_correction_iterations = 2
 resume = "checkpoint"
-local_directory = ".ai-factory/local"
+local_directory = ".verrun/local"
 require_human_approval = true
 interactive = true
 context_budget_bytes = 10240
 
-[factory.context_budgets]
+[verrun.context_budgets]
 refine = 12288
 implement = 10240
 tests = 8192
@@ -133,7 +133,7 @@ plan = false
 # How output looks on an interactive terminal. Nothing here affects a task or an approval.
 # Glow, Delta and Bat are optional: without them, and whenever output is redirected, text is plain.
 # "auto" leaves theme and width to the tool and the terminal. Use theme = "light" or "dark" when the
-# automatic choice gives poor contrast, or FACTORY_THEME=light for one shell.
+# automatic choice gives poor contrast, or VERRUN_THEME=light for one shell.
 [display]
 markdown = "auto"             # auto | glow | plain
 diff = "auto"                 # auto | delta | plain
@@ -141,14 +141,14 @@ syntax_highlighting = "auto"  # auto | never
 theme = "auto"                # auto | light | dark
 width = "auto"                # auto | number of columns
 # Where you review a candidate before the final approval. A personal choice: set it with
-# ./factory config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
+# ./verrun config diff-viewer terminal|intellij|vscode|manual, or custom with your own command.
 diff_viewer = "terminal"
 # "on" also writes each task's candidate to a Git worktree beside the repository, so an IDE shows it as
-# local changes while the factory works. A personal choice: ./factory config worktree on|off.
+# local changes while Verrun works. A personal choice: ./verrun config worktree on|off.
 worktree = "off"
 
 # The engine's own code and tests, checked by the engine's own unittest runner. RED runs the task's one test
-# file; GREEN runs every Factory test, each test file in a process of its own and as many at a time as the machine
+# file; GREEN runs every Verrun test, each test file in a process of its own and as many at a time as the machine
 # has processors (about a minute and a half on six cores, six minutes on one), and stops the task on any failure,
 # error or skip.
 [quality]
@@ -164,8 +164,8 @@ assertion = "a unittest assert method"
 example = 'self.assertEqual(expected, actual, "{marker} reason")'
 
 [[quality.checks]]
-name = "FACTORY-TESTS"
-argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "engine/scripts/factory_tests"]
+name = "VERRUN-TESTS"
+argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "engine/verrun/tests"]
 reports = { tests = "build/tests.xml" }
 
 # The tests read the whole copy: its httpkt profile, documents and modules are fixtures to them.
@@ -175,8 +175,8 @@ prefixes = ["engine/"]
 
 [classification]
 source_extensions = [".py"]
-production_directories = ["engine/scripts"]
-test_directories = ["engine/scripts/factory_tests"]
+production_directories = ["engine/verrun/src"]
+test_directories = ["engine/verrun/tests"]
 documentation_extensions = [".md"]
-documentation_files = ["engine/.ai-factory/README.md"]
+documentation_files = ["engine/verrun/README.md", "engine/verrun/docs/guide.md"]
 documentation_directories = ["engine/docs/architecture"]
