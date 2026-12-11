@@ -1,7 +1,6 @@
 name: CI
 
 # Fake providers and real Git, Python and unittest: no model is called and no credentials are needed.
-# This file takes effect when verrun/ is the root of its own repository.
 on:
   push:
     branches: [main]

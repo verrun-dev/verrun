@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from init_support import ROOT, VERRUN
+from init_support import ROOT, VERRUN  # init_support puts src on the path
 
 PACKAGE = ROOT / "src/verrun"
 PROBE = ("import json, verrun; from verrun import metrics, rules, prompts; "
@@ -87,6 +87,16 @@ class PackageTest(unittest.TestCase):
         done = subprocess.run([str(VERRUN), "status"], cwd=repo, capture_output=True, text=True, env=self.env,
                               stdin=subprocess.DEVNULL, timeout=60)
         self.assertNotIn("earlier name", done.stdout + done.stderr)
+
+
+class SelfHostingProfileTest(unittest.TestCase):
+    def test_the_profile_for_verrun_working_on_itself_loads_and_names_this_layout(self):
+        from verrun.core import load_config
+        cfg = load_config(ROOT / "profiles/verrun-engine/verrun.toml", include_local=False)
+        rules = cfg["classification"]
+        self.assertEqual((rules["production_directories"], rules["test_directories"]), (["engine/src"], ["engine/tests"]))
+        for folder in ("src/verrun", "tests", "docs"):
+            self.assertTrue((ROOT / folder).is_dir(), "engine/ in the candidate is a copy of this repository")
 
 
 if __name__ == "__main__":

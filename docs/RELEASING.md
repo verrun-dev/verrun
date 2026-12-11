@@ -1,6 +1,6 @@
 # Releasing Verrun
 
-Nothing here has been published yet. `OWNER` stands for the GitHub organization, which is not decided: on 2026-12-11 `verrun` was free on PyPI and in homebrew-core, but on GitHub the name belongs to a user account.
+The repository is `verrun-dev/verrun`. No version has been released yet: no tag, nothing on PyPI, no Homebrew tap. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
 
 A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else.
 
@@ -26,8 +26,8 @@ gh release create v0.1.0 dist/verrun-0.1.0-py3-none-any.whl dist/verrun-0.1.0.ta
 From then on these work without PyPI:
 
 ```sh
-pipx install git+https://github.com/OWNER/verrun@v0.1.0
-uv tool install git+https://github.com/OWNER/verrun@v0.1.0
+pipx install git+https://github.com/verrun-dev/verrun@v0.1.0
+uv tool install git+https://github.com/verrun-dev/verrun@v0.1.0
 ```
 
 ## PyPI
@@ -45,13 +45,13 @@ A version on PyPI can never be replaced. A fix is a new version.
 
 ## Homebrew tap
 
-Once: create the repository `OWNER/homebrew-tap` and copy `packaging/homebrew/verrun.rb` to `Formula/verrun.rb` in it. Per release:
+Once: create the repository `verrun-dev/homebrew-tap` and copy `packaging/homebrew/verrun.rb` to `Formula/verrun.rb` in it. Per release:
 
 ```sh
 shasum -a 256 dist/verrun-0.1.0.tar.gz            # goes into sha256 in the formula; url is the same file on PyPI
 brew install --build-from-source ./Formula/verrun.rb && brew test verrun && brew audit --strict verrun
 git commit -am "verrun 0.1.0" && git push
-brew install OWNER/tap/verrun
+brew install verrun-dev/tap/verrun
 ```
 
 Until PyPI has the file, `url` can point at the release asset on GitHub instead.

@@ -27,6 +27,12 @@ classifiers = [
 ]
 dependencies = []  # the standard library only
 
+[project.urls]
+Homepage = "https://github.com/verrun-dev/verrun"
+Documentation = "https://github.com/verrun-dev/verrun/blob/main/docs/guide.md"
+Issues = "https://github.com/verrun-dev/verrun/issues"
+Changelog = "https://github.com/verrun-dev/verrun/blob/main/CHANGELOG.md"
+
 [project.scripts]
 verrun = "verrun.main:run"
 

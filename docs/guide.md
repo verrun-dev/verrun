@@ -17,7 +17,7 @@ verrun setup    # only if you answered no, or to change your choices later
 
 Init reads the repository without running any of its commands and creates your personal settings file, which Git ignores. In a Maven project and in a Python project tested with `unittest` it proposes the build and test settings and writes them only after your yes. Setup checks your tools, guides you through sign-in when needed and saves your consents. It makes no model call.
 
-Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. From a source checkout of Verrun, `verrun` at its top does the same as the installed command, and hints show the command as you started it.
+Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. From a clone of Verrun, `./verrun` at its top does the same as the installed command, and hints show the command as you started it. [Install](../README.md#install) has the ways to get the command.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 

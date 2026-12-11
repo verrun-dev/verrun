@@ -1,10 +1,10 @@
-# Formula for the tap OWNER/homebrew-tap (brew install OWNER/tap/verrun). Not published yet.
+# Formula for the tap verrun-dev/homebrew-tap (brew install verrun-dev/tap/verrun). Not published before v0.1.0.
 # At each release: set url to the sdist of that version and sha256 to its checksum (docs/RELEASING.md).
 class Verrun < Formula
   include Language::Python::Virtualenv
 
   desc "Local-first AI software engineering orchestration with human governance"
-  homepage "https://github.com/OWNER/verrun"
+  homepage "https://github.com/verrun-dev/verrun"
   url "https://files.pythonhosted.org/packages/source/v/verrun/verrun-0.1.0.tar.gz"
   sha256 "REPLACE_WITH_THE_SDIST_SHA256"
   license "Apache-2.0"

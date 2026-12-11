@@ -4,7 +4,7 @@
 
 Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has a separate model review the result, and ends with a commit on a local task branch that you merge yourself.
 
-> **Preview, 0.1.0.** Verrun has been developed and tested on one Maven library and a Python example project. Expect rough edges elsewhere.
+> **Preview, 0.1.0, not released yet.** Verrun has been developed and tested on one Maven library and a Python example project. Expect rough edges elsewhere.
 
 ## What "local" means
 
@@ -12,21 +12,27 @@ Verrun runs on your machine and keeps all its state in your repository and besid
 
 ## Install
 
-Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. The packages below are planned for the first release and are not published yet.
+Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. There is no release yet, so today it installs from this repository.
+
+**With pipx**, from the repository (works now):
 
 ```sh
-brew install verrun/tap/verrun
+pipx install git+https://github.com/verrun-dev/verrun.git
 ```
+
+**From a clone**, with a link on your PATH (works now; `git pull` updates it):
 
 ```sh
-pipx install verrun
+git clone https://github.com/verrun-dev/verrun.git ~/git/verrun && ln -s ~/git/verrun/verrun ~/.local/bin/verrun
 ```
+
+**With Homebrew**, after `v0.1.0` is released (not available yet):
 
 ```sh
-uv tool install verrun
+brew install verrun-dev/tap/verrun
 ```
 
-Until then, install from a source checkout with `pipx install .` or run `./verrun` from its top folder.
+`verrun --version` shows that it works. After `v0.1.0`, `pipx install verrun` and `uv tool install verrun` will install from PyPI.
 
 ## Quick start
 
@@ -61,5 +67,5 @@ No local model inference, no API-key mode, no automatic merge or push, no server
 ## More
 
 - [Guide](docs/guide.md): workflows, commands, approvals, settings.
-- [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had inside the httpkt repository.
+- [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had inside the [httpkt](https://github.com/httpkt/httpkt) repository, where it was developed.
 - License: [Apache 2.0](LICENSE).
