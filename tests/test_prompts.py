@@ -238,6 +238,21 @@ class AgentsGuidanceTest(PromptFixture):
         self.assertIn("was cut at 4096 bytes", prompt, "[F001 regression] the prompt must say the file was cut")
 
 
+class AgentsReadTest(PromptFixture):
+    def test_a_huge_file_is_read_only_up_to_a_bound_far_above_the_limit(self):
+        from verrun import workflow
+        self.assertGreaterEqual(workflow.AGENTS_READ, 8 * workflow.AGENTS_LIMIT)
+        (self.root / "AGENTS.md").write_bytes(b"Start of the guidance.\n" + b"x" * (workflow.AGENTS_READ * 3))
+        seen = []
+        with patch("verrun.workflow.redact", side_effect=lambda text: seen.append(len(text)) or text):
+            found = self.flow().read_agents()
+        self.assertEqual(seen, [workflow.AGENTS_READ], "the search for credentials sees the bounded read only")
+        self.assertEqual((len(found["text"].encode()), found["cut"]), (workflow.AGENTS_LIMIT, True))
+        # A blank start that fills the whole read is still no guidance, and a file of spaces is not cut text.
+        (self.root / "AGENTS.md").write_bytes(b" " * (workflow.AGENTS_READ + 10))
+        self.assertIsNone(self.flow().read_agents())
+
+
 class RecordingProviders:
     def __init__(self):
         self.calls = []

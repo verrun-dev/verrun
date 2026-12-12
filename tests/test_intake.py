@@ -10,7 +10,7 @@ from unittest.mock import patch
 import test_verrun as legacy
 from init_support import PROJECT
 from verrun import main as app
-from verrun.core import Blocked, State, load_config, profile, sha
+from verrun.core import Blocked, State, load_config, profile, selected, sha
 from verrun.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
 from verrun.providers import AgentResult, ProcessResult, run_streaming, tool_activity
 from verrun.workflow import Workflow
@@ -95,6 +95,7 @@ class PhaseThreeTest(unittest.TestCase):
         key, created = register(self.root, self.cfg, text, kwargs.pop("kind", "bug"), "P1", [],
                                 **kwargs)
         self.assertTrue(created)
+        self.cfg["tasks"] = {}  # load_tasks reads every registered task, also when this is not the first
         load_tasks(self.root, self.cfg)
         return key
 
@@ -140,6 +141,66 @@ class PhaseThreeTest(unittest.TestCase):
         manifests = json.loads((flow.state.directory / "context.json").read_text())
         self.assertEqual(list(manifests["paths"]), self.providers.detail["paths"])
         self.assertTrue(all(len(prompt.encode()) < 8192 for prompt in self.providers.inputs[1:]))
+
+    def test_the_project_guidance_is_the_one_the_task_got_with_its_baseline(self):
+        # AGENTS.md outside [workspace] is not part of the baseline, so a change to it stops nothing. Without
+        # the stored text the developer and the reviewer could read different guidance under one approval.
+        self.cfg["workspace"]["files"] = [name for name in self.cfg["workspace"]["files"] if name != "AGENTS.md"]
+        self.assertFalse(selected(self.cfg, "AGENTS.md"))
+        guidance = self.root / "AGENTS.md"
+        guidance.write_text("Guidance one.\n")
+        key = self.register()
+        flow = self.flow(key)
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            guidance.write_text("Guidance two.\n")
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertGreaterEqual(len(self.providers.inputs), 4, "refine, plan and two reviews")
+        for prompt in self.providers.inputs:
+            self.assertIn("Guidance one.", prompt)
+            self.assertNotIn("Guidance two.", prompt)
+        # A new process, as after resume, reads the stored text and not the file.
+        resumed = self.flow(key)
+        resumed.prepare()
+        self.assertIn("Guidance one.", resumed.agents_wording())
+        self.assertEqual(resumed.data["agents"], {"text": "Guidance one.\n", "cut": False})
+        # A task whose approval is older than the stored guidance gets none: its prompts stay as approved.
+        older = self.flow(key)
+        del older.data["agents"]
+        older.state.save()
+        older = self.flow(key)
+        older.prepare()
+        self.assertTrue(older.data["approvals"])
+        self.assertIsNone(older.agents_wording())
+        self.assertIsNone(self.flow(key).data["agents"], "and that is stored, so it holds for the rest of the task")
+        # A new baseline takes the file as it is then.
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / "docs/note.md").write_text("A change inside the workspace.\n")
+        drifted = self.flow(key)
+        with redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(Blocked, "drifted"):
+                drifted.prepare()
+            self.assertTrue(drifted.approve("baseline", self.fixture.confirm))
+        self.assertIn("Guidance two.", drifted.agents_wording())
+        # So does a task that starts now, and one sent back to be refined again.
+        guidance.write_text("Guidance three.\n")
+        fresh = self.flow(self.register("Another change entirely"))
+        fresh.prepare()
+        self.assertEqual(fresh.data["agents"]["text"], "Guidance three.\n")
+        with redirect_stdout(StringIO()):
+            drifted.require_refinement()
+        self.assertNotIn("agents", drifted.data)
+        drifted.prepare()
+        self.assertEqual(drifted.data["agents"]["text"], "Guidance three.\n")
+        # No file at all is stored as that, and stays that when one appears later.
+        guidance.unlink()
+        without = self.flow(self.register("A third change"))
+        without.prepare()
+        self.assertIsNone(without.data["agents"])
+        guidance.write_text("Guidance four.\n")
+        self.assertIsNone(self.flow(without.task["id"]).agents_wording())
 
     def test_stage_schema_limits_verdicts_and_a_rejected_deliverable_is_not_replayed(self):
         # Live regression: the refiner answered APPROVED, which the schema offered but the controller
