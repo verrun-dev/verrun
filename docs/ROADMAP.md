@@ -14,6 +14,24 @@ Still open from that list:
 2. A run with real models of `setup --provider` and of `init --accept-proposal`, which came in after the pilot.
 3. PyPI, as `docs/RELEASING.md` describes.
 
+## Next, in this order
+
+1. **v0.1.1.** What has come in since the tag: `AGENTS.md` in every role's prompt, kept per baseline, and the
+   name of a refused file in the message. Tag, GitHub release, and the formula in the tap moved to it.
+2. **Self-hosting, first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
+   within four to seven model calls. The first attempt, on Standard, used fourteen calls and stopped at the
+   implementation because the plan named two files the approved scope did not hold.
+3. **Fewer calls for small tasks.** A local check, before the plan is reviewed, that every file the plan names
+   is in the baseline or in the approved scope; the reason for a refused edit given to the writer on the retry;
+   and Fast as the route small tasks actually get.
+4. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
+5. **Gradle.** A proposal from `init` and a tested example, as for Maven.
+6. **v0.2.0**, below.
+
+Known limits that are not on that list: `main.py` and `workflow.py` are large and are split only when a change
+is made harder by it; a change in how `codex`, `claude` or `agy` behave can break a run, and only the tests with
+fake providers run in CI.
+
 ## v0.2.0: project conventions learned from verified runs
 
 A finished task sometimes teaches something the next task should know: a compatibility rule, a pitfall in the

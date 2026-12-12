@@ -2,7 +2,7 @@
 
 **Automate the work. Keep the control.**
 
-Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has a separate model review the result, and ends with a commit on a local task branch that you merge yourself.
+Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has the result reviewed in a separate model call, and ends with a commit on a local task branch that you merge yourself.
 
 > **Preview, 0.1.0.** Verrun has been developed and tested on one Maven library and a Python example project. Expect rough edges elsewhere.
 
@@ -54,19 +54,23 @@ verrun diff F001
 | --- | --- |
 | Two pipelines | Fast for small, low-risk changes; Standard adds a reviewed plan |
 | Hard budgets | A limit on model calls per task and a bounded number of correction rounds |
-| Tests that ran | A new test must fail for the expected reason before the change and pass after it; the evidence is the test reports |
-| Independent review | The reviewer is a separate model call that sees the diff and the build results; security-relevant changes get a security review |
+| Tests that ran | Every candidate passes your project's own build and test commands. Where the approved scope has new tests for a fix or a feature, they must also fail for the expected reason before the change; a task on existing tests, or a documentation task, has no such step. The evidence is the test reports |
+| Independent review | The reviewer is a separate model call that sees the diff and the build results, not the writer's session. In the shared defaults the reviewers run on another provider than the writer; with `setup --provider` every role runs on one provider, in separate sessions. Security-relevant changes get a security review |
 | Approvals that bind | An approval covers one exact scope or candidate; when the source, the specification or the rules change, it no longer applies |
 | Resumable | Every stage is checkpointed; a stopped run continues with one command |
 | Git-native | Work happens in copies and optional worktrees; the outcome is a local commit on a task branch |
 
 ## What it does not do
 
-No local model inference, no API-key mode, no automatic merge or push, no server, database or GUI. Build checks are proposed for Maven and Python `unittest` only; other projects write the roughly 25 lines of settings themselves, and Gradle, npm and pytest have no tested example.
+No local model inference, no API-key mode, no automatic merge or push, no server, database or GUI.
+
+Verrun is not a sandbox. The build and test commands you approve run your project's code, with the generated change in it, on your machine and as you. What Verrun controls is which files a model may change, which commands run, and what an approval covers.
+
+ Build checks are proposed for Maven and Python `unittest` only; other projects write the roughly 25 lines of settings themselves, and Gradle, npm and pytest have no tested example.
 
 ## More
 
 - [Guide](docs/guide.md): workflows, commands, approvals, settings.
-- [Roadmap](docs/ROADMAP.md): what comes before `v0.1.0`, and what is planned after it.
+- [Roadmap](docs/ROADMAP.md): what is still open after `v0.1.0`, and what is planned.
 - [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had before 0.1.0.
 - License: [Apache 2.0](LICENSE).
