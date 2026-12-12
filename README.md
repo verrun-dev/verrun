@@ -46,30 +46,30 @@ Both install the same released preview.
 
 ### Providers, CLIs and sign-in
 
-| Provider | CLI | Sign in with |
-| --- | --- | --- |
-| Codex (OpenAI) | `codex` | The CLI's own sign-in; ChatGPT sign-in is required |
-| Claude (Anthropic) | `claude` | The CLI's own sign-in |
-| Gemini (Google) | `agy` | The CLI's own sign-in |
+| Provider | `--provider` | CLI | Sign in |
+| --- | --- | --- | --- |
+| Codex | `codex` | `codex` | Run `codex login` and choose ChatGPT |
+| Claude | `claude` | `claude` | Run `claude auth login --claudeai` |
+| Gemini | `gemini` | `agy` | Open `agy` and sign in with Google |
 
-Sign in with the official CLI itself. Verrun stores no API keys and never reads the sign-in. The provider account controls your credits and any extra usage, so check paid overages in the account's own settings.
+Your provider account controls purchased credits and extra usage. Check those settings before running a task. Verrun limits the number of calls, which can vary in token usage.
 
-To follow `main` instead, clone the repository and link `~/git/verrun/verrun` onto your PATH; `git pull` updates it.
+To follow `main`, link the cloned repository's `verrun` script into a directory on your PATH. Run `git pull` in the clone to update it.
 
 ## Quick start
 
-Start in a Git project you can build locally with Maven or Python `unittest`; `init` proposes checks for those two. For any other project, write the settings by hand: see [manual setup](docs/guide.md). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
+Start in a Git project you can build locally with Maven or Python `unittest`; `init` proposes checks for those two. For other projects, [configure the build checks manually](docs/guide.md#the-build-checks-are-configuration). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
 
 ```sh
 cd ~/git/my-project
-verrun init       # in a terminal, it then asks whether to continue to setup
+verrun init       # review the proposed checks and type y to accept
 verrun doctor
 verrun new bug "Describe a small bug and how to reproduce it"
 ```
 
-- `init` proposes checks for Maven and Python `unittest` and shows the commands before asking to save them.
+- `init` proposes checks for Maven and Python `unittest` and shows the commands before asking to save them. At `[y/N]`, type `y` to save the checks. Pressing Enter declines them.
 - If README.md or AGENTS.md is missing or empty, `init` in a terminal offers to draft it with one model call that you see before anything is written, or you write it yourself and run `init` again. Without a terminal, `init` makes no model call and does not create the missing or empty document; it says what is missing.
-- If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. You get documentation and personal setup, and no complete task.
+- If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. Run `verrun init` again and accept the checks, or configure them manually before starting a task.
 - When `init` finishes cleanly in a terminal, it asks `Continue to setup now? [Y/n]`; Enter continues, so you choose the provider and sign in there. If you answered no, run `verrun setup --provider codex` yourself (or `claude`, `gemini`). With no accepted checks, `setup --provider` is unavailable: plain `verrun setup` only saves your personal provider choice and consents.
 - `.verrun/verrun.toml`, `.verrun/.gitignore`, any `.verrun/policies/` and `.verrun/agents/` overrides, and your `README.md` and `AGENTS.md` belong in Git. `.verrun/verrun.local.toml` and everything under `.verrun/local/` stay local; `init` writes the ignore rules for them.
 - For your first run, read the proposed scope and the final diff before approving. Use the task ID printed by Verrun in the commands below.
@@ -141,6 +141,7 @@ $ git status --short    # prints nothing: your branch and working tree are as th
 | --- | --- |
 | Two pipelines | Fast for small, low-risk changes; Standard adds a reviewed plan |
 | Hard budgets | A hard call cap with `--auto --max-calls N` and a bounded number of correction rounds. A provider can still refuse a call when your allowance runs out |
+| Quota on `main` (unreleased) | `verrun status ID` shows the latest limits Claude reported for that task. If Claude refused calls until a known reset time, Verrun waits for you to [resume](docs/guide.md#when-a-provider-runs-out-of-quota) and skips calls to Claude before that time |
 | Tests that ran | Every candidate passes your project's own build and test commands (GREEN). The scope you approve also says whether new tests must first fail for the expected reason without the change (RED). That needs tests that can run before the change; tests of code that does not exist yet, tasks on existing tests and documentation tasks are verified by GREEN alone. The evidence is the test reports |
 | Independent review | Every review is a separate model call in a session of its own, with the diff and the build results and not the writer's conversation. By default it runs on another provider than the writer; with one subscription it runs on the same provider, in that separate session. Security-relevant changes get a security review |
 | Approvals that bind | An approval covers one exact scope or candidate; when the source, the specification or the rules change, it no longer applies |
