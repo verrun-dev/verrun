@@ -27,8 +27,8 @@ were already in v0.1.0.
    within four to seven model calls. The first attempt, on Standard, used fourteen calls and stopped at the
    implementation because the plan named two files the approved scope did not hold.
 2. **Fewer calls for small tasks.** The reason for a refused edit given to the writer on the retry, and Fast as
-   the route small tasks actually get. The plan check that is delivered stops at new files only, and it stops
-   the task: a plan that changes an existing file outside the scope is still caught at the edit, and a plan
+   the route small tasks actually get. The plan check that is delivered is a heuristic pre-check of the plan's text, not a full
+   validation of the plan. It stops at new files the plan marks as new, and it stops the task: a plan that changes an existing file outside the scope is still caught at the edit, and a plan
    that only needs rewriting within the scope costs a new baseline where a reviewer could have asked for the
    rewrite. Sending the check's finding to the plan's revision instead is the next step.
 3. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
