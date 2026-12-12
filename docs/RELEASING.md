@@ -1,6 +1,6 @@
 # Releasing Verrun
 
-The repository is `verrun-dev/verrun`. `v0.1.0` was tagged and released on GitHub on 2026-12-12 as a preview. Nothing is on PyPI and there is no Homebrew tap yet. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
+The repository is `verrun-dev/verrun`. `v0.1.0` was tagged and released on GitHub on 2026-12-12 as a preview. The Homebrew tap `verrun-dev/homebrew-tap` has had the formula for it since the same day. Nothing is on PyPI. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
 
 A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else.
 
@@ -45,16 +45,21 @@ A version on PyPI can never be replaced. A fix is a new version.
 
 ## Homebrew tap
 
-Once: create the repository `verrun-dev/homebrew-tap` and copy `packaging/homebrew/verrun.rb` to `Formula/verrun.rb` in it. Per release:
+The tap is the repository `verrun-dev/homebrew-tap`, and `Formula/verrun.rb` in it is a copy of `packaging/homebrew/verrun.rb`. Per release, in a clone of the tap:
 
 ```sh
-shasum -a 256 dist/verrun-0.1.0.tar.gz            # goes into sha256 in the formula; url is the same file on PyPI
-brew install --build-from-source ./Formula/verrun.rb && brew test verrun && brew audit --strict verrun
+shasum -a 256 dist/verrun-0.1.0.tar.gz            # goes into sha256 in the formula; url is the same file in the GitHub release
+brew tap verrun-dev/tap "$PWD"                    # the clone as the tap, so the formula is tested before it is pushed
+brew install --build-from-source verrun-dev/tap/verrun && brew test verrun-dev/tap/verrun
+brew audit --strict --online verrun-dev/tap/verrun
 git commit -am "verrun 0.1.0" && git push
-brew install verrun-dev/tap/verrun
+brew uninstall verrun && brew untap verrun-dev/tap && brew install verrun-dev/tap/verrun
+"$(brew --prefix)/bin/verrun" --version           # the full path: another verrun earlier on PATH would answer instead
 ```
 
-Until PyPI has the file, `url` can point at the release asset on GitHub instead.
+Building from source needs Command Line Tools that Homebrew accepts for the macOS version. The formula points at the release asset on
+GitHub; once PyPI has the file, `url` can point there instead. Copy the formula back to
+`packaging/homebrew/verrun.rb` so the two stay the same.
 
 ## Not part of a release
 

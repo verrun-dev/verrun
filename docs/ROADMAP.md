@@ -5,13 +5,14 @@ Nothing below the first section is implemented.
 ## v0.1.0, released as a preview on 2026-12-12
 
 Done: CI green on Python 3.11 and the newest, on Linux and macOS; one whole task with real models on another
-project, run by the author; the tag and the GitHub release.
+project, run by the author; the tag and the GitHub release; the Homebrew tap, with the formula installed and
+tested from it.
 
 Still open from that list:
 
 1. A run with a real provider by someone other than the author.
 2. A run with real models of `setup --provider` and of `init --accept-proposal`, which came in after the pilot.
-3. PyPI and the Homebrew tap, as `docs/RELEASING.md` describes.
+3. PyPI, as `docs/RELEASING.md` describes.
 
 ## v0.2.0: project conventions learned from verified runs
 

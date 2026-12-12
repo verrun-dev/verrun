@@ -12,7 +12,7 @@ Verrun runs on your machine and keeps all its state in your repository and besid
 
 ## Install
 
-Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. The preview is a tag on GitHub; it is not on PyPI or Homebrew yet.
+Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. The preview is a tag on GitHub and a formula in a Homebrew tap; it is not on PyPI yet.
 
 **With pipx**, the released preview:
 
@@ -26,7 +26,7 @@ pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.0
 git clone https://github.com/verrun-dev/verrun.git ~/git/verrun && ln -s ~/git/verrun/verrun ~/.local/bin/verrun
 ```
 
-**With Homebrew** (not available yet, the tap comes later):
+**With Homebrew**, the released preview, built from the source archive of the GitHub release:
 
 ```sh
 brew install verrun-dev/tap/verrun
