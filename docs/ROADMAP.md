@@ -39,14 +39,20 @@ Verrun adds the task ID itself. The model writes a title and one rule, nothing t
 - No secrets and no raw logs in a lesson; the existing check for credential-shaped text applies.
 - No duplicates and no unbounded growth.
 
-### What the code does today, checked on 2026-12-11
+### What the code does today, checked on 2026-12-11 and 2026-12-12
 
-Two things the design depends on are not there yet, and both belong to the work:
+Three things the design depends on are not there yet, and all belong to the work:
 
 - **Agents do not get `AGENTS.md`.** Only the refiner sees it, and only as short excerpts around words that match
   the request (`intake.py`). The other roles get the specification, the role instruction, the file list and the
   plan; they may open `AGENTS.md` in their read-only copy, but nothing gives it to them. The section must be put
   into the prompt of every role that plans, writes or reviews, within a size limit.
+- **No role gets the policies or the project instructions.** A prompt holds the engine's rules, the role's own
+  file under `agents/`, the specification and the stage's context (`compact_prompt` in `workflow.py`).
+  `PROJECT.md`, `WORKFLOW.md` and `policies/*.md` are part of the policy hash, so changing them invalidates
+  approvals, but no model is given them. The default `agents/reviewer.md` asks for a review against "the
+  policies" all the same. Decide which of them a role needs, give it those within the size limit, and make the
+  role files name only what the role receives.
 - **The final reviewer does not see earlier rounds.** It gets the candidate diff and the quality results
   (`workflow.py`). A lesson usually comes from a correction, so the reviewer needs a short account of what was
   corrected and why, taken from the evidence the task already stores, without another model call.
@@ -54,6 +60,32 @@ Two things the design depends on are not there yet, and both belong to the work:
 Also to settle in the design: the result schema is closed and every field is required for every stage
 (`providers.py`), so the new field needs a schema for the final review alone. `providers.py` is a guarded module;
 the release that adds this gives open tasks a new policy hash, once, and says so.
+
+### Until then
+
+A project rule reaches a model for certain only from the role's file: a project that wants its architecture
+rules followed writes them in its own `.verrun/agents/architect.md` and `.verrun/agents/developer.md`, which
+replace the engine's defaults of the same name.
+
+## After v0.1.0: sharper default role instructions
+
+The default role files say what each role delivers and where it may write, and little about what good work looks
+like. Four of them get one or two sentences each, in one commit, when no task is open: the role files are part of
+the policy hash.
+
+| Role | To add |
+| --- | --- |
+| Developer | Follow the pattern of the code next to the change and reuse the helpers already there. Keep error handling explicit: no swallowed failures, no dependency or abstraction the task did not ask for |
+| Architect | Flag abstraction the task does not need, hidden coupling, dependencies that point the wrong way and duplication of what exists |
+| Tester | Tests stay deterministic, with no real network and no timing that can flake. One reason to fail per test, and no existing assertion is weakened |
+| Final reviewer | Readability for the next person, dead code, error handling and departures from the project's conventions. Name only documents the reviewer is given |
+
+The refiner, the orchestrator and the security reviewer stay as they are.
+
+The defaults stay free of any one school of design. SOLID, domain-driven design and the like suit some projects
+and mislead in others, such as infrastructure as code or a small script: a project that wants them says so in its
+own files. The files stay short. Whether the longer ones give better candidates is not measured; try them on one
+task before and after.
 
 ### How it should be built
 
