@@ -82,6 +82,41 @@ class FromOneSentenceTest(AutoRun):
         self.assertEqual(set(self.actors().values()), {f"automatic · {TYPED}"})
         self.assertEqual(self.questions, [])
 
+    def test_same_provider_completes_fast_in_separate_snapshots(self):
+        self.check_single_provider("fast", "low")
+
+    def test_same_provider_completes_standard_in_separate_snapshots(self):
+        self.check_single_provider("standard", "normal")
+
+    def check_single_provider(self, pipeline, risk):
+        from verrun.onboarding import local_configuration
+        cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
+        settings, _ = local_configuration(cfg, ["codex"])
+        (self.root / ".verrun/verrun.local.toml").write_text(settings)
+        calls = []
+        invoke = self.providers.invoke
+
+        def record(role, model, prompt, cwd, schema):
+            calls.append((role, model["provider"], cwd))
+            if role in {"tester", "architect"}:
+                self.assertIn("Current plan:", prompt)
+            if role == "code_reviewer":
+                self.assertIn("Candidate diff:", prompt)
+                self.assertIn("Quality results:", prompt)
+            return invoke(role, model, prompt, cwd, schema)
+
+        self.providers.invoke = record
+        self.providers.detail.update(risk=risk, pipeline=pipeline)
+        self.ok(*NEW, "--subscription-only")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertTrue(self.committed())
+        self.assertEqual(self.stages()[-3:], ["tests", "implement", "final-review"])
+        self.assertEqual({provider for _, provider, _ in calls}, {"codex"})
+        self.assertEqual(len(calls), len({cwd for _, _, cwd in calls}))
+        self.assertEqual(len(calls), 4 if pipeline == "fast" else 7)
+        if pipeline == "standard":
+            self.assertTrue({"planner", "architect", "tester"} <= {role for role, _, _ in calls})
+
     def test_a_refined_task_is_taken_on_with_run(self):
         self.registered()
         code, output = self.auto("run", "F001", "--auto")

@@ -337,6 +337,11 @@ class ConfigAndAdaptersTest(unittest.TestCase):
                 self.assertIn("--model", argv)
             self.assertIn('forced_login_method="chatgpt"', a)
             self.assertIn("--ignore-user-config", a)
+            self.assertIn("--ephemeral", a)
+            self.assertIn("--no-session-persistence", b)
+            for argv in (a, b, c):
+                self.assertTrue({"resume", "--resume", "--continue", "--session-id", "--conversation-id"}
+                                .isdisjoint(argv))
             self.assertIn('model_reasoning_effort="high"', a)
             self.assertIn("--restricted", b)
             self.assertIn("Read,Grep,Glob", b)
@@ -784,6 +789,11 @@ class WorkflowTest(unittest.TestCase):
                                   [{"path": PROD_PATH, "content": "bad"}])
         with self.assertRaisesRegex(Blocked, "scope"):
             validate_result(from_test, {**BASE_ID, "stage": "tests"}, "tests", [TEST_PATH])
+        from_implementation = sample_result({**BASE_ID, "stage": "implement"}, "DELIVERED",
+                                            [{"path": TEST_PATH, "content": "replace the assertions"}])
+        with self.assertRaisesRegex(Blocked, "scope"):
+            validate_result(from_implementation, {**BASE_ID, "stage": "implement"}, "implement", [PROD_PATH])
+
 
 
 if __name__ == "__main__":
