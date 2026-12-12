@@ -97,33 +97,61 @@ class DefaultModelsTest(unittest.TestCase):
         # Fable has a tighter allowance of its own on Claude plans. Three review roles on it by default used up
         # that allowance on ordinary tasks, while Opus counts against the plan's general usage.
         import tomllib
-        for source in (ROOT / "src/verrun/defaults/verrun.toml", ROOT / "profiles/verrun-engine/verrun.toml"):
-            roles = tomllib.loads(source.read_text())["roles"]
+        from verrun.core import load_config
+        defaults = tomllib.loads((ROOT / "src/verrun/defaults/verrun.toml").read_text())["roles"]
+        # Verrun's own settings name no role, so a task on Verrun runs on the same defaults.
+        own = load_config(ROOT / ".verrun/verrun.toml", include_local=False)["roles"]
+        for name, roles in (("defaults", defaults), (".verrun", own)):
             for role in ("architect", "security_reviewer", "code_reviewer"):
                 self.assertEqual((roles[role]["provider"], roles[role]["model"], roles[role]["effort"]),
-                                 ("claude", "claude-opus-5-5", "high"), f"{source.name}: {role}")
-            self.assertNotIn("claude-fable-5-2", {role.get("model") for role in roles.values()}, source.name)
+                                 ("claude", "claude-opus-5-5", "high"), f"{name}: {role}")
+            self.assertNotIn("claude-fable-5-2", {role.get("model") for role in roles.values()}, name)
 
 
-class SelfHostingProfileTest(unittest.TestCase):
-    def test_the_profile_for_verrun_working_on_itself_loads_and_names_this_layout(self):
-        from verrun.core import load_config
-        cfg = load_config(ROOT / "profiles/verrun-engine/verrun.toml", include_local=False)
+class SelfHostingSettingsTest(unittest.TestCase):
+    """.verrun/ in this repository: the settings an installed Verrun uses when a task changes Verrun itself."""
+
+    def test_the_settings_for_verrun_working_on_itself_load_and_name_this_layout(self):
+        from verrun.core import load_config, selected
+        cfg = load_config(ROOT / ".verrun/verrun.toml", include_local=False)
         rules = cfg["classification"]
-        self.assertEqual((rules["production_directories"], rules["test_directories"]), (["engine/src"], ["engine/tests"]))
+        self.assertEqual((rules["production_directories"], rules["test_directories"]), (["src"], ["tests"]))
         for folder in ("src/verrun", "tests", "docs"):
-            self.assertTrue((ROOT / folder).is_dir(), "engine/ in the candidate is a copy of this repository")
+            self.assertTrue((ROOT / folder).is_dir(), folder)
+        for name in cfg["workspace"]["files"]:
+            self.assertTrue((ROOT / name).is_file(), f"{name}: a workspace file that does not exist")
+        for name in ("src/verrun/main.py", "tests/test_package.py", "docs/guide.md", ".verrun/verrun.toml"):
+            self.assertTrue(selected(cfg, name), f"{name}: the tests read it, so a candidate must hold it")
 
-    def test_the_profile_lets_a_task_be_approved_to_change_prompt_wording_and_no_other_text_file(self):
+    def test_personal_settings_and_task_evidence_are_never_part_of_a_candidate_and_never_shipped(self):
+        from verrun.core import load_config, selected
+        cfg = load_config(ROOT / ".verrun/verrun.toml", include_local=False)
+        for name in (".verrun/verrun.local.toml", ".verrun/local/F001/state.json", ".verrun/local/tasks/F001/SPEC.md"):
+            self.assertFalse(selected(cfg, name), name)
+        self.assertEqual((ROOT / ".verrun/.gitignore").read_text().split(), ["/local/", "/verrun.local.toml"])
+        manifest = (ROOT / "MANIFEST.in").read_text().splitlines()
+        self.assertIn("prune .verrun/local", manifest)
+        self.assertIn("exclude .verrun/verrun.local.toml", manifest)
+
+    def test_no_task_can_be_approved_to_change_the_settings_that_govern_it(self):
         from verrun.core import load_config
-        files = load_config(ROOT / "profiles/verrun-engine/verrun.toml", include_local=False)["file_rules"]
+        files = load_config(ROOT / ".verrun/verrun.toml", include_local=False)["file_rules"]
+        for closed in (".verrun/verrun.toml", ".verrun/.gitignore", ".verrun/PROJECT.md", ".verrun/policies/security.md",
+                       ".verrun/agents/developer.md", ".verrun/verrun.local.toml", ".github/workflows/ci.yml",
+                       "pyproject.toml", "MANIFEST.in", "verrun"):
+            self.assertFalse(files.writable_production(closed) or files.writable_documentation(closed)
+                             or files.writable_test(closed), closed)
+
+    def test_the_settings_let_a_task_be_approved_to_change_prompt_wording_and_no_other_text_file(self):
+        from verrun.core import load_config
+        files = load_config(ROOT / ".verrun/verrun.toml", include_local=False)["file_rules"]
         approvable = lambda path: files.writable_production(path) or files.writable_documentation(path)
         for name in sorted(path.name for path in (ROOT / "src/verrun/prompts").glob("*.txt")) + ["new-wording.txt"]:
-            self.assertTrue(approvable(f"engine/src/verrun/prompts/{name}"), name)
-        self.assertTrue(approvable("engine/src/verrun/workflow.py"))
-        for closed in ("engine/src/verrun/notes.txt", "engine/src/verrun/defaults/notes.txt",
-                       "engine/tests/golden/prompts/plan.txt", "engine/notes.txt", "notes.txt",
-                       "engine/src/verrun/defaults/PROJECT.md"):
+            self.assertTrue(approvable(f"src/verrun/prompts/{name}"), name)
+        self.assertTrue(approvable("src/verrun/workflow.py"))
+        for closed in ("src/verrun/notes.txt", "src/verrun/defaults/notes.txt",
+                       "tests/golden/prompts/plan.txt", "notes.txt",
+                       "src/verrun/defaults/PROJECT.md"):
             self.assertFalse(approvable(closed), closed)
             self.assertFalse(files.writable_test(closed), closed)
 

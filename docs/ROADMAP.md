@@ -120,4 +120,4 @@ task before and after.
 
 ### How it should be built
 
-By Verrun, on itself (dogfooding), with the settings in `profiles/verrun-engine/`.
+By Verrun, on itself: an installed release runs the task in this repository, with the settings in `.verrun/` ([Developing Verrun with Verrun](DOGFOODING.md)).

@@ -1,0 +1,83 @@
+# Developing Verrun with Verrun
+
+Dogfooding: a task that changes Verrun runs in this repository, with two different copies of Verrun in play:
+
+- **The controller** is an installed release, the one Homebrew put on your PATH. Its code, prompts, policy
+  modules and unittest runner execute the task. A task never changes it.
+- **The target** is this checkout. Its settings are in `.verrun/`, and the task changes files under `src/`,
+  `tests/` and `docs/` in a copy. The result is one local commit on `verrun/ID`.
+
+The rule that keeps them apart: never start a task here with the `verrun` file of this checkout, with
+`python3 -m verrun` from `src/`, or with a `verrun` on your PATH that is a link into a checkout. The code being
+changed would then be the code that approves the change.
+
+## Before a task
+
+```sh
+command -v verrun                    # /opt/homebrew/bin/verrun, not a path into a checkout
+ls -l "$(command -v verrun)"         # a link into Homebrew's Cellar
+verrun --version                     # the release that will run the task
+cd ~/git/verrun
+git status --short                   # clean: an approved scope is bound to a commit
+verrun doctor                        # tools and settings; no model call
+```
+
+Then a task is started as in any other project, for example:
+
+```sh
+verrun new bug "What is wrong" --auto --max-calls 7
+verrun status
+```
+
+`.verrun/verrun.toml` names only the checks, the workspace and which folders hold code, tests and documentation.
+Providers, roles, pipelines, budgets and approvals are the defaults of the controller. Nothing here loosens an
+approval, a scope, a test requirement or a model-call limit, and a task cannot be approved to change `.verrun/`.
+
+## What runs which code
+
+| Step | Code that runs |
+| --- | --- |
+| Refining, planning, approvals, scope and budget checks, the commit | the controller |
+| The prompts the agents get | the controller's prompt files; `src/verrun/prompts` here is text a task may change |
+| RED and GREEN | the controller's unittest runner starts `python3` in a copy of the workspace; every test file puts that copy's `src` first on its import path, so the tests exercise the candidate |
+| The policy hash an approval is bound to | the controller's guarded modules and prompts, and the files in `.verrun/` here |
+
+RED and GREEN run in a copy made from the workspace files alone. Your working tree, your index and the branch you
+are on are not touched, and nothing is merged or pushed. Read `verrun/ID`, then merge it yourself.
+
+## Checking it afterwards
+
+Every model call stores a digest of the controller code that made it.
+
+```sh
+verrun report F001 --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["benchmark"]["code"])'
+"$(brew --prefix verrun)/libexec/bin/python" -c 'from verrun.metrics import engine_identity; print(engine_identity())'
+git log --oneline main..verrun/F001   # the one commit of the task
+git status --short                    # still clean
+```
+
+The report must show one `engine` digest for all its calls, equal to the second line. A task that changes a module
+gives the code on `verrun/ID` another digest; that is the candidate, and it must not be the one in the report.
+
+Upgrade the controller between tasks, not during one: a new release has other guarded modules and prompts, so an
+open task then needs `verrun approve ID --baseline` once.
+
+## What Git ignores
+
+`.verrun/.gitignore` keeps `.verrun/local/` (task state, model reports, build evidence) and
+`.verrun/verrun.local.toml` (your personal settings and consents) out of Git. Verrun stores no sign-in. Neither
+is part of a candidate, and `MANIFEST.in` keeps both out of the source distribution.
+
+## Before 2026-12-12
+
+Until then a task on Verrun ran in a small repository of its own, the candidate, which held a copy of this
+checkout in a folder `engine/` and the settings as its `.verrun/`. A second, detached checkout was the
+controller. A finished task came back as a patch with the `engine/` folder stripped:
+
+```sh
+git -C ~/git/verrun-selfhost format-patch -1 --stdout verrun/F001 | git -C ~/git/verrun am -p2
+```
+
+That repository and its task evidence are kept as they are, and a task that is still open there is finished
+there, with the controller that started it. The settings it used are in this repository's history, under
+`profiles/verrun-engine/` up to `v0.1.1`.

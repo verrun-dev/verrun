@@ -1,0 +1,47 @@
+# Verrun working on its own code, in this repository. An installed release of Verrun runs the task and this
+# checkout is what the task changes: docs/DOGFOODING.md says how to check that before a task starts.
+schema_version = 2
+project = "verrun"
+default_pipeline = "fast"
+
+# Providers, roles, pipelines and the cost and approval settings are the defaults of the Verrun that runs the
+# task. This file says only what that Verrun cannot know: the checks, the files a task may read and change, and
+# which folders hold code, tests and documentation.
+
+# Verrun's code and tests, checked by the unittest runner of the Verrun that runs the task. The runner starts the
+# test files of the candidate, and each of them puts the candidate's src folder first on its import path. RED runs
+# the task's one test file; GREEN runs every test, each test file in a process of its own and as many at a time as
+# the machine has processors (about a minute and a half on six cores, six minutes on one), and stops the task on
+# any failure, error or skip.
+[quality]
+diff = ["git", "diff", "--check"]
+build_directories = ["build", "__pycache__"]
+
+[quality.red]
+argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/red.xml", "{test_file}"]
+reports = "build/red.xml"
+failure_types = ["AssertionError"]
+suite = "the name of the test file without .py"
+assertion = "a unittest assert method"
+example = 'self.assertEqual(expected, actual, "{marker} reason")'
+
+[[quality.checks]]
+name = "VERRUN-TESTS"
+argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "tests"]
+reports = { tests = "build/tests.xml" }
+
+# The tests read the whole repository: its fixtures, documents, packaging and these settings. Personal settings
+# and task evidence under .verrun/ are ignored by Git and are never part of a candidate.
+[workspace]
+files = [".gitignore", ".verrun/.gitignore", ".verrun/verrun.toml", "CHANGELOG.md", "LICENSE", "MANIFEST.in", "README.md", "pyproject.toml", "verrun"]
+prefixes = [".github/", "docs/", "packaging/", "src/", "tests/"]
+
+[classification]
+source_extensions = [".py"]
+production_directories = ["src"]
+test_directories = ["tests"]
+# The engine's prompt wording is text a task may be approved to change: .txt counts as documentation, and
+# only in the two folders below. A file is still written only when the approved scope names it.
+documentation_extensions = [".md", ".txt"]
+documentation_files = ["README.md"]
+documentation_directories = ["docs", "src/verrun/prompts"]

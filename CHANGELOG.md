@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Developing Verrun with Verrun no longer needs a second repository: the settings are in `.verrun/` here, so an installed release runs a task on Verrun in this checkout, on the ordinary paths `src/` and `tests/`. `docs/DOGFOODING.md` has the checks that the controller is the installed release and not this checkout. `profiles/verrun-engine/` moved to `.verrun/`, and the source distribution leaves out `.verrun/local/` and `.verrun/verrun.local.toml`.
+
 ## 0.1.1 (preview), 2026-12-12
 
 - Every role gets the project's `AGENTS.md` in its prompt, up to 4096 bytes, marked as the project's own text that changes no rule, verdict or scope. A longer file is cut with a notice; a missing, empty or linked file leaves the prompt as it was. Credential-shaped text is replaced before the cut. The refiner keeps its excerpts as well. A task keeps the text it got with its baseline, through every stage and after `resume`, and takes the file again only with a new baseline; a task approved before this version gets none until then.

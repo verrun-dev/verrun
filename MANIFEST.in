@@ -1,5 +1,7 @@
 include verrun CHANGELOG.md
-graft profiles
+graft .verrun
+prune .verrun/local
+exclude .verrun/verrun.local.toml
 graft tests
 graft docs
 global-exclude __pycache__/* *.py[cod] .DS_Store
