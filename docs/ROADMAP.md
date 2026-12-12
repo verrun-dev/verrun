@@ -23,7 +23,7 @@ were already in v0.1.0.
 
 ## Next, in this order
 
-1. **Self-hosting, first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
+1. **Developing Verrun with Verrun (dogfooding), first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
    within four to seven model calls. The first attempt, on Standard, used fourteen calls and stopped at the
    implementation because the plan named two files the approved scope did not hold.
 2. **Fewer calls for small tasks.** The reason for a refused edit given to the writer on the retry, and Fast as
@@ -120,4 +120,4 @@ task before and after.
 
 ### How it should be built
 
-By Verrun, on itself, with the self-hosting profile in `profiles/verrun-engine/`.
+By Verrun, on itself (dogfooding), with the settings in `profiles/verrun-engine/`.
