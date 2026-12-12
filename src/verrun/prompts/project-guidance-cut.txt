@@ -1,0 +1,1 @@
+AGENTS.md was cut at $limit bytes; only its start is shown.

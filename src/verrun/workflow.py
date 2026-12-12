@@ -50,6 +50,8 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
 
 
 REVISED = "the plan was revised, so it is reviewed again"
+AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
+AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search
 
 
 def whitespace_line(records, names):
@@ -358,11 +360,56 @@ class Workflow(Rules):
         """
         return bool(self.task.get("verification", "red") == "red" and self.task.get("test_files"))
 
+    def read_agents(self):
+        """What the repository's AGENTS.md gives a prompt right now: {"text", "cut"}, or None for no usable file.
+
+        Read from the repository root and never through a link. At most AGENTS_READ bytes are read and searched
+        for credential-shaped text, and at most AGENTS_LIMIT bytes of the result are kept. The cut comes after
+        the replacement, so a secret that straddles the limit is replaced whole, never cut in half and let through.
+        """
+        path = self.root / "AGENTS.md"
+        try:
+            if path.is_symlink() or not path.is_file():
+                return None
+            with path.open("rb") as file:
+                raw = file.read(AGENTS_READ)
+        except OSError:
+            return None
+        text = redact(raw.decode("utf-8", errors="replace"))
+        if not text.strip():
+            return None
+        data = text.encode()
+        cut = len(data) > AGENTS_LIMIT or len(raw) == AGENTS_READ
+        # A character that straddles the limit is dropped whole.
+        return {"text": data[:AGENTS_LIMIT].decode("utf-8", errors="ignore") if cut else text, "cut": cut}
+
+    def agents_wording(self):
+        """The project's AGENTS.md as a part of the prompt, or None.
+
+        A task carries the guidance it got with its baseline (Rules.pin_agents), so every stage, role and resume
+        under one approval reads the same text, also when the file is outside [workspace] and changes on disk.
+        A task that was approved before guidance was stored gets none: nothing new enters under an approval the
+        owner gave without it. Only a flow with no baseline yet reads the file directly.
+        """
+        if "agents" in self.data:
+            found = self.data["agents"]
+        elif "baseline" in self.data or self.data["approvals"]:
+            found = None
+        else:
+            found = self.read_agents()
+        if not found:
+            return None
+        text = found["text"]
+        if found["cut"]:
+            text += "\n\n" + self.wording("project-guidance-cut", limit=AGENTS_LIMIT)
+        return self.wording("project-guidance", text=text)
+
     def compact_prompt(self, stage, role, binding, allowed, context, report=True):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
                  project_document(self.root, instructions)[1].read_text(),
+                 *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
                  self.wording("identity", binding=json.dumps(binding)),
                  self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts(stage)))),
                  self.wording("specification", specification=self.spec_path.read_text())]

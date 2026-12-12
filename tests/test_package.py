@@ -98,6 +98,19 @@ class SelfHostingProfileTest(unittest.TestCase):
         for folder in ("src/verrun", "tests", "docs"):
             self.assertTrue((ROOT / folder).is_dir(), "engine/ in the candidate is a copy of this repository")
 
+    def test_the_profile_lets_a_task_be_approved_to_change_prompt_wording_and_no_other_text_file(self):
+        from verrun.core import load_config
+        files = load_config(ROOT / "profiles/verrun-engine/verrun.toml", include_local=False)["file_rules"]
+        approvable = lambda path: files.writable_production(path) or files.writable_documentation(path)
+        for name in sorted(path.name for path in (ROOT / "src/verrun/prompts").glob("*.txt")) + ["new-wording.txt"]:
+            self.assertTrue(approvable(f"engine/src/verrun/prompts/{name}"), name)
+        self.assertTrue(approvable("engine/src/verrun/workflow.py"))
+        for closed in ("engine/src/verrun/notes.txt", "engine/src/verrun/defaults/notes.txt",
+                       "engine/tests/golden/prompts/plan.txt", "engine/notes.txt", "notes.txt",
+                       "engine/src/verrun/defaults/PROJECT.md"):
+            self.assertFalse(approvable(closed), closed)
+            self.assertFalse(files.writable_test(closed), closed)
+
 
 if __name__ == "__main__":
     unittest.main()

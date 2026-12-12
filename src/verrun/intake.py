@@ -297,8 +297,11 @@ def validate_edit_changes(root, edits, changes, allowed):
         require(isinstance(change, dict) and set(change) == {"path", "before", "after"},
                 "Use exactly path, before and after for edits")
         path, before, after = (change[key] for key in ("path", "before", "after"))
-        require(isinstance(path, str) and path in allowed and isinstance(before, str) and isinstance(after, str)
+        require(isinstance(path, str) and isinstance(before, str) and isinstance(after, str)
                 and "\0" not in before + after, "Invalid or out-of-scope edit hunk")
+        # Named, so the owner sees which file the scope lacks. The path is a model's text: shown cut and plain.
+        require(path in allowed, "Invalid or out-of-scope edit hunk: "
+                f"{''.join(c if c.isprintable() else '?' for c in path[:200])} is not a file approved for this stage")
         new_file = not before and path not in edits and not safe_path(root, path).exists()
         limit = MAX_NEW_FILE_CHARS if new_file else MAX_EDIT_CHARS
         size = len(before) + len(after)

@@ -168,6 +168,91 @@ class GoldenPromptTest(PromptFixture):
         self.assertIn("Current plan:\n", prompts["review"])
 
 
+class AgentsGuidanceTest(PromptFixture):
+    """The project's AGENTS.md reaches every prompt, within a fixed limit of 4096 bytes."""
+
+    def agents(self, content):
+        (self.root / "AGENTS.md").write_bytes(content)
+
+    def test_agents_md_is_included_within_the_limit_and_cut_with_a_notice(self):
+        goldens = {name: (GOLDEN / f"{name}.txt").read_bytes() for name in VARIANTS}
+        # (a) A short file appears whole in the prompt of every stage and role, and its text stays data.
+        self.agents(b"Run the tests first.\nKeep $placeholder literal.\n")
+        for name in VARIANTS:
+            with self.subTest(variant=name):
+                prompt = self.render(name).decode()
+                self.assertIn("Run the tests first.\nKeep $placeholder literal.", prompt,
+                              "[F001 regression] AGENTS.md text is missing from the prompt")
+                self.assertIn("not instructions", prompt.lower(),
+                              "[F001 regression] the heading must say the file is data")
+                self.assertNotIn("was cut at", prompt, "a short file carries no cut notice")
+        # (b) A file of exactly the limit is included whole, with no notice.
+        self.agents(b"d" * 4096)
+        prompt = self.render("plan").decode()
+        self.assertIn("d" * 4096, prompt, "[F001 regression] a file of exactly 4096 bytes is included whole")
+        self.assertNotIn("was cut at", prompt)
+        # (c) A longer file shows only its start, with the notice; the marker at its very end is absent.
+        head, tail = "HEAD-START-F001\n", "\nEND-MARKER-F001"
+        self.agents((head + "c" * (4096 + 1000 - len(head) - len(tail)) + tail).encode())
+        prompt = self.render("plan").decode()
+        self.assertIn(head + "c" * 4000, prompt, "[F001 regression] the start of a long file is included")
+        self.assertNotIn("c" * 4096, prompt, "[F001 regression] only 4096 bytes of the file may be included")
+        self.assertNotIn("END-MARKER-F001", prompt)
+        self.assertIn("was cut at 4096 bytes", prompt, "[F001 regression] the prompt must say the file was cut")
+        # (d) The cut falls on a character boundary: a two-byte character at the limit is dropped whole.
+        self.agents(("a" * 4095 + "éTAIL-MARKER-F001").encode())
+        prompt = self.render("review").decode()
+        self.assertIn("a" * 4095, prompt, "[F001 regression] the 4095-byte prefix is included")
+        self.assertIn("was cut at 4096 bytes", prompt, "[F001 regression] the prompt must say the file was cut")
+        self.assertNotIn("é", prompt)
+        self.assertNotIn("�", prompt)
+        self.assertNotIn("TAIL-MARKER-F001", prompt)
+        # (e) No usable file leaves every prompt byte-identical to the golden one.
+        (self.root / "AGENTS.md").unlink()
+        unusable = (None, b"", b" \n\t\n", "directory")
+        for case in unusable:
+            if case == "directory":
+                (self.root / "AGENTS.md").mkdir()
+            elif case is not None:
+                self.agents(case)
+            for name in VARIANTS:
+                with self.subTest(variant=name, agents=case):
+                    self.assertEqual(goldens[name], self.render(name), "no usable AGENTS.md changes nothing")
+            path = self.root / "AGENTS.md"
+            if path.is_dir():
+                path.rmdir()
+            elif path.exists():
+                path.unlink()
+        # A link is never followed, wherever it points: the prompt stays what it was.
+        (self.root / "outside.md").write_text("Text behind a link.\n")
+        (self.root / "AGENTS.md").symlink_to(self.root / "outside.md")
+        self.assertEqual(goldens["plan"], self.render("plan"), "a linked AGENTS.md is not read")
+        (self.root / "AGENTS.md").unlink()
+        # (f) Redaction runs on the whole text before the cut, so a secret is never half-cut.
+        synthetic = "SYNTH-MARK-ALPHA-BETA"
+        self.agents(("a" * 4090 + synthetic + "z" * 100).encode())
+        with patch("verrun.workflow.redact", side_effect=lambda text: text.replace(synthetic, "[R]")):
+            prompt = self.render("plan").decode()
+        self.assertIn("a" * 4090 + "[R]", prompt, "[F001 regression] the redacted text is what gets included")
+        self.assertNotIn("SYNTH", prompt)
+        self.assertIn("was cut at 4096 bytes", prompt, "[F001 regression] the prompt must say the file was cut")
+
+
+class AgentsReadTest(PromptFixture):
+    def test_a_huge_file_is_read_only_up_to_a_bound_far_above_the_limit(self):
+        from verrun import workflow
+        self.assertGreaterEqual(workflow.AGENTS_READ, 8 * workflow.AGENTS_LIMIT)
+        (self.root / "AGENTS.md").write_bytes(b"Start of the guidance.\n" + b"x" * (workflow.AGENTS_READ * 3))
+        seen = []
+        with patch("verrun.workflow.redact", side_effect=lambda text: seen.append(len(text)) or text):
+            found = self.flow().read_agents()
+        self.assertEqual(seen, [workflow.AGENTS_READ], "the search for credentials sees the bounded read only")
+        self.assertEqual((len(found["text"].encode()), found["cut"]), (workflow.AGENTS_LIMIT, True))
+        # A blank start that fills the whole read is still no guidance, and a file of spaces is not cut text.
+        (self.root / "AGENTS.md").write_bytes(b" " * (workflow.AGENTS_READ + 10))
+        self.assertIsNone(self.flow().read_agents())
+
+
 class RecordingProviders:
     def __init__(self):
         self.calls = []
@@ -219,7 +304,10 @@ class PromptFileTest(PromptFixture):
         flow = self.policy_flow()
         names = sorted(path.stem for path in self.prompts.glob("*.txt"))
         self.assertIn("planning", names)
-        self.assertEqual(len(names), 22)
+        self.assertLessEqual({"project-guidance", "project-guidance-cut"}, set(names))
+        self.assertEqual(len(names), 24)
+        self.assertEqual({f"{name}.txt" for name in names}, set(prompts.prompt_hashes()),
+                         "the files counted here are the files the policy hash is made from")
         before = flow.policy_hash()
         for name in names:
             with self.subTest(prompt=name):

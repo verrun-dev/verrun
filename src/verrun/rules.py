@@ -132,6 +132,12 @@ class Rules:
                     return
                 require(task_hash == self.data["task_hash"], "Source, task or Verrun policy drifted")
                 require(not self.data.get("stale"), "Run approve --baseline to establish a new approved baseline")
+                if "agents" not in self.data:
+                    # A task from before guidance was stored. With nothing approved yet it gets today's file;
+                    # under an approval it gets none, so its prompts stay what the owner approved them as.
+                    self.data["agents"] = None if self.data["approvals"] else self.read_agents()
+                    if write:
+                        self.state.save()
                 if "plan" in self.data:
                     self.read_artifact(self.data["plan"])
                 return
@@ -143,7 +149,8 @@ class Rules:
                 self.data["stale"] = True
                 self.state.move("BLOCKED", "Identity drift invalidated reviews and approvals")
             raise
-        self.data.update(baseline=current, task_hash=task_hash, policy_hash=policy)
+        # The project's guidance is taken with the baseline and kept until the next one (Workflow.read_agents).
+        self.data.update(baseline=current, task_hash=task_hash, policy_hash=policy, agents=self.read_agents())
         if write:
             self.state.save()
 
@@ -209,7 +216,7 @@ class Rules:
             # Preserve old artifacts and state before starting a new plan.
             self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
-                             stale=False, reviews={}, approvals={}, edits={},
+                             agents=self.read_agents(), stale=False, reviews={}, approvals={}, edits={},
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
@@ -278,7 +285,7 @@ class Rules:
         for key in ("test_files", "implementation_files", "verification", "production_changed", "consumer_required",
                     "red_marker", "red_suite", "red"):
             self.task.pop(key, None)
-        for key in ("baseline", "task_hash", "policy_hash", "refinement", "plan", "final_review",
+        for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "set_aside"):
             self.data.pop(key, None)

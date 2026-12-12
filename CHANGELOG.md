@@ -1,5 +1,12 @@
 # Changelog
 
+## Not released yet
+
+- Every role gets the project's `AGENTS.md` in its prompt, up to 4096 bytes, marked as the project's own text that changes no rule, verdict or scope. A longer file is cut with a notice; a missing, empty or linked file leaves the prompt as it was. Credential-shaped text is replaced before the cut. The refiner keeps its excerpts as well. A task keeps the text it got with its baseline, through every stage and after `resume`, and takes the file again only with a new baseline; a task approved before this version gets none until then.
+- Two new prompt files change the policy hash: a task that was open before this needs `approve ID --baseline` once.
+- An edit to a file outside the approved scope is refused with the file's name in the message.
+- The self-hosting profile lets a task be approved to change the engine's prompt wording: `.txt` under `engine/src/verrun/prompts`, and no other text file.
+
 ## 0.1.0 (preview), 2026-12-12
 
 The first version under the name Verrun and as an installable package. Before this the tool was "AI Software Factory" inside the httpkt repository; `docs/MIGRATING.md` says what changed and what does not carry over.

@@ -49,10 +49,10 @@ Verrun adds the task ID itself. The model writes a title and one rule, nothing t
 
 Three things the design depends on are not there yet, and all belong to the work:
 
-- **Agents do not get `AGENTS.md`.** Only the refiner sees it, and only as short excerpts around words that match
-  the request (`intake.py`). The other roles get the specification, the role instruction, the file list and the
-  plan; they may open `AGENTS.md` in their read-only copy, but nothing gives it to them. The section must be put
-  into the prompt of every role that plans, writes or reviews, within a size limit.
+- **Agents get the start of `AGENTS.md`, since 2026-12-12.** Every role's prompt carries the first 4096 bytes
+  of it (`agents_wording` in `workflow.py`). A task keeps the text it got with its baseline, also after `resume`, and
+  takes the file again only with a new baseline. Still to settle: the section of learned conventions must be
+  inside that limit or get its own.
 - **No role gets the policies or the project instructions.** A prompt holds the engine's rules, the role's own
   file under `agents/`, the specification and the stage's context (`compact_prompt` in `workflow.py`).
   `PROJECT.md`, `WORKFLOW.md` and `policies/*.md` are part of the policy hash, so changing them invalidates

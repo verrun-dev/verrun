@@ -177,6 +177,8 @@ prefixes = ["engine/"]
 source_extensions = [".py"]
 production_directories = ["engine/src"]
 test_directories = ["engine/tests"]
-documentation_extensions = [".md"]
+# The engine's prompt wording is text a task may be approved to change: .txt counts as documentation, and
+# only in the two folders below. A file is still written only when the approved scope names it.
+documentation_extensions = [".md", ".txt"]
 documentation_files = ["engine/README.md"]
-documentation_directories = ["engine/docs"]
+documentation_directories = ["engine/docs", "engine/src/verrun/prompts"]
