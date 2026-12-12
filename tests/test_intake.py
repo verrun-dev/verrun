@@ -529,6 +529,12 @@ class PhaseThreeTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "out-of-scope"):
             apply_edit_contract(self.root, {}, [{"path": "../unrelated", "before": "", "after": "hi"}],
                                 [legacy.PROD_PATH])
+        # The refusal names the file, so the owner sees what the approved scope lacks.
+        with self.assertRaises(Blocked) as refused:
+            apply_edit_contract(self.root, {}, [{"path": "src/new-wording.txt\x1b[0m", "before": "", "after": "hi"}],
+                                [legacy.PROD_PATH])
+        self.assertEqual(str(refused.exception), "Invalid or out-of-scope edit hunk: src/new-wording.txt?[0m is "
+                                                 "not a file approved for this stage")
 
     def test_backlog_ids_and_archived_completion(self):
         with redirect_stdout(StringIO()) as output:

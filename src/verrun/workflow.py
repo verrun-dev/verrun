@@ -50,6 +50,7 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
 
 
 REVISED = "the plan was revised, so it is reviewed again"
+AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
 
 
 def whitespace_line(records, names):
@@ -358,11 +359,34 @@ class Workflow(Rules):
         """
         return bool(self.task.get("verification", "red") == "red" and self.task.get("test_files"))
 
+    def agents_wording(self):
+        """The project's AGENTS.md as a part of every prompt, or None when there is no usable file.
+
+        Read from the repository root, never through a link, and never more than AGENTS_LIMIT bytes of it.
+        Credential-shaped text is replaced before the cut, so no secret is cut in half and let through.
+        """
+        path = self.root / "AGENTS.md"
+        try:
+            if path.is_symlink():
+                return None
+            text = redact(path.read_bytes().decode("utf-8", errors="replace"))
+        except OSError:  # no file, a folder of that name, or one that cannot be read
+            return None
+        if not text.strip():
+            return None
+        data = text.encode()
+        if len(data) > AGENTS_LIMIT:
+            # A character that straddles the limit is dropped whole.
+            text = (data[:AGENTS_LIMIT].decode("utf-8", errors="ignore") + "\n\n"
+                    + self.wording("project-guidance-cut", limit=AGENTS_LIMIT))
+        return self.wording("project-guidance", text=text)
+
     def compact_prompt(self, stage, role, binding, allowed, context, report=True):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
         parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
                  project_document(self.root, instructions)[1].read_text(),
+                 *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
                  self.wording("identity", binding=json.dumps(binding)),
                  self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts(stage)))),
                  self.wording("specification", specification=self.spec_path.read_text())]
