@@ -26,27 +26,52 @@ Verrun uses no API keys, never reads or stores a provider's sign-in, and never f
 
 You need macOS or Linux, Python 3.11+, Git, and one signed-in provider CLI. Verrun has no third-party Python dependencies. The preview is a tag on GitHub and a formula in a Homebrew tap; it is not on PyPI yet.
 
+Pick one of the two routes.
+
+### Homebrew
+
 ```sh
-brew install verrun-dev/tap/verrun                                  # Homebrew, the released preview
-pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.1   # or pipx, the same release
+brew install verrun-dev/tap/verrun
 verrun --version
 ```
+
+### pipx
+
+```sh
+pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.1
+verrun --version
+```
+
+Both install the same released preview.
+
+### Providers, CLIs and sign-in
+
+| Provider | CLI | Sign in with |
+| --- | --- | --- |
+| Codex (OpenAI) | `codex` | The CLI's own sign-in; ChatGPT sign-in is required |
+| Claude (Anthropic) | `claude` | The CLI's own sign-in |
+| Gemini (Google) | `agy` | The CLI's own sign-in |
+
+Sign in with the official CLI itself. Verrun stores no API keys and never reads the sign-in. The provider account controls your credits and any extra usage, so check paid overages in the account's own settings.
 
 To follow `main` instead, clone the repository and link `~/git/verrun/verrun` onto your PATH; `git pull` updates it.
 
 ## Quick start
 
-Start in a Git project you can build locally. Install a supported provider CLI. The example below uses Codex with ChatGPT sign-in. Choose `claude` or `gemini` instead if that is the subscription you want to use.
+Start in a Git project you can build locally with Maven or Python `unittest`; `init` proposes checks for those two. For any other project, write the settings by hand: see [manual setup](docs/guide.md). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
 
 ```sh
 cd ~/git/my-project
-verrun init
-verrun setup --provider codex
+verrun init       # in a terminal, it then asks whether to continue to setup
 verrun doctor
 verrun new bug "Describe a small bug and how to reproduce it"
 ```
 
-- `init` proposes checks for Maven and Python `unittest` and shows the commands before asking to save them. It may offer to run setup. You can choose the provider then or run the explicit `setup` command above.
+- `init` proposes checks for Maven and Python `unittest` and shows the commands before asking to save them.
+- If README.md or AGENTS.md is missing or empty, `init` in a terminal offers to draft it with one model call that you see before anything is written, or you write it yourself and run `init` again. Without a terminal, `init` makes no model call and does not create the missing or empty document; it says what is missing.
+- If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. You get documentation and personal setup, and no complete task.
+- When `init` finishes cleanly in a terminal, it asks `Continue to setup now? [Y/n]`; Enter continues, so you choose the provider and sign in there. If you answered no, run `verrun setup --provider codex` yourself (or `claude`, `gemini`). With no accepted checks, `setup --provider` is unavailable: plain `verrun setup` only saves your personal provider choice and consents.
+- `.verrun/verrun.toml`, `.verrun/.gitignore`, any `.verrun/policies/` and `.verrun/agents/` overrides, and your `README.md` and `AGENTS.md` belong in Git. `.verrun/verrun.local.toml` and everything under `.verrun/local/` stay local; `init` writes the ignore rules for them.
 - For your first run, read the proposed scope and the final diff before approving. Use the task ID printed by Verrun in the commands below.
 
 ```sh
@@ -64,14 +89,15 @@ verrun commit F001    # after final approval
 flowchart TD
     D["Your sentence"] --> R["Model · Refine into a specification and a scope"]
     R --> S{"You approve the scope?"}
-    S -->|No| X["Stops; nothing is written"]
+    S -->|No| X["Task saved; your branch is unchanged"]
     S -->|Yes| T["Model · Write tests"]
     T --> RED["RED · the new test fails for the expected reason, where required"]
     RED --> I["Model · Implement the change"]
     I --> G["GREEN · your project's build and tests pass"]
     G --> V["Model · Independent review of the verified diff"]
     V --> A{"Approve the verified candidate?"}
-    A -->|Yes| C["Verified local commit on verrun/F001"]
+    A -->|Yes| M["Manual commit · you run verrun commit F001 · local commit on verrun/F001"]
+    A -->|Yes, run started with --auto| U["Automatic commit · --auto commits the verified candidate on verrun/F001"]
     A -->|No| X
     classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
     class R,T,I,V model;
