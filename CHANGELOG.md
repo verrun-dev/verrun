@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (preview, not released yet)
+## 0.1.0 (preview), 2026-12-12
 
 The first version under the name Verrun and as an installable package. Before this the tool was "AI Software Factory" inside the httpkt repository; `docs/MIGRATING.md` says what changed and what does not carry over.
 

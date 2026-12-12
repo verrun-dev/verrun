@@ -1,12 +1,17 @@
 # Roadmap
 
-Nothing here is implemented. Until `v0.1.0` is released and has been tried on a real project, no feature is added.
+Nothing below the first section is implemented.
 
-## Before v0.1.0
+## v0.1.0, released as a preview on 2026-12-12
 
-1. CI green in this repository on Python 3.11 and the newest, on Linux and macOS.
-2. One whole task with real models on a project other than the one Verrun grew up in.
-3. Tag, GitHub release, PyPI and the Homebrew tap, as `docs/RELEASING.md` describes.
+Done: CI green on Python 3.11 and the newest, on Linux and macOS; one whole task with real models on another
+project, run by the author; the tag and the GitHub release.
+
+Still open from that list:
+
+1. A run with a real provider by someone other than the author.
+2. A run with real models of `setup --provider` and of `init --accept-proposal`, which came in after the pilot.
+3. PyPI and the Homebrew tap, as `docs/RELEASING.md` describes.
 
 ## v0.2.0: project conventions learned from verified runs
 

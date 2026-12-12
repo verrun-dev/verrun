@@ -4,7 +4,7 @@
 
 Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has a separate model review the result, and ends with a commit on a local task branch that you merge yourself.
 
-> **Preview, 0.1.0, not released yet.** Verrun has been developed and tested on one Maven library and a Python example project. Expect rough edges elsewhere.
+> **Preview, 0.1.0.** Verrun has been developed and tested on one Maven library and a Python example project. Expect rough edges elsewhere.
 
 ## What "local" means
 
@@ -12,21 +12,21 @@ Verrun runs on your machine and keeps all its state in your repository and besid
 
 ## Install
 
-Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. There is no release yet, so today it installs from this repository.
+Verrun needs Python 3.11 or newer and Git, on macOS or Linux, and has no third-party Python dependencies. The preview is a tag on GitHub; it is not on PyPI or Homebrew yet.
 
-**With pipx**, from the repository (works now):
+**With pipx**, the released preview:
 
 ```sh
-pipx install git+https://github.com/verrun-dev/verrun.git
+pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.0
 ```
 
-**From a clone**, with a link on your PATH (works now; `git pull` updates it):
+**From a clone**, with a link on your PATH (follows `main`; `git pull` updates it):
 
 ```sh
 git clone https://github.com/verrun-dev/verrun.git ~/git/verrun && ln -s ~/git/verrun/verrun ~/.local/bin/verrun
 ```
 
-**With Homebrew**, after `v0.1.0` is released (not available yet):
+**With Homebrew** (not available yet, the tap comes later):
 
 ```sh
 brew install verrun-dev/tap/verrun
