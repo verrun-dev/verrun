@@ -13,7 +13,7 @@ from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from . import prompts
 from .display import effort_text
-from .metrics import engine_identity
+from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, unapproved_new_files, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
@@ -576,6 +576,9 @@ class Workflow(Rules):
             result = self.providers.invoke(role, model, prompt, work, schema)
             for stream in ("stdout", "stderr"):
                 atomic_write(run_dir / f"{stream}.log", redact(getattr(result.process, stream)).encode())
+            quota = reported_quota(result.process.stdout)
+            if quota:
+                record["quota"] = quota
             record.update(command=result.process.argv, exit_code=result.process.code,
                           seconds=result.process.duration, model=result.model,
                           usage=result.usage, session=result.session)
@@ -609,6 +612,9 @@ class Workflow(Rules):
             if isinstance(error, ProcessFailure):
                 record["failure_kind"] = error.kind
                 error.provider = model["provider"]
+                lifts = (record.get("quota") or {}).get("resets_at")
+                if error.kind == "quota" and lifts:
+                    error.resets_at = lifts
             raise
         finally:
             record["finished_at"] = now()
@@ -641,6 +647,19 @@ class Workflow(Rules):
         check = getattr(self.providers, "ready", None)
         if check:
             check(model, self.root)
+        # The provider said with an earlier call of this task that it refuses calls until a given time. Asking
+        # again before then would count a call and get the same answer, so the task stops here instead.
+        runs = []
+        for path in self.state.directory.glob("*/result.json"):  # read here, not stored: reviews run in parallel
+            try:
+                runs.append(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                continue
+        lifts = exhausted(latest_quota(runs).get(model["provider"]), int(time.time()))
+        if lifts:
+            failure = ProcessFailure("quota", model["provider"])
+            failure.provider, failure.resets_at = model["provider"], lifts
+            raise failure
 
     def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
         # Cache only scan-clean data for this scope. Redaction stays in the logs.

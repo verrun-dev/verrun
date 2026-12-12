@@ -4,17 +4,19 @@ Read-only. Every view is built from the task state the controller itself uses, a
 is built from the exact binding that is stored when the owner approves. The text and the --json form
 come from the same dictionary. Outside the policy hash: wording never touches an approval.
 """
+from datetime import datetime, timezone
 import json
 import re
 
 import subprocess
+import time
 
 from . import commit
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha
 from .display import effort_text
 from .providers import effort_of
-from .metrics import benchmark, benchmark_lines
+from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
 
 
@@ -77,6 +79,29 @@ def task_title(root, task, data=None):
 
 def when(stamp):
     return stamp[:16].replace("T", " ") + " UTC" if stamp else ""
+
+
+def epoch(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+QUOTA_WINDOWS = {"five_hour": "5 h", "seven_day": "7 days"}
+
+
+def quota_text(provider, quota):
+    """One provider's limits as its last call reported them, and when: an old figure is shown as old."""
+    parts = []
+    for name, window in quota.get("windows", {}).items():
+        used = window.get("used")
+        text = QUOTA_WINDOWS.get(name, name.replace("_", " ")) + (f" {used:.0%} used" if used is not None else " usage unknown")
+        if window.get("resets_at"):
+            text += f", resets {epoch(window['resets_at'])}"
+        parts.append(text)
+    if quota.get("status") not in (None, "allowed"):
+        parts.append(f"status {quota['status']}")
+    if quota.get("overage") == "rejected":
+        parts.append("extra usage off")
+    return f"{provider}: {' · '.join(parts) or 'reported, without figures'} (from its call at {when(quota.get('observed_at'))})"
 
 
 PLAN_STEPS = {"Plan", "Plan review", "Plan approval"}
@@ -271,7 +296,11 @@ def following(flow, attention):
         if stage == "BLOCKED" and (stopped_reason(data) or "").endswith(": quota"):
             spent = max((run for run in data.get("runs", []) if run.get("failure_kind") == "quota"),
                         key=lambda run: run.get("finished_at", ""), default={})
-            others = [name for name in sorted(flow.cfg["providers"]) if name != spent.get("provider")]
+            # A stop before the call, on a refusal the provider reported earlier, leaves no failed run to name it.
+            refusing = {name for name, quota in latest_quota(data.get("runs", [])).items()
+                        if exhausted(quota, int(time.time()))}
+            others = [name for name in sorted(flow.cfg["providers"])
+                      if name != spent.get("provider") and name not in refusing]
             return {"text": "The provider ran out of quota. Continue on another signed-in provider.",
                     "commands": [command(flow, "resume", "--provider", name, live=True) for name in others]}
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
@@ -360,6 +389,7 @@ def status(flow, attention=None):
                         "this_run": len(getattr(flow, "session", [])), "approved": data.get("model_calls"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
+        "quota": latest_quota(data.get("runs", [])),
         "stopped": stopped_reason(data, attention),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": approval or timing["approval"],
@@ -461,6 +491,8 @@ def status_text(info, detail=None, *, full=False):
         if usage["reused_checks"]:
             text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
         pairs.append(("Model use", text))
+    if info.get("quota"):
+        pairs.append(("Quota", [quota_text(name, item) for name, item in sorted(info["quota"].items())]))
     if info["approvals"]:
         pairs.append(("Approved", ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())))
     if info["stopped"]:

@@ -431,6 +431,8 @@ Verrun saves the checkpoint, stays on subscription usage and prints the command 
 verrun resume F001 --provider claude
 ```
 
+Claude reports its subscription limits with every call: how much of the five-hour and the seven-day window is used, when each resets, and whether extra usage is off. Verrun keeps that report with the call, reads nothing else for it and makes no extra call. `verrun status ID` shows the last report per provider and when it was made, as a line such as `claude: 5 h 27% used, resets 2026-12-12 20:30 UTC · 7 days 43% used, … · extra usage off (from its call at …)`. A provider that reported nothing is not shown, and is never taken to have quota left. When the last report says the provider refuses calls until a given time, the next call to it stops before it starts, so it uses none of the approved calls, and the message names that time. Codex and Gemini report no limits with their calls, so Verrun learns of their quota only when a call is refused.
+
 The remaining model stages of F001 then run on Claude. The interrupted stage starts again, completed stages and approvals are kept, and the next `resume` remembers the choice. Add `--model NAME` for a model other than the provider's `default_model` in [verrun.toml](verrun.toml). A pipeline with `independence = "provider"` refuses a switch that would give a writer and its reviewer the same provider, before any model is called.
 
 ## Pipelines and models

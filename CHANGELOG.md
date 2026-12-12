@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Developing Verrun with Verrun no longer needs a second repository: the settings are in `.verrun/` here, so an installed release runs a task on Verrun in this checkout, on the ordinary paths `src/` and `tests/`. `docs/DOGFOODING.md` has the checks that the controller is the installed release and not this checkout. `profiles/verrun-engine/` moved to `.verrun/`, and the source distribution leaves out `.verrun/local/` and `.verrun/verrun.local.toml`.
+- `verrun status ID` shows the subscription limits Claude reported with the task's last call: the five-hour and seven-day windows, when each resets, and whether extra usage is off. They come from the output of the call itself: no extra call, no credential read. A call to a provider that has reported it refuses calls until a later time stops before it starts, uses none of the approved calls, and says until when. No controller module an approval depends on changed, so open tasks keep their policy hash.
 
 ## 0.1.1 (preview), 2026-12-12
 

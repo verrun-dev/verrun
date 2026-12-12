@@ -5,6 +5,7 @@ active time is not rebuilt from timestamps or from the sum of model calls. Outsi
 """
 from functools import cache
 import hashlib
+import json
 from pathlib import Path
 
 from .classification import CATEGORIES
@@ -31,6 +32,55 @@ def engine_identity():
     for path in sorted(CONTROLLER.glob("*.py")):
         digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
+
+
+def reported_quota(stdout):
+    """The subscription limits a provider reported with a call, or None when it reported none.
+
+    Read from the call's own output, so it costs no model call and reads no credential. Claude's stream-json
+    output carries a rate_limit_event; the last one is kept. Windows the event leaves out stay out: a limit
+    that was not reported is unknown, never free.
+    """
+    found = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+            found = event.get("rate_limit_info")
+    if not isinstance(found, dict):
+        return None
+    windows = {}
+    for name, window in (found.get("unifiedWindows") or {}).items():
+        if isinstance(window, dict):
+            used = window.get("utilization")
+            windows[name] = {"used": used if isinstance(used, (int, float)) and not isinstance(used, bool) else None,
+                             "resets_at": window.get("resetsAt") if type(window.get("resetsAt")) is int else None,
+                             "status": window.get("status") if isinstance(window.get("status"), str) else None}
+    status = found.get("status") if isinstance(found.get("status"), str) else None
+    if not windows and status is None:
+        return None
+    return {"status": status, "resets_at": found.get("resetsAt") if type(found.get("resetsAt")) is int else None,
+            "windows": windows,
+            "overage": found.get("overageStatus") if isinstance(found.get("overageStatus"), str) else None}
+
+
+def latest_quota(runs):
+    """For each provider, the quota reported with its most recent call that reported one."""
+    latest = {}
+    for run in sorted(runs, key=lambda item: item.get("finished_at") or item.get("started_at") or ""):
+        if isinstance(run.get("quota"), dict) and run.get("provider"):
+            latest[run["provider"]] = {**run["quota"], "observed_at": run.get("finished_at") or run.get("started_at")}
+    return latest
+
+
+def exhausted(quota, at):
+    """The epoch second a reported limit lifts, while it still refuses calls; None when nothing is known to refuse."""
+    if not quota or quota.get("status") in (None, "allowed", "allowed_warning"):
+        return None
+    lifts = quota.get("resets_at")
+    return lifts if lifts and lifts > at else None
 
 
 def token_value(usage, path):

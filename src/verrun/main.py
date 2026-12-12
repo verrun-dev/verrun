@@ -1309,8 +1309,10 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             else:
                 print(f"[VERRUN] {error}", file=sys.stderr)
             if isinstance(error, ProcessFailure) and error.kind == "quota":
-                print(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota. "
-                      "The checkpoint is saved and nothing switches to paid usage.", flush=True)
+                lifts = getattr(error, "resets_at", None)
+                print(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
+                      + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
+                      + ". The checkpoint is saved and nothing switches to paid usage.", flush=True)
             if stopped:
                 # Why it stopped and the exact command that continues it. Never let this hide the error.
                 try:
