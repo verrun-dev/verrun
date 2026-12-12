@@ -11,7 +11,7 @@ import subprocess
 
 from . import commit
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, identity
+from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha
 from .display import effort_text
 from .providers import effort_of
 from .metrics import benchmark, benchmark_lines
@@ -88,7 +88,21 @@ def has_plan(cfg, data):
     return pipeline.get("plan", True)
 
 
-def headline(data, attention=None, planned=True):
+def committed_headline(data, root, task_id):
+    """The completed wording for a candidate that is already a commit, or None. Git is only read."""
+    try:
+        made = commit.recorded(root, json_sha({"baseline": data["baseline"]["fingerprint"], "edits": data["edits"]}))
+    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
+        return None  # status never fails on Git: the wording then stays as it was
+    if not made:
+        return None
+    names = made[1]
+    task_branch = commit.branch(task_id)
+    name = task_branch if task_branch in names else (sorted(names)[0] if names else "")
+    return f"Completed, committed on {name}" if name else "Completed, committed"
+
+
+def headline(data, attention=None, planned=True, root=None, task_id=None):
     """One sentence saying where the task is."""
     if data.get("stale") or attention:
         return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
@@ -104,6 +118,8 @@ def headline(data, attention=None, planned=True):
         if "baseline" not in data["approvals"]:
             return "Specification refined, waiting for your approval"
         return "Specification approved, ready to " + ("plan" if planned else "write the tests and the change")
+    if stage == "COMPLETED" and root is not None and task_id:
+        return committed_headline(data, root, task_id) or WORKING[stage]
     return WORKING[stage]
 
 
@@ -331,7 +347,7 @@ def status(flow, attention=None):
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
-        "status": headline(data, attention, flow.planned()),
+        "status": headline(data, attention, flow.planned(), flow.root, flow.task["id"]),
         "pipeline": flow.pipeline,
         "review_independence": pipeline.get("independence", "provider"),
         "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),
@@ -468,12 +484,14 @@ def status_text(info, detail=None, *, full=False):
 
 
 def task_list(root, cfg, local):
-    """One entry per known task, from the task registrations and the saved state. No Git, no model."""
+    """One entry per known task, from the task registrations and the saved state. No model. Git is only read,
+    for completed tasks, to see whether the candidate is already a commit."""
     entries = []
     for key, task in cfg["tasks"].items():
         data = State(local / task["id"], task).data
         planned = has_plan(cfg, data)
-        entries.append({"id": task["id"], "status": headline(data, planned=planned), "stage": data["stage"],
+        entries.append({"id": task["id"], "status": headline(data, planned=planned, root=root, task_id=task["id"]),
+                        "stage": data["stage"],
                         "now": current_step(data, planned), "priority": task.get("priority"),
                         "kind": task.get("kind"), "title": task_title(root, task, data)})
     return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))

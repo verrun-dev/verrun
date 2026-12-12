@@ -237,6 +237,35 @@ class CommitTest(Committing):
         self.assertIn("./verrun commit F001", self.ok("status", "F001"))
         self.assertNotIn("commit.py", rules.GUARDED)
 
+    def test_status_says_committed_on_the_task_branch_once_the_candidate_is_committed(self):
+        self.completed()
+        self.ok("commit", "F001")
+        status = self.ok("status", "F001")
+        self.assertRegex(status, rf"Status\s+Completed, committed on {BRANCH}", "[F002 regression] status names the branch")
+        self.assertNotIn("ready for you to apply", status, "[F002 regression] no apply instruction for a commit")
+
+    def test_list_says_committed_on_the_task_branch_once_the_candidate_is_committed(self):
+        self.completed()
+        self.ok("commit", "F001")
+        listing = self.ok("list")
+        self.assertIn(f"Completed, committed on {BRANCH}", listing, "[F002 regression] list names the branch")
+        self.assertNotIn("ready for you to apply", listing, "[F002 regression] no apply instruction for a commit")
+
+    def test_an_uncommitted_completed_task_keeps_the_apply_wording_in_status_and_list(self):
+        self.completed()
+        wording = "Completed, the candidate diff is ready for you to apply"
+        self.assertIn(wording, self.ok("status", "F001"))
+        self.assertIn(wording, self.ok("list"))
+        self.assertNotIn("committed on", self.ok("list"))
+
+    def test_status_and_list_keep_the_apply_wording_when_git_cannot_be_read(self):
+        self.completed()
+        self.ok("commit", "F001")
+        wording = "Completed, the candidate diff is ready for you to apply"
+        with patch.object(commit, "recorded", side_effect=VerrunError("git is unreadable")):
+            self.assertIn(wording, self.ok("status", "F001"))
+            self.assertIn(wording, self.ok("list"))
+
 
 class UncommittedBaselineTest(Committing):
     committed = False
