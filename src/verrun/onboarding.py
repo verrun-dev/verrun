@@ -346,7 +346,10 @@ def models_text(cfg, names):
               "or verrun.toml (shared).",
               "[VERRUN] Pipelines · the steps a task goes through. Chosen per task, never changes a model or its effort."]
     width = max(len(name) for name in names)
-    lines += [f"  {name.ljust(width)}  {pipeline_steps(cfg['pipelines'][name])}" for name in names]
+    for name in names:
+        pipeline = cfg["pipelines"][name]
+        independence = "separate sessions" if pipeline.get("independence") == "session" else "separate providers"
+        lines.append(f"  {name.ljust(width)}  {pipeline_steps(pipeline)} · reviews in {independence}")
     lines.append(f"  Choose one: the refinement recommends per task, and {cli()} refine ID --pipeline "
                  + "|".join(sorted(cfg["pipelines"])) + " decides.")
     return lines
@@ -397,7 +400,10 @@ def local_sections(cfg, usable):
         if ADAPTERS[target].default_effort:
             # This provider runs a role that names no effort at its own default, which is high. A moved role
             # therefore says its effort in the file: its own, or medium when its old provider had none to name.
-            lines.append(f'effort = "{cfg["roles"][role].get("effort", "medium")}"')
+            effort = cfg["roles"][role].get("effort", "medium")
+            if effort == "ultra" and target != "codex":
+                effort = "high"
+            lines.append(f'effort = "{effort}"')
     reduced = []
     for name, pipeline in cfg["pipelines"].items():
         primary = {role: (target if assigned_role(cfg, name, role) in moved
@@ -518,13 +524,15 @@ def configure(root, cfg, words, out=print):
     return 0
 
 
-def offer_sign_in(root, found, yes, run, out, then=None):
+def offer_sign_in(root, found, yes, run, out, then=None, provider=None):
     """For each CLI a role uses that is not signed in: its official sign-in, after an explicit yes.
 
     The CLI opens the browser and keeps its own tokens; Verrun only asks its status again afterwards.
     agy has no sign-in subcommand, so it gets the documented steps instead. No time limit: it is the owner's.
     """
     for name, item in found["providers"].items():
+        if provider is not None and name != provider:
+            continue
         if item.get("sign_in", {}).get("state") not in {SIGN_IN_REQUIRED, INVALID_MODE}:
             continue
         login = ADAPTERS[name].login
@@ -545,14 +553,19 @@ def offer_sign_in(root, found, yes, run, out, then=None):
             out(f"{NAMES[name]} stays signed out. Verrun stops before any call to it until you sign in.")
 
 
-def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print):
+def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
+    require(provider is None or ask is not None, f"Run {cli()} setup --provider {provider} in a terminal.")
     found = survey(root, cfg, which, auth=ask is not None)
+    if provider is not None:
+        item = found["providers"][provider]
+        if item["ok"] and "sign_in" not in item:
+            check_sign_in(root, provider, item)
     out(doctor_text(root, found, next_step=False))
     out("")
     yes = lambda question: ask is not None and ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
     try:
-        offer_sign_in(root, found, yes, run, out)
+        offer_sign_in(root, found, yes, run, out, provider=provider)
     except KeyboardInterrupt:
         out(f"\nSign-in interrupted. Nothing was saved. Run {cli()} setup again when you are ready.")
         return 130
@@ -561,7 +574,31 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     # The file init writes says nothing yet: with it, setup asks as the first time, and keeps its comments.
     existing = local.read_text() if local.is_file() else None
     starter = existing is not None and untouched(root, existing)
-    if existing is not None and not starter and ask is not None:
+    if provider is not None:
+        item = found["providers"][provider]
+        if not item["ok"] or item.get("sign_in", {}).get("state") not in {SIGNED_IN, CATALOG}:
+            out(f"{provider} needs a usable, signed-in CLI before setup can select it.")
+            return 1
+        base = existing if existing is not None else "\n".join(LOCAL_HEADER) + "\n"
+        current = validated(root, base)
+        sections, _ = local_sections(current, [provider])
+        settings = tomllib.loads("\n".join(sections))
+        text = base
+        for section, group in settings.items():
+            for name, values in group.items():
+                for key, value in values.items():
+                    text = with_setting(text, f"{section}.{name}", key, value)
+        proposed = validated(root, text)
+        out(f"Proposed provider for this project: {provider}.")
+        out("\n".join(models_text(proposed, sorted(proposed["pipelines"]))))
+        text = with_consents(text, consent_changes(proposed, yes))
+        if text != existing:
+            if not yes(f"Write {LOCAL_FILE}?"):
+                out("Nothing was written.")
+                return 1
+            save_local(root, existing, text)
+            out(f"Wrote {LOCAL_FILE}.")
+    elif existing is not None and not starter and ask is not None:
         before = local.read_text()
         out(f"Personal settings: {LOCAL_FILE} exists. Only the consents you change below are written; "
             "every other line stays as it is.")
@@ -600,7 +637,11 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         # A starter keeps every line init wrote; the moved roles follow it, the consents change in place.
         base = existing.rstrip("\n") if starter else "\n".join(LOCAL_HEADER)
         text = "\n".join([base, *sections]) + "\n"
-        text = with_consents(text, consent_changes(validated(root, text), yes))
+        proposed = validated(root, text)
+        if len(set(usable)) == 1:
+            out(f"Proposed provider for this project: {usable[0]}.")
+            out("\n".join(models_text(proposed, sorted(proposed["pipelines"]))))
+        text = with_consents(text, consent_changes(proposed, yes))
         if text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
                 starter and tomllib.loads(text) == tomllib.loads(existing)):
             out("The shared defaults fit this machine. No personal settings are needed."

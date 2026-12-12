@@ -30,7 +30,7 @@ class ShownApartTest(fast.FastFlow):
         self.assertIn("model preset: the provider has no effort setting", roles)
         self.assertIn("the steps a task goes through. Chosen per task, never changes a model or its effort.", pipelines)
         self.assertRegex(pipelines, r"fast\s+approve specification → tests → change → build checks → final review → "
-                                    r"approve result · low risk only\n")
+                                    r"approve result · low risk only · reviews in separate providers\n")
         self.assertRegex(pipelines, r"standard\s+approve specification → plan → plan reviews → approve plan → tests")
         self.assertIn("--pipeline fast|standard decides", pipelines)
         for removed in ("security ", "deep", "medium-implementation"):

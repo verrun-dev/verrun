@@ -619,7 +619,9 @@ def build_parser():
     sub.add_argument("--accept-proposal", action="store_true",
                      help="write the build and test settings init proposes without the question, for where nobody "
                           "can answer one. The proposal is printed first; nothing it names is run")
-    commands.add_parser("setup", help="check this machine and create personal settings")
+    setup_parser = commands.add_parser("setup", help="check this machine and create personal settings")
+    setup_parser.add_argument("--provider", choices=["codex", "claude", "gemini"],
+                              help="use one signed-in provider for every role, with separate review sessions")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
     doctor.add_argument("--auth", action="store_true",
@@ -977,6 +979,8 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         raise Blocked(f"Verrun is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
     if initialize.context_only(root):
         if args.command == "setup":
+            require(getattr(args, "provider", None) is None,
+                    f"{initialize.NO_CHECKS} Configure the checks before choosing one provider for all task roles.")
             return initialize.context_setup(root, ROOT, ask=input if interactive else None)
         cmd = initialize.command(root, ROOT)
         if args.command == "doctor":  # reads the machine: what is installed counts before the project has checks
@@ -1024,7 +1028,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         emit(found) if args.json else print(doctor_text(root, found))
         return 0 if verdict else 1
     if command == "setup":
-        return setup(root, cfg, ask=input if interactive else None)
+        return setup(root, cfg, ask=input if interactive else None, provider=getattr(args, "provider", None))
     if command == "config":
         return configure(root, cfg, args.words)
     if command == "models":

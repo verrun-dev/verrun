@@ -8,6 +8,7 @@ from io import StringIO
 import os
 from pathlib import Path
 import shlex
+import json
 import shutil
 import subprocess
 import tempfile
@@ -917,6 +918,51 @@ class SetupAfterInitTest(Repositories):
         self.assertNotIn("Which signed-in providers", text)
         self.assertIn('roles.test_writer.model = "gemini-4-carbon-medium"', text)
         self.assertEqual(local.read_text(), before)
+
+    def test_setup_provider_reconfigures_existing_settings_after_confirmation(self):
+        repo = project_copy(self.folder / "shop")
+        local = repo / onboarding.LOCAL_FILE
+        before = '# keep this\n[display]\ndiff_viewer = "manual"\n[roles.developer]\nmodel = "gpt-6.2-sol"\n'
+        local.write_text(before)
+        cfg = load_config(repo / ".verrun/verrun.toml")
+        for answer in ("n", "y"):
+            said = []
+            answers = iter(["y", answer])
+            with patch.object(onboarding, "survey", return_value=support_machine()):
+                code = onboarding.setup(repo, cfg, provider="codex",
+                                        ask=lambda question: said.append(question) or next(answers, ""),
+                                        which=lambda name: None, out=said.append)
+            preview = "\n".join(said).split("Write .verrun/verrun.local.toml?", 1)[0]
+            self.assertIn("Proposed provider for this project: codex", preview)
+            self.assertEqual(preview.count("reviews in separate sessions"), 2)
+            self.assertEqual(code, int(answer == "n"))
+            if answer == "n":
+                self.assertEqual(local.read_text(), before)
+        saved = load_config(repo / ".verrun/verrun.toml")
+        self.assertEqual({role["provider"] for role in saved["roles"].values()}, {"codex"})
+        self.assertEqual(saved["roles"]["developer"]["model"], "gpt-6.2-sol")
+        self.assertEqual(saved["display"]["diff_viewer"], "manual")
+        self.assertTrue(local.read_text().startswith("# keep this"))
+
+    def test_setup_provider_uses_the_real_cli_in_a_separate_repository(self):
+        repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
+        code, out, err = self.verrun(repo, "init", "--accept-proposal")
+        self.assertEqual(code, 0, out + err)
+        local = repo / onboarding.LOCAL_FILE
+        before = local.read_bytes()
+        code, out, err = self.verrun(repo, "setup", "--provider", "codex")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("in a terminal", out + err)
+        self.assertEqual(local.read_bytes(), before)
+        code, out = converse([str(VERRUN), "setup", "--provider", "codex"], repo, self.env, [
+            ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
+            ("Where do you want to review a candidate's changes?", "")])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("reviews in separate sessions"), 2, out)
+        code, out, err = self.verrun(repo, "doctor", "--auth", "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(json.loads(out)["ready"])
+        self.assertEqual(calls(self.bin, "model"), [])
 
     def test_setup_in_a_foreign_repository_chooses_one_provider_and_model_and_saves_consents(self):
         repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")

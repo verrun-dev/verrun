@@ -273,6 +273,26 @@ verrun status                                                              # whe
 
 ## Personal settings
 
+### One provider for every role
+
+From the target repository, run `verrun setup --provider claude` in a terminal. Use `codex` or
+`gemini` to select a different provider. Setup checks the CLI's sign-in and shows the proposed role and
+model assignments before saving them. It keeps the model for roles already on that provider, and uses
+the provider's configured default for roles that move. For a single model across all roles, set each
+`[roles.NAME]` model in `.verrun/verrun.local.toml` to the same supported model ID.
+
+From Codex Remote on a phone, ask Codex to run setup in an interactive terminal in the target
+repository and show the proposal. Confirm the choices and the write there. Then ask Codex to run
+`verrun new "Describe the change" --auto --max-calls 8` in the same repository or to resume an existing
+task with its current call limit. Changing the pipeline's independence mode can require a new
+baseline approval for an open task. `verrun status ID` shows the next command.
+
+Fast and Standard use separate review sessions in this configuration. Each model call starts a
+new CLI invocation with a fresh snapshot and the context Verrun supplies for that role. The
+test writer can propose edits to approved tests. The implementation writer can read those tests
+and propose changes to approved implementation files. Reviewers get a separate call and return a
+verdict with no edits. `verrun models` and the scope approval show which independence mode applies.
+
 ### The build checks are configuration
 
 RED and GREEN run what `[quality]` in `verrun.toml` says, and nothing else. The controller has no build tool built in.
