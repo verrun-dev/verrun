@@ -290,6 +290,41 @@ def declared_suite(root, path):
     return f"{match.group(1)}.{file.stem}" if match else None
 
 
+PLAN_PATH = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+)")
+# Just before the path: "create", "new file", "add a new". Just after it: "(new" as in "path (new): ...".
+PLAN_CREATES_BEFORE = re.compile(r"\b(creat\w*|new\s+files?|add\w*\s+(an?\s+|the\s+)?new(\s+files?)?)\W*$",
+                                 re.IGNORECASE)
+PLAN_CREATES_AFTER = re.compile(r"\W{0,2}\(\s*new\b", re.IGNORECASE)
+PLAN_NEGATED = re.compile(r"(\b(not|no|never|nor|without|nothing)\b|n't)\W+(\w+\W+){0,2}$", re.IGNORECASE)
+
+
+def unapproved_new_files(root, plan, approved):
+    """Files a plan says it creates that the approved scope does not hold, in the order the plan names them.
+
+    A local check with no model, made before the plan is reviewed: a plan that needs a file outside the scope
+    cannot be implemented, and without the check that shows only when the edit is refused, many calls later.
+    It is deliberately narrow, so that a plan is never stopped for a file it only reads or mentions. A path
+    counts when all of this holds: it is written out with its folders (no `...` and no `..`), it does not exist
+    in the repository, it is not among the approved files, and the plan marks it as created right where it names
+    it: "create" or "new file" just before the path, without a negation before that, or "(new" just after it.
+    A plan that changes an existing file outside the scope is not caught here; the edit contract still refuses
+    that edit.
+    """
+    found = []
+    for line in plan.splitlines():
+        for match in PLAN_PATH.finditer(line):
+            path = match.group(1)
+            if any(not part.strip(".") for part in path.split("/")) or path in approved or path in found:
+                continue
+            before = line[max(0, match.start() - 40):match.start()].rstrip("`'\" ")
+            verb = PLAN_CREATES_BEFORE.search(before)
+            created = (verb and not PLAN_NEGATED.search(before[:verb.start()])) \
+                or PLAN_CREATES_AFTER.match(line, match.end())
+            if created and not (root / path).exists():
+                found.append(path)
+    return found
+
+
 def validate_edit_changes(root, edits, changes, allowed):
     require(isinstance(changes, list) and len(changes) <= MAX_EDIT_HUNKS, "Too many edit hunks")
     require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")

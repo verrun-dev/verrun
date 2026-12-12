@@ -1,11 +1,14 @@
 # Changelog
 
-## Not released yet
+## 0.1.1 (preview), 2026-12-12
 
 - Every role gets the project's `AGENTS.md` in its prompt, up to 4096 bytes, marked as the project's own text that changes no rule, verdict or scope. A longer file is cut with a notice; a missing, empty or linked file leaves the prompt as it was. Credential-shaped text is replaced before the cut. The refiner keeps its excerpts as well. A task keeps the text it got with its baseline, through every stage and after `resume`, and takes the file again only with a new baseline; a task approved before this version gets none until then.
 - Two new prompt files change the policy hash: a task that was open before this needs `approve ID --baseline` once.
+- The shared defaults review on `claude-opus-5-5` instead of `claude-fable-5-2` (architect, code reviewer, security reviewer, still with effort high). On Claude plans Fable has a tighter allowance of its own, and three review roles used it up on ordinary tasks. A project that wants Fable names it per role in `.verrun/verrun.local.toml`; to save quota, set the reviewers to `claude-sonnet-5-5` there. The settings are part of the policy hash: an open task on the defaults needs `approve ID --baseline` once.
 - An edit to a file outside the approved scope is refused with the file's name in the message.
+- A plan that creates a file outside the approved scope stops before any reviewer is called, with the file named: a check of the plan's text, without a model. It catches a path the plan marks as new ("create", "new file", "(new)") that is neither in the repository nor among the approved files, and nothing it only reads or mentions.
 - The self-hosting profile lets a task be approved to change the engine's prompt wording: `.txt` under `engine/src/verrun/prompts`, and no other text file.
+- README and roadmap for the launch: Homebrew first under Install, status badges, one subscription is enough, an excerpt of a whole run, what RED, independent review and "not a sandbox" mean, and the next steps in order.
 
 ## 0.1.0 (preview), 2026-12-12
 

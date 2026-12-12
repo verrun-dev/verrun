@@ -91,13 +91,13 @@ instructions = "agents/developer.md"
 
 [roles.architect]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/architect.md"
 
 [roles.security_reviewer]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/security-reviewer.md"
 
@@ -108,7 +108,7 @@ instructions = "agents/tester.md"
 
 [roles.code_reviewer]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/reviewer.md"
 

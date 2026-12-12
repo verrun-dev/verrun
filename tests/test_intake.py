@@ -11,7 +11,8 @@ import test_verrun as legacy
 from init_support import PROJECT
 from verrun import main as app
 from verrun.core import Blocked, State, load_config, profile, selected, sha
-from verrun.intake import HEADINGS, apply_edit_contract, load_tasks, register, validate_refinement
+from verrun.intake import (HEADINGS, apply_edit_contract, load_tasks, register, unapproved_new_files,
+                           validate_refinement)
 from verrun.providers import AgentResult, ProcessResult, run_streaming, tool_activity
 from verrun.workflow import Workflow
 import unittest
@@ -201,6 +202,84 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertIsNone(without.data["agents"])
         guidance.write_text("Guidance four.\n")
         self.assertIsNone(self.flow(without.task["id"]).agents_wording())
+
+    def plan_report(self, text):
+        """The planner's next answers carry this plan."""
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if self.providers.calls[-1][0] in {"plan", "consolidate"}:
+                result.data["report"] = text
+            return result
+        self.providers.invoke = invoke
+
+    def test_a_plan_that_creates_a_file_outside_the_scope_stops_before_any_review(self):
+        # Live regression: a plan named two new prompt files the scope did not hold. Two reviewers approved it,
+        # the tests were written and RED ran, and only the developer's edit was refused, fourteen calls in.
+        self.plan_report("Files:\n1. shop-dsl/src/main/kotlin/P.kt: the fix.\n"
+                         "2. shop-dsl/src/main/resources/wording.txt (new): the text.\n")
+        key = self.register()
+        flow = self.flow(key)
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            with self.assertRaises(Blocked) as stopped:
+                flow.advance()
+        message = str(stopped.exception)
+        self.assertIn("The plan creates shop-dsl/src/main/resources/wording.txt, which is not among the files "
+                      "approved for this task", message)
+        self.assertIn(f"approve {key} --baseline", message)
+        self.assertEqual([call[0] for call in self.providers.calls], ["refine", "plan"], "no reviewer was called")
+        self.assertEqual(flow.data["stage"], "PLAN_READY")
+        # The next command meets the same plan and stops the same way, without a model.
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "The plan creates"):
+            self.flow(key).advance()
+        self.assertEqual(len(self.providers.calls), 2)
+
+    def test_a_plan_within_the_scope_goes_to_review_whatever_else_it_mentions(self):
+        self.plan_report(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. {legacy.TEST_PATH}: add a new test beside the others.\n"
+            "Read docs/guide.md and pom.xml first; the new behaviour follows shop-dsl/src/main/kotlin/Q.kt.\n"
+            "Not touched: shop-dsl/src/main/resources/wording.txt is not created.\n"
+            "The report lands in target/surefire-reports/TEST-pkg.T.xml after the run.\n")
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+
+    def test_which_paths_in_a_plan_count_as_files_it_creates_outside_the_scope(self):
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / "docs/guide.md").write_text("Guide.\n")
+        approved = ["src/app/new_module.py", "tests/test_app.py"]
+
+        def outside(plan):
+            return unapproved_new_files(self.root, plan, approved)
+        self.assertEqual(outside("3. src/app/prompts/project-guidance.txt (new): heading, data and not instructions.\n"
+                                 "4. Create `src/app/prompts/cut.txt`; the planner then creates src/app/prompts/cut.txt\n"
+                                 "5. Add a new file src/app/data/table.json, and a new file: src/app/data/more.json"),
+                         ["src/app/prompts/project-guidance.txt", "src/app/prompts/cut.txt",
+                          "src/app/data/table.json", "src/app/data/more.json"])
+        for accepted in (
+                "1. src/app/new_module.py (new): the module.",                      # new, and approved
+                "Add a section to docs/guide.md.",                                  # exists: not a new file
+                "Follow the pattern in src/app/other.py:12-40.",                    # no word for creating
+                "Do not create src/app/extra.py.",                                  # negated
+                "The file src/app/extra.py is never added.",
+                "Add src/.../extra.py as a new file.",                              # abbreviated: not a path
+                "src/app/extra.py is not added; no new file under src/app/data.json.",
+                "Add two new .txt files beside the module.",                        # no path written out
+                "New endpoint, see https://example.org/docs/api.html for the format.",
+                "Add ../outside/file.txt to nothing.",
+                "Adds a new helper in new_module.py.",
+                "The new behaviour follows src/app/missing.py, and new tests go in tests/test_app.py.",
+                "Add the encoding to src/app/missing.py.",                         # changes, not creates
+                "Nothing new: src/app/missing.py stays as it is.",
+                "We will not create a new file src/app/missing.py."):
+            self.assertEqual(outside(accepted), [], accepted)
 
     def test_stage_schema_limits_verdicts_and_a_rejected_deliverable_is_not_replayed(self):
         # Live regression: the refiner answered APPROVED, which the schema offered but the controller

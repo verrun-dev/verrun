@@ -15,7 +15,7 @@ from . import prompts
 from .display import effort_text
 from .metrics import engine_identity
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
-                     planned_instead, risk_source, validate_edit_changes, validate_refinement)
+                     planned_instead, risk_source, unapproved_new_files, validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
 from .quality import Quality, required
@@ -752,6 +752,16 @@ class Workflow(Rules):
             raise Blocked("Independent review requires more evidence. Inspect the latest local reports.")
         return reviews
 
+    def require_plan_in_scope(self):
+        """Stops a plan that creates a file the approved scope does not hold, before any reviewer is called."""
+        approved = [*(self.task.get("test_files") or []), *(self.task.get("implementation_files") or [])]
+        outside = unapproved_new_files(self.root, self.read_artifact(self.data["plan"]), approved)
+        require(not outside,
+                f"The plan creates {', '.join(outside)}, which {'is' if len(outside) == 1 else 'are'} not among the "
+                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
+                f"{'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
+                f"approve {self.task['id']} --baseline, or cancel the task.")
+
     def set_plan(self, item):
         self.data["plan"] = item["artifact"]
         self.write_context()
@@ -1093,6 +1103,7 @@ class Workflow(Rules):
                 self.data["review_round"] = "review"
                 self.state.move("PLAN_READY", "Initial plan available")
             elif stage == "PLAN_READY":
+                self.require_plan_in_scope()
                 self.state.move("PLAN_REVIEW", "Independent plan reviews")
             elif stage == "PLAN_REVIEW":
                 round_name = self.data["review_round"]

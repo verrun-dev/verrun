@@ -43,7 +43,8 @@ arguments = ["-p"]
 permissions = "read-only"
 authentication = "claude.ai"
 # The model a role gets when setup or --provider moves it here without naming one: a middle model.
-# The review roles below name their own, heavier model.
+# The review roles below name their own, heavier model: Opus, which counts against the plan's general
+# usage. Fable has a tighter allowance of its own on Claude plans; a project that wants it names it per role.
 default_model = "claude-sonnet-5-5"
 requires_explicit_authorization = true
 
@@ -90,13 +91,13 @@ instructions = "agents/developer.md"
 
 [roles.architect]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/architect.md"
 
 [roles.security_reviewer]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/security-reviewer.md"
 
@@ -107,7 +108,7 @@ instructions = "agents/tester.md"
 
 [roles.code_reviewer]
 provider = "claude"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 effort = "high"
 instructions = "agents/reviewer.md"
 

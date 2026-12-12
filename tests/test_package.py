@@ -5,6 +5,7 @@ same identity and the same guarded hashes, which is what makes an installed whee
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,8 @@ import unittest
 from init_support import ROOT, VERRUN  # init_support puts src on the path
 
 PACKAGE = ROOT / "src/verrun"
+# The one place the version is set (docs/RELEASING.md); every check below compares with it.
+VERSION = re.search(r'^__version__ = "([^"]+)"$', (PACKAGE / "__init__.py").read_text(), re.M).group(1)
 PROBE = ("import json, verrun; from verrun import metrics, rules, prompts; "
          "print(json.dumps([verrun.__version__, metrics.engine_identity(), rules.guarded_sources()]))")
 
@@ -37,7 +40,7 @@ class PackageTest(unittest.TestCase):
 
     def test_the_version_is_the_packages_and_the_installed_command_is_named_verrun(self):
         done = self.python("-m", "verrun", "--version", path=ROOT / "src")
-        self.assertEqual((done.returncode, done.stdout), (0, "verrun 0.1.0\n"), done.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, f"verrun {VERSION}\n"), done.stderr)
         usage = self.python("-m", "verrun", "--help", path=ROOT / "src").stdout
         self.assertIn("usage: verrun COMMAND", usage)
         self.assertNotIn("./verrun", usage, "an installed command is not started from a checkout")
@@ -59,7 +62,7 @@ class PackageTest(unittest.TestCase):
         (repo / "verrun/__init__.py").write_text("raise SystemExit('the repository ran as the engine')\n")
         (repo / "verrun/__main__.py").write_text("")
         done = subprocess.run([str(VERRUN), "--version"], cwd=repo, capture_output=True, text=True, env=self.env)
-        self.assertEqual((done.returncode, done.stdout), (0, "verrun 0.1.0\n"), done.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, f"verrun {VERSION}\n"), done.stderr)
 
     def test_settings_under_the_earlier_name_are_refused_and_left_alone(self):
         repo = self.repository("old")
@@ -87,6 +90,19 @@ class PackageTest(unittest.TestCase):
         done = subprocess.run([str(VERRUN), "status"], cwd=repo, capture_output=True, text=True, env=self.env,
                               stdin=subprocess.DEVNULL, timeout=60)
         self.assertNotIn("earlier name", done.stdout + done.stderr)
+
+
+class DefaultModelsTest(unittest.TestCase):
+    def test_the_shared_defaults_review_on_opus_and_leave_fable_to_a_project_that_names_it(self):
+        # Fable has a tighter allowance of its own on Claude plans. Three review roles on it by default used up
+        # that allowance on ordinary tasks, while Opus counts against the plan's general usage.
+        import tomllib
+        for source in (ROOT / "src/verrun/defaults/verrun.toml", ROOT / "profiles/verrun-engine/verrun.toml"):
+            roles = tomllib.loads(source.read_text())["roles"]
+            for role in ("architect", "security_reviewer", "code_reviewer"):
+                self.assertEqual((roles[role]["provider"], roles[role]["model"], roles[role]["effort"]),
+                                 ("claude", "claude-opus-5-5", "high"), f"{source.name}: {role}")
+            self.assertNotIn("claude-fable-5-2", {role.get("model") for role in roles.values()}, source.name)
 
 
 class SelfHostingProfileTest(unittest.TestCase):

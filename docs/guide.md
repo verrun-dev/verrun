@@ -456,7 +456,7 @@ verrun models             # who runs each role, and the steps of each pipeline
 verrun models --catalog   # also checks the names against each provider's catalog, without inference
 ```
 
-Each role has one provider, one model and one effort, set under `[roles.NAME]` and the same in both pipelines. The shared defaults are in [verrun.toml](verrun.toml): Codex for refinement, planning and implementation (medium effort for the implementation writer), Gemini Carbon Medium for test design, Gemini Hydrogen Medium for writing tests, and Claude for the independent architecture, security and final reviews. Your own choices go in `verrun.local.toml`, which is not committed:
+Each role has one provider, one model and one effort, set under `[roles.NAME]` and the same in both pipelines. The shared defaults are in [verrun.toml](verrun.toml): Codex for refinement, planning and implementation (medium effort for the implementation writer), Gemini Carbon Medium for test design, Gemini Hydrogen Medium for writing tests, and Claude Opus for the independent architecture, security and final reviews. Opus counts against a Claude plan's general usage; Fable has a tighter allowance of its own, so name it per role only where you want it. Your own choices go in `verrun.local.toml`, which is not committed:
 
 ```toml
 [roles.developer]

@@ -1,6 +1,6 @@
 # Roadmap
 
-Nothing below the first section is implemented.
+The first section is what has shipped. Of everything after it, only what is marked delivered is on `main`.
 
 ## v0.1.0, released as a preview on 2026-12-12
 
@@ -14,19 +14,26 @@ Still open from that list:
 2. A run with real models of `setup --provider` and of `init --accept-proposal`, which came in after the pilot.
 3. PyPI, as `docs/RELEASING.md` describes.
 
+## v0.1.1, released as a preview on 2026-12-12
+
+`AGENTS.md` in every role's prompt, kept per baseline; the name of a refused file in the message; a local check
+that stops a plan which creates a file outside the approved scope before any reviewer is called; reviews on Opus
+instead of Fable by default. `setup --provider` (one subscription for every role) and `init --accept-proposal`
+were already in v0.1.0.
+
 ## Next, in this order
 
-1. **v0.1.1.** What has come in since the tag: `AGENTS.md` in every role's prompt, kept per baseline, and the
-   name of a refused file in the message. Tag, GitHub release, and the formula in the tap moved to it.
-2. **Self-hosting, first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
+1. **Self-hosting, first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
    within four to seven model calls. The first attempt, on Standard, used fourteen calls and stopped at the
    implementation because the plan named two files the approved scope did not hold.
-3. **Fewer calls for small tasks.** A local check, before the plan is reviewed, that every file the plan names
-   is in the baseline or in the approved scope; the reason for a refused edit given to the writer on the retry;
-   and Fast as the route small tasks actually get.
-4. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
-5. **Gradle.** A proposal from `init` and a tested example, as for Maven.
-6. **v0.2.0**, below.
+2. **Fewer calls for small tasks.** The reason for a refused edit given to the writer on the retry, and Fast as
+   the route small tasks actually get. The plan check that is delivered stops at new files only, and it stops
+   the task: a plan that changes an existing file outside the scope is still caught at the edit, and a plan
+   that only needs rewriting within the scope costs a new baseline where a reviewer could have asked for the
+   rewrite. Sending the check's finding to the plan's revision instead is the next step.
+3. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
+4. **Gradle.** A proposal from `init` and a tested example, as for Maven.
+5. **v0.2.0**, below.
 
 Known limits that are not on that list: `main.py` and `workflow.py` are large and are split only when a change
 is made harder by it; a change in how `codex`, `claude` or `agy` behave can break a run, and only the tests with
@@ -67,7 +74,7 @@ Verrun adds the task ID itself. The model writes a title and one rule, nothing t
 
 Three things the design depends on are not there yet, and all belong to the work:
 
-- **Agents get the start of `AGENTS.md`, since 2026-12-12.** Every role's prompt carries the first 4096 bytes
+- **Delivered: agents get the start of `AGENTS.md`, since 2026-12-12.** Every role's prompt carries the first 4096 bytes
   of it (`agents_wording` in `workflow.py`). A task keeps the text it got with its baseline, also after `resume`, and
   takes the file again only with a new baseline. Still to settle: the section of learned conventions must be
   inside that limit or get its own.
