@@ -944,6 +944,20 @@ class SetupAfterInitTest(Repositories):
         self.assertEqual(saved["display"]["diff_viewer"], "manual")
         self.assertTrue(local.read_text().startswith("# keep this"))
 
+    def test_switching_to_gemini_drops_previous_provider_effort(self):
+        repo = project_copy(self.folder / "shop")
+        local = repo / onboarding.LOCAL_FILE
+        local.write_text('[roles.refiner]\nprovider = "codex"\neffort = "ultra"\n')
+        machine = support_machine()
+        machine["providers"]["gemini"] = machine["providers"]["codex"].copy()
+        with patch.object(onboarding, "survey", return_value=machine):
+            onboarding.setup(repo, load_config(repo / ".verrun/verrun.toml"), provider="gemini",
+                             ask=lambda question: "y", which=lambda name: None, out=lambda line: None)
+        self.assertNotIn("effort", tomllib.loads(local.read_text())["roles"]["refiner"])
+        for role in load_config(repo / ".verrun/verrun.toml")["roles"].values():
+            self.assertEqual(role["provider"], "gemini")
+            self.assertNotIn("effort", role)
+
     def test_setup_provider_uses_the_real_cli_in_a_separate_repository(self):
         repo = python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
         code, out, err = self.verrun(repo, "init", "--accept-proposal")

@@ -271,7 +271,10 @@ def local_overrides(cfg, root):
     for name, changes in overrides.get("roles", {}).items():
         require(name in cfg["roles"], unknown_section(local, "roles", name, cfg["roles"]))
         require(set(changes) <= role_keys, "Invalid local role override")
-        cfg["roles"][name].update(changes)
+        role = cfg["roles"][name]
+        if changes.get("provider") == "gemini" and role["provider"] != "gemini":
+            role.pop("effort", None)  # Gemini uses its model preset unless the owner selects an effort.
+        role.update(changes)
     for name, changes in overrides.get("pipelines", {}).items():
         # The shared configuration says which pipelines there are. Personal settings adjust one, never add one.
         require(name in cfg["pipelines"], unknown_section(local, "pipelines", name, cfg["pipelines"]))

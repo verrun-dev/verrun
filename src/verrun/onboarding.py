@@ -467,12 +467,17 @@ def with_setting(text, section, key, value):
     lines = text.splitlines()
     start = next((index for index, item in enumerate(lines) if item.strip() == f"[{section}]"), None)
     if start is None:
+        if value is None:
+            return text
         return "\n".join([*lines, "", f"[{section}]", line]) + "\n"
     end = next((index for index in range(start + 1, len(lines)) if lines[index].lstrip().startswith("[")),
                len(lines))
     found = next((index for index in range(start + 1, end)
                   if re.match(rf"\s*{re.escape(key)}\s*=", lines[index])), None)
-    if found is None:
+    if value is None:
+        if found is not None:
+            del lines[found]
+    elif found is None:
         lines.insert(start + 1, line)
     else:
         lines[found] = line
@@ -586,6 +591,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         text = base
         for section, group in settings.items():
             for name, values in group.items():
+                if section == "roles" and values.get("provider") == "gemini":
+                    text = with_setting(text, f"roles.{name}", "effort", None)
                 for key, value in values.items():
                     text = with_setting(text, f"{section}.{name}", key, value)
         proposed = validated(root, text)
