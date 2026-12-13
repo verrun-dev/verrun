@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The refiner distinguishes internal implementation choices from design decisions when recommending Fast. The prompt changes the policy hash. Open tasks on an upgraded engine need a new baseline approval.
 - Developing Verrun with Verrun no longer needs a second repository: the settings are in `.verrun/` here, so an installed release runs a task on Verrun in this checkout, on the ordinary paths `src/` and `tests/`. `docs/DOGFOODING.md` has the checks that the controller is the installed release and not this checkout. `profiles/verrun-engine/` moved to `.verrun/`, and the source distribution leaves out `.verrun/local/` and `.verrun/verrun.local.toml`.
 - `verrun status ID` shows the subscription limits Claude reported with the task's last call: the five-hour and seven-day windows, when each resets, and whether extra usage is off. They come from the output of the call itself: no extra call, no credential read. Only an explicit `rejected` status with a future reset blocks a call before it starts. The stop shows the reset time and consumes no approved call. No controller module an approval depends on changed, so open tasks keep their policy hash.
 
