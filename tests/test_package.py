@@ -99,7 +99,7 @@ class DefaultModelsTest(unittest.TestCase):
         import tomllib
         from verrun.core import load_config
         defaults = tomllib.loads((ROOT / "src/verrun/defaults/verrun.toml").read_text())["roles"]
-        # Verrun's own settings name no role, so a task on Verrun runs on the same defaults.
+        # Verrun's own settings keep the default reviewers, so a task on Verrun runs on the same defaults.
         own = load_config(ROOT / ".verrun/verrun.toml", include_local=False)["roles"]
         for name, roles in (("defaults", defaults), (".verrun", own)):
             for role in ("architect", "security_reviewer", "code_reviewer"):
@@ -110,6 +110,18 @@ class DefaultModelsTest(unittest.TestCase):
 
 class SelfHostingSettingsTest(unittest.TestCase):
     """.verrun/ in this repository: the settings an installed Verrun uses when a task changes Verrun itself."""
+
+    def test_docs_use_project_instructions_and_keep_the_default_model(self):
+        from verrun.core import SETTINGS, load_config, profile, project_document
+        import tomllib
+        cfg = load_config(ROOT / ".verrun/verrun.toml", include_local=False)
+        default = tomllib.loads(SETTINGS.read_text())["roles"]["documentation"]
+        role = profile(cfg, "documentation")
+        self.assertEqual(role, {**default, "instructions": "agents/documentation.md"})
+        name, path = project_document(ROOT, role["instructions"])
+        self.assertEqual(name, ".verrun/agents/documentation.md")
+        self.assertTrue(path.read_text().strip())
+        self.assertEqual(profile(cfg, "developer")["instructions"], "agents/developer.md")
 
     def test_the_settings_for_verrun_working_on_itself_load_and_name_this_layout(self):
         from verrun.core import load_config, selected

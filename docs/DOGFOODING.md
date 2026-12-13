@@ -29,8 +29,10 @@ verrun new bug "What is wrong" --auto --max-calls 7
 verrun status
 ```
 
-`.verrun/verrun.toml` names only the checks, the workspace and which folders hold code, tests and documentation.
-Providers, roles, pipelines, budgets and approvals are the defaults of the controller. Nothing here loosens an
+`.verrun/verrun.toml` defines the checks, workspace, file classification and the documentation role's
+instruction path. For a docs task, the refiner should name no tests. The writer uses
+`.verrun/agents/documentation.md` to check facts against the source and edit only approved documents.
+Providers, models, pipelines, budgets and approvals inherit the controller defaults. Nothing here loosens an
 approval, a scope, a test requirement or a model-call limit, and a task cannot be approved to change `.verrun/`.
 
 ## What runs which code

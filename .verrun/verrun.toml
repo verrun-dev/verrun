@@ -4,9 +4,9 @@ schema_version = 2
 project = "verrun"
 default_pipeline = "fast"
 
-# Providers, roles, pipelines and the cost and approval settings are the defaults of the Verrun that runs the
-# task. This file says only what that Verrun cannot know: the checks, the files a task may read and change, and
-# which folders hold code, tests and documentation.
+# Inherit provider and model choices from the running engine. Only the documentation instructions differ.
+[roles.documentation]
+instructions = "agents/documentation.md"
 
 # Verrun's code and tests, checked by the unittest runner of the Verrun that runs the task. The runner starts the
 # test files of the candidate, and each of them puts the candidate's src folder first on its import path. RED runs
