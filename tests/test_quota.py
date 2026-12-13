@@ -52,6 +52,13 @@ class ReadingTest(unittest.TestCase):
         self.assertIsNone(exhausted(reported_quota(event()), now), "allowed")
         self.assertIsNone(exhausted(None, now), "nothing known")
 
+    def test_only_explicit_rejection_with_a_future_reset_blocks_calls(self):
+        for status in ("allowed_warning", "unknown"):
+            with self.subTest(status=status):
+                self.assertIsNone(exhausted({"status": status, "resets_at": 101}, 100))
+        self.assertIsNone(exhausted({"status": "rejected"}, 100))
+        self.assertIsNone(exhausted({"status": "rejected", "resets_at": 100}, 100))
+
     def test_the_latest_report_per_provider_wins(self):
         runs = [{"provider": "claude", "finished_at": "2026-12-12T10:00:00+00:00", "quota": {"status": "allowed"}},
                 {"provider": "claude", "finished_at": "2026-12-12T11:00:00+00:00", "quota": {"status": "rejected"}},

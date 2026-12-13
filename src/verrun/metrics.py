@@ -77,7 +77,7 @@ def latest_quota(runs):
 
 def exhausted(quota, at):
     """The epoch second a reported limit lifts, while it still refuses calls; None when nothing is known to refuse."""
-    if not quota or quota.get("status") in (None, "allowed", "allowed_warning"):
+    if not quota or quota.get("status") != "rejected":
         return None
     lifts = quota.get("resets_at")
     return lifts if lifts and lifts > at else None
