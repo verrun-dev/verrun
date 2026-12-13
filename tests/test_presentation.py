@@ -1218,6 +1218,20 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(tokens["codex"], {"calls": 1, "calls_with_usage": 1, "input": 900, "output": 70,
                                            "thinking": 30, "cache_read": 800, "cache_write": None})
 
+    def test_role_usage_groups_stages_and_counts_failed_calls_without_inventing_usage(self):
+        runs = [run("implement", "developer", "claude", 1, CLAUDE_USAGE),
+                run("correct", "developer", "claude", 1, {}, failed=True),
+                run("correct", "developer", "claude", 1, CLAUDE_USAGE),
+                run("review", "architect", "claude", 1, CLAUDE_USAGE)]
+        result = self.measure(self.data(runs))
+        self.assertEqual(result["tokens_by_role"]["developer"],
+                         {"calls": 3, "calls_with_usage": 2, "input": 20, "output": 800,
+                          "thinking": 300, "cache_read": 6000, "cache_write": 400})
+        self.assertEqual(result["tokens_by_role"]["architect"]["input"], 10)
+        self.assertEqual(result["tokens"]["claude"]["input"], 30)
+        lines = metrics.benchmark_lines(result)
+        self.assertIn("| developer | 2 of 3 | 20 | 800 | 300 | 6 000 | 400 |", lines)
+
     def test_a_reported_zero_is_zero_and_a_missing_field_is_unknown(self):
         runs = [run("plan", "planner", "claude", 1, {"input_tokens": 0, "output_tokens": 0, "usage_note": "x"}),
                 run("tests", "test_writer", "gemini", 1, {"service_tier": "standard"})]
@@ -1475,6 +1489,8 @@ class CandidateTest(Presentation):
         self.assertIsInstance(first["time"]["active_seconds"], float)
         self.assertIsNotNone(first["time"]["extra_call_wait_seconds"], "a new task counts its waits from the start")
         self.assertEqual(sum(item["calls"] for item in first["tokens"].values()), len(state["runs"]))
+        self.assertEqual(set(first["tokens_by_role"]), {r["role"] for r in state["runs"]})
+        self.assertEqual(sum(item["calls"] for item in first["tokens_by_role"].values()), len(state["runs"]))
         self.assertFalse(any(item["calls_with_usage"] for item in first["tokens"].values()),
                          "the fake agents report no usage")
         self.assertIn("## Measurements", self.ok("report", "F001"))

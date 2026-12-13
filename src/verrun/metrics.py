@@ -90,10 +90,10 @@ def token_value(usage, path):
     return value if type(value) is int else None
 
 
-def tokens(runs):
+def tokens(runs, group_by="provider"):
     result = {}
     for record in runs:
-        item = result.setdefault(record.get("provider") or "unknown",
+        item = result.setdefault(record.get(group_by) or "unknown",
                                  {"calls": 0, "calls_with_usage": 0, **{name: None for name in TOKEN_FIELDS}})
         item["calls"] += 1
         usage, reported = record.get("usage") or {}, False
@@ -155,6 +155,7 @@ def benchmark(data, timing, found, rules, changes=None):
                   "corrections": data.get("corrections", 0), "test_corrections": data.get("red_corrections", 0),
                   "steps": list(steps.values())},
         "tokens": tokens(runs),
+        "tokens_by_role": tokens(runs, "role"),
         "files": files(found, changes, rules),
     }
 
@@ -187,11 +188,12 @@ def benchmark_lines(result):
         lines += [f"| {s['stage']} | {s['role']} | {s['calls']} | {s['failed']} | {s['seconds']:.1f} |"
                   for s in calls["steps"]]
     if result["tokens"]:
-        lines += ["", "| Provider | Calls with usage | Input | Output | of which thinking | Cache read | Cache write |",
-                  "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
-        lines += [f"| {name} | {item['calls_with_usage']} of {item['calls']} | "
-                  + " | ".join(count_text(item[key]) for key in TOKEN_FIELDS) + " |"
-                  for name, item in result["tokens"].items()]
+        for label, groups in (("Provider", result["tokens"]), ("Role", result["tokens_by_role"])):
+            lines += ["", f"| {label} | Calls with usage | Input | Output | of which thinking | Cache read | Cache write |",
+                      "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
+            lines += [f"| {name} | {item['calls_with_usage']} of {item['calls']} | "
+                      + " | ".join(count_text(item[key]) for key in TOKEN_FIELDS) + " |"
+                      for name, item in groups.items()]
         lines.append("Cache reads are counted per call, not as unique tokens.")
     found = result["files"]
     lines.append("")
