@@ -33,7 +33,7 @@ reports = { tests = "build/tests.xml" }
 # The tests read the whole repository: its fixtures, documents, packaging and these settings. Personal settings
 # and task evidence under .verrun/ are ignored by Git and are never part of a candidate.
 [workspace]
-files = [".gitignore", ".verrun/.gitignore", ".verrun/verrun.toml", "CHANGELOG.md", "LICENSE", "MANIFEST.in", "README.md", "pyproject.toml", "verrun"]
+files = [".gitignore", ".verrun/.gitignore", ".verrun/agents/documentation.md", ".verrun/verrun.toml", "CHANGELOG.md", "LICENSE", "MANIFEST.in", "README.md", "pyproject.toml", "verrun"]
 prefixes = [".github/", "docs/", "packaging/", "src/", "tests/"]
 
 [classification]

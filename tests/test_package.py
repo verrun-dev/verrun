@@ -112,7 +112,7 @@ class SelfHostingSettingsTest(unittest.TestCase):
     """.verrun/ in this repository: the settings an installed Verrun uses when a task changes Verrun itself."""
 
     def test_docs_use_project_instructions_and_keep_the_default_model(self):
-        from verrun.core import SETTINGS, load_config, profile, project_document
+        from verrun.core import SETTINGS, load_config, profile, project_document, selected
         import tomllib
         cfg = load_config(ROOT / ".verrun/verrun.toml", include_local=False)
         default = tomllib.loads(SETTINGS.read_text())["roles"]["documentation"]
@@ -120,6 +120,7 @@ class SelfHostingSettingsTest(unittest.TestCase):
         self.assertEqual(role, {**default, "instructions": "agents/documentation.md"})
         name, path = project_document(ROOT, role["instructions"])
         self.assertEqual(name, ".verrun/agents/documentation.md")
+        self.assertTrue(selected(cfg, name), "the isolated test workspace must include the writer instructions")
         self.assertTrue(path.read_text().strip())
         self.assertEqual(profile(cfg, "developer")["instructions"], "agents/developer.md")
 

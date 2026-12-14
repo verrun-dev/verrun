@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verrun’s own isolated build now includes the documentation instructions its package test reads. This workspace change requires a new baseline for open tasks in this repository.
 - `verrun report ID` now shows tokens by role alongside provider totals. The JSON benchmark adds `tokens_by_role` and keeps `tokens` grouped by provider.
 - In this repository, documentation tasks have dedicated writing instructions, a document-only scope and a factual review against the source. These project instructions change the policy hash for tasks on Verrun itself.
 - The refiner distinguishes internal implementation choices from design decisions when recommending Fast. The prompt changes the policy hash. Open tasks on an upgraded engine need a new baseline approval.
