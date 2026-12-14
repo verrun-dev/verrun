@@ -1095,6 +1095,9 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
             emit({"tasks": blocks})
         else:
             print("\n\n".join(blocks) if blocks else views.list_text([]))
+            section = views.quota_section(local) if not args.task else ""
+            if section:
+                print("\n" + section)
         return 0
     task = find(args.task)
     if not task and command == "show" and re.fullmatch(r"R(?:[1-9]|1[0-2])", args.task):

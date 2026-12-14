@@ -529,6 +529,22 @@ def task_list(root, cfg, local):
     return sorted(entries, key=lambda e: (e["stage"] == "COMPLETED", e["priority"] or "P9", e["id"]))
 
 
+def quota_section(local):
+    """The latest reported quota per provider across all tasks of this checkout; empty when none reported."""
+    runs = []
+    for path in local.glob("*/*/result.json"):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            runs.append(record)
+    latest = latest_quota(runs)
+    if not latest:
+        return ""
+    return "\n".join(["Quota", *("  " + quota_text(name, latest[name]) for name in sorted(latest))])
+
+
 def list_text(entries):
     if not entries:
         return f'No tasks yet. Add one: {cli()} new "What you want"'

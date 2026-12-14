@@ -179,6 +179,71 @@ class TaskTest(resilience.Fixture):
         self.assertEqual(self.providers.seen, [], "[F002 regression] the valid refusal still blocks beside bad files")
         self.assertEqual(self.results_of_f001(), [], "[F002 regression] a blocked task writes no result.json")
 
+    def write_quota_result(self, task, name, provider, finished_at, quota=None):
+        folder = self.root / ".verrun/local" / task / name
+        folder.mkdir(parents=True)
+        record = {"provider": provider, "stage": "refine", "finished_at": finished_at}
+        if quota is not None:
+            record["quota"] = quota
+        (folder / "result.json").write_text(json.dumps(record))
+
+    def test_plain_status_shows_latest_quota_per_provider_across_tasks(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.write_quota_result("F900", "refine-claude", "claude", "2026-12-12T10:00:00+00:00",
+                                {"status": "allowed", "windows": {"five_hour": {"used": 0.27}}})
+        self.write_quota_result("F900", "refine-codex", "codex", "2026-12-12T09:00:00+00:00",
+                                {"status": "allowed", "windows": {"five_hour": {"used": 0.15}}})
+        self.write_quota_result("F901", "refine-claude", "claude", "2026-12-12T11:00:00+00:00",
+                                {"status": "allowed", "windows": {"five_hour": {"used": 0.60}}})
+
+        code, output = self.cli("status")
+        self.assertEqual(code, 0, output)
+        claude_lines = [line for line in output.splitlines() if "claude:" in line]
+        codex_lines = [line for line in output.splitlines() if "codex:" in line]
+        self.assertEqual(len(claude_lines), 1, "[F003 regression] plain status must show one claude quota line")
+        self.assertEqual(len(codex_lines), 1, "[F003 regression] plain status must show one codex quota line")
+        self.assertIn("claude: 5 h 60% used (from its call at 2026-12-12 11:00 UTC)", output,
+                      "[F003 regression] plain status must show the latest claude quota")
+        self.assertIn("codex: 5 h 15% used (from its call at 2026-12-12 09:00 UTC)", output,
+                      "[F003 regression] plain status must show the codex quota")
+        self.assertNotIn("27%", output)
+        self.assertLess(output.index("F001"), output.index("claude:"),
+                        "[F003 regression] quota section must appear after task lines")
+        self.assertLess(output.index("claude:"), output.index("codex:"),
+                        "[F003 regression] quota providers must be sorted by name")
+
+        json_code, json_out = self.cli("status", "--json")
+        self.assertEqual(json_code, 0, json_out)
+        self.assertEqual(set(json.loads(json_out)), {"tasks"})
+        task_code, task_out = self.cli("status", "F001")
+        self.assertEqual(task_code, 0, task_out)
+        self.assertNotIn("claude:", task_out)
+
+    def test_plain_status_skips_unreadable_and_malformed_result_files(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        base = self.root / ".verrun/local/F902"
+        (base / "unreadable" / "result.json").mkdir(parents=True)
+        (base / "broken").mkdir()
+        (base / "broken" / "result.json").write_text("{not json")
+        (base / "list").mkdir()
+        (base / "list" / "result.json").write_text("[1, 2]")
+        self.write_quota_result("F900", "refine-claude", "claude", "2026-12-12T10:00:00+00:00",
+                                {"status": "allowed", "windows": {"five_hour": {"used": 0.42}}})
+
+        code, output = self.cli("status")
+        self.assertEqual(code, 0, output)
+        self.assertIn("claude: 5 h 42% used (from its call at 2026-12-12 10:00 UTC)", output,
+                      "[F003 regression] plain status must still show valid quota beside bad files")
+
+    def test_plain_status_omits_quota_when_no_task_reports_one(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.write_quota_result("F900", "refine-claude", "claude", "2026-12-12T10:00:00+00:00")
+
+        code, output = self.cli("status")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("Quota", output)
+        self.assertNotIn("claude:", output)
+
 
 if __name__ == "__main__":
     unittest.main()
