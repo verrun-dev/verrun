@@ -130,6 +130,55 @@ class TaskTest(resilience.Fixture):
         code, output = self.cli("run", "F001")
         self.assertNotIn("out of quota", output)
 
+    def sibling_report(self, task, name, status, lifts, finished_at):
+        """A result.json another task of the same repository left behind: synthetic, for both providers."""
+        for provider in ("codex", "claude"):
+            folder = self.root / ".verrun/local" / task / f"{name}-{provider}"
+            folder.mkdir(parents=True)
+            (folder / "result.json").write_text(json.dumps({
+                "provider": provider, "stage": "refine", "finished_at": finished_at,
+                "quota": {"status": status, "resets_at": lifts}}))
+
+    def results_of_f001(self):
+        return list((self.root / ".verrun/local/F001").glob("*/result.json"))
+
+    def test_a_refusal_reported_by_another_task_blocks_the_call_before_it_starts(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.sibling_report("F900", "refine", "rejected", int(time.time()) + 2 * HOUR, "2026-12-12T10:00:00+00:00")
+        self.cli("refine", "F001")
+        self.assertEqual(self.providers.seen, [], "[F002 regression] a refusal reported by another task must stop the call")
+        self.assertEqual(self.results_of_f001(), [], "[F002 regression] a blocked task writes no result.json")
+
+    def test_a_reset_that_another_task_reported_and_has_passed_does_not_block(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.sibling_report("F900", "refine", "rejected", int(time.time()) - 60, "2026-12-12T10:00:00+00:00")
+        code, output = self.cli("refine", "F001")
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.providers.seen, [], "the call went ahead")
+        self.assertNotIn("out of quota", output)
+
+    def test_a_later_allowed_report_of_another_task_overrides_an_earlier_refusal(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.sibling_report("F900", "refine", "rejected", int(time.time()) + 2 * HOUR, "2026-12-12T10:00:00+00:00")
+        self.sibling_report("F901", "refine", "allowed", None, "2026-12-12T11:00:00+00:00")
+        code, output = self.cli("refine", "F001")
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.providers.seen, [], "the latest report says the provider is free")
+        self.assertNotIn("out of quota", output)
+
+    def test_an_unreadable_or_malformed_file_of_another_task_is_skipped(self):
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        base = self.root / ".verrun/local/F902"
+        (base / "unreadable" / "result.json").mkdir(parents=True)
+        (base / "broken").mkdir()
+        (base / "broken" / "result.json").write_text("{not json")
+        (base / "list").mkdir()
+        (base / "list" / "result.json").write_text("[1, 2]")
+        self.sibling_report("F900", "refine", "rejected", int(time.time()) + 2 * HOUR, "2026-12-12T10:00:00+00:00")
+        self.cli("refine", "F001")
+        self.assertEqual(self.providers.seen, [], "[F002 regression] the valid refusal still blocks beside bad files")
+        self.assertEqual(self.results_of_f001(), [], "[F002 regression] a blocked task writes no result.json")
+
 
 if __name__ == "__main__":
     unittest.main()

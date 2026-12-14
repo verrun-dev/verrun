@@ -649,12 +649,15 @@ class Workflow(Rules):
             check(model, self.root)
         # The provider said with an earlier call of this task that it refuses calls until a given time. Asking
         # again before then would count a call and get the same answer, so the task stops here instead.
+        # Tasks of one checkout share the provider subscription, so reports of the other tasks count too.
         runs = []
-        for path in self.state.directory.glob("*/result.json"):  # read here, not stored: reviews run in parallel
+        for path in self.state.directory.parent.glob("*/*/result.json"):  # read here, not stored: reviews run in parallel
             try:
-                runs.append(json.loads(path.read_text()))
+                record = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
+            if isinstance(record, dict):
+                runs.append(record)
         lifts = exhausted(latest_quota(runs).get(model["provider"]), int(time.time()))
         if lifts:
             failure = ProcessFailure("quota", model["provider"])
