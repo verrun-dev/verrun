@@ -1616,6 +1616,13 @@ class OnboardingTest(Presentation):
             self.assertIn(line, text.splitlines(), "every setting and comment is kept")
         self.assertEqual(len(text.splitlines()), len(self.PERSONAL.splitlines()) + 2, "only the two lines are added")
         self.assertEqual(local.stat().st_mode & 0o777, 0o640, "the file keeps its permissions")
+        question = next((line for line in said.splitlines()
+                         if line.startswith("Use your existing subscriptions")), "")
+        self.assertTrue(question, "subscription consent question was printed")
+        self.assertIn("purchased credits", question, "[F004 regression] consent question must name purchased credits")
+        self.assertIn("extra usage", question, "[F004 regression] consent question must name extra usage")
+        self.assertIn("paid overages", question)
+        self.assertIn("additional API spending", question)
 
     def test_enter_never_gives_a_consent_and_never_takes_one_back(self):
         local = self.root / onboarding.LOCAL_FILE
@@ -2077,6 +2084,13 @@ class DoctorAuthTest(Presentation):
         self.assertEqual(code, 0, output)
         self.assertIn("Status: READY", output)
         self.assertTrue(output.rstrip().endswith('./verrun new "Describe your change" --auto'))
+        sign_in_line = next((line for line in output.splitlines()
+                             if "A valid sign-in does not show" in line), "")
+        self.assertTrue(sign_in_line, "doctor_text prints the sign-in billing disclaimer")
+        self.assertIn("purchased credits", sign_in_line,
+                      "[F004 regression] doctor sign-in line must name purchased credits")
+        self.assertIn("extra usage", sign_in_line,
+                      "[F004 regression] doctor sign-in line must name extra usage")
 
     def test_each_missing_piece_is_setup_required_with_exit_one(self):
         cases = {"a used provider signed out": (checked({"claude": "sign-in required"}), "claude: sign-in required"),

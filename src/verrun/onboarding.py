@@ -61,7 +61,7 @@ claude_authorized = false
 # so Enter never gives a consent and never takes one away.
 CONSENTS = {
     "subscription_confirmed": (
-        "Use your existing subscriptions for this project, with paid overages and additional API spending disabled?",
+        "Use your existing subscriptions for this project, with paid overages, purchased credits, paid extra usage and additional API spending disabled?",
         "Take back the confirmation that your subscriptions may be used for this project?"),
     "claude_authorized": (
         "Allow Verrun to use your Claude subscription for this project until you revoke permission?",
@@ -282,7 +282,7 @@ def doctor_text(root, found, next_step=True):
     if found.get("auth_checked"):
         problems = setup_problems(found)
         lines += ["", "Status: " + ("SETUP REQUIRED · " + "; ".join(problems) if problems else "READY"),
-                  "  A valid sign-in does not show that paid overages are off; that is checked in each account."]
+                  "  A valid sign-in does not show that paid overages, purchased credits and extra usage are off; that is checked in each account."]
     else:
         lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under "
                   + " and ".join(missing_sections(found)) + ".",
