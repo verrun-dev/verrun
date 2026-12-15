@@ -281,6 +281,161 @@ class PhaseThreeTest(unittest.TestCase):
                 "We will not create a new file src/app/missing.py."):
             self.assertEqual(outside(accepted), [], accepted)
 
+    def _assert_plan_blocked(self, plan_text, expected_fragment, expected_path, expected_calls=None):
+        if plan_text is not None:
+            self.plan_report(plan_text)
+        key = self.register()
+        flow = self.flow(key)
+        stopped = None
+        try:
+            with redirect_stdout(StringIO()):
+                flow.refine()
+                flow.approve("baseline", self.fixture.confirm)
+                flow.advance()
+        except Blocked as exc:
+            stopped = exc
+        self.assertIsNotNone(stopped, f"[F006 regression] expected Blocked containing {expected_fragment!r}")
+        message = str(stopped)
+        self.assertIn(expected_fragment, message)
+        self.assertIn(expected_path, message)
+        self.assertIn(legacy.PROD_PATH, message)
+        self.assertIn(legacy.TEST_PATH, message)
+        self.assertIn(f"approve {key} --baseline", message)
+        calls = expected_calls or ["refine", "plan"]
+        self.assertEqual([call[0] for call in self.providers.calls], calls)
+        self.assertEqual(flow.data["stage"], "PLAN_READY")
+        recheck = None
+        try:
+            with redirect_stdout(StringIO()):
+                self.flow(key).advance()
+        except Blocked as exc:
+            recheck = exc
+        self.assertIsNotNone(recheck, f"[F006 regression] expected repeated Blocked containing {expected_fragment!r}")
+        self.assertIn(expected_fragment, str(recheck))
+        self.assertEqual(len(self.providers.calls), len(calls))
+
+    def test_a_plan_that_modifies_an_existing_production_file_outside_scope_stops_before_review(self):
+        other = self.root / "shop-dsl/src/main/kotlin/Other.kt"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("class Other\n")
+        self._assert_plan_blocked(
+            f"1. {legacy.PROD_PATH}: keep path encoding.\n"
+            "2. Update shop-dsl/src/main/kotlin/Other.kt: add the encoding.\n",
+            "The plan modifies",
+            "shop-dsl/src/main/kotlin/Other.kt",
+        )
+
+    def test_a_plan_that_creates_a_file_with_create_verb_outside_scope_stops_before_review(self):
+        self._assert_plan_blocked(
+            f"1. {legacy.PROD_PATH}: keep path encoding.\n"
+            "2. Create shop-dsl/src/main/resources/extra.txt for the wording.\n",
+            "The plan creates",
+            "shop-dsl/src/main/resources/extra.txt",
+        )
+
+    def test_a_plan_that_modifies_an_existing_test_file_outside_scope_stops_before_review(self):
+        other = self.root / "shop-dsl/src/test/kotlin/OtherT.kt"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("class OtherT\n")
+        self._assert_plan_blocked(
+            f"1. {legacy.TEST_PATH}: keep existing tests.\n"
+            "2. Edit shop-dsl/src/test/kotlin/OtherT.kt to add a case.\n",
+            "The plan modifies",
+            "shop-dsl/src/test/kotlin/OtherT.kt",
+        )
+
+    def test_a_plan_with_only_read_only_outside_references_goes_to_review(self):
+        other_prod = self.root / "shop-dsl/src/main/kotlin/Other.kt"
+        other_prod.parent.mkdir(parents=True, exist_ok=True)
+        other_prod.write_text("class Other\n")
+        other_test = self.root / "shop-dsl/src/test/kotlin/OtherT.kt"
+        other_test.parent.mkdir(parents=True, exist_ok=True)
+        other_test.write_text("class OtherT\n")
+        self.plan_report(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. {legacy.TEST_PATH}: add a test.\n"
+            "Read shop-dsl/src/main/kotlin/Other.kt first.\n"
+            "Follow the pattern in shop-dsl/src/test/kotlin/OtherT.kt:12-40.\n"
+            "Do not modify shop-dsl/src/main/kotlin/Other.kt.\n"
+        )
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertEqual([call[0] for call in self.providers.calls], ["refine", "plan", "review", "review"])
+
+    def test_a_revised_plan_that_modifies_an_existing_file_outside_scope_stops_before_rereview(self):
+        other = self.root / "shop-dsl/src/main/kotlin/Other.kt"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("class Other\n")
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            stage = self.providers.calls[-1][0]
+            if stage == "plan":
+                result.data["report"] = (
+                    f"1. {legacy.PROD_PATH}: add the encoding.\n"
+                    f"2. {legacy.TEST_PATH}: add a test.\n"
+                )
+            elif stage == "consolidate":
+                result.data["report"] = (
+                    f"1. {legacy.PROD_PATH}: add the encoding.\n"
+                    "2. Update shop-dsl/src/main/kotlin/Other.kt: add the encoding.\n"
+                )
+            return result
+
+        self.providers.invoke = invoke
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        self._assert_plan_blocked(
+            None,
+            "The plan modifies",
+            "shop-dsl/src/main/kotlin/Other.kt",
+            expected_calls=["refine", "plan", "review", "review", "consolidate"],
+        )
+
+    def test_which_paths_in_a_plan_count_as_files_it_modifies_outside_the_scope(self):
+        import verrun.intake as intake_mod
+        detector = getattr(intake_mod, "unapproved_modified_files", None)
+        self.assertIsNotNone(detector, "[F006 regression] unapproved_modified_files is missing")
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / "docs/guide.md").write_text("Guide.\n")
+        (self.root / "docs/notes.md").write_text("Notes.\n")
+        existing = self.root / "src/app/existing.py"
+        existing.parent.mkdir(parents=True, exist_ok=True)
+        existing.write_text("x = 1\n")
+        approved = ["src/app/existing.py", "tests/test_app.py"]
+
+        def outside(plan):
+            return detector(self.root, plan, approved)
+
+        self.assertEqual(outside("Update docs/guide.md: clarify encoding."), ["docs/guide.md"])
+        self.assertEqual(outside("Edit `docs/guide.md` to add notes."), ["docs/guide.md"])
+        self.assertEqual(outside("Update the file docs/guide.md with examples."), ["docs/guide.md"])
+        self.assertEqual(outside("docs/guide.md (modified): clarify encoding."), ["docs/guide.md"])
+        self.assertEqual(
+            outside("Patch docs/guide.md and replace docs/notes.md; also edit docs/guide.md."),
+            ["docs/guide.md", "docs/notes.md"],
+        )
+        for accepted in (
+                "Read docs/guide.md first.",
+                "Follow the pattern in docs/guide.md:12-40.",
+                "Do not modify docs/guide.md.",
+                "docs/guide.md is not edited.",
+                "Without changing docs/guide.md.",
+                "Leave docs/guide.md unchanged.",
+                "Edit docs/.../guide.md.",
+                "Update https://example.org/docs/guide.md.",
+                "The report lands in target/surefire-reports/x.xml.",
+                "Update src/app/missing.py.",
+                "Edit src/app/existing.py.",
+                "Edit ../outside/file.txt.",
+                "Create docs/guide.md as a new file.",
+                "docs/guide.md (new): a new doc."):
+            self.assertEqual(outside(accepted), [], accepted)
+
     def test_stage_schema_limits_verdicts_and_a_rejected_deliverable_is_not_replayed(self):
         # Live regression: the refiner answered APPROVED, which the schema offered but the controller
         # rejects for a non-review stage, and the rejected deliverable was cached and replayed on resume.

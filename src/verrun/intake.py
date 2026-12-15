@@ -296,6 +296,10 @@ PLAN_CREATES_BEFORE = re.compile(r"\b(creat\w*|new\s+files?|add\w*\s+(an?\s+|the
                                  re.IGNORECASE)
 PLAN_CREATES_AFTER = re.compile(r"\W{0,2}\(\s*new\b", re.IGNORECASE)
 PLAN_NEGATED = re.compile(r"(\b(not|no|never|nor|without|nothing)\b|n't)\W+(\w+\W+){0,2}$", re.IGNORECASE)
+# An edit verb just before the path (optionally "the" or "file"), or "(modified" just after it.
+PLAN_MODIFIES_BEFORE = re.compile(r"\b(edit|modif|updat|chang|patch|rewrit|replac|amend)\w*(\s+(the|files?))*\W*$",
+                                  re.IGNORECASE)
+PLAN_MODIFIES_AFTER = re.compile(r"\W{0,2}\(\s*(modif|chang|updat|edit)\w*\b", re.IGNORECASE)
 
 
 def unapproved_new_files(root, plan, approved):
@@ -307,8 +311,8 @@ def unapproved_new_files(root, plan, approved):
     counts when all of this holds: it is written out with its folders (no `...` and no `..`), it does not exist
     in the repository, it is not among the approved files, and the plan marks it as created right where it names
     it: "create" or "new file" just before the path, without a negation before that, or "(new" just after it.
-    A plan that changes an existing file outside the scope is not caught here; the edit contract still refuses
-    that edit.
+    A plan that changes an existing file outside the scope is caught by unapproved_modified_files; the edit
+    contract still refuses any edit outside the scope.
     """
     found = []
     for line in plan.splitlines():
@@ -321,6 +325,28 @@ def unapproved_new_files(root, plan, approved):
             created = (verb and not PLAN_NEGATED.search(before[:verb.start()])) \
                 or PLAN_CREATES_AFTER.match(line, match.end())
             if created and not (root / path).exists():
+                found.append(path)
+    return found
+
+
+def unapproved_modified_files(root, plan, approved):
+    """Existing files a plan says it modifies that the approved scope does not hold, in the order named.
+
+    Same narrow approach as unapproved_new_files: a fully written path, an edit verb just before it or
+    "(modified" just after it, no negation before the verb, not approved, and the file exists. Paths that are
+    only read, mentioned, negated, abbreviated, generated or URLs do not count.
+    """
+    found = []
+    for line in plan.splitlines():
+        for match in PLAN_PATH.finditer(line):
+            path = match.group(1)
+            if any(not part.strip(".") for part in path.split("/")) or path in approved or path in found:
+                continue
+            before = line[max(0, match.start() - 40):match.start()].rstrip("`'\" ")
+            verb = PLAN_MODIFIES_BEFORE.search(before)
+            modified = (verb and not PLAN_NEGATED.search(before[:verb.start()])) \
+                or PLAN_MODIFIES_AFTER.match(line, match.end())
+            if modified and (root / path).is_file():
                 found.append(path)
     return found
 

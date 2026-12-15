@@ -15,7 +15,8 @@ from . import prompts
 from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
-                     planned_instead, risk_source, unapproved_new_files, validate_edit_changes, validate_refinement)
+                     planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
+                     validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
 from .quality import Quality, required
@@ -797,6 +798,13 @@ class Workflow(Rules):
                 f"The plan creates {', '.join(outside)}, which {'is' if len(outside) == 1 else 'are'} not among the "
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
+                f"approve {self.task['id']} --baseline, or cancel the task.")
+        modified = unapproved_modified_files(self.root, self.read_artifact(self.data["plan"]), approved)
+        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in modified]
+        require(not modified,
+                f"The plan modifies {', '.join(shown)}, which {'is' if len(modified) == 1 else 'are'} not among the "
+                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
+                f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
 
     def set_plan(self, item):
