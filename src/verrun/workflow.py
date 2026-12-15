@@ -1075,6 +1075,14 @@ class Workflow(Rules):
         lines = [f"GREEN of the verified candidate {candidate[:12]}, full logs in {folder}:",
                  f"Diff checks (git diff --check per changed file): {diffs} passed"]
         lines += [self.gate_line(record, real) for record in records if not record["gate"].startswith("DIFF-")]
+        counted = [record for record in records if type(record.get("tests")) is int]
+        if counted:
+            totals = [sum(record.get(key) if type(record.get(key)) is int else 0 for record in counted)
+                      for key in ("failures", "errors", "skipped")]
+            lines.append("Failed, erroring and skipped tests across these checks: "
+                         f"{totals[0]}, {totals[1]}, {totals[2]}; GREEN passes only when all three are 0.")
+        else:
+            lines.append("No check in this GREEN reported test counts.")
         red_route = self.red_route()
         red = None
         if red_route:

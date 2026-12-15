@@ -874,6 +874,8 @@ MAVEN_21 = {"gate": "MAVEN-JAVA-21", "passed": True, "exit_code": 0, "tests": 41
 CONSUMER_RUN = {"gate": "CONSUMERS", "passed": True, "exit_code": 0, "expected_output": True, "tests": 22,
                 "reports": {"kotlin19": {"tests": 9}, "kotlin21": {"tests": 11}, "legacy-abi": {"tests": 2}}}
 JAVA_11 = {"gate": "MAVEN-JAVA-11", "passed": True, "reason": "Java 11 unavailable", "missing": True}
+FAILED_SKIPPED_TOTALS = ("Failed, erroring and skipped tests across these checks: 0, 0, 0; "
+                         "GREEN passes only when all three are 0.")
 
 
 class FinalReviewEvidenceTest(Fixture):
@@ -956,6 +958,47 @@ class FinalReviewEvidenceTest(Fixture):
             flow.advance()
         self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
         self.assertEqual(self.summary(), expected)
+
+    def test_the_green_summary_states_failed_erroring_and_skipped_totals(self):
+        flow = self.verified()
+        lines = flow.quality_summary().split("\n")
+        self.assertEqual(lines.count(FAILED_SKIPPED_TOTALS), 1,
+                         "[F015 regression] the GREEN summary must state the failed, erroring and skipped totals once")
+        position = lines.index(FAILED_SKIPPED_TOTALS) if FAILED_SKIPPED_TOTALS in lines else -1
+        checks = [index for index, line in enumerate(lines)
+                  if line.startswith(("MAVEN-JAVA-21 · ", "CONSUMERS · ", "MAVEN-JAVA-11 · "))]
+        red = next(index for index, line in enumerate(lines) if line.startswith("RED"))
+        self.assertEqual(position, max(checks) + 1,
+                         "[F015 regression] the totals line must follow the last GREEN check line")
+        self.assertEqual(position + 1, red, "[F015 regression] the totals line must come right before the RED part")
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED",
+                         "[F015 regression] the verified candidate must reach final approval")
+        self.assertEqual(self.summary().count(FAILED_SKIPPED_TOTALS), 1,
+                         "[F015 regression] the final reviewer must read the totals line once")
+
+    def test_the_totals_line_is_the_same_when_green_is_rebuilt_from_checkpoints(self):
+        java11 = {**MAVEN_21, "gate": "MAVEN-JAVA-11", "jdk": "11.0.26"}
+        flow = self.verified(java11)
+        expected = flow.quality_summary()
+        flow.data["gates"] = []
+        rebuilt = flow.quality_summary()
+        self.assertEqual(rebuilt, expected, "[F015 regression] the summary must not change when rebuilt from checkpoints")
+        self.assertEqual(rebuilt.split("\n").count(FAILED_SKIPPED_TOTALS), 1,
+                         "[F015 regression] the checkpoint summary must state the totals line once")
+
+    def test_a_green_without_test_counts_says_so(self):
+        flow = self.verified()
+        for record in flow.data["gates"]:
+            if str(record.get("evidence") or "").startswith("green-evidence-"):
+                for key in ("tests", "failures", "errors", "skipped", "reports"):
+                    record.pop(key, None)
+        summary = flow.quality_summary()
+        self.assertEqual(summary.split("\n").count("No check in this GREEN reported test counts."), 1,
+                         "[F015 regression] a GREEN without test counts must say so once")
+        self.assertEqual(summary.count("Failed, erroring and skipped tests across these checks"), 0,
+                         "[F015 regression] no totals line without test counts")
 
     def test_red_checkpoint_requires_the_current_test_inputs_and_red_route(self):
         java11 = {**MAVEN_21, "gate": "MAVEN-JAVA-11", "jdk": "11.0.26"}
