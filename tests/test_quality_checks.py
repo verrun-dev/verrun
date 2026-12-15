@@ -263,6 +263,64 @@ class OtherProjectTest(Runs):
             with self.subTest(name):
                 self.assertFalse(expected_red(*arguments, task, rule))
 
+    def new_red_file(self):
+        """A RED file that is new in the task: two tests, both failing on a marked assertion in its suite."""
+        task = {"red_suite": "tests.test_a", "red_marker": MARKER, "red_file_new": True}
+        counts = {"tests": 2, "failures": 2, "errors": 0, "skipped": 0}
+        failures = [{"suite": "tests.test_a", "test": name, "kind": "failure", "type": "",
+                     "message": f"{MARKER} {name}"} for name in ("first", "second")]
+        return task, counts, failures
+
+    def test_red_accepts_a_new_red_file_whose_tests_all_fail_on_the_marker(self):
+        task, counts, failures = self.new_red_file()
+        self.assertTrue(expected_red(ProcessResult([], 1, 0, "", ""), counts, failures, task, python_project()["red"]),
+                        "[F013 regression] every test of a RED file that is new in the task may fail")
+
+    def test_a_red_file_from_the_baseline_still_needs_one_of_its_tests_to_pass(self):
+        task, counts, failures = self.new_red_file()
+        rule, run = python_project()["red"], ProcessResult([], 1, 0, "", "")
+        for name, known in (("nothing known about the file", {k: v for k, v in task.items() if k != "red_file_new"}),
+                            ("the file is in the baseline", {**task, "red_file_new": False}),
+                            ("not a plain yes", {**task, "red_file_new": "yes"})):
+            with self.subTest(name):
+                self.assertFalse(expected_red(run, counts, failures, known, rule), f"{name}: every test failed")
+        self.assertTrue(expected_red(run, {**counts, "tests": 3}, failures, {**task, "red_file_new": False}, rule),
+                        "one test passed, as RED has always accepted")
+
+    def test_a_new_red_file_is_still_held_to_every_other_condition_of_red(self):
+        task, counts, failures = self.new_red_file()
+        rule, run = python_project()["red"], ProcessResult([], 1, 0, "", "")
+        first, second = failures
+        for name, arguments in (
+                ("the command passed", (ProcessResult([], 0, 0, "", ""), counts, failures, rule)),
+                ("another exit code", (ProcessResult([], 2, 0, "", ""), counts, failures, rule)),
+                ("an error", (run, {**counts, "failures": 1, "errors": 1}, [first, {**second, "kind": "error"}], rule)),
+                ("a skipped test", (run, {**counts, "tests": 3, "skipped": 1}, failures, rule)),
+                ("no marker", (run, counts, [first, {**second, "message": "expected 2"}], rule)),
+                ("another suite", (run, counts, [first, {**second, "suite": "tests.test_b"}], rule)),
+                ("the same test name twice", (run, counts, [first, {**second, "test": "first"}], rule)),
+                ("no test ran", (run, {**counts, "tests": 0, "failures": 0}, [], rule)),
+                ("a failure type the project does not count",
+                 (run, counts, failures, {**rule, "failure_types": ["AssertionError"]})),
+                ("output the project requires is missing",
+                 (run, counts, failures, {**rule, "output": ["BUILD FAILURE"]}))):
+            with self.subTest(name):
+                *rest, used = arguments
+                self.assertFalse(expected_red(*rest, task, used), f"{name}: a new RED file is no exception")
+
+    def test_red_records_a_pass_for_a_new_red_file_whose_tests_all_fail(self):
+        failed = ('<testsuite name="tests.test_a" tests="2" failures="2" errors="0" skipped="0">'
+                  f'<testcase name="first"><failure message="AssertionError: {MARKER} expected 1"/></testcase>'
+                  f'<testcase name="second"><failure message="AssertionError: {MARKER} expected 2"/></testcase>'
+                  '</testsuite>')
+        task = {"test_files": ["tests/test_a.py"], "red_suite": "tests.test_a", "red_marker": MARKER,
+                "red_file_new": True}
+        cfg, run = self.quality(python_project(), lambda argv: {"build/red.xml": failed}, code=1)
+        with patch("verrun.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
+            record, = Quality(cfg).red(task, self.work / "candidate", self.work / "evidence")
+        self.assertEqual((record["tests"], record["failures"], record["assertions"]), (2, 2, ["first", "second"]))
+        self.assertTrue(record["passed"], "[F013 regression] a new RED file whose tests all failed was rejected")
+
     def test_the_red_command_of_the_maven_project_is_the_one_the_controller_built_before(self):
         task = {"test_files": ["shop-dsl/src/test/kotlin/com/example/shop/dsl/DslTest.kt"],
                 "red_suite": "com.example.shop.dsl.DslTest"}
@@ -535,6 +593,61 @@ class SourceInBuildFolderTest(fast.FastFlow):
         code, output = self.cli("run", "F001")
         self.assertEqual((code, runs), (1, []))
         self.assertIn("A source file is inside a folder listed in build_directories", output)
+
+
+class NewRedFileFlowTest(fast.FastFlow):
+    """The test writer creates the RED file: every test in it is new, so every one of them may fail."""
+
+    PATH = "shop-dsl/src/test/kotlin/NewT.kt"
+    TESTS = ('    @Test\n    fun created() = assertEquals("expected", created(), "[F001 regression]")\n\n'
+             '    @Test\n    fun named() = assertEquals("expected", named(), "[F001 regression]")\n')
+
+    def red_file(self, existing=None):
+        """Scope the task to PATH, let the writer add two tests there and let RED judge their two failures by
+        the real rule, with the task the workflow passes. Returns each RED verdict."""
+        if existing is not None:
+            (self.root / self.PATH).write_text(existing)
+            self.git("add", "--", self.PATH)
+            self.git("commit", "-qm", "a RED file that is already there")
+        self.providers.detail.update(test_files=[self.PATH], red_suite="pkg.NewT")
+        writer = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = writer(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "tests":
+                anchor = "class NewT {\n"
+                change = ({"before": anchor, "after": anchor + self.TESTS} if existing is not None else
+                          {"before": "", "after": "package pkg\n\n" + anchor + self.TESTS + "}\n"})
+                result.data["changes"] = [{"path": self.PATH, **change}]
+            return result
+        self.providers.invoke = invoke
+        verdicts = []
+
+        def red(task, workspace, evidence):
+            self.gates.calls.append("red")
+            counts = {"tests": 2, "failures": 2, "errors": 0, "skipped": 0}
+            failures = [{"suite": "pkg.NewT", "test": name, "kind": "failure", "type": "",
+                         "message": f"{task['red_marker']} expected"} for name in ("created", "named")]
+            verdicts.append(expected_red(ProcessResult([], 1, 0, "", ""), counts, failures, task,
+                                         python_project()["red"]))
+            return [{"gate": "RED", "passed": verdicts[-1], "exit_code": 1, **counts, "failure_details": failures,
+                     "assertions": ["created", "named"]}]
+        self.gates.red = red
+        return verdicts
+
+    def test_a_new_red_file_whose_tests_all_fail_reaches_implementation_without_a_test_correction(self):
+        verdicts = self.red_file()
+        self.registered()
+        self.cli("run", "F001")
+        self.assertEqual(verdicts[:1], [True], "[F013 regression] RED rejected a new RED file whose tests all failed")
+        self.assertEqual(self.stages().count("tests"), 1, "[F013 regression] a test correction was spent")
+        self.assertIn("implement", self.stages(), "[F013 regression] the flow did not reach IMPLEMENTATION")
+
+    def test_the_same_run_for_a_red_file_in_the_baseline_is_still_rejected(self):
+        verdicts = self.red_file(existing="package pkg\n\nclass NewT {\n}\n")
+        self.registered()
+        self.cli("run", "F001")
+        self.assertEqual(verdicts[:1], [False], "a RED file from the baseline still needs one of its tests to pass")
 
 
 class DoctorTest(unittest.TestCase):

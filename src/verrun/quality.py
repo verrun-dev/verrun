@@ -97,10 +97,15 @@ def expected_red(result, counts, failures, task, rule):
 
     rule is [quality.red]: the exit code a failed test run ends with, the failure types that count if the
     project lists any, and the texts the command must have printed.
+
+    At least one test must have passed, unless the task says the RED test file is new (red_file_new is True):
+    every test in a file that did not exist in the approved baseline is new, so all of them may fail.
     """
     # Only assertion failures count: an error, such as a test class that cannot load, is never a RED.
     types = rule.get("failure_types")
-    return (result.code == rule.get("exit_code", 1) and counts["tests"] > counts["failures"] == len(failures) > 0
+    return (result.code == rule.get("exit_code", 1) and counts["failures"] == len(failures) > 0
+            and (counts["tests"] > counts["failures"]
+                 or (task.get("red_file_new") is True and counts["tests"] == counts["failures"]))
             and counts["errors"] == counts["skipped"] == 0
             and all(f.get("kind", "failure") == "failure" for f in failures)
             and len({f["test"] for f in failures}) == len(failures)
@@ -120,6 +125,14 @@ def red_file(test_files, suite):
     require(len(held) == 1, "RED needs exactly one approved test file that holds the suite "
                             f"{suite}: its name without extension is a part of that name")
     return held[0]
+
+
+def red_file_new(task, manifest):
+    """Whether every approved test file that holds the RED suite is new: it has no entry in the baseline manifest,
+    or its entry says the file was missing there. False when there is no such file."""
+    parts = str(task.get("red_suite") or "").split(".")
+    held = [path for path in task.get("test_files") or [] if Path(path).stem in parts]
+    return bool(held) and all((manifest.get(path) or {}).get("kind", "M") == "M" for path in held)
 
 
 def red_command(task, rule):

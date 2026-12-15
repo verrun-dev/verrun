@@ -21,7 +21,7 @@ from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEM
                      validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
-from .quality import Quality, required
+from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .timing import TaskTimer
@@ -921,7 +921,8 @@ class Workflow(Rules):
             require(not any(build_output(name, folders) for name in source_names),
                     "A source file is inside a folder listed in build_directories")
             if stage == "red":
-                records = self.quality.red(self.task, work, evidence)
+                new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
+                records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
                 self.make_snapshot(original)
                 records = self.quality.green(self.task, work, evidence, original, self.data["edits"])
@@ -1348,7 +1349,10 @@ class Workflow(Rules):
                           if no_gap else
                           f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'failure_details')})}. "
                           f"Every new test must fail on an assertion in {self.task.get('red_suite')} whose failure "
-                          f"message contains {self.task.get('red_marker')}; every existing test must pass.")
+                          f"message contains {self.task.get('red_marker')}; every existing test must pass. "
+                          + ("The RED file is new in this task, so every test in it may fail."
+                             if red_file_new(self.task, self.data["baseline"]["manifest"]) else
+                             "The RED file exists in the baseline, so at least one of its tests must pass."))
                 # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
                 self.retry_tests(reason, limit=1 if no_gap else None)
                 return
