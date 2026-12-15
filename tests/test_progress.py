@@ -376,5 +376,234 @@ class WorkflowLineTest(ProgressCase):
         self.assertEqual(current(output), "", f"{MARK} no progress line is left behind")
 
 
+MARK11 = "[F011 regression]"
+
+
+class TickerTest(ProgressCase):
+    """F011: the seconds on the live line move once per second while a call or check runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = [1000.0]
+        saved = (progress._clock, progress._start_ticker, progress._tick, progress.TICK_SECONDS)
+
+        def restore():
+            progress._clock, progress._start_ticker, progress._tick, progress.TICK_SECONDS = saved
+
+        self.addCleanup(restore)
+        progress._clock = lambda: self.now[0]
+
+    def reset(self):
+        super().reset()
+        with progress._lock:
+            progress._ticker = None
+
+    def stepping(self):
+        """No real thread: the test drives every tick by hand."""
+        progress._start_ticker = lambda: None
+
+    def tick(self, seconds=1):
+        self.now[0] += seconds
+        self.assertTrue(progress._tick(), f"{MARK11} a tick redraws the live line on a terminal")
+
+    def whole(self, stream):
+        output = stream.getvalue()
+        self.assertEqual([write for write in stream.writes if write and not write.startswith(CLEAR)], [],
+                         f"{MARK11} every tick first returns to the start of the line and clears it")
+        self.assertNotIn("\n", output, f"{MARK11} a tick leaves no line behind on a terminal")
+        self.assertNotIn("\x1b", output.replace(CLEAR, ""), f"{MARK11} a tick writes no other escape sequence")
+
+    def wait_until(self, condition, seconds=5.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if condition():
+                return True
+            time.sleep(0.005)
+        return condition()
+
+    def test_a_tick_advances_the_seconds_of_the_last_event(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label", events=True) as shown:
+            shown.event(193, "grep: DONE")
+            self.assertIn("193s · grep: DONE", current(stream.getvalue()), f"{MARK11} the event shows its exact text")
+            self.tick(2)
+            live = current(stream.getvalue())
+        for part in ("[label]", "195s · grep: DONE", "1 events"):
+            self.assertIn(part, live, f"{MARK11} after 2 s the live line shows {part!r}: {live!r}")
+        self.assertNotIn("193s", live, f"{MARK11} the old seconds are replaced: {live!r}")
+        self.whole(stream)
+        self.assertEqual(current(stream.getvalue()), "", f"{MARK11} the line is cleared when the call ends")
+
+    def test_three_ticks_after_an_event(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label", events=True) as shown:
+            shown.event(8, "read_file: DONE")
+            for _ in range(3):
+                self.tick()
+            live = current(stream.getvalue())
+        self.assertEqual(live, "[label] 11s · read_file: DONE · 1 events",
+                         f"{MARK11} three ticks add three seconds and keep the tool name")
+        self.whole(stream)
+
+    def test_a_tick_after_a_streaming_heartbeat(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label", events=True) as shown:
+            shown.note("Alive · 23s", "[label] Alive · 23s (no new tool event)")
+            self.tick()
+            live = current(stream.getvalue())
+        self.assertIn("Alive · 24s", live, f"{MARK11} one tick moves the heartbeat seconds: {live!r}")
+        self.assertIn("0 events", live, f"{MARK11} the events count stays: {live!r}")
+        self.whole(stream)
+
+    def test_ticks_after_a_build_check_heartbeat(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label") as check:
+            check.note("Working · 15 s", "[label] Working · 15 s")
+            self.tick()
+            self.tick()
+            live = current(stream.getvalue())
+        self.assertEqual(live, "[label] Working · 17 s", f"{MARK11} two ticks move the Working seconds")
+        self.whole(stream)
+
+    def test_a_new_update_shows_its_exact_text_at_once(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label", events=True) as shown:
+            shown.event(8, "read_file: DONE")
+            for _ in range(3):
+                self.tick()
+            shown.event(20, "grep: DONE")
+            after_event = current(stream.getvalue())
+            self.tick(4)
+            shown.note("Alive · 23s", "[label] Alive · 23s (no new tool event)")
+            after_note = current(stream.getvalue())
+        self.assertEqual(after_event, "[label] 20s · grep: DONE · 2 events",
+                         f"{MARK11} an event right after ticks shows its own seconds")
+        self.assertEqual(after_note, "[label] Alive · 23s · 2 events",
+                         f"{MARK11} a note right after ticks shows its own seconds")
+        self.whole(stream)
+
+    def test_text_without_seconds_is_left_as_it_is(self):
+        stream = self.screen()
+        self.stepping()
+        with progress.track("label") as shown:
+            self.tick(5)
+            live = current(stream.getvalue())
+            self.assertIs(type(shown), progress.Line, f"{MARK11} a tracked call is a Line")
+        self.assertEqual(live, "[label] Starting", f"{MARK11} text with no seconds does not change")
+        self.whole(stream)
+
+    def test_a_tick_writes_nothing_on_a_plain_output(self):
+        for case in ("pipe", "NO_COLOR", "TERM=dumb"):
+            with self.subTest(case=case):
+                os.environ.pop("NO_COLOR", None)
+                os.environ["TERM"] = "xterm-256color"
+                stream = self.screen(tty=case != "pipe")
+                if case == "NO_COLOR":
+                    os.environ["NO_COLOR"] = "1"
+                if case == "TERM=dumb":
+                    os.environ["TERM"] = "dumb"
+                self.stepping()
+                with progress.track("label", events=True) as shown:
+                    shown.event(193, "grep: DONE")
+                    self.now[0] += 2
+                    self.assertFalse(progress._tick(), f"{MARK11} a tick does nothing on a plain output")
+                self.assertEqual(stream.getvalue(), "[label] 193s · grep: DONE\n",
+                                 f"{MARK11} plain output is byte for byte today's")
+
+    def test_a_running_ticker_writes_nothing_to_a_pipe(self):
+        stream = self.screen(tty=False)
+        progress.TICK_SECONDS = 0.01
+        original = progress._tick
+        called = Event()
+
+        def watched():
+            result = original()
+            called.set()
+            return result
+
+        progress._tick = watched
+        with progress.track("label", events=True) as shown:
+            shown.event(193, "grep: DONE")
+            self.now[0] += 2
+            ran = called.wait(timeout=5)
+            ticker = progress._ticker
+        if ticker is not None:
+            ticker.join(timeout=2)
+        self.assertTrue(ran, f"{MARK11} the ticker ran while the call was active")
+        self.assertEqual(stream.getvalue(), "[label] 193s · grep: DONE\n",
+                         f"{MARK11} a running ticker adds nothing to piped output")
+
+    def test_one_daemon_ticker_runs_while_something_is_active(self):
+        stream = self.screen()
+        progress.TICK_SECONDS = 0.01
+        with progress.track("agy", enabled=False):
+            self.assertIsNone(progress._ticker, f"{MARK11} a disabled track starts no ticker")
+        with progress.track("label", events=True) as shown:
+            shown.event(8, "read_file: DONE")
+            started = self.wait_until(lambda: progress._ticker is not None and progress._ticker.is_alive())
+            self.assertTrue(started, f"{MARK11} a ticker runs while a call is active")
+            saved = progress._ticker
+            self.assertTrue(saved.daemon, f"{MARK11} the ticker is a daemon thread")
+            with progress.track("VERRUN-TESTS") as check:
+                check.note("Working · 15 s", "[VERRUN-TESTS] Working · 15 s")
+                self.assertIs(progress._ticker, saved, f"{MARK11} a second track reuses the one ticker")
+        saved.join(timeout=2)
+        self.assertFalse(saved.is_alive(), f"{MARK11} the ticker stops once nothing is active")
+        self.assertIsNone(progress._ticker, f"{MARK11} no ticker is left once nothing is active")
+        self.assertEqual(current(stream.getvalue()), "", f"{MARK11} the ticker leaves no live line behind")
+        self.whole(stream)
+
+    def test_ticker_writes_never_interleave_with_updates(self):
+        stream = self.screen()
+        progress.TICK_SECONDS = 0.001
+        original = progress._tick
+        redrawn = Event()
+        count = [0]
+
+        def counting():
+            drew = original()
+            if drew:
+                count[0] += 1
+                redrawn.set()
+            return drew
+
+        progress._tick = counting
+        outer = ExitStack()
+        self.addCleanup(outer.close)
+        outer.enter_context(progress.track("VERRUN-TESTS"))
+        self.assertTrue(redrawn.wait(timeout=5), f"{MARK11} the ticker redrew the live line at least once")
+        ticker = progress._ticker
+        start = Barrier(2)
+
+        def work(label):
+            start.wait(timeout=10)
+            with progress.track(label, events=True) as shown:
+                for second in range(200):
+                    shown.event(second, "Read")
+
+        threads = [Thread(target=work, args=(label,)) for label in ("CLAUDE/plan_reviewer", "CODEX/plan_reviewer")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        outer.close()
+        if ticker is not None:
+            ticker.join(timeout=2)
+        self.assertFalse(any(thread.is_alive() for thread in threads), f"{MARK11} both threads finish")
+        self.assertGreaterEqual(count[0], 1, f"{MARK11} at least one real ticker redraw happened")
+        self.assertEqual(stream.overlaps, [], f"{MARK11} the ticker holds the one lock for every write")
+        self.assertEqual([write for write in stream.writes if write and not write.startswith(CLEAR)], [],
+                         f"{MARK11} every write, ticks included, is one whole update")
+        self.assertEqual(current(stream.getvalue()), "", f"{MARK11} nothing is left when everything ends")
+        self.assertNotIn("\n", stream.getvalue(), f"{MARK11} no progress line is left behind")
+        if ticker is not None:
+            self.assertFalse(ticker.is_alive(), f"{MARK11} the ticker does not outlive the calls")
+
+
 if __name__ == "__main__":
     unittest.main()

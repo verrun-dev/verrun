@@ -6,15 +6,21 @@ guards every write. Standard library only.
 """
 from contextlib import contextmanager
 import os
+import re
 import shutil
 import sys
 import threading
+import time
 
 CLEAR = "\r\x1b[K"  # return to the start of the line, then erase it: the only escape sequences used
 
 _lock = threading.RLock()
 _active = {}  # insertion order is start order
 _drawn = None  # the stream the live line is on, or None
+_clock = time.monotonic  # the progress clock; tests replace it
+TICK_SECONDS = 1.0  # how often the live line is redrawn while something runs
+_ticker = None  # the one daemon thread that redraws the live line, or None
+_SECONDS = re.compile(r"\b(\d+)( ?s)\b")  # 193s, 23s, 15 s
 
 
 def interactive(stream):
@@ -78,20 +84,58 @@ def say(text):
             _redraw()
 
 
+def _tick():
+    """Redraw the live line once. False, and nothing written, if nothing runs or the output is not interactive."""
+    with _lock:
+        if not _active or not interactive(sys.stdout):
+            return False
+        return _redraw()
+
+
+def _run():
+    global _ticker
+    while True:
+        time.sleep(TICK_SECONDS)
+        with _lock:
+            if _ticker is not threading.current_thread():
+                return
+            if not _active:
+                _ticker = None
+                return
+            try:
+                _tick()
+            except (OSError, ValueError):
+                pass
+
+
+def _start_ticker():
+    """Start the one daemon ticker if none runs. Called under _lock."""
+    global _ticker
+    if _ticker is None or not _ticker.is_alive():
+        _ticker = threading.Thread(target=_run, daemon=True, name="verrun-progress")
+        _ticker.start()
+
+
 class Line:
     """The part of the live line that belongs to one running call or check."""
 
     def __init__(self, label, events):
         self.label, self.events, self.count, self.text = label, events, 0, "Starting"
+        self.stamp = _clock()
 
     def show(self):
-        text = f"[{self.label}] {self.text}"
+        text = self.text
+        elapsed = int(_clock() - self.stamp)
+        if elapsed > 0:
+            text = _SECONDS.sub(lambda m: f"{int(m.group(1)) + elapsed}{m.group(2)}", text, count=1)
+        text = f"[{self.label}] {text}"
         return f"{text} · {self.count} events" if self.events else text
 
     def note(self, text, plain):
         """Show text on the live line; on any other output print the plain line as before."""
         with _lock:
             self.text = text
+            self.stamp = _clock()
             if not _redraw():
                 print(plain, flush=True)
 
@@ -120,6 +164,7 @@ def track(label, events=False, enabled=True):
     try:
         with _lock:
             _active[line] = line
+            _start_ticker()
             _redraw()
         yield line
     finally:
