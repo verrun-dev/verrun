@@ -16,6 +16,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, n
 from .intake import validate_scope
 from .prompts import prompt_hashes
 from .providers import SCHEMA, redact
+from . import progress
 
 
 REVIEW_VERDICTS = {"APPROVED", "CHANGES_REQUIRED", "BLOCKED", "UNVERIFIED"}
@@ -332,10 +333,10 @@ class Rules:
         self.data["events"].append({"from": self.data["stage"], "to": "BACKLOG", "at": now(), "note": note})
         self.data["stage"] = "BACKLOG"
         self.state.save()
-        print(f"[VERRUN] BACKLOG · {note}", flush=True)
+        progress.say(f"[VERRUN] BACKLOG · {note}")
         if reason:
-            print(f"[VERRUN] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine {self.task['id']}",
-                  flush=True)
+            progress.say(f"[VERRUN] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine "
+                         f"{self.task['id']}")
 
     def apply(self, result, *, tests):
         proposed = {}

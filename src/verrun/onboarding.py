@@ -21,6 +21,7 @@ from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import check_programs
 from .quality import java_runtimes
+from . import progress
 
 
 EXPECTED_FLAGS = {
@@ -360,7 +361,13 @@ def show_models(root, cfg, args):
     if args.pipeline and args.pipeline not in cfg["pipelines"]:
         raise Blocked(f"Unknown pipeline: {args.pipeline}. There are: {', '.join(pipelines)}")
     names = [args.pipeline] if args.pipeline else pipelines
-    print("\n".join(models_text(cfg, names)))
+    block = []
+    for line in models_text(cfg, names):
+        if block and line.startswith("["):
+            progress.say("\n".join(block))
+            block = []
+        block.append(line)
+    progress.say("\n".join(block))
     failed = False
     if args.catalog:
         selected = {(item["provider"], item["model"], item.get("effort")): item
@@ -369,9 +376,9 @@ def show_models(root, cfg, args):
         for (provider, model, _), item in selected.items():
             try:
                 executable, _ = capabilities(root, cfg, provider)
-                print(f"[{provider.upper()}] {model} · {ADAPTERS[provider].check(executable, root, item)}")
+                progress.say(f"[{provider.upper()}] {model} · {ADAPTERS[provider].check(executable, root, item)}")
             except VerrunError as error:
-                print(f"[{provider.upper()}] {error}")
+                progress.say(f"[{provider.upper()}] {error}")
                 failed = True
     return int(failed)
 

@@ -76,7 +76,15 @@ RESET = "\x1b[0m"
 VERDICT = {"APPROVED": "\x1b[32m", "DELIVERED": "\x1b[32m", "passed": "\x1b[32m",
            "CHANGES_REQUIRED": "\x1b[33m",
            "BLOCKED": "\x1b[31m", "UNVERIFIED": "\x1b[31m", "failed": "\x1b[31m"}
-_STATE = re.compile(r"\[VERRUN\] [A-Z][A-Z_]+ · ")
+BOLD = "\x1b[1m"
+GREEN_BOLD = "\x1b[1;32m"
+GREEN, YELLOW, RED = "\x1b[32m", "\x1b[33m", "\x1b[31m"
+RED_ENDING = " · the new tests must fail here"  # the RED check's exit line says why it fails, on every output
+STAGE = {"BLOCKED": RED, "FAILED": RED, "CANCELLED": RED, "COMPLETED": GREEN, "PAUSED": YELLOW,
+         "CHANGES_REQUIRED": YELLOW, "PLAN_APPROVAL_REQUIRED": YELLOW, "FINAL_APPROVAL_REQUIRED": YELLOW}
+HEADINGS = ("Scope approval · ", "Plan approval · ", "Final approval · ")
+_STATE = re.compile(r"\[VERRUN\] ([A-Z][A-Z_]+) · ")
+_EXIT = re.compile(r" Exit (-?\d+) · ")
 _TAG = re.compile(r"\[[^\]\n]+\]")
 _WORD = re.compile(r"\w+")
 
@@ -92,24 +100,47 @@ def style(on):
 
 
 def paint(text):
-    """The first line of text with its leading [tag] in bold cyan and a verdict word after the first ' · ' coloured.
-    Text that starts with whitespace or with no [tag] is returned unchanged."""
-    if not text.startswith("["):
-        return text
-    head, newline, rest = text.partition("\n")
+    """The first non-empty line of text in colour; leading empty lines are kept as they are.
+
+    An approval heading is bold, 'Approved:' bold green and 'Not approved.' red. A [tag] is bold cyan, followed by the
+    colour of a state line's stage, of 'Automatic run finished' or 'stopped', of an exit code, or of a verdict word
+    after the first ' · '. Any other text is returned unchanged."""
+    first = text.lstrip("\n")
+    head, newline, rest = first.partition("\n")
+    return text[:len(text) - len(first)] + _paint_line(head) + newline + rest
+
+
+def _paint_line(head):
+    if head.startswith(HEADINGS):
+        return BOLD + head + RESET
+    for word, colour in (("Approved:", GREEN_BOLD), ("Not approved.", RED)):
+        if head.startswith(word):
+            return colour + word + RESET + head[len(word):]
     found = _TAG.match(head)
     if not found:
-        return text
+        return head
     painted = TAG + found.group() + RESET
     after = head[found.end():]
+    state = _STATE.match(head)
+    if state and state.group(1) in STAGE:
+        painted += head[found.end():state.start(1)] + STAGE[state.group(1)] + state.group(1) + RESET
+        after = head[state.end(1):]
+    else:
+        for words, colour in ((" Automatic run finished", GREEN), (" Automatic run stopped", RED)):
+            if after.startswith(words):
+                return painted + " " + colour + words[1:] + RESET + after[len(words):]
+        code = _EXIT.match(after)
+        if code:
+            if head.endswith(RED_ENDING):
+                return painted + after
+            colour = GREEN if code.group(1) == "0" else RED
+            return painted + " " + colour + after[1:code.end(1)] + RESET + after[code.end(1):]
     start = after.find(" · ")
     if start >= 0:
         word = _WORD.match(after, start + 3)
         if word and word.group() in VERDICT:
-            painted += (after[:start + 3] + VERDICT[word.group()] + word.group() + RESET
-                        + after[word.end():])
-            return painted + newline + rest
-    return painted + after + newline + rest
+            return painted + after[:start + 3] + VERDICT[word.group()] + word.group() + RESET + after[word.end():]
+    return painted + after
 
 
 def shorten(command):

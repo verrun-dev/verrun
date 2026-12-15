@@ -212,8 +212,8 @@ class Auto:
                 allowed = not flow.data["model_calls"]["extra"]
                 rule = ("allowed as the one round an automatic run takes by itself" if allowed
                         else "not allowed: the task has had its one round, and another waits for you")
-            print(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
-                  f"{approved} approved · {rule} · why: {reason}", flush=True)
+            progress.say(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
+                         f"{approved} approved · {rule} · why: {reason}")
             return allowed
         return answer
 
@@ -232,8 +232,8 @@ def ask_for_more(flow):
 
 def setup_required(reason, then):
     """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
-    print("\n".join(["", "[VERRUN] Verrun setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
-                     "Then:", f"  {then}", "", "No model call was started."]), flush=True)
+    progress.say("\n".join(["", "[VERRUN] Verrun setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
+                            "Then:", f"  {then}", "", "No model call was started."]))
 
 
 SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
@@ -254,19 +254,20 @@ def step_name(flow):
 
 def limit_reached(flow, error):
     """The typed --max-calls is used up: nothing more starts, and only the owner can raise it."""
-    print("\n".join(["", "[VERRUN] Model call limit reached", "", f"  Task         {flow.task['id']}",
-                     f"  Calls used   {error.made}", f"  Limit        {error.limit}", f"  Next step    {step_name(flow)}",
-                     "", "No additional model call was started.", "Your task and candidate are saved.", "",
-                     f"To continue, run the command above with a higher --max-calls than {error.limit}."]), flush=True)
+    progress.say("\n".join(["", "[VERRUN] Model call limit reached", "", f"  Task         {flow.task['id']}",
+                            f"  Calls used   {error.made}", f"  Limit        {error.limit}",
+                            f"  Next step    {step_name(flow)}",
+                            "", "No additional model call was started.", "Your task and candidate are saved.", "",
+                            f"To continue, run the command above with a higher --max-calls than {error.limit}."]))
 
 
 def sign_in_required(flow, provider):
     """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
-    print("\n".join(["", "[VERRUN] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
-                     f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
-                     "The task, its approvals, the candidate and earlier build results are saved. Nothing "
-                     "switches to paid usage or to another provider.", "", "Run:", f"  {cli()} setup", "",
-                     "Continue:", f"  {views.command(flow, 'resume', live=True)}"]), flush=True)
+    progress.say("\n".join(["", "[VERRUN] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
+                            f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
+                            "The task, its approvals, the candidate and earlier build results are saved. Nothing "
+                            "switches to paid usage or to another provider.", "", "Run:", f"  {cli()} setup", "",
+                            "Continue:", f"  {views.command(flow, 'resume', live=True)}"]))
 
 
 def claude_reason(roles):
@@ -343,7 +344,7 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
     def say(message):
         if getattr(flow, "worktree_said", None) != message:
             flow.worktree_said = message
-            print(f"[VERRUN] IDE worktree · {message}", flush=True)
+            progress.say(f"[VERRUN] IDE worktree · {message}")
 
     try:
         shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
@@ -455,7 +456,7 @@ def commit_offer(flow):
         if commit.available(flow) is None:
             return commit.branch(flow.task["id"])
     except (VerrunError, OSError, subprocess.SubprocessError) as error:
-        print(f"[VERRUN] No local commit is offered: {error}", flush=True)
+        progress.say(f"[VERRUN] No local commit is offered: {error}")
     return None
 
 
@@ -504,14 +505,14 @@ def retire_worktree(flow):
     try:
         kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
     except (VerrunError, OSError, subprocess.SubprocessError) as error:
-        print(f"[VERRUN] IDE worktree · not removed: {error}", flush=True)
+        progress.say(f"[VERRUN] IDE worktree · not removed: {error}")
         return
     if kept:
-        print("\n".join([f"[VERRUN] IDE worktree · kept, because Verrun did not write these: {place}",
-                         *("  " + name for name in kept),
-                         f"Move or restore them, then: {views.command(flow, 'worktree', '--remove')}"]), flush=True)
+        progress.say("\n".join([f"[VERRUN] IDE worktree · kept, because Verrun did not write these: {place}",
+                               *("  " + name for name in kept),
+                               f"Move or restore them, then: {views.command(flow, 'worktree', '--remove')}"]))
     else:
-        print(f"[VERRUN] IDE worktree · removed: {place}", flush=True)
+        progress.say(f"[VERRUN] IDE worktree · removed: {place}")
 
 
 def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None):
@@ -537,18 +538,18 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 # The explanation is a convenience. The exact identity can always be approved as it is.
                 summary = False
             if summary is None:
-                print("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
-                      "run the command again.", flush=True)
+                progress.say("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
+                             "run the command again.")
                 return False
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk))] if reason]
             if auto and risk and not refused:
-                print(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
-                      "You are asked here; nothing is approved without your answer.", flush=True)
+                progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
+                             "You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
             elif auto:
-                print("\n" + (summary or f"Approve {label} for this exact identity?\n{json.dumps(binding, indent=2)}"),
-                      flush=True)
+                progress.say("\n" + (summary or f"Approve {label} for this exact identity?\n"
+                                     f"{json.dumps(binding, indent=2)}"))
                 answer = False if refused else "commit"
             else:
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
@@ -564,15 +565,15 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             by = (f" Automatically, by {progress.shorten(auto.typed)}" + (
                 " · risk security, with the independent security review of the plan and of the candidate"
                 if flow.security_review() else "")) if auto and not risk else ""
-            print("\n" + views.approved_text(flow, asked[-1] if asked else name) + by, flush=True)
+            progress.say("\n" + views.approved_text(flow, asked[-1] if asked else name) + by)
             if wanted == [True]:
                 print(flush=True)
                 commit_command(flow, approved=True)
         elif refused:
-            print(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
-                  f"A person decides from here: {views.command(flow, 'approve')}", flush=True)
+            progress.say(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
+                         f"A person decides from here: {views.command(flow, 'approve')}")
         elif asked:
-            print("\nNot approved. Nothing was changed.", flush=True)
+            progress.say("\nNot approved. Nothing was changed.")
         return done
 
     stage = flow.data["stage"]
@@ -787,7 +788,7 @@ def diff(flow, screen, args):
                 with flow.state.lock():
                     shown = mirror(flow, screen)
             except Blocked:
-                print("[VERRUN] IDE worktree · left as it is: a run owns this task and keeps it up to date")
+                progress.say("[VERRUN] IDE worktree · left as it is: a run owns this task and keeps it up to date")
         review(flow, screen, found, args.viewer, shown)
         return 0
     if not screen.rich():
@@ -853,10 +854,10 @@ def auto_result(flow):
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         made = None
     if made:
-        print(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
-              "Nothing was merged or pushed: read it, then merge it yourself.", flush=True)
+        progress.say(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
+                     "Nothing was merged or pushed: read it, then merge it yourself.")
         return 0
-    print(f"\n[VERRUN] Automatic run stopped for you at {key}. See Next above.", flush=True)
+    progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. See Next above.")
     return STOPPED
 
 
@@ -899,8 +900,8 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
-            print(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
-                  "not ready. Nothing was approved.")
+            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                         "not ready. Nothing was approved.")
         return STOPPED if auto and state.data["stage"] != "FAILED" else code
     print(f"\nSpecification · {flow.spec_path.relative_to(root).as_posix()}\n", flush=True)
     screen.markdown(flow.spec_path.read_text())
@@ -929,8 +930,8 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
     state = State(state.directory, task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if state.data["stage"] == "REFINED":
-            print(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
-                  "not ready. Nothing was approved.")
+            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                         "not ready. Nothing was approved.")
         return STOPPED if state.data["stage"] != "FAILED" else code
     return None
 
@@ -1016,7 +1017,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
         key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake")
-        print(f"[VERRUN] {key} · {'registered' if created else 'duplicate of existing task'}")
+        progress.say(f"[VERRUN] {key} · {'registered' if created else 'duplicate of existing task'}")
         cfg["tasks"].clear()
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
@@ -1025,8 +1026,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             setup_required(SUBSCRIPTION_REASON, typed)
             return STOPPED
         if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
-            print("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
-                  f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
+            progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
+                         f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
                 auto or (cfg["verrun"].get("interactive", True) and at_terminal())):
@@ -1066,8 +1067,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             for key, task in pending:
                 stage = State(safe_path(local, task["id"]), task).data["stage"]
                 waiting = set(task.get("dependencies", [])) - completed
-                print(f"[VERRUN] Batch preview · {key} · {stage}"
-                      + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
+                progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
+                             + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
             return 0
         while pending:
             eligible = next(((key, task) for key, task in pending
@@ -1075,14 +1076,14 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             require(eligible is not None, "Batch has unmet dependencies")
             key, task = eligible
             pending.remove(eligible)
-            print(f"[VERRUN] Batch · {key}")
+            progress.say(f"[VERRUN] Batch · {key}")
             flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
                      if getattr(args, opt.replace("-", "_"), False)]
             if args.pipeline:
                 flags += ["--pipeline", args.pipeline]
             result = main(["run", key, "--non-interactive", *flags], root)
             if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
-                print(f"[VERRUN] Batch stopped at {key}")
+                progress.say(f"[VERRUN] Batch stopped at {key}")
                 return result
             completed.add(key)
         return 0
@@ -1256,7 +1257,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                            and "its scope was approved before model calls were counted, so no limit can be kept")
                 if unready:
                     describe(flow, verbose=verbose)
-                    print(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.")
+                    progress.say(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
             elif interactive:
@@ -1325,9 +1326,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 print(f"[VERRUN] {error}", file=sys.stderr)
             if isinstance(error, ProcessFailure) and error.kind == "quota":
                 lifts = getattr(error, "resets_at", None)
-                print(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
-                      + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
-                      + ". The checkpoint is saved and nothing switches to paid usage.", flush=True)
+                progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
+                             + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
+                             + ". The checkpoint is saved and nothing switches to paid usage.")
             if stopped:
                 # Why it stopped and the exact command that continues it. Never let this hide the error.
                 try:
@@ -1340,7 +1341,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 except (VerrunError, KeyError, OSError):
                     pass
             if auto and flow.data["stage"] != "FAILED":
-                print(f"\n[VERRUN] Automatic run stopped for you: {error}", flush=True)
+                progress.say(f"\n[VERRUN] Automatic run stopped for you: {error}")
                 return STOPPED
             return 1
         finally:

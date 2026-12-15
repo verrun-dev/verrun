@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, require)
 from .providers import environment, metadata, redact, run_process
+from . import progress
 
 
 def java_runtimes(cwd, required, configured=None):
@@ -192,7 +193,7 @@ class Quality:
                 {year: [str(home), version, (home / "bin/java").stat().st_mtime_ns]
                  for year, (home, version) in runtimes.items()}]
 
-    def process(self, argv, cwd, evidence, name, runtime=None, uses=()):
+    def process(self, argv, cwd, evidence, name, runtime=None, uses=(), red=False):
         env = environment()
         if self.cache and (variable := self.cfg["quality"].get("cache_env")):
             env[variable] = str(self.cache)
@@ -227,7 +228,7 @@ class Quality:
             record["environment_failure"] = True
         # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
         if not name.startswith("DIFF-"):
-            print(f"[{name}] Exit {result.code} · {result.duration}s", flush=True)
+            progress.say(f"[{name}] Exit {result.code} · {result.duration}s" + (progress.RED_ENDING if red else ""))
         return result, record
 
     def clear(self, directory, patterns):
@@ -267,7 +268,8 @@ class Quality:
         argv, reports = red_command(task, rule)
         name = (rule["uses"][0].upper() if rule.get("uses") else "TEST") + "-RED"
         self.clear(workspace, [reports])
-        result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()))
+        result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()),
+                                      red=True)
         counts, failures = self.collect(workspace, reports, evidence, "red-xml")
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
