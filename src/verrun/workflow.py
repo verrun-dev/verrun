@@ -16,6 +16,7 @@ from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
+                     changed_existing_test_lines,
                      validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
@@ -791,7 +792,8 @@ class Workflow(Rules):
         return reviews
 
     def require_plan_in_scope(self):
-        """Stops a plan that creates a file the approved scope does not hold, before any reviewer is called."""
+        """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
+        existing test lines, before any reviewer is called."""
         approved = [*(self.task.get("test_files") or []), *(self.task.get("implementation_files") or [])]
         outside = unapproved_new_files(self.root, self.read_artifact(self.data["plan"]), approved)
         require(not outside,
@@ -806,6 +808,15 @@ class Workflow(Rules):
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
+        changed = changed_existing_test_lines(self.root, self.read_artifact(self.data["plan"]),
+                                              self.task.get("test_files") or [])
+        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
+        require(not changed,
+                f"The plan replaces or removes existing test lines in {', '.join(shown)}. The test writer only adds "
+                f"lines to existing test files and keeps every existing test line unchanged, so it cannot carry out "
+                f"this plan. No review was started. Change the specification so the plan only adds tests (new test "
+                f"functions or assertions beside the existing ones), and run approve {self.task['id']} --baseline, "
+                f"or cancel the task.")
 
     def set_plan(self, item):
         self.data["plan"] = item["artifact"]

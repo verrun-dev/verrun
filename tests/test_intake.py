@@ -436,6 +436,142 @@ class PhaseThreeTest(unittest.TestCase):
                 "docs/guide.md (new): a new doc."):
             self.assertEqual(outside(accepted), [], accepted)
 
+    def _assert_plan_blocked_on_test_lines(self, plan_text, expected_calls=None):
+        if plan_text is not None:
+            self.plan_report(plan_text)
+        key = self.register()
+        flow = self.flow(key)
+        stopped = None
+        try:
+            with redirect_stdout(StringIO()):
+                flow.refine()
+                flow.approve("baseline", self.fixture.confirm)
+                flow.advance()
+        except Blocked as exc:
+            stopped = exc
+        self.assertIsNotNone(stopped, "[F007 regression] expected Blocked for changed existing test lines")
+        message = str(stopped)
+        self.assertIn("existing test lines", message, "[F007 regression] missing conflict explanation")
+        self.assertIn(legacy.TEST_PATH, message, "[F007 regression] missing affected test path")
+        self.assertNotIn(legacy.PROD_PATH, message)
+        self.assertIn(f"approve {key} --baseline", message, "[F007 regression] missing baseline recovery command")
+        calls = expected_calls or ["refine", "plan"]
+        self.assertEqual([call[0] for call in self.providers.calls], calls, "[F007 regression] unexpected model calls")
+        self.assertEqual(flow.data["stage"], "PLAN_READY", "[F007 regression] expected stage PLAN_READY")
+        recheck = None
+        try:
+            with redirect_stdout(StringIO()):
+                self.flow(key).advance()
+        except Blocked as exc:
+            recheck = exc
+        self.assertIsNotNone(recheck, "[F007 regression] expected repeated Blocked on advance()")
+        self.assertIn("existing test lines", str(recheck), "[F007 regression] missing conflict explanation on recheck")
+        self.assertEqual(len(self.providers.calls), len(calls), "[F007 regression] recheck made extra model calls")
+
+    def test_a_plan_that_replaces_an_existing_assertion_stops_before_review(self):
+        self._assert_plan_blocked_on_test_lines(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. Replace the assertion in {legacy.TEST_PATH} that expects 3 with one that expects 4.\n",
+        )
+
+    def test_a_plan_that_removes_an_existing_assertion_stops_before_review(self):
+        self._assert_plan_blocked_on_test_lines(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. Remove the existing assertion in {legacy.TEST_PATH}.\n",
+        )
+
+    def test_a_plan_that_only_adds_tests_and_assertions_goes_to_review(self):
+        self.plan_report(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. Add a test to {legacy.TEST_PATH} that asserts 4, and add a new assertion alongside the existing ones.\n"
+        )
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertEqual([call[0] for call in self.providers.calls], ["refine", "plan", "review", "review"])
+
+    def test_a_plan_with_read_only_test_references_goes_to_review(self):
+        self.plan_report(
+            f"1. {legacy.PROD_PATH}: add the encoding.\n"
+            f"2. Read {legacy.TEST_PATH}; do not modify its assertions.\n"
+            f"Follow the pattern in {legacy.TEST_PATH}.\n"
+            "The existing assertions stay unchanged.\n"
+        )
+        flow = self.flow(self.register())
+        with redirect_stdout(StringIO()):
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertEqual([call[0] for call in self.providers.calls], ["refine", "plan", "review", "review"])
+
+    def test_a_revised_plan_that_replaces_an_existing_assertion_stops_before_rereview(self):
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            stage = self.providers.calls[-1][0]
+            if stage == "plan":
+                result.data["report"] = (
+                    f"1. {legacy.PROD_PATH}: add the encoding.\n"
+                    f"2. Add a test to {legacy.TEST_PATH} that asserts 4.\n"
+                )
+            elif stage == "consolidate":
+                result.data["report"] = (
+                    f"1. {legacy.PROD_PATH}: add the encoding.\n"
+                    f"2. Replace the assertion in {legacy.TEST_PATH} that expects 3 with one that expects 4.\n"
+                )
+            return result
+
+        self.providers.invoke = invoke
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        self._assert_plan_blocked_on_test_lines(
+            None,
+            expected_calls=["refine", "plan", "review", "review", "consolidate"],
+        )
+
+    def test_which_paths_in_a_plan_count_as_changed_existing_test_lines(self):
+        import verrun.intake as intake_mod
+        detector = getattr(intake_mod, "changed_existing_test_lines", None)
+        self.assertIsNotNone(detector, "[F007 regression] changed_existing_test_lines is missing")
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests/test_app.py").write_text("def test_one(): assert 3 == 3\n")
+        (self.root / "tests/other_test.py").write_text("def test_other(): assert 1 == 1\n")
+        prod = self.root / "src/app/x.py"
+        prod.parent.mkdir(parents=True, exist_ok=True)
+        prod.write_text("x = 3\n")
+        approved_tests = ["tests/test_app.py"]
+
+        def changed(plan):
+            return detector(self.root, plan, approved_tests)
+
+        for conflicting in (
+                "Replace the assertion in tests/test_app.py that expects 3 with one that expects 4.",
+                "Remove the existing assertion in tests/test_app.py.",
+                "In tests/test_app.py, delete the old assertion.",
+                "1. tests/test_app.py: replace the assertion expecting 3 with 4.",
+                "Read tests/other_test.py; replace the assertion in tests/test_app.py and also edit the assertion in tests/test_app.py.",
+                "Replace the assertion in tests/test_app.py and tests/other_test.py."):
+            self.assertEqual(changed(conflicting), ["tests/test_app.py"], f"[F007 regression] {conflicting}")
+
+        for accepted in (
+                "Add a test to tests/test_app.py that asserts 4.",
+                "Read tests/test_app.py; do not modify its assertions.",
+                "Do not remove the existing assertion in tests/test_app.py.",
+                "Without replacing the assertion in tests/test_app.py.",
+                "Instead of replacing the assertion in tests/test_app.py, add one.",
+                "Keep the assertions in tests/test_app.py unchanged.",
+                "The assertions in tests/test_app.py stay unchanged.",
+                "Update tests/test_app.py: add a test that asserts 4.",
+                "Replace the assertion; see tests/test_app.py.",
+                "Replace the assertion in tests/test_new.py.",
+                "Replace the assertion in src/app/x.py.",
+                "Replace the assertion in tests/other_test.py."):
+            self.assertEqual(changed(accepted), [], accepted)
+
     def test_stage_schema_limits_verdicts_and_a_rejected_deliverable_is_not_replayed(self):
         # Live regression: the refiner answered APPROVED, which the schema offered but the controller
         # rejects for a non-review stage, and the rejected deliverable was cached and replayed on resume.

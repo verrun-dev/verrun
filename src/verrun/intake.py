@@ -300,6 +300,14 @@ PLAN_NEGATED = re.compile(r"(\b(not|no|never|nor|without|nothing)\b|n't)\W+(\w+\
 PLAN_MODIFIES_BEFORE = re.compile(r"\b(edit|modif|updat|chang|patch|rewrit|replac|amend)\w*(\s+(the|files?))*\W*$",
                                   re.IGNORECASE)
 PLAN_MODIFIES_AFTER = re.compile(r"\W{0,2}\(\s*(modif|chang|updat|edit)\w*\b", re.IGNORECASE)
+# A change or removal verb directly followed by what it acts on: "replace the assertion", "delete the old assertion".
+# The leading \b keeps "unchanged" from matching.
+PLAN_TEST_LINES_CHANGED = re.compile(
+    r"\b(?:replac|remov|delet|drop|chang|edit|modif|updat|rewrit|alter|swap|overwrit)\w*\s+"
+    r"(?:(?:the|a|an|that|this|each|every|any|all|its|existing|current|old|fixed|those|these)\s+)*"
+    r"(?:\w+\s+)?(?:assert\w*|expectations?|test\s+lines?)\b",
+    re.IGNORECASE)
+PLAN_TEST_LINES_AVOIDED = re.compile(r"\b(instead\s+of|rather\s+than|avoid\w*)\W+(\w+\W+){0,2}$", re.IGNORECASE)
 
 
 def unapproved_new_files(root, plan, approved):
@@ -348,6 +356,29 @@ def unapproved_modified_files(root, plan, approved):
                 or PLAN_MODIFIES_AFTER.match(line, match.end())
             if modified and (root / path).is_file():
                 found.append(path)
+    return found
+
+
+def changed_existing_test_lines(root, plan, tests):
+    """Existing approved test files whose lines a plan replaces or removes, in the order named, without duplicates.
+
+    A local check with no model, made before the plan is reviewed: the test writer only adds lines to existing
+    test files, so a plan that needs an existing assertion replaced or removed cannot be carried out. It is
+    deliberately narrow and works per clause (split at ";" and ". "): a change verb directly followed by an
+    assertion or expectation, without a negation or "instead of" before it, and a test file named in the same
+    clause. Adding tests, reading, following a pattern and "unchanged" do not count, and neither does a new file.
+    """
+    found = []
+    for line in plan.splitlines():
+        for clause in re.split(r";|\.\s", line):
+            for verb in PLAN_TEST_LINES_CHANGED.finditer(clause):
+                before = clause[max(0, verb.start() - 40):verb.start()]
+                if PLAN_NEGATED.search(before) or PLAN_TEST_LINES_AVOIDED.search(before):
+                    continue
+                for match in PLAN_PATH.finditer(clause):
+                    path = match.group(1)
+                    if path in tests and path not in found and (root / path).is_file():
+                        found.append(path)
     return found
 
 
