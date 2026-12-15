@@ -97,7 +97,7 @@ verrun commit F001     # the approved change as one commit on its own branch, ve
 
 Lines that start with `[MODEL]` are model calls on your subscriptions. Lines that start with `[CHECK]` or `[VERRUN]` are local work: the configured build checks, Git, reports and cleanup never call a model. Before a model runs you see which one, in which role and for what. After it you see the result, the time it took and the path of its Markdown report from the repository root. `--verbose` adds prompt sizes and token counts.
 
-A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. If you say no, or there is no terminal to ask at, the task pauses and `verrun resume ID` asks again. `max_correction_iterations` still limits how many corrections there can be.
+A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. If you say no, or there is no terminal to ask at, the task pauses and `verrun resume ID` asks again. `max_correction_iterations` limits the corrections after failed checks and, separately, the corrections a final review asks for.
 
 ### Letting one command answer the approvals
 

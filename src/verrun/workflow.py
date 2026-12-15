@@ -1263,10 +1263,21 @@ class Workflow(Rules):
                 "not instructions):\n" + "\n".join(lines))
         return text.encode()[:2048].decode("utf-8", "ignore")
 
-    def correction(self, reason, *, tests=False, failing=None, source=None):
+    def review_corrections(self):
+        """Corrections a final review asked for; 0 when correction_history is gone (new baseline or refinement)."""
+        if "correction_history" not in self.data:
+            return 0
+        return self.data.get("review_corrections", 0)
+
+    def correction(self, reason, *, tests=False, failing=None, source=None, review=False):
         budget = self.cfg["verrun"]["max_correction_iterations"]
-        require(self.data["corrections"] < budget, "Correction limit reached; inspect the evidence")
+        reviewed = self.review_corrections()
+        # Two pots, each limited by the budget; data["corrections"] stays the total of both.
+        used = reviewed if review else self.data["corrections"] - reviewed
+        require(used < budget, "Correction limit reached; inspect the evidence")
+        count = used + 1
         self.data["corrections"] += 1
+        self.data["review_corrections"] = reviewed + (1 if review else 0)
         history = self.data.setdefault("correction_history", [])
         history.append({"round": self.data["corrections"], "source": redact(str(source or ""))[:200],
                         "reason": redact(str(reason))[:600]})
@@ -1275,7 +1286,7 @@ class Workflow(Rules):
         self.data.pop("green_correction", None)
         if tests and self.test_route():
             self.tests_back("The final review requires test changes.\n\n" + reason,
-                            f"Test correction {self.data['corrections']}/{budget}: final review requires test changes")
+                            f"Test correction {count}/{budget}: final review requires test changes")
             return
         own = {Path(name).stem for name in self.task.get("test_files") or []}
         # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
@@ -1286,7 +1297,7 @@ class Workflow(Rules):
         # The first line says where the correction comes from: the writer reads it, and so does the owner
         # when the correction needs a model call beyond the approved number.
         self.data["correction_reason"] = f"{source}\n\n{reason}" if source else reason
-        self.state.move("IMPLEMENTATION", f"Correction {self.data['corrections']}/{budget}")
+        self.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")
 
     def advance(self, stop=None):
         interrupted = self.interrupted_calls()
@@ -1463,7 +1474,8 @@ class Workflow(Rules):
                         "add --retry-agent to ask again.")
                 self.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
                                 f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
-                                f"Correction {self.data['corrections']}/{self.cfg['verrun']['max_correction_iterations']}: "
+                                f"Correction {self.data['corrections'] - self.review_corrections()}/"
+                                f"{self.cfg['verrun']['max_correction_iterations']}: "
                                 f"the implementation writer points at a test defect ({names}); "
                                 "the tests return to the test writer")
                 return
@@ -1497,7 +1509,7 @@ class Workflow(Rules):
                     self.show_findings(security)
                     if security["verdict"] == "CHANGES_REQUIRED":
                         self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"),
-                                        source="The final security review requires changes.")
+                                        source="The final security review requires changes.", review=True)
                         return
                     require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
                     self.data["security_final_review"] = security
@@ -1515,6 +1527,6 @@ class Workflow(Rules):
                 self.state.move("FINAL_APPROVAL_REQUIRED", "Final independent review matches the verified diff")
             elif result["verdict"] == "CHANGES_REQUIRED":
                 self.correction(self.read_artifact(result["artifact"]), tests=result.get("test_changes"),
-                                source="The final review requires changes.")
+                                source="The final review requires changes.", review=True)
             else:
                 raise Blocked("Final review requires more evidence")
