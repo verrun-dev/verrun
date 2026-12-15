@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The final code reviewer can suggest up to two project conventions in the existing review call. They stay pending in local task evidence and appear in `verrun report ID`. Verrun leaves `AGENTS.md` unchanged. The new prompt and validation rules change the policy hash. Open tasks need `approve ID --baseline` after an upgrade.
+
 - Verrun’s own isolated build now includes the documentation instructions its package test reads. This workspace change requires a new baseline for open tasks in this repository.
 - `verrun report ID` now shows tokens by role alongside provider totals. The JSON benchmark adds `tokens_by_role` and keeps `tokens` grouped by provider.
 - In this repository, documentation tasks have dedicated writing instructions, a document-only scope and a factual review against the source. These project instructions change the policy hash for tasks on Verrun itself.

@@ -15,7 +15,7 @@ from . import commit
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha
 from .display import effort_text
-from .providers import effort_of
+from .providers import effort_of, redact
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
 
@@ -770,6 +770,11 @@ def measurements(flow, info):
     return benchmark(flow.data, info["timing"], candidate(flow), flow.cfg["file_rules"], changes)
 
 
+def learning_text(text):
+    """Keep a reviewer's proposal inert in the Markdown report."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+!|~&:=-])", r"\\\1", redact(text))
+
+
 def report_markdown(flow, info, *, verbose=False):
     data = flow.data
     lines = [f"# {info['id']} · {info['title']}".rstrip(" ·"), "",
@@ -792,6 +797,12 @@ def report_markdown(flow, info, *, verbose=False):
                   "| File | Added | Removed |", "| --- | ---: | ---: |"]
         lines += [f"| `{f['path']}` | {f['added']} | {f['removed']} |" for f in changes(found["diff"])]
         lines += ["", f"See them: `{command(flow, 'diff')}`"]
+    pending = [item for item in data.get("learning_candidates", []) if item["status"] == "pending"]
+    if pending:
+        lines += ["", "## Learning candidates (pending)", "",
+                  "These suggestions await your decision. Verrun has not changed AGENTS.md.", ""]
+        for item in pending:
+            lines.append(f"- **{learning_text(item['title'])}** — {learning_text(item['rule'])}")
     usage = info["model_calls"]
     lines += ["", "## Model calls", "",
               f"{usage['total']} made, {usage['reused_results']} avoided by reusing saved results.", ""]

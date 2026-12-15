@@ -8,6 +8,7 @@ import difflib
 import json
 from pathlib import Path
 import re
+import unicodedata
 
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
@@ -23,6 +24,40 @@ REVIEW_VERDICTS = {"APPROVED", "CHANGES_REQUIRED", "BLOCKED", "UNVERIFIED"}
 def stage_verdicts(stage):
     """The verdicts a stage may return: reviews judge, every other stage delivers."""
     return REVIEW_VERDICTS if stage in {"review", "rereview", "final-review"} else {"DELIVERED"}
+
+
+LEARNING_MAX, TITLE_MAX, RULE_MAX = 2, 80, 300
+LEARNING_SCHEMA = {
+    "type": "array",
+    "items": {"type": "object", "additionalProperties": False, "required": ["title", "rule"],
+              "properties": {"title": {"type": "string"}, "rule": {"type": "string"}}},
+}
+
+
+def validate_learning(value):
+    """Learning candidates of a final review: at most two, each a short title and one single-line rule.
+
+    The text is untrusted model output. The engine adds the task ID later, so a key other than title and rule,
+    task_id included, is refused. None means the reviewer proposed nothing.
+    """
+    if value is None:
+        return []
+    require(isinstance(value, list) and len(value) <= LEARNING_MAX, "Learning candidates must be a list of at most two")
+    kept = []
+    for item in value:
+        require(isinstance(item, dict) and set(item) == {"title", "rule"}, "Invalid learning candidate")
+        entry = {}
+        for key, limit in (("title", TITLE_MAX), ("rule", RULE_MAX)):
+            text = item[key]
+            require(isinstance(text, str), f"Learning candidate {key} must be text")
+            require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text),
+                    f"Learning candidate {key} must be a single line of plain text")
+            text = text.strip()
+            require(text and len(text) <= limit, f"Learning candidate {key} must be 1 to {limit} characters")
+            require(redact(text) == text, f"Credential-shaped learning candidate {key}")
+            entry[key] = text
+        kept.append(entry)
+    return kept
 
 
 def marker_in_message(line, marker):
@@ -220,7 +255,7 @@ class Rules:
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
-                        "set_aside"):
+                        "set_aside", "learning_candidates", "correction_history"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
@@ -287,7 +322,8 @@ class Rules:
             self.task.pop(key, None)
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
-                    "red_feedback", "red_corrections", "green_correction", "set_aside"):
+                    "red_feedback", "red_corrections", "green_correction", "set_aside",
+                    "learning_candidates", "correction_history"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)

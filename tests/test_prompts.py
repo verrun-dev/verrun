@@ -305,7 +305,7 @@ class PromptFileTest(PromptFixture):
         names = sorted(path.stem for path in self.prompts.glob("*.txt"))
         self.assertIn("planning", names)
         self.assertLessEqual({"project-guidance", "project-guidance-cut"}, set(names))
-        self.assertEqual(len(names), 24)
+        self.assertIn("final-review-learning", names)
         self.assertEqual({f"{name}.txt" for name in names}, set(prompts.prompt_hashes()),
                          "the files counted here are the files the policy hash is made from")
         before = flow.policy_hash()
