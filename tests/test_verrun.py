@@ -402,6 +402,41 @@ class ConfigAndAdaptersTest(unittest.TestCase):
             self.assertEqual(failure_kind(message), wanted)
         self.assertNotIn("sk-" + "1" * 20, redact("key sk-" + "1" * 20))
 
+    def test_bearer_redaction(self):
+        tok = "ab" + "C1" * 17
+        rfc = "x" * 20 + "+/~" + "=" * 2
+        self.assertEqual(len(tok), 36, "[F014 regression] setup token length")
+        self.assertEqual(len(rfc.rstrip("=")), 23, "[F014 regression] setup RFC token length")
+        word = "Bea" + "rer"
+        for name, prefix in (("one-space", "Authorization: " + word + " "),
+                             ("two-space", "Authorization: " + word + "  "),
+                             ("tab", "Authorization: " + word + "\t"),
+                             ("space-tab", "Authorization: " + word + " \t "),
+                             ("lowercase", "authorization: " + word.lower() + " "),
+                             ("uppercase two-space", word.upper() + "  ")):
+            with self.subTest(case=name):
+                self.assertEqual(redact(prefix + tok), prefix + "[redacted]",
+                                 "[F014 regression] " + name + " Bearer token")
+        for name, prefix in (("RFC two-space lowercase", word.lower() + "  "),
+                             ("RFC tab", word + "\t"),
+                             ("RFC one-space", word + " ")):
+            with self.subTest(case=name):
+                self.assertEqual(redact(prefix + rfc), prefix + "[redacted]",
+                                 "[F014 regression] " + name + " token with + / ~ and trailing ==")
+        self.assertEqual(redact(word + "  " + tok + " next"), word + "  [redacted] next",
+                         "[F014 regression] token followed by more text")
+        short = word + " " + "a" * 19
+        self.assertEqual(redact(short), short, "[F014 regression] 19-character token unchanged")
+        self.assertEqual(redact(short + "=="), short + "==", "[F014 regression] 19-character token with == unchanged")
+        prose = "use a " + word + " token in the header"
+        self.assertEqual(redact(prose), prose, "[F014 regression] prose unchanged")
+        self.assertEqual(redact("key sk-" + "1" * 20), "key [redacted]",
+                         "[F014 regression] other alternatives still give exactly [redacted]")
+        self.assertNotIn("b" * 24, redact(word + " " + "a" * 22 + word + " " + "b" * 24),
+                         "[F014 regression] second Bearer after consumed Bearer text still masked")
+        self.assertNotIn(tok, redact("sk-" + "a" * 12 + word + " " + tok),
+                         "[F014 regression] Bearer after an sk- match still masked")
+
     def test_cancel_and_timeout_subprocess(self):
         argv = [sys.executable, "-c", "import time; time.sleep(30)"]
         with self.assertRaisesRegex(ProcessFailure, "timeout"):
