@@ -60,6 +60,43 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
 
 
 REVISED = "the plan was revised, so it is reviewed again"
+FINDING_LINES = 40  # lines of a non-approving review report that are printed; fixed, not a setting
+FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line breaks included
+
+
+def findings(text, shown):
+    """The printed copy of a review report: cleaned first, then redacted, then cut to the limits.
+
+    Cleaning comes first so that a control character inside a credential cannot stop redact from matching it."""
+    # A tab stays a placeholder (NUL, which the cleaning leaves for no other character) for the first redact pass:
+    # four spaces inside a URL user name would stop redact from matching it. The second pass sees the spaces.
+    clean = "".join("\0" if c == "\t" else c if c == "\n" or c.isprintable() else "?" for c in text)
+    lines = redact(redact(clean).replace("\0", "    ")).split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    kept, total, cut = [], 0, False
+    for line in lines:
+        room = FINDING_CHARS - total - (1 if kept else 0)
+        if len(kept) >= FINDING_LINES:
+            cut = True
+            break
+        if len(line) > room:
+            cut = True
+            if room > 0:
+                kept.append(line[:room])
+            break
+        kept.append(line)
+        total += len(line) + (1 if len(kept) > 1 else 0)
+    if not kept:
+        return ""
+    out = ["  " + line if line.strip() else "" for line in kept]
+    if cut:
+        out.append(f"  [report cut; full text in {shown}]")
+    return "\n".join(out)
+
+
 AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
 AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search
 
@@ -809,12 +846,24 @@ class Workflow(Rules):
                 self.state.save()
         for role, review in reviews.items():
             print(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}", flush=True)
+            self.show_findings(review)
         stalled = [role for role, review in reviews.items() if review["verdict"] in {"BLOCKED", "UNVERIFIED"}]
         if stalled:
             for role in stalled:
                 reviews.pop(role)
             raise Blocked("Independent review requires more evidence. Inspect the latest local reports.")
         return reviews
+
+    def show_findings(self, review):
+        """Prints the report of a review that does not approve, directly below the line that announced it.
+
+        The report is read with read_artifact, so a stale file stops the task; the file itself is never changed."""
+        if review["verdict"] == "APPROVED":
+            return
+        text = self.read_artifact(review["artifact"])
+        out = findings(text, self.shown(review["artifact"]["path"]))
+        if out:
+            progress.say(out)
 
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
@@ -1445,6 +1494,7 @@ class Workflow(Rules):
                 security = self.data.get("security_final_review")
                 if not security:
                     security = self.invoke("final-review", "security_reviewer", edited=True, context=context)
+                    self.show_findings(security)
                     if security["verdict"] == "CHANGES_REQUIRED":
                         self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"),
                                         source="The final security review requires changes.")
@@ -1454,6 +1504,7 @@ class Workflow(Rules):
                     self.state.save()
             result = self.invoke("final-review", "code_reviewer", edited=True,
                                  context={"Learning candidates": self.wording("final-review-learning"), **context})
+            self.show_findings(result)
             proposals = result.pop("learning_candidates", [])
             if proposals and result["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
                 self.keep_learning(proposals)
