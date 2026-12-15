@@ -12,6 +12,7 @@ import time
 
 from .cli import cli
 from .core import Blocked, VerrunError, require
+from . import progress as ticker
 
 
 # Keep only operating-system and build variables. The official clients find their own
@@ -170,36 +171,39 @@ def run_streaming(argv, cwd, label, timeout, heartbeat, input_text, env, cancel)
         except OSError as error:
             raise Blocked(f"{label}: could not start executable ({error.strerror})") from error
         offset, pending, last = 0, b"", started
-        try:
-            while True:
-                current = time.monotonic()
-                new = os.pread(stdout.fileno(), 262144, offset)
-                offset += len(new)
-                lines = (pending + new).split(b"\n")
-                pending = lines.pop()
-                if len(pending) > 1_000_000:
-                    pending = b""
-                for line in lines:
-                    activity = tool_activity(line)
-                    if activity and re.fullmatch(r"[\w .,:-]{1,120}", activity):
-                        print(f"[{label}] {int(current-started)}s · {activity}", flush=True)
+        with ticker.track(label, events=True) as shown:
+            try:
+                while True:
+                    current = time.monotonic()
+                    new = os.pread(stdout.fileno(), 262144, offset)
+                    offset += len(new)
+                    lines = (pending + new).split(b"\n")
+                    pending = lines.pop()
+                    if len(pending) > 1_000_000:
+                        pending = b""
+                    for line in lines:
+                        activity = tool_activity(line)
+                        if activity and re.fullmatch(r"[\w .,:-]{1,120}", activity):
+                            shown.event(int(current-started), activity)
+                            last = current
+                    if child.poll() is not None:
+                        stdout.seek(0)
+                        stderr.seek(0)
+                        return ProcessResult(argv, child.returncode, round(current-started, 3),
+                                             stdout.read().decode(errors="replace"),
+                                             stderr.read().decode(errors="replace"))
+                    if cancel is not None and cancel.is_set():
+                        raise ProcessFailure("cancelled", label)
+                    if current - started >= timeout:
+                        raise ProcessFailure("timeout", label)
+                    if current - last >= heartbeat:
+                        seconds = int(current-started)
+                        shown.note(f"Alive · {seconds}s", f"[{label}] Alive · {seconds}s (no new tool event)")
                         last = current
-                if child.poll() is not None:
-                    stdout.seek(0)
-                    stderr.seek(0)
-                    return ProcessResult(argv, child.returncode, round(current-started, 3),
-                                         stdout.read().decode(errors="replace"), stderr.read().decode(errors="replace"))
-                if cancel is not None and cancel.is_set():
-                    raise ProcessFailure("cancelled", label)
-                if current - started >= timeout:
-                    raise ProcessFailure("timeout", label)
-                if current - last >= heartbeat:
-                    print(f"[{label}] Alive · {int(current-started)}s (no new tool event)", flush=True)
-                    last = current
-                time.sleep(0.25)
-        except BaseException:
-            stop_group(child)
-            raise
+                    time.sleep(0.25)
+            except BaseException:
+                stop_group(child)
+                raise
 
 
 def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env=None, cancel=None, progress=True):
@@ -213,29 +217,31 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
                                  errors="replace", start_new_session=True)
     except OSError as error:
         raise Blocked(f"{label}: could not start executable ({error.strerror})") from error
-    try:
-        last_progress = started
-        pending = input_text
-        while True:
-            elapsed = time.monotonic() - started
-            if cancel is not None and cancel.is_set():
-                stop_group(child)
-                raise ProcessFailure("cancelled", label)
-            if elapsed >= timeout:
-                stop_group(child)
-                raise ProcessFailure("timeout", label)
-            try:
-                stdout, stderr = child.communicate(input=pending, timeout=min(1, timeout - elapsed))
-                return ProcessResult(argv, child.returncode, round(time.monotonic() - started, 3), stdout, stderr)
-            except subprocess.TimeoutExpired:
-                pending = None
-                current = time.monotonic()
-                if progress and current - last_progress >= heartbeat:
-                    print(f"[{label}] Working · {int(current - started)} s", flush=True)
-                    last_progress = current
-    except BaseException:
-        stop_group(child)
-        raise
+    with ticker.track(label, enabled=progress) as shown:
+        try:
+            last_progress = started
+            pending = input_text
+            while True:
+                elapsed = time.monotonic() - started
+                if cancel is not None and cancel.is_set():
+                    stop_group(child)
+                    raise ProcessFailure("cancelled", label)
+                if elapsed >= timeout:
+                    stop_group(child)
+                    raise ProcessFailure("timeout", label)
+                try:
+                    stdout, stderr = child.communicate(input=pending, timeout=min(1, timeout - elapsed))
+                    return ProcessResult(argv, child.returncode, round(time.monotonic() - started, 3), stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    pending = None
+                    current = time.monotonic()
+                    if progress and current - last_progress >= heartbeat:
+                        seconds = int(current - started)
+                        shown.note(f"Working · {seconds} s", f"[{label}] Working · {seconds} s")
+                        last_progress = current
+        except BaseException:
+            stop_group(child)
+            raise
 
 
 def metadata(argv, cwd):
@@ -523,12 +529,12 @@ class Providers:
         adapter = ADAPTERS[provider]
         label = f"{provider.upper()}/{role}"
         effort = effort_of(model, adapter)
-        print(f"[{label}] {model['model']} · {'effort ' + effort if effort else 'model preset'} · starting", flush=True)
-        print(f"[{label}] {detail}", flush=True)
+        ticker.say(f"[{label}] {model['model']} · {'effort ' + effort if effort else 'model preset'} · starting")
+        ticker.say(f"[{label}] {detail}")
         argv = adapter.command(executable, spec["arguments"], model, schema)
         settings = self.cfg["verrun"]
         result = run_streaming(argv, cwd, label, settings["timeout_seconds"], settings["heartbeat_seconds"],
                                adapter.prompt(prompt), environment(), self.cancel)
         if "requires approval" in result.stderr.lower() or "permission denied" in result.stderr.lower():
-            print(f"[{label}] CLI reported permission restrictions; see local stderr evidence", flush=True)
+            ticker.say(f"[{label}] CLI reported permission restrictions; see local stderr evidence")
         return adapter.parse(result, model["model"])

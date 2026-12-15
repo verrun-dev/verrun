@@ -11,6 +11,7 @@ import time
 
 from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
+from . import progress
 from . import prompts
 from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
@@ -589,9 +590,9 @@ class Workflow(Rules):
         self.make_snapshot(work, self.data["edits"] if edited else None)
         signature = tree_signature(work)
         start, timer = now(), time.monotonic()
-        print(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
-              f"· {effort_text(effort_of(model))} · {PURPOSE.get(stage, stage)}"
-              + (f" · {len(prompt.encode())} B" if self.verbose else ""), flush=True)
+        progress.say(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
+                     f"· {effort_text(effort_of(model))} · {PURPOSE.get(stage, stage)}"
+                     + (f" · {len(prompt.encode())} B" if self.verbose else ""))
         record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"], "requested_model": model["model"],
                   "effort": effort_of(model), "started_at": start, "artifact_directory": label,
                   "binding": binding, "prompt_bytes": len(prompt.encode()), "engine": engine_identity()}
@@ -632,7 +633,7 @@ class Workflow(Rules):
             if self.verbose:
                 numeric = {k: v for k, v in result.usage.items() if type(v) is int and "token" in k}
                 facts.append(str(numeric or "usage unreported"))
-            print(f"[MODEL] {stage} · {' · '.join(facts)} · {self.shown(artifact['path'])}", flush=True)
+            progress.say(f"[MODEL] {stage} · {' · '.join(facts)} · {self.shown(artifact['path'])}")
             return item
         except (Blocked, ProcessFailure) as error:
             record["failure"] = str(error)
