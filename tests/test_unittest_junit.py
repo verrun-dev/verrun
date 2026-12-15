@@ -409,5 +409,178 @@ class VerdictTest(Project):
         self.assertEqual((record["passed"], record["tests"]), (False, 0))
 
 
+F020 = "[F020 regression]"
+BAD_CHARACTERS = (0x00, 0x0B, 0x0C, 0x1B, 0xFFFE, 0xFFFF, 0xD800, 0xDC80)
+ODD_TESTS = textwrap.dedent('''
+    import unittest
+
+    ODD = "bad" + chr({code})
+
+
+    class OddTest(unittest.TestCase):
+        def test_fails(self):
+            self.fail(ODD)
+
+        def test_errs(self):
+            raise ValueError(ODD)
+
+        @unittest.skip(ODD)
+        def test_skips(self):
+            pass
+
+        def test_named(self):
+            with self.subTest(ODD):
+                self.fail("in a subtest")
+''')
+COLOUR_TESTS = textwrap.dedent(r'''
+    import unittest
+
+
+    class ColourTest(unittest.TestCase):
+        def test_colours(self):
+            self.assertEqual("a\n" + chr(27) + "[31mred\n", "a\nred\n")
+
+        def test_plain(self):
+            self.assertEqual(1, 1)
+''')
+
+
+def xml_safe(text):
+    """Whether every character of a text is one XML 1.0 allows."""
+    return all(char in "\t\n\r" or 0x20 <= ord(char) <= 0xD7FF or 0xE000 <= ord(char) <= 0xFFFD
+               or ord(char) >= 0x10000 for char in text)
+
+
+def seen(text):
+    """A text as ascii() shows it, without the quotes: every control character is a visible escape."""
+    return ascii(text)[1:-1]
+
+
+class ControlCharacterTest(Project):
+    """F020: a character XML 1.0 does not allow is written as its Python escape, and the report stays readable."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("unittest_junit_f020", RUNNER)
+        cls.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runner)
+
+    def report(self, *arguments):
+        """Run the runner as a process and return its result, the report's counts and each case by name."""
+        path = self.root / "build/report.xml"
+        path.unlink(missing_ok=True)
+        result = subprocess.run([sys.executable, "-B", str(RUNNER), "--output", "build/report.xml", "--path", "src",
+                                 *arguments], cwd=self.root, capture_output=True, text=True, errors="replace",
+                                timeout=60)
+        self.assertTrue(path.is_file(), f"{F020} the runner wrote no report: {ascii(result.stderr[-1500:])}")
+        try:
+            root, problem = ET.parse(path).getroot(), None
+        except ET.ParseError as error:
+            root, problem = None, ascii(str(error))
+        self.assertIsNone(problem, f"{F020} the report is not well-formed XML")
+        counts = {key: value for key, value in root.attrib.items() if key != "time"}
+        found = {}
+        for suite in root.iter("testsuite"):
+            for case in suite.iter("testcase"):
+                kind = next(iter(case), None)
+                found[case.get("name")] = (getattr(kind, "tag", "passed"), getattr(kind, "attrib", {}).get("message"),
+                                           getattr(kind, "text", None) or "")
+        return result, counts, found
+
+    def test_an_assert_equal_diff_of_coloured_text_gives_a_readable_report_with_the_escape_visible(self):
+        self.write_tests(COLOUR_TESTS, "test_colour.py")
+        result, counts, found = self.report("tests/test_colour.py")
+        self.assertEqual((result.returncode, counts),
+                         (1, {"tests": "2", "failures": "1", "errors": "0", "skipped": "0"}),
+                         f"{F020} the counts and the exit code are unchanged")
+        kind, message, text = found["ColourTest.test_colours"]
+        self.assertEqual(kind, "failure", f"{F020} the failing test is a failure")
+        self.assertIn(seen("\\x1b"), seen(text), f"{F020} the failure text shows which character was there")
+        self.assertTrue(xml_safe(message + text), f"{F020} no character XML does not allow is left")
+
+    def test_a_disallowed_character_in_a_failure_an_error_a_skip_and_a_name_is_written_as_its_escape(self):
+        for code in BAD_CHARACTERS:
+            with self.subTest(code=hex(code)):
+                shown = "bad" + repr(chr(code))[1:-1]
+                self.write_tests(ODD_TESTS.format(code=code), "test_odd.py")
+                _, counts, found = self.report("tests/test_odd.py")
+                self.assertEqual(counts, {"tests": "4", "failures": "2", "errors": "1", "skipped": "1"},
+                                 f"{F020} the counts are unchanged")
+                expected = [("OddTest.test_errs", "error", shown), ("OddTest.test_fails", "failure", shown),
+                            (f"OddTest.test_named [{shown}]", "failure", "in a subtest"),
+                            ("OddTest.test_skips", "skipped", shown)]
+                self.assertEqual(ascii(sorted((name, kind, message) for name, (kind, message, _) in found.items())),
+                                 ascii(sorted(expected)), f"{F020} each message and name shows the escape")
+                self.assertIn(seen(shown), seen(found["OddTest.test_fails"][2]),
+                              f"{F020} the failure text shows the escape")
+                self.assertIn(seen(shown), seen(found["OddTest.test_errs"][2]), f"{F020} the error text shows the escape")
+
+    def test_with_jobs_the_failing_case_reaches_the_parent_report_and_not_a_process_ended_error(self):
+        self.write_tests(HEAD + KEPT)
+        self.write_tests(COLOUR_TESTS, "test_colour.py")
+        _, counts, found = self.report("--discover", "tests", "--jobs", "2")
+        self.assertNotIn("(the test process ended without a report)", found,
+                         f"{F020} the child's report is read, not replaced by an error")
+        self.assertEqual(counts, {"tests": "3", "failures": "1", "errors": "0", "skipped": "0"},
+                         f"{F020} the counts are those of the tests")
+        self.assertEqual(found.get("ColourTest.test_colours", ("missing",))[0], "failure",
+                         f"{F020} the failing case is in the parent report")
+        self.assertIn(seen("\\x1b"), seen(found["ColourTest.test_colours"][2]), f"{F020} its text shows the escape")
+
+    def test_tab_carriage_return_and_other_allowed_characters_stay_unchanged(self):
+        kept = "tab\there\r\nline … " + chr(0x7F) + chr(0x1F600)
+        self.write_tests("import unittest\n\n\nclass KeptTest(unittest.TestCase):\n    def test_kept(self):\n"
+                         f"        self.fail({ascii(kept)})\n", "test_kept.py")
+        _, counts, found = self.report("tests/test_kept.py")
+        self.assertEqual(counts, {"tests": "1", "failures": "1", "errors": "0", "skipped": "0"},
+                         f"{F020} the counts are unchanged")
+        kind, message, text = found["KeptTest.test_kept"]
+        self.assertEqual((kind, ascii(message)), ("failure", ascii(kept)), f"{F020} allowed characters stay as they are")
+        self.assertIn(seen("line … " + chr(0x7F) + chr(0x1F600)), seen(text), f"{F020} and so does the text")
+
+    def test_a_document_without_such_characters_keeps_its_bytes(self):
+        message, text = "tab\there\r\nline … " + chr(0x7F) + chr(0x1F600), "Traceback\n\tline … ü\n"
+        cases = [{"suite": "test_calc", "name": "CalcTest.test_adds", "kind": "failure", "seconds": 0.5,
+                  "type": "AssertionError", "message": message, "text": text},
+                 {"suite": "test_calc", "name": "CalcTest.test_later", "kind": "skipped", "seconds": 0.25,
+                  "message": "later … maybe"}]
+        expected = ET.Element("testsuites", {"tests": "2", "failures": "1", "errors": "0", "skipped": "1",
+                                             "time": "1.500"})
+        suite = ET.SubElement(expected, "testsuite", {"name": "test_calc", "tests": "2", "failures": "1", "errors": "0",
+                                                      "skipped": "1", "time": "0.750"})
+        case = ET.SubElement(suite, "testcase", {"classname": "test_calc", "name": "CalcTest.test_adds", "time": "0.500"})
+        ET.SubElement(case, "failure", {"type": "AssertionError", "message": message}).text = text
+        case = ET.SubElement(suite, "testcase", {"classname": "test_calc", "name": "CalcTest.test_later", "time": "0.250"})
+        ET.SubElement(case, "skipped", {"message": "later … maybe"})
+        written = ET.tostring(self.runner.document(cases, 1.5).getroot(), encoding="utf-8")
+        self.assertEqual(ascii(written), ascii(ET.tostring(expected, encoding="utf-8")),
+                         f"{F020} a valid report keeps its bytes")
+
+    def test_document_writes_each_disallowed_character_of_every_field_as_its_escape(self):
+        for code in BAD_CHARACTERS:
+            with self.subTest(code=hex(code)):
+                odd, shown = "x" + chr(code), "x" + repr(chr(code))[1:-1]
+                cases = [{"suite": odd, "name": odd, "kind": "failure", "seconds": 0.0, "type": odd, "message": odd,
+                          "text": odd},
+                         {"suite": odd, "name": "e", "kind": "error", "seconds": 0.0, "type": odd, "message": odd,
+                          "text": odd},
+                         {"suite": odd, "name": "s", "kind": "skipped", "seconds": 0.0, "message": odd}]
+                written = ET.tostring(self.runner.document(cases, 0.0).getroot(), encoding="unicode")
+                try:
+                    root, problem = ET.fromstring(written.encode("utf-8")), None
+                except (ET.ParseError, UnicodeError) as error:
+                    root, problem = None, ascii(str(error))
+                self.assertIsNone(problem, f"{F020} the document is well-formed XML")
+                suite = root.find("testsuite")
+                values = [suite.get("name")]
+                for case in suite:
+                    values += [case.get("classname"), case.get("name")]
+                    for kind in case:
+                        values += [kind.get("message")] + ([kind.get("type"), kind.text] if kind.tag != "skipped" else [])
+                self.assertEqual(ascii(values), ascii([shown] * 7 + ["e"] + [shown] * 4 + ["s", shown]),
+                                 f"{F020} every name, type, message and text shows the escape")
+
+
 if __name__ == "__main__":
     unittest.main()

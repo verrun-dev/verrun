@@ -209,6 +209,14 @@ def in_processes(folder, pattern, paths, jobs, parts):
     return cases
 
 
+NOT_XML = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
+
+
+def xml_text(value):
+    """The text with each character XML 1.0 does not allow written as its Python escape, such as \\x1b."""
+    return NOT_XML.sub(lambda found: repr(found.group())[1:-1], str(value))
+
+
 def document(cases, seconds):
     def counts(items):
         return {"tests": str(len(items)), "failures": str(sum(c["kind"] == "failure" for c in items)),
@@ -218,16 +226,17 @@ def document(cases, seconds):
     root = ET.Element("testsuites", {**counts(cases), "time": f"{seconds:.3f}"})
     for name in dict.fromkeys(case["suite"] for case in cases):
         items = [case for case in cases if case["suite"] == name]
-        suite = ET.SubElement(root, "testsuite", {"name": name, **counts(items),
+        suite = ET.SubElement(root, "testsuite", {"name": xml_text(name), **counts(items),
                                                   "time": f"{sum(c['seconds'] for c in items):.3f}"})
         for case in items:
-            element = ET.SubElement(suite, "testcase", {"classname": name, "name": case["name"],
+            element = ET.SubElement(suite, "testcase", {"classname": xml_text(name), "name": xml_text(case["name"]),
                                                         "time": f"{case['seconds']:.3f}"})
             if case["kind"] in {"failure", "error"}:
-                ET.SubElement(element, case["kind"], {"type": case.get("type", ""),
-                                                      "message": case.get("message", "")}).text = case.get("text", "")
+                ET.SubElement(element, case["kind"], {"type": xml_text(case.get("type", "")),
+                                                      "message": xml_text(case.get("message", ""))}
+                              ).text = xml_text(case.get("text", ""))
             elif case["kind"] == "skipped":
-                ET.SubElement(element, "skipped", {"message": case.get("message", "")})
+                ET.SubElement(element, "skipped", {"message": xml_text(case.get("message", ""))})
     return ET.ElementTree(root)
 
 
