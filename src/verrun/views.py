@@ -642,6 +642,31 @@ def gate_lines(gates):
     return lines
 
 
+def returned_text(review):
+    returned = review.get("returned_verdict")
+    return f" (reviewer returned {returned}; every finding is a note)" if returned else ""
+
+
+def note_lines(title, review):
+    """The kept notes of a review, one indented line each: cleaned first, then redacted."""
+    found = review.get("findings") or []
+    if not found:
+        return []
+    clean = lambda text: redact("".join(c if c.isprintable() else "?" for c in str(text)))
+    return [f"{title} ({len(found)}):", *("  - " + clean(item.get("text", "")) for item in found)]
+
+
+def review_lines(data, binding):
+    """The final-approval lines about the reviews: the verdicts, what a reviewer returned, and the kept notes."""
+    review, security = data["final_review"], data.get("security_final_review") or {}
+    secured = "security_review" in binding
+    line = f"Final review: {review['verdict']}" + returned_text(review)
+    if secured:
+        line += " · security review APPROVED" + returned_text(security)
+    return [line, *note_lines("Notes from the final review", review),
+            *(note_lines("Notes from the security review", security) if secured else [])]
+
+
 def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
@@ -728,15 +753,13 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
         if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
             checks.insert(0, "new tests failed before the fix (RED)")
-        review = data["final_review"]["verdict"]
         path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
         pairs = [("Why", ["The candidate passed the build checks and an independent review.",
                           "Approving completes the task. It does not apply anything to your working tree."]),
                  ("You approve", ["The verified candidate: " + changes_text(changes(diff))[0],
                                   *("  " + line for line in changes_text(changes(diff))[1:]),
                                   "Checks:", *("  " + line for line in checks or ["see the report"]),
-                                  f"Final review: {review}" + (" · security review APPROVED"
-                                                               if "security_review" in binding else ""),
+                                  *review_lines(data, binding),
                                   f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
                  ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
                  ("Then", f"The task is completed. Apply {path} yourself when you want it.")]

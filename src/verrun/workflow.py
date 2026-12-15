@@ -24,6 +24,7 @@ from .core import build_output
 from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
+from .rules import effective_verdict, findings_schema, validate_findings
 from .timing import TaskTimer
 
 PLAN_STAGES = {"plan", "consolidate"}
@@ -552,6 +553,9 @@ class Workflow(Rules):
         if stage == "final-review" and role == "code_reviewer":
             definition["required"].append("learning_candidates")
             definition["properties"]["learning_candidates"] = deepcopy(LEARNING_SCHEMA)
+        if stage == "final-review" and role in {"code_reviewer", "security_reviewer"}:
+            definition["required"].append("findings")
+            definition["properties"]["findings"] = findings_schema(role == "security_reviewer")
         if stage in PLAN_STAGES:
             definition["required"].append("plan_files")
             definition["properties"]["plan_files"] = deepcopy(PLAN_FILES)
@@ -639,8 +643,14 @@ class Workflow(Rules):
                                              "failure": "The call was interrupted before its result was saved"})
         try:
             result = self.providers.invoke(role, model, prompt, work, schema)
+            # The answer is decoded model output. A credential the raw scan misses, such as a JSON-escaped space
+            # after a Bearer label, is redacted from the decoded text, and the log then keeps that redacted form.
+            decoded = json.dumps(result.data, ensure_ascii=False, default=str) if result.data else ""
             for stream in ("stdout", "stderr"):
-                atomic_write(run_dir / f"{stream}.log", redact(getattr(result.process, stream)).encode())
+                text = redact(getattr(result.process, stream))
+                if stream == "stdout" and decoded and redact(decoded) != decoded:
+                    text = redact(decoded)
+                atomic_write(run_dir / f"{stream}.log", text.encode())
             quota = reported_quota(result.process.stdout)
             if quota:
                 record["quota"] = quota
@@ -662,6 +672,9 @@ class Workflow(Rules):
             self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
             item = self.check_delivery(payload, report, binding, stage, allowed, artifact, role=role)
             record.update(verdict=item["verdict"], artifact=artifact)
+            if item.get("findings"):
+                # validated and credential-free; kept with the run even when the review stops the task
+                record["findings"] = item["findings"]
             # The result line is read from the saved answer: no model summarises a model.
             facts = [item["verdict"], f"{result.process.duration:.0f} s"]
             changed = len({change.get("path") for change in item["changes"] or [] if isinstance(change, dict)})
@@ -732,13 +745,17 @@ class Workflow(Rules):
     def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
         # Cache only scan-clean data for this scope. Redaction stays in the logs.
         required = set(schema_definition["required"])
-        # a missing learning list means the reviewer proposed nothing; a missing plan_files means no declaration
-        optional = {"learning_candidates", "plan_files"} & required
+        # a missing learning list means the reviewer proposed nothing; a missing plan_files means no declaration;
+        # a missing findings list means no findings
+        optional = {"learning_candidates", "plan_files", "findings"} & required
         require(required - optional <= set(payload) <= required
                 and all(payload.get(k) == v for k, v in binding.items()),
                 "Deliverable fields or task/input hashes differ")
         if "learning_candidates" in required:
             validate_learning(payload.get("learning_candidates"))
+        if "findings" in required:
+            validate_findings(payload.get("findings"),
+                              "security" in schema_definition["properties"]["findings"]["items"]["properties"])
         if "plan_files" in required:
             validate_plan_files(payload.get("plan_files"))
         validate_edit_changes(self.root, self.data["edits"], payload["changes"], allowed)
@@ -756,9 +773,11 @@ class Workflow(Rules):
 
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False, role=None):
         payload = dict(payload)
-        learning = []
+        learning, kept = [], []
         if stage == "final-review" and role == "code_reviewer":
             learning = validate_learning(payload.pop("learning_candidates", None))
+        if stage == "final-review" and role in {"code_reviewer", "security_reviewer"}:
+            kept = validate_findings(payload.pop("findings", None), role == "security_reviewer")
         declared = validate_plan_files(payload.pop("plan_files", None)) if stage in PLAN_STAGES else None
         detail = payload.pop("refinement", None)
         test_changes = payload.pop("test_changes_required", None)
@@ -792,8 +811,10 @@ class Workflow(Rules):
         return {"binding": binding, "artifact": artifact, "verdict": payload["verdict"],
                 "changes": payload["changes"], **({"refinement": detail} if detail else {}),
                 **({"learning_candidates": learning} if learning else {}),
+                **({"findings": kept} if kept else {}),
                 **({"plan_files": declared} if declared is not None else {}),
-                **({"test_changes": True} if test_changes and payload["verdict"] == "CHANGES_REQUIRED" else {})}
+                **({"test_changes": True}
+                   if test_changes and effective_verdict(payload["verdict"], kept) == "CHANGES_REQUIRED" else {})}
 
     def collect_runs(self):
         self.data["runs"] = [json.loads(p.read_text()) for p in sorted(self.state.directory.glob("*/result.json"))]
@@ -857,12 +878,34 @@ class Workflow(Rules):
         """Prints the report of a review that does not approve, directly below the line that announced it.
 
         The report is read with read_artifact, so a stale file stops the task; the file itself is never changed."""
-        if review["verdict"] == "APPROVED":
-            return
-        text = self.read_artifact(review["artifact"])
-        out = findings(text, self.shown(review["artifact"]["path"]))
-        if out:
-            progress.say(out)
+        if review["verdict"] != "APPROVED":
+            text = self.read_artifact(review["artifact"])
+            out = findings(text, self.shown(review["artifact"]["path"]))
+            if out:
+                progress.say(out)
+        notes = review.get("findings")
+        if notes:
+            lines = [f"- {item['severity']}{' (security)' if item.get('security') else ''}: {item['text']}"
+                     for item in sorted(notes, key=lambda item: item["severity"] != "blocking")]
+            progress.say(findings("Review findings:\n" + "\n".join(lines), self.shown(review["artifact"]["path"])))
+        if review.get("returned_verdict"):
+            why = "every finding is a note" if review["verdict"] == "APPROVED" else "a blocking finding"
+            progress.say(f"[VERRUN] final-review · {why}: counted as {review['verdict']}")
+
+    def judged(self, review):
+        """The review with the verdict the engine acts on. The model's own answer is kept as returned_verdict."""
+        verdict = effective_verdict(review["verdict"], review.get("findings"))
+        if verdict != review["verdict"]:
+            review["returned_verdict"], review["verdict"] = review["verdict"], verdict
+        return review
+
+    def correction_reason(self, review):
+        """The report of a review, followed by its blocking findings, which an approving report may not mention."""
+        reason = self.read_artifact(review["artifact"])
+        blocking = [item for item in review.get("findings") or [] if item["severity"] == "blocking"]
+        if blocking:
+            reason += "\n\nBlocking findings:\n" + "\n".join(f"- {item['text']}" for item in blocking)
+        return reason
 
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
@@ -1504,17 +1547,21 @@ class Workflow(Rules):
             if self.security_review():
                 security = self.data.get("security_final_review")
                 if not security:
-                    security = self.invoke("final-review", "security_reviewer", edited=True, context=context)
+                    security = self.judged(self.invoke(
+                        "final-review", "security_reviewer", edited=True,
+                        context={"Review notes": self.wording("final-review-notes"), **context}))
                     self.show_findings(security)
                     if security["verdict"] == "CHANGES_REQUIRED":
-                        self.correction(self.read_artifact(security["artifact"]), tests=security.get("test_changes"),
+                        self.correction(self.correction_reason(security), tests=security.get("test_changes"),
                                         source="The final security review requires changes.", review=True)
                         return
                     require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
                     self.data["security_final_review"] = security
                     self.state.save()
-            result = self.invoke("final-review", "code_reviewer", edited=True,
-                                 context={"Learning candidates": self.wording("final-review-learning"), **context})
+            result = self.judged(self.invoke(
+                "final-review", "code_reviewer", edited=True,
+                context={"Review notes": self.wording("final-review-notes"),
+                         "Learning candidates": self.wording("final-review-learning"), **context}))
             self.show_findings(result)
             proposals = result.pop("learning_candidates", [])
             if proposals and result["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
@@ -1525,7 +1572,7 @@ class Workflow(Rules):
             if result["verdict"] == "APPROVED":
                 self.state.move("FINAL_APPROVAL_REQUIRED", "Final independent review matches the verified diff")
             elif result["verdict"] == "CHANGES_REQUIRED":
-                self.correction(self.read_artifact(result["artifact"]), tests=result.get("test_changes"),
+                self.correction(self.correction_reason(result), tests=result.get("test_changes"),
                                 source="The final review requires changes.", review=True)
             else:
                 raise Blocked("Final review requires more evidence")

@@ -61,6 +61,66 @@ def validate_learning(value):
     return kept
 
 
+FINDINGS_MAX, FINDING_MAX = 10, 300
+SEVERITIES = {"blocking", "note"}
+
+
+def findings_schema(security):
+    """The findings list of a final review. Only the security reviewer may flag a finding as a security defect."""
+    properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
+    if security:
+        properties["security"] = {"type": "boolean"}
+    return {"type": "array", "maxItems": FINDINGS_MAX,
+            "items": {"type": "object", "additionalProperties": False, "required": list(properties),
+                      "properties": properties}}
+
+
+def validate_findings(value, security=False):
+    """Findings of a final review: untrusted model output, each a short single-line text and a severity.
+
+    None means no findings. A finding flagged as a security defect is stored as blocking, never as a note."""
+    if value is None:
+        return []
+    require(isinstance(value, list) and len(value) <= FINDINGS_MAX,
+            f"Review findings must be a list of at most {FINDINGS_MAX}")
+    allowed = {"text", "severity"} | ({"security"} if security else set())
+    kept = []
+    for item in value:
+        require(isinstance(item, dict) and {"text", "severity"} <= set(item) <= allowed, "Invalid review finding")
+        text = item["text"]
+        require(isinstance(text, str), "Review finding text must be text")
+        require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text),
+                "Review finding text must be a single line of plain text")
+        text = text.strip()
+        require(text and len(text) <= FINDING_MAX, f"Review finding text must be 1 to {FINDING_MAX} characters")
+        require(redact(text) == text, "Credential-shaped review finding")
+        severity = item["severity"]
+        require(isinstance(severity, str) and severity in SEVERITIES, "Review finding severity must be blocking or note")
+        flag = item.get("security", False)
+        require(isinstance(flag, bool), "Review finding security flag must be true or false")
+        entry = {"text": text, "severity": "blocking" if flag else severity}
+        if flag:
+            entry["security"] = True
+        kept.append(entry)
+    return kept
+
+
+def effective_verdict(verdict, findings):
+    """The verdict the engine acts on. Only an approving or rejecting verdict with findings can change."""
+    if verdict not in {"APPROVED", "CHANGES_REQUIRED"} or not findings:
+        return verdict
+    return "CHANGES_REQUIRED" if any(item["severity"] == "blocking" for item in findings) else "APPROVED"
+
+
+def blocking_findings(review):
+    return [item for item in review.get("findings") or [] if item.get("severity") == "blocking"]
+
+
+def findings_digest(review):
+    """What turned a review into an approval: its findings and the verdict the reviewer returned."""
+    return json_sha({"findings": review["findings"], "returned_verdict": review.get("returned_verdict")})
+
+
 def marker_in_message(line, marker):
     """True when the marker sits inside a string literal, where an assertion message can carry it to the test report."""
     return re.search(r'"[^"\n]*' + re.escape(marker) + r'[^"\n]*"', line) is not None
@@ -217,11 +277,16 @@ class Rules:
                 security = self.data["security_final_review"]
                 require(security["binding"] == {**self.binding(diff=True), "stage": "final-review"}
                         and security["verdict"] == "APPROVED", "Final security review is stale")
+                require(not blocking_findings(security), "Final security review has a blocking finding")
                 self.read_artifact(security["artifact"])
                 value["security_review"] = security["artifact"]["sha256"]
+                if security.get("findings"):
+                    value["security_findings"] = findings_digest(security)
             value.update(diff_hash=self.candidate_hash(), tested=self.data.get("verified_candidate"),
                          final_review=self.data["final_review"]["artifact"]["sha256"],
                          exported_diff=self.data["exported_diff"]["sha256"])
+            if self.data["final_review"].get("findings"):
+                value["final_findings"] = findings_digest(self.data["final_review"])
         return value
 
     def has_approval(self, kind):
@@ -282,6 +347,7 @@ class Rules:
             require(self.read_artifact(self.data["exported_diff"]) == self.diff_text(), "Exported candidate diff is stale")
             require(self.data["final_review"]["binding"] == self.binding(diff=True)
                     and self.data["final_review"]["verdict"] == "APPROVED", "Final review is stale")
+            require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
         binding = self.approval_value(kind)
         if not confirm(kind, binding):
             return False
