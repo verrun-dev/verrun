@@ -1,0 +1,5 @@
+Declare the files this plan writes in the answer field plan_files: one entry per file, each with exactly a path and a change. List every file the plan writes and none that it only reads.
+The test writer may write only these test files: $test_files. It only adds lines to an existing test file and keeps every current line unchanged.
+The implementation writer may write only these files: $implementation_files.
+The change of an entry is one of: create (a new file), modify (an existing file that is changed), add_tests (an existing test file that gets new lines while all current lines stay), change_tests (an existing test file in which a current line is changed or removed).
+The declaration must say what the plan needs even when it does not fit these files or rules: the controller then stops before review and tells the owner what to approve.

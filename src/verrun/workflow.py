@@ -16,7 +16,7 @@ from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
-                     changed_existing_test_lines,
+                     changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_edit_changes, validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
@@ -25,7 +25,13 @@ from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-expo
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .timing import TaskTimer
 
+PLAN_STAGES = {"plan", "consolidate"}
+
 engine_identity()  # computed now, so it names the code this process loaded, not a later edit
+
+
+TEST_LINES_RULE = ("The test writer only adds lines to existing test files and keeps every existing test line "
+                   "unchanged, so it cannot carry out this plan.")
 
 
 class Rejected(Blocked):
@@ -477,6 +483,10 @@ class Workflow(Rules):
             parts.append(self.wording("planning"))
         elif stage in {"review", "rereview", "final-review"}:
             parts.append(self.wording("review"))
+            declared = self.declared_files() if stage in {"review", "rereview"} else None
+            if declared is not None:
+                parts.append(self.wording("plan-files-review", files="\n".join(
+                    f"{entry['path']}: {entry['change']}" for entry in declared)))
             if stage == "final-review" and self.test_route():
                 parts.append(self.wording("final-review-test-route", test_files=", ".join(self.task["test_files"])))
                 if self.red_route():
@@ -504,6 +514,9 @@ class Workflow(Rules):
         if stage == "final-review" and role == "code_reviewer":
             definition["required"].append("learning_candidates")
             definition["properties"]["learning_candidates"] = deepcopy(LEARNING_SCHEMA)
+        if stage in PLAN_STAGES:
+            definition["required"].append("plan_files")
+            definition["properties"]["plan_files"] = deepcopy(PLAN_FILES)
         definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts(stage))
         if stage == "refine":
             definition["required"].append("refinement")
@@ -529,6 +542,12 @@ class Workflow(Rules):
         cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
         reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
         return prompt, schema_definition, cached, reuse
+
+    def plan_files_context(self):
+        """The planner's wording about the plan_files declaration, as one context entry."""
+        return {"Plan files": self.wording(
+            "plan-files", test_files=", ".join(self.task.get("test_files") or []) or "none",
+            implementation_files=", ".join(self.task.get("implementation_files") or []) or "none")}
 
     def consolidation_context(self, reports):
         """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
@@ -675,12 +694,15 @@ class Workflow(Rules):
     def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
         # Cache only scan-clean data for this scope. Redaction stays in the logs.
         required = set(schema_definition["required"])
-        optional = {"learning_candidates"} & required  # a missing list means the reviewer proposed nothing
+        # a missing learning list means the reviewer proposed nothing; a missing plan_files means no declaration
+        optional = {"learning_candidates", "plan_files"} & required
         require(required - optional <= set(payload) <= required
                 and all(payload.get(k) == v for k, v in binding.items()),
                 "Deliverable fields or task/input hashes differ")
-        if optional:
+        if "learning_candidates" in required:
             validate_learning(payload.get("learning_candidates"))
+        if "plan_files" in required:
+            validate_plan_files(payload.get("plan_files"))
         validate_edit_changes(self.root, self.data["edits"], payload["changes"], allowed)
         for change in payload["changes"]:
             for key in ("before", "after"):
@@ -699,6 +721,7 @@ class Workflow(Rules):
         learning = []
         if stage == "final-review" and role == "code_reviewer":
             learning = validate_learning(payload.pop("learning_candidates", None))
+        declared = validate_plan_files(payload.pop("plan_files", None)) if stage in PLAN_STAGES else None
         detail = payload.pop("refinement", None)
         test_changes = payload.pop("test_changes_required", None)
         if stage == "final-review" and self.test_route():
@@ -732,6 +755,7 @@ class Workflow(Rules):
         return {"binding": binding, "artifact": artifact, "verdict": payload["verdict"],
                 "changes": payload["changes"], **({"refinement": detail} if detail else {}),
                 **({"learning_candidates": learning} if learning else {}),
+                **({"plan_files": declared} if declared is not None else {}),
                 **({"test_changes": True} if test_changes and payload["verdict"] == "CHANGES_REQUIRED" else {})}
 
     def collect_runs(self):
@@ -794,32 +818,73 @@ class Workflow(Rules):
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
         existing test lines, before any reviewer is called."""
-        approved = [*(self.task.get("test_files") or []), *(self.task.get("implementation_files") or [])]
-        outside = unapproved_new_files(self.root, self.read_artifact(self.data["plan"]), approved)
+        tests, implementation = self.task.get("test_files") or [], self.task.get("implementation_files") or []
+        approved = [*tests, *implementation]
+        plan = self.read_artifact(self.data["plan"])
+        declared = self.declared_files()
+        if declared is not None:
+            self.stop_on_declared_files(declared, tests, implementation, approved)
+            return
+        outside = unapproved_new_files(self.root, plan, approved)
         require(not outside,
                 f"The plan creates {', '.join(outside)}, which {'is' if len(outside) == 1 else 'are'} not among the "
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
-        modified = unapproved_modified_files(self.root, self.read_artifact(self.data["plan"]), approved)
+        modified = unapproved_modified_files(self.root, plan, approved)
         shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in modified]
         require(not modified,
                 f"The plan modifies {', '.join(shown)}, which {'is' if len(modified) == 1 else 'are'} not among the "
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
-        changed = changed_existing_test_lines(self.root, self.read_artifact(self.data["plan"]),
-                                              self.task.get("test_files") or [])
+        changed = changed_existing_test_lines(self.root, plan, tests)
         shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
         require(not changed,
-                f"The plan replaces or removes existing test lines in {', '.join(shown)}. The test writer only adds "
-                f"lines to existing test files and keeps every existing test line unchanged, so it cannot carry out "
-                f"this plan. No review was started. Change the specification so the plan only adds tests (new test "
-                f"functions or assertions beside the existing ones), and run approve {self.task['id']} --baseline, "
-                f"or cancel the task.")
+                f"The plan replaces or removes existing test lines in {', '.join(shown)}. {TEST_LINES_RULE} "
+                f"No review was started. {self.test_lines_ways()}")
+
+    def test_lines_ways(self):
+        key = self.task["id"]
+        return ("For existing test lines: either make the small test change in a commit of your own and run "
+                f"approve {key} --baseline, or change the specification so the plan only adds tests and run "
+                f"approve {key} --baseline, or cancel the task.")
+
+    def stop_on_declared_files(self, declared, tests, implementation, approved):
+        """Stops, naming every conflict of the plan's declaration in one message, before any reviewer is called."""
+        outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation)
+        if not (outside or test_lines or empty):
+            return
+        shown = lambda paths: ", ".join("".join(c if c.isprintable() else "?" for c in path[:200]) for path in paths)
+        key, reasons, ways = self.task["id"], [], []
+        if outside:
+            many = len(outside) > 1
+            reasons.append(f"The plan declares {shown(outside)}, which {'are' if many else 'is'} not among the files "
+                           f"approved for this task ({', '.join(approved) or 'none'}).")
+            ways.append(f"For files outside the scope: add {'them' if many else 'it'} to the scope in the "
+                        f"specification and run approve {key} --baseline, or cancel the task.")
+        if test_lines:
+            reasons.append(f"The plan declares a change to existing test lines in {shown(test_lines)}. {TEST_LINES_RULE}")
+            ways.append(self.test_lines_ways())
+        if empty:
+            reasons.append("The plan declares no file it writes.")
+            ways.append(f"For the empty declaration: change the specification or the plan input, then run "
+                        f"approve {key} --baseline, or cancel the task.")
+        raise Blocked(" ".join([*reasons, "No review was started.", *ways]))
+
+    def declared_files(self):
+        """The files the current plan declares, or None without a declaration that belongs to this plan."""
+        record, plan = self.data.get("plan_files"), self.data.get("plan")
+        if not record or not plan or record.get("plan_sha256") != plan.get("sha256"):
+            return None
+        return record["files"]
 
     def set_plan(self, item):
         self.data["plan"] = item["artifact"]
+        if item.get("plan_files") is None:
+            self.data.pop("plan_files", None)
+        else:
+            self.data["plan_files"] = {"plan_sha256": item["artifact"]["sha256"], "files": item["plan_files"]}
         self.write_context()
         self.data["approvals"].pop("plan", None)
         self.data["approvals"].pop("final", None)
@@ -1192,7 +1257,7 @@ class Workflow(Rules):
                     self.state.move("TEST_IMPLEMENTATION",
                                     f"Specification approved; pipeline {self.pipeline} has no plan stage")
             elif stage == "PLANNING":
-                self.set_plan(self.invoke("plan", "planner"))
+                self.set_plan(self.invoke("plan", "planner", context=self.plan_files_context()))
                 self.data["review_round"] = "review"
                 self.state.move("PLAN_READY", "Initial plan available")
             elif stage == "PLAN_READY":
@@ -1217,7 +1282,7 @@ class Workflow(Rules):
                 context = self.consolidation_context({role: self.read_artifact(reviews[role]["artifact"])
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
-                self.set_plan(self.invoke("consolidate", "orchestrator", context=context, because=(
+                self.set_plan(self.invoke("consolidate", "orchestrator", context={**context, **self.plan_files_context()}, because=(
                     f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
                     "reviewed again")))
                 self.data["plan_revisions"] += 1

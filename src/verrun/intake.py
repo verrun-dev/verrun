@@ -382,6 +382,54 @@ def changed_existing_test_lines(root, plan, tests):
     return found
 
 
+PLAN_CHANGES = ("create", "modify", "add_tests", "change_tests")
+MAX_PLAN_FILES = 32
+PLAN_FILES = {
+    "type": "array", "maxItems": MAX_PLAN_FILES,
+    "items": {"type": "object", "additionalProperties": False, "required": ["path", "change"],
+              "properties": {"path": {"type": "string"},
+                             "change": {"type": "string", "enum": list(PLAN_CHANGES)}}}}
+
+
+def validate_plan_files(value):
+    """The files a plan declares it writes, as a list of {path, change}. None means the field was missing.
+
+    An empty list is valid here and is a conflict when the plan is checked. Anything malformed is refused.
+    A path must be printable in full: it is shown in messages and given to the plan reviewers.
+    """
+    if value is None:
+        return None
+    require(isinstance(value, list) and len(value) <= MAX_PLAN_FILES,
+            f"plan_files must be a list of at most {MAX_PLAN_FILES} entries")
+    files, seen = [], set()
+    for entry in value:
+        require(isinstance(entry, dict) and set(entry) == {"path", "change"},
+                "Each plan_files entry has exactly the keys path and change")
+        path, change = entry["path"], entry["change"]
+        require(isinstance(change, str) and change in PLAN_CHANGES, "Unknown change in plan_files")
+        relative_path(path)
+        require(path != ".", "A plan_files path is not a plain repository path")
+        require(path.isprintable() and redact(path) == path, "A plan_files path is not a plain repository path")
+        require(path not in seen, "Duplicate path in plan_files")
+        seen.add(path)
+        files.append({"path": path, "change": change})
+    return files
+
+
+def plan_file_conflicts(root, plan_files, tests, implementation):
+    """What a plan's declaration cannot carry out: (outside, test_lines, empty), paths in declaration order.
+
+    outside: declared files that are not among the approved test and implementation files, whatever their change.
+    test_lines: approved test files that exist and are declared with anything but add_tests.
+    empty: the declaration lists no file at all.
+    """
+    approved = {*tests, *implementation}
+    outside = [entry["path"] for entry in plan_files if entry["path"] not in approved]
+    test_lines = [entry["path"] for entry in plan_files
+                  if entry["path"] in tests and entry["change"] != "add_tests" and (root / entry["path"]).is_file()]
+    return outside, test_lines, not plan_files
+
+
 def validate_edit_changes(root, edits, changes, allowed):
     require(isinstance(changes, list) and len(changes) <= MAX_EDIT_HUNKS, "Too many edit hunks")
     require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")

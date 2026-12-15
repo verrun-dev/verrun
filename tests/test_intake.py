@@ -13,6 +13,7 @@ from verrun import main as app
 from verrun.core import Blocked, State, load_config, profile, selected, sha
 from verrun.intake import (HEADINGS, apply_edit_contract, load_tasks, register, unapproved_new_files,
                            validate_refinement)
+from verrun.intake import plan_file_conflicts, validate_plan_files
 from verrun.providers import AgentResult, ProcessResult, run_streaming, tool_activity
 from verrun.workflow import Workflow
 import unittest
@@ -211,6 +212,28 @@ class PhaseThreeTest(unittest.TestCase):
             result = original(role, model, prompt, cwd, schema)
             if self.providers.calls[-1][0] in {"plan", "consolidate"}:
                 result.data["report"] = text
+            return result
+        self.providers.invoke = invoke
+
+    def plan_with_files(self, text, files=None, *, consolidate_text=None, consolidate_files=None):
+        """The planner's next answers carry this plan and optional plan_files declaration."""
+        original = FakeStages.invoke.__get__(self.providers, FakeStages)
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            stage = self.providers.calls[-1][0]
+            if stage == "plan":
+                result.data["report"] = text
+                if files is None:
+                    result.data.pop("plan_files", None)
+                else:
+                    result.data["plan_files"] = copy.deepcopy(files)
+            elif stage == "consolidate":
+                result.data["report"] = text if consolidate_text is None else consolidate_text
+                if consolidate_files is None:
+                    result.data.pop("plan_files", None)
+                else:
+                    result.data["plan_files"] = copy.deepcopy(consolidate_files)
             return result
         self.providers.invoke = invoke
 
@@ -571,6 +594,153 @@ class PhaseThreeTest(unittest.TestCase):
                 "Replace the assertion in src/app/x.py.",
                 "Replace the assertion in tests/other_test.py."):
             self.assertEqual(changed(accepted), [], accepted)
+
+    def test_plan_file_conflicts_f005_lines_and_table(self):
+        import verrun.intake as intake_mod
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests/test_prompts.py").write_text("assertEqual(len(names), 24)\n")
+        (self.root / "src/verrun").mkdir(parents=True, exist_ok=True)
+        (self.root / "src/verrun/views.py").write_text("def report_markdown(): return ''\n")
+        (self.root / "CHANGELOG.md").write_text("# Changelog\n")
+        f005_plan = (
+            "tests/test_prompts.py: replace the fixed count of 24 with assertIn(\"final-review-learning\", names)\n"
+            "src/verrun/views.py: report_markdown adds \"Learning candidates (pending)\" only when the list is non-empty\n"
+            "CHANGELOG.md: one Unreleased bullet\n"
+        )
+        approved_tests = ["tests/test_prompts.py", "tests/test_intake.py"]
+        approved_impl = ["src/verrun/workflow.py", "src/verrun/prompts/final-review-learning.txt"]
+        self.assertEqual(unapproved_new_files(self.root, f005_plan, approved_tests + approved_impl), [],
+                         "[F008 regression] prose new-file check should miss F005 lines")
+        self.assertEqual(intake_mod.unapproved_modified_files(self.root, f005_plan, approved_tests + approved_impl), [],
+                         "[F008 regression] prose modified-file check should miss F005 lines")
+        self.assertEqual(intake_mod.changed_existing_test_lines(self.root, f005_plan, approved_tests), [],
+                         "[F008 regression] prose test-lines check should miss F005 lines")
+        declared = [
+            {"path": "src/verrun/workflow.py", "change": "modify"},
+            {"path": "src/verrun/prompts/final-review-learning.txt", "change": "create"},
+            {"path": "tests/test_intake.py", "change": "add_tests"},
+            {"path": "tests/test_prompts.py", "change": "change_tests"},
+            {"path": "src/verrun/views.py", "change": "modify"},
+            {"path": "CHANGELOG.md", "change": "modify"},
+        ]
+        outside, test_lines, empty = plan_file_conflicts(self.root, declared, approved_tests, approved_impl)
+        self.assertEqual(outside, ["src/verrun/views.py", "CHANGELOG.md"],
+                         "[F008 regression] expected views and changelog outside scope")
+        self.assertEqual(test_lines, ["tests/test_prompts.py"],
+                         "[F008 regression] expected test_prompts in test_lines")
+        self.assertFalse(empty, "[F008 regression] non-empty declaration should not set empty")
+        # Table of pure-function cases.
+        (self.root / "tests/test_existing.py").write_text("def test_keep(): pass\n")
+        tests_scope = ["tests/test_existing.py", "tests/test_new.py"]
+        impl_scope = ["src/verrun/core.py"]
+        self.assertEqual(plan_file_conflicts(self.root, [{"path": "tests/test_new.py", "change": "create"}],
+                                             tests_scope, impl_scope), ([], [], False), "[F008 regression]")
+        self.assertEqual(plan_file_conflicts(self.root, [{"path": "tests/test_new.py", "change": "modify"}],
+                                             tests_scope, impl_scope), ([], [], False), "[F008 regression]")
+        for bad_test_change in ("create", "modify", "change_tests"):
+            self.assertEqual(
+                plan_file_conflicts(self.root, [{"path": "tests/test_existing.py", "change": bad_test_change}],
+                                    tests_scope, impl_scope),
+                ([], ["tests/test_existing.py"], False),
+                f"[F008 regression] existing test with {bad_test_change}",
+            )
+        for impl_change in ("create", "modify", "add_tests", "change_tests"):
+            self.assertEqual(
+                plan_file_conflicts(self.root, [{"path": "src/verrun/core.py", "change": impl_change}],
+                                    tests_scope, impl_scope),
+                ([], [], False),
+                f"[F008 regression] approved impl file with {impl_change}",
+            )
+        for out_change in ("create", "modify", "add_tests", "change_tests"):
+            self.assertEqual(
+                plan_file_conflicts(self.root, [{"path": "docs/other.md", "change": out_change}],
+                                    tests_scope, impl_scope),
+                (["docs/other.md"], [], False),
+                f"[F008 regression] outside file with {out_change}",
+            )
+        outside, test_lines, empty = plan_file_conflicts(self.root, [], tests_scope, impl_scope)
+        self.assertTrue(empty and not outside and not test_lines, "[F008 regression] empty declaration")
+
+    def test_the_f005_round_three_plans_word_for_word_stop_on_the_declaration_and_not_on_the_prose(self):
+        import verrun.intake as intake_mod
+        for path, content in (("tests/test_prompts.py", "assertEqual(len(names), 24)\n"),
+                              ("tests/test_learning_candidates.py", "def test_keep(): pass\n"),
+                              ("src/verrun/views.py", "def report_markdown(): return ''\n"),
+                              ("src/verrun/providers.py", "SCHEMA = {}\n"), ("src/verrun/rules.py", "RULES = 1\n"),
+                              ("src/verrun/workflow.py", "FLOW = 1\n"), ("CHANGELOG.md", "# Changelog\n")):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(content)
+        tests = ["tests/test_learning_candidates.py", "tests/test_prompts.py"]
+        implementation = ["src/verrun/providers.py", "src/verrun/rules.py", "src/verrun/workflow.py",
+                          "src/verrun/prompts/final-review-learning.txt"]
+        first_plan = (
+            '5. `src/verrun/views.py`: `report_markdown` gets a section "Learning candidates (pending)", shown only '
+            'when `data.get("learning_candidates")` is non-empty, so reports of old tasks are byte-identical.\n'
+            '6. `CHANGELOG.md` (outside the implementation path kinds, so the plan handles it): add one "Unreleased" '
+            'bullet.\n'
+            '7. `tests/test_prompts.py`: in `test_every_prompt_file_is_part_of_the_policy_hash`, replace '
+            '`assertEqual(len(names), 24)` with `assertIn("final-review-learning", names)`, keeping the '
+            '`project-guidance` subset assertion and the `prompt_hashes()` equality.\n')
+        consolidated_plan = (
+            '5. src/verrun/views.py: report_markdown adds "Learning candidates (pending)" only when the list is '
+            'non-empty, so old reports are byte-identical.\n'
+            '6. tests/test_prompts.py: replace the fixed count of 24 with assertIn("final-review-learning", names); '
+            'keep the project-guidance subset assertion, the prompt_hashes() equality and the per-prompt hash loop.\n'
+            '7. CHANGELOG.md: one Unreleased bullet: at most two pending candidates in task evidence and report, no '
+            'AGENTS.md write, no extra model call.\n')
+        # What those lines say, as a declaration: three approved files it may write, and the three it may not.
+        declared = [{"path": "src/verrun/workflow.py", "change": "modify"},
+                    {"path": "src/verrun/prompts/final-review-learning.txt", "change": "create"},
+                    {"path": "tests/test_learning_candidates.py", "change": "add_tests"},
+                    {"path": "src/verrun/views.py", "change": "modify"},
+                    {"path": "CHANGELOG.md", "change": "modify"},
+                    {"path": "tests/test_prompts.py", "change": "change_tests"}]
+        for name, plan in (("first plan", first_plan), ("consolidated plan", consolidated_plan)):
+            with self.subTest(plan=name):
+                approved = [*tests, *implementation]
+                self.assertEqual(unapproved_new_files(self.root, plan, approved), [],
+                                 "[F008 regression] the prose check for new files finds nothing in the F005 lines")
+                self.assertEqual(intake_mod.unapproved_modified_files(self.root, plan, approved), [],
+                                 "[F008 regression] the prose check for modified files finds nothing in the F005 lines")
+                self.assertEqual(intake_mod.changed_existing_test_lines(self.root, plan, tests), [],
+                                 "[F008 regression] the prose check for test lines finds nothing in the F005 lines")
+                self.assertEqual(plan_file_conflicts(self.root, validate_plan_files(declared), tests, implementation),
+                                 (["src/verrun/views.py", "CHANGELOG.md"], ["tests/test_prompts.py"], False),
+                                 "[F008 regression] the declaration names all three conflicts in one result")
+
+    def test_validate_plan_files_accepts_valid_and_refuses_malformed(self):
+        self.assertIsNone(validate_plan_files(None), "[F008 regression] None allowed for missing field")
+        self.assertEqual(validate_plan_files([]), [], "[F008 regression] empty list allowed at schema validation")
+        thirty_two = [{"path": f"src/f{i}.py", "change": "modify"} for i in range(32)]
+        self.assertEqual(len(validate_plan_files(thirty_two)), 32, "[F008 regression] 32 entries accepted")
+        malformed = [
+            "not a list",
+            {"path": "src/a.py", "change": "modify"},
+            [{"path": f"src/f{i}.py", "change": "modify"} for i in range(33)],
+            ["src/a.py"],
+            [{"path": "src/a.py"}],
+            [{"change": "modify"}],
+            [{"path": "src/a.py", "change": "modify", "extra": True}],
+            [{"path": "src/a.py", "change": "delete"}],
+            [{"path": "src/a.py", "change": "modify"}, {"path": "src/a.py", "change": "add_tests"}],
+            [{"path": "src/a.py", "change": "modify"}, {"path": "src/./a.py", "change": "modify"}],
+            [{"path": 123, "change": "modify"}],
+            [{"path": "", "change": "modify"}],
+            [{"path": ".", "change": "modify"}],
+            [{"path": "/abs/path.py", "change": "modify"}],
+            [{"path": "../outside.py", "change": "modify"}],
+            [{"path": "src/../outside.py", "change": "modify"}],
+            [{"path": "src\\win.py", "change": "modify"}],
+            [{"path": "src//double.py", "change": "modify"}],
+            [{"path": "src/ctrl\x1b.py", "change": "modify"}],
+            [{"path": "src/" + "a" * 220 + "\x1b.py", "change": "modify"}],
+        ]
+        for bad in malformed:
+            with self.assertRaises(Blocked, msg=f"[F008 regression] expected Blocked for {bad!r}"):
+                validate_plan_files(bad)
+        with patch("verrun.intake.redact", return_value="redacted"):
+            with self.assertRaises(Blocked, msg="[F008 regression] expected Blocked when redact changes path"):
+                validate_plan_files([{"path": "src/synthetic.py", "change": "modify"}])
 
     def test_stage_schema_limits_verdicts_and_a_rejected_deliverable_is_not_replayed(self):
         # Live regression: the refiner answered APPROVED, which the schema offered but the controller
@@ -1007,3 +1177,233 @@ class PhaseThreeTest(unittest.TestCase):
         self.assertEqual(tool_activity(json.dumps({"event": "step_update", "step_update": {
             "tool_name": "read_file", "state": "DONE", "tool_info": {"secret": "not printed"}}})), "read_file: DONE")
         self.assertIsNone(tool_activity("liveness without structured tool events"))
+
+    def test_declared_plan_files_avoids_prose_false_positive_and_blocks_conflicts(self):
+        sentence = f"Remove the assertion helper from {legacy.PROD_PATH} and add a test to {legacy.TEST_PATH}."
+        # Without declaration, prose check stops the false positive.
+        self.plan_report(sentence)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "existing test lines"):
+            f_no_decl = self.flow(self.register("False positive without decl"))
+            f_no_decl.refine()
+            f_no_decl.approve("baseline", self.fixture.confirm)
+            f_no_decl.advance()
+        # With declaration, the same sentence proceeds to review.
+        self.providers.calls.clear()
+        self.plan_with_files(
+            sentence,
+            [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.TEST_PATH, "change": "add_tests"}],
+        )
+        ok_flow = self.flow(self.register("False positive with decl"))
+        with redirect_stdout(StringIO()):
+            ok_flow.refine()
+            ok_flow.approve("baseline", self.fixture.confirm)
+            ok_flow.advance()
+        self.assertEqual(ok_flow.data["stage"], "PLAN_APPROVAL_REQUIRED", "[F008 regression]")
+        self.assertEqual([c[0] for c in self.providers.calls], ["refine", "plan", "review", "review"],
+                         "[F008 regression] expected refine, plan, review, review")
+
+        # Before first review: outside scope + existing test lines in one message, declaration order, 200-char cut.
+        long_outside = "docs/" + "a" * 220 + ".md"
+        self.providers.calls.clear()
+        self.plan_with_files(
+            "Plan text.",
+            [
+                {"path": "CHANGELOG.md", "change": "modify"},
+                {"path": legacy.TEST_PATH, "change": "change_tests"},
+                {"path": long_outside, "change": "create"},
+            ],
+        )
+        key = self.register("Combined conflicts before first review")
+        blocked_flow = self.flow(key)
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked) as stopped:
+            blocked_flow.refine()
+            blocked_flow.approve("baseline", self.fixture.confirm)
+            blocked_flow.advance()
+        msg = str(stopped.exception)
+        self.assertIn("No review was started", msg, "[F008 regression]")
+        self.assertIn("CHANGELOG.md", msg, "[F008 regression]")
+        self.assertIn(legacy.TEST_PATH, msg, "[F008 regression]")
+        self.assertIn("docs/" + "a" * 195, msg, "[F008 regression] expected 200-char cut")
+        self.assertNotIn("a" * 201, msg, "[F008 regression] path exceeded 200 chars")
+        self.assertLess(msg.index("CHANGELOG.md"), msg.index("docs/" + "a" * 195),
+                         "[F008 regression] expected declaration order")
+        self.assertIn("commit of your own", msg, "[F008 regression]")
+        self.assertIn("only adds tests", msg, "[F008 regression]")
+        self.assertIn(f"approve {key} --baseline", msg, "[F008 regression]")
+        self.assertIn("cancel the task", msg, "[F008 regression]")
+        self.assertEqual([c[0] for c in self.providers.calls], ["refine", "plan"], "[F008 regression]")
+        self.assertEqual(blocked_flow.data["stage"], "PLAN_READY", "[F008 regression]")
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked) as again:
+            self.flow(key).advance()
+        self.assertIn("No review was started", str(again.exception), "[F008 regression]")
+        self.assertEqual(len(self.providers.calls), 2, "[F008 regression] second advance made a call")
+
+        # Empty declaration stops before first review.
+        self.providers.calls.clear()
+        self.plan_with_files("Empty plan.", [])
+        empty_key = self.register("Empty plan_files")
+        empty_flow = self.flow(empty_key)
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked) as empty_stop:
+            empty_flow.refine()
+            empty_flow.approve("baseline", self.fixture.confirm)
+            empty_flow.advance()
+        self.assertIn("No review was started", str(empty_stop.exception), "[F008 regression]")
+        self.assertEqual([c[0] for c in self.providers.calls], ["refine", "plan"], "[F008 regression]")
+        self.assertEqual(empty_flow.data["stage"], "PLAN_READY", "[F008 regression]")
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked):
+            self.flow(empty_key).advance()
+        self.assertEqual(len(self.providers.calls), 2, "[F008 regression]")
+
+    def test_declared_plan_files_rereview_block_malformed_refusal_replacement_and_single_read(self):
+        # Before re-review: clean first plan sent back; consolidated plan declares change_tests.
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        self.plan_with_files(
+            "Initial plan.",
+            [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.TEST_PATH, "change": "add_tests"}],
+            consolidate_text="Consolidated plan.",
+            consolidate_files=[{"path": legacy.PROD_PATH, "change": "modify"},
+                               {"path": legacy.TEST_PATH, "change": "change_tests"}],
+        )
+        key = self.register("Stop before rereview")
+        flow = self.flow(key)
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked) as stopped:
+            flow.refine()
+            flow.approve("baseline", self.fixture.confirm)
+            flow.advance()
+        msg = str(stopped.exception)
+        self.assertIn("existing test lines", msg, "[F008 regression]")
+        self.assertIn(legacy.TEST_PATH, msg, "[F008 regression]")
+        self.assertNotIn(legacy.PROD_PATH, msg, "[F008 regression]")
+        self.assertEqual([c[0] for c in self.providers.calls],
+                         ["refine", "plan", "review", "review", "consolidate"], "[F008 regression]")
+        with redirect_stdout(StringIO()), self.assertRaises(Blocked):
+            self.flow(key).advance()
+        self.assertEqual(len(self.providers.calls), 5, "[F008 regression]")
+
+        # Malformed declaration through flow (duplicate path, 33 entries) refuses and caches/stores nothing.
+        for bad_files in (
+            [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.PROD_PATH, "change": "modify"}],
+            [{"path": f"src/f{i}.py", "change": "modify"} for i in range(33)],
+        ):
+            self.plan_with_files("Bad plan.", bad_files)
+            bad_flow = self.flow(self.register(f"Bad {len(bad_files)}"))
+            with redirect_stdout(StringIO()):
+                bad_flow.refine()
+                bad_flow.approve("baseline", self.fixture.confirm)
+                before_cache = len(list((bad_flow.state.directory / "deliverables").glob("*.json")))
+                with self.assertRaises(Blocked, msg="[F008 regression] malformed plan_files must be refused"):
+                    bad_flow.advance()
+            self.assertNotIn("plan", bad_flow.data, "[F008 regression]")
+            self.assertNotIn("plan_files", bad_flow.data, "[F008 regression]")
+            self.assertEqual(len(list((bad_flow.state.directory / "deliverables").glob("*.json"))),
+                             before_cache, "[F008 regression] nothing cached on refusal")
+
+        # Replacement and stale-hash fallback.
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        self.plan_with_files(
+            "First plan.",
+            [{"path": legacy.PROD_PATH, "change": "modify"}],
+            consolidate_text="2. Create shop-dsl/src/main/resources/extra.txt for wording.\n",
+            consolidate_files=None,
+        )
+        rep_flow = self.flow(self.register("Consolidate drops declaration"))
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "The plan creates"):
+            rep_flow.refine()
+            rep_flow.approve("baseline", self.fixture.confirm)
+            rep_flow.advance()
+        self.assertIsNone(rep_flow.declared_files(), "[F008 regression] consolidate without decl clears it")
+
+        # Stale hash in stored plan_files falls back to prose checks and single read_artifact.
+        self.plan_with_files("Clean plan.", [{"path": legacy.PROD_PATH, "change": "modify"}])
+        stale_flow = self.flow(self.register("Stale hash and single read"))
+        with redirect_stdout(StringIO()):
+            stale_flow.refine()
+            stale_flow.approve("baseline", self.fixture.confirm)
+            stale_flow.advance()
+        orig_read = stale_flow.read_artifact
+        reads = []
+        def counted_read(ref):
+            reads.append(ref)
+            return orig_read(ref)
+        with patch.object(stale_flow, "read_artifact", side_effect=counted_read):
+            stale_flow.require_plan_in_scope()
+        self.assertEqual(len(reads), 1, "[F008 regression] expected single read with declaration")
+        self.assertIsNotNone(stale_flow.declared_files(), "[F008 regression] the first read had a declaration")
+        stale_flow.data["plan_files"]["plan_sha256"] = "0" * 64
+        self.assertIsNone(stale_flow.declared_files(), "[F008 regression] mismatched hash ignored")
+        reads.clear()
+        with patch.object(stale_flow, "read_artifact", side_effect=counted_read):
+            stale_flow.require_plan_in_scope()
+        self.assertEqual(len(reads), 1, "[F008 regression] expected single read without declaration")
+        stale_flow.data["plan"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(Blocked, "Stale local artifact",
+                                    msg="[F008 regression] a stale plan file must stop the plan check"):
+            stale_flow.require_plan_in_scope()
+
+    def test_plan_files_planner_and_reviewer_prompt_wording(self):
+        # Baseline without declaration.
+        self.plan_report(f"1. {legacy.PROD_PATH}: fix.\n2. {legacy.TEST_PATH}: add test.\n")
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        base_flow = self.flow(self.register("Baseline prompts"))
+        with redirect_stdout(StringIO()):
+            base_flow.refine()
+            base_flow.approve("baseline", self.fixture.confirm)
+            base_flow.advance()
+        base_prompts = [(c[0], c[1], p) for c, p in zip(self.providers.calls, self.providers.inputs)]
+        base_reviews = {(s, r): p for s, r, p in base_prompts if s in {"review", "rereview"}}
+
+        # With declaration and security risk (includes security_reviewer).
+        self.providers.calls.clear()
+        self.providers.inputs.clear()
+        self.providers.detail["risk"] = "security"
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        decl = [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.TEST_PATH, "change": "add_tests"}]
+        self.plan_with_files(f"1. {legacy.PROD_PATH}: fix.\n2. {legacy.TEST_PATH}: add test.\n", decl,
+                             consolidate_files=decl)
+        sec_flow = self.flow(self.register("Declared prompts"))
+        with redirect_stdout(StringIO()):
+            sec_flow.refine()
+            sec_flow.approve("baseline", self.fixture.confirm)
+            sec_flow.advance()
+            sec_flow.approve("plan", self.fixture.confirm)
+            sec_flow.advance()
+        sec_prompts = [(c[0], c[1], p) for c, p in zip(self.providers.calls, self.providers.inputs)]
+        for stage in ("plan", "consolidate"):
+            prompt = next(p for s, _, p in sec_prompts if s == stage)
+            for token in ("create", "modify", "add_tests", "change_tests"):
+                self.assertIn(token, prompt, f"[F008 regression] {stage} prompt missing {token}")
+            self.assertNotIn("{test_scope}", prompt, "[F008 regression]")
+            self.assertNotIn("{implementation_scope}", prompt, "[F008 regression]")
+        for stage in ("review", "rereview"):
+            roles_seen = [r for s, r, _ in sec_prompts if s == stage]
+            self.assertIn("security_reviewer", roles_seen, "[F008 regression]")
+            for _, role, prompt in [x for x in sec_prompts if x[0] == stage]:
+                self.assertIn(f"{legacy.PROD_PATH}: modify", prompt, f"[F008 regression] {stage} {role}")
+                self.assertIn(f"{legacy.TEST_PATH}: add_tests", prompt, f"[F008 regression] {stage} {role}")
+                self.assertIn("CHANGES_REQUIRED", prompt, f"[F008 regression] {stage} {role}")
+        for _, role, prompt in [x for x in sec_prompts if x[0] == "final-review"]:
+            self.assertNotIn(f"{legacy.PROD_PATH}: modify", prompt, "[F008 regression] final-review unchanged")
+
+        # Without declaration under normal risk: review/rereview prompts match baseline byte for byte.
+        self.providers.calls.clear()
+        self.providers.inputs.clear()
+        self.providers.detail["risk"] = "normal"
+        self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
+        self.plan_with_files(f"1. {legacy.PROD_PATH}: fix.\n2. {legacy.TEST_PATH}: add test.\n")
+        no_decl_flow = self.flow(self.register("No decl prompts"))
+        with redirect_stdout(StringIO()):
+            no_decl_flow.refine()
+            no_decl_flow.approve("baseline", self.fixture.confirm)
+            no_decl_flow.advance()
+        no_decl_reviews = {(c[0], c[1]): p for c, p in zip(self.providers.calls, self.providers.inputs)
+                           if c[0] in {"review", "rereview"}}
+        norm = lambda text, tid: re.sub(
+            r'"source_fingerprint": "[0-9a-f]+"', '"source_fingerprint": "<fp>"',
+            text.replace(tid, base_flow.task["id"]),
+        )
+        for key_sr, expected_prompt in base_reviews.items():
+            self.assertEqual(
+                norm(no_decl_reviews[key_sr], no_decl_flow.task["id"]),
+                norm(expected_prompt, base_flow.task["id"]),
+                f"[F008 regression] {key_sr} prompt changed without declaration",
+            )
