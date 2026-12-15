@@ -266,6 +266,24 @@ class CommitTest(Committing):
             self.assertIn(wording, self.ok("status", "F001"))
             self.assertIn(wording, self.ok("list"))
 
+    def test_recorded_leaves_out_a_symbolic_remote_head_like_origin_head(self):
+        candidate = "f010-synthetic-candidate"
+        message = f"synthetic commit\n\n{commit.trailer(candidate)}\n"
+        made = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message)
+        self.git("update-ref", "refs/heads/verrun/F010", made)
+        self.git("update-ref", "refs/remotes/origin/main", made)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        found = commit.recorded(self.root, candidate)
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], made)
+        branches = found[1]
+        self.assertIn("origin/main", branches)
+        self.assertIn("verrun/F010", branches)
+        self.assertNotIn("origin", branches,
+                         "[F010 regression] the symbolic ref origin/HEAD is listed as a bare origin")
+        self.assertEqual(["verrun/F010", "origin/main"], branches,
+                         "[F010 regression] only real branches, in the same order")
+
 
 class UncommittedBaselineTest(Committing):
     committed = False

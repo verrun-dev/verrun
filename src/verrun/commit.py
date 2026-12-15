@@ -108,7 +108,9 @@ def recorded(root, candidate):
     found = text(root, "log", "--all", "-1", "--format=%H", "--fixed-strings", f"--grep={trailer(candidate)}")
     if not found:
         return None
-    return found, text(root, "branch", "--all", "--contains", found, "--format=%(refname:short)").split()
+    listed = text(root, "branch", "--all", "--contains", found, "--format=%(refname:short) %(symref)")
+    # A symbolic ref such as origin/HEAD has a non-empty symref, so its line has two fields and is left out.
+    return found, [line.split()[0] for line in listed.splitlines() if len(line.split()) == 1]
 
 
 def header(kind, names, title, room=72, project=""):
