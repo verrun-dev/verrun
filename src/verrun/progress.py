@@ -7,6 +7,7 @@ guards every write. Standard library only.
 from contextlib import contextmanager
 import os
 import re
+import shlex
 import shutil
 import sys
 import threading
@@ -68,9 +69,65 @@ def _redraw():
     return True
 
 
+_styled = False  # colour and air are on (set by style()); they apply only where interactive() is true
+_state_last = False  # the line say wrote last was a state line "[VERRUN] STAGE · note"
+TAG = "\x1b[1;36m"  # bold cyan
+RESET = "\x1b[0m"
+VERDICT = {"APPROVED": "\x1b[32m", "DELIVERED": "\x1b[32m", "passed": "\x1b[32m",
+           "CHANGES_REQUIRED": "\x1b[33m",
+           "BLOCKED": "\x1b[31m", "UNVERIFIED": "\x1b[31m", "failed": "\x1b[31m"}
+_STATE = re.compile(r"\[VERRUN\] [A-Z][A-Z_]+ · ")
+_TAG = re.compile(r"\[[^\]\n]+\]")
+_WORD = re.compile(r"\w+")
+
+
+def style(on):
+    """Turn colour and air on or off for a run. Returns the previous setting so that a caller can restore it."""
+    global _styled, _state_last
+    with _lock:
+        previous = _styled
+        _styled = bool(on)
+        _state_last = False
+        return previous
+
+
+def paint(text):
+    """The first line of text with its leading [tag] in bold cyan and a verdict word after the first ' · ' coloured.
+    Text that starts with whitespace or with no [tag] is returned unchanged."""
+    if not text.startswith("["):
+        return text
+    head, newline, rest = text.partition("\n")
+    found = _TAG.match(head)
+    if not found:
+        return text
+    painted = TAG + found.group() + RESET
+    after = head[found.end():]
+    start = after.find(" · ")
+    if start >= 0:
+        word = _WORD.match(after, start + 3)
+        if word and word.group() in VERDICT:
+            painted += (after[:start + 3] + VERDICT[word.group()] + word.group() + RESET
+                        + after[word.end():])
+            return painted + newline + rest
+    return painted + after + newline + rest
+
+
+def shorten(command):
+    """The typed command for the terminal echo: an argument over 60 characters is cut to 59 and an ellipsis.
+    Unchanged off an interactive terminal, without style(True), or when the command cannot be split."""
+    if not _styled or not interactive(sys.stdout):
+        return command
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return command
+    cut = [part if len(part) <= 60 else part[:59] + "…" for part in parts]
+    return shlex.join(cut) if cut != parts else command
+
+
 def say(text):
     """Print a permanent line whole; a live line is cleared first and drawn again if something still runs."""
-    global _drawn
+    global _drawn, _state_last
     with _lock:
         stream = sys.stdout
         _release(stream)
@@ -78,7 +135,14 @@ def say(text):
             _drawn = None
             print(text, flush=True)
             return
-        _write(stream, CLEAR + text + "\n")
+        air = ""
+        if _styled:
+            state = _STATE.match(text) is not None
+            air = "\n" if state and not _state_last else ""
+            # The last physical line decides: a state line followed by indented detail brings the air back.
+            _state_last = _STATE.match(text.rpartition("\n")[2]) is not None
+            text = paint(text)
+        _write(stream, CLEAR + air + text + "\n")
         _drawn = None
         if _active:
             _redraw()

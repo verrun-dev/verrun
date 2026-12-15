@@ -18,7 +18,7 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, commit, initialize, views, worktree
+from . import __version__, commit, initialize, progress, views, worktree
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
@@ -561,7 +561,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             flow.grant(planned[0] if planned else [])
         if done:
             # A security task that nobody was asked about says so at each approval: it is never approved quietly.
-            by = (f" Automatically, by {auto.typed}" + (
+            by = (f" Automatically, by {progress.shorten(auto.typed)}" + (
                 " · risk security, with the independent security review of the plan and of the candidate"
                 if flow.security_review() else "")) if auto and not risk else ""
             print("\n" + views.approved_text(flow, asked[-1] if asked else name) + by, flush=True)
@@ -883,7 +883,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
         setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
         return STOPPED
     if auto:
-        print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+        print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
     else:
         try:
             go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
@@ -922,7 +922,7 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
         setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
         return STOPPED
     first = model_block("1 planned call before there is a specification to approve", [refiner])
-    print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+    print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
     flags = ["--" + name for name in ("subscription-only", "authorize-claude")
              if getattr(args, name.replace("-", "_"), False)]
     code = main(["refine", task["id"], *flags], root, session=session, chained=True, typed=typed, carried=auto)
@@ -936,6 +936,16 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
 
 
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
+    """Run one command with colour and air on for its duration (they apply on an interactive terminal only).
+    The setting of the caller is restored when the command ends, so a chained command nests correctly."""
+    previous = progress.style(True)
+    try:
+        return _main(argv, root, session=session, chained=chained, typed=typed, carried=carried)
+    finally:
+        progress.style(previous)
+
+
+def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
     """root: the repository to work on. None: the Git repository the owner stands in, so Verrun started by its
     full path works on that one; Verrun's own checkout outside any repository, as before.
     session: the model calls of the command the owner typed, shared by the commands it runs in turn.
@@ -947,6 +957,8 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
         build_parser().print_help()
         return 0
     args = build_parser().parse_args(argv)
+    if getattr(args, "json", False):
+        progress.style(False)
     direct = typed is None
     typed = typed or shlex.join([cli(), *argv])
     if args.command == "new":
@@ -1235,7 +1247,7 @@ def main(argv=None, root=None, *, session=None, chained=False, typed=None, carri
                 # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
                 interactive = True
                 if direct:
-                    print(f"[VERRUN] Automatic run · {typed}\n  {AUTO_STOPS}", flush=True)
+                    print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}", flush=True)
                 unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
                            + views.command(flow, "refine", live=True)
                            or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"

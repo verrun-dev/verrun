@@ -199,8 +199,8 @@ class Workflow(Rules):
                     f'Set independence = "session" under [pipelines.{self.pipeline}] in .verrun/verrun.local.toml '
                     "and approve again, or keep the configured providers.")
         if choice != current:
-            print(f"[VERRUN] Remaining model stages use {choice['provider']} / "
-                  f"{choice['model'] or 'configured or default model'}. Completed stages are kept.", flush=True)
+            progress.say(f"[VERRUN] Remaining model stages use {choice['provider']} / "
+                         f"{choice['model'] or 'configured or default model'}. Completed stages are kept.")
         return choice
 
     def artifact(self, name, content):
@@ -354,8 +354,8 @@ class Workflow(Rules):
         needed = planned_instead(self.cfg, self.task, detail)
         if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):
             self.replaced = (detail["pipeline"], needed)
-            print(f"[VERRUN] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
-                  f"{risk_source(self.task, detail)}, and {detail['pipeline']} takes low risk only.", flush=True)
+            progress.say(f"[VERRUN] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
+                         f"{risk_source(self.task, detail)}, and {detail['pipeline']} takes low risk only.")
         return {**detail, "pipeline": needed} if needed else detail
 
     def finish_refinement(self, pending):
@@ -473,7 +473,7 @@ class Workflow(Rules):
         budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))
         size = len(prompt.encode())
         if size > budget and report and self.verbose:
-            print(f"[CONTEXT] {stage}: {size} B > {budget} B soft target; retained required inputs", flush=True)
+            progress.say(f"[CONTEXT] {stage}: {size} B > {budget} B soft target; retained required inputs")
         return prompt
 
     def wording(self, file, /, **values):
@@ -772,8 +772,8 @@ class Workflow(Rules):
                 raise Rejected(str(error)) from error
             unchanged = sum(change["before"] == change["after"] for change in proposed)
             if unchanged:
-                print(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
-                      f"change{'s' * (unchanged == 1)} nothing", flush=True)
+                progress.say(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
+                             f"change{'s' * (unchanged == 1)} nothing")
             # An implementation writer may answer a failed check in the task's own tests without a change.
             hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
             require(payload["changes"] or hand_over,
@@ -788,8 +788,7 @@ class Workflow(Rules):
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.
             self.data.setdefault("reused", []).append(stage)
-            print(f"[VERRUN] {stage} · reused saved result, no model call · {self.shown(artifact['path'])}",
-                  flush=True)
+            progress.say(f"[VERRUN] {stage} · reused saved result, no model call · {self.shown(artifact['path'])}")
         return {"binding": binding, "artifact": artifact, "verdict": payload["verdict"],
                 "changes": payload["changes"], **({"refinement": detail} if detail else {}),
                 **({"learning_candidates": learning} if learning else {}),
@@ -845,7 +844,7 @@ class Workflow(Rules):
                 self.data["reviews"][stage] = reviews
                 self.state.save()
         for role, review in reviews.items():
-            print(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}", flush=True)
+            progress.say(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}")
             self.show_findings(review)
         stalled = [role for role, review in reviews.items() if review["verdict"] in {"BLOCKED", "UNVERIFIED"}]
         if stalled:
@@ -956,7 +955,7 @@ class Workflow(Rules):
         if verified:
             records = self.checked_quality_records(verified)
             self.data.setdefault("reused", []).append("check:" + stage)
-            print(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate", flush=True)
+            progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
             return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir=self.state.directory) as temporary:
             directory = Path(temporary)
@@ -982,16 +981,16 @@ class Workflow(Rules):
                     "Quality command wrote files outside build outputs")
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
-            print(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · {self.shown(evidence.name)}",
-                  flush=True)
+            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · "
+                         f"{self.shown(evidence.name)}")
         for item in records:
             item.update(candidate=self.candidate_hash(), evidence=evidence.name, at=now())
             self.data["gates"].append(item)
             if item in whitespace:
                 continue
-            print(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}", flush=True)
+            progress.say(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}")
             if not item["passed"] and (first := first_failure(item)):
-                print(f"  first failure: {first}", flush=True)
+                progress.say(f"  first failure: {first}")
         if records and all(item["passed"] and not item.get("missing") for item in records):
             self.data.setdefault("quality_checkpoints", {})[key] = {
                 "records": records,
@@ -1028,7 +1027,7 @@ class Workflow(Rules):
         note = f"Test correction {used + 1}/{budget}: {reason[:160]}"
         if self.data["stage"] == "TEST_IMPLEMENTATION":
             self.state.save()
-            print(f"[VERRUN] TEST_IMPLEMENTATION · {note}", flush=True)
+            progress.say(f"[VERRUN] TEST_IMPLEMENTATION · {note}")
         else:
             self.state.move("TEST_IMPLEMENTATION", note)
 
@@ -1302,9 +1301,9 @@ class Workflow(Rules):
     def advance(self, stop=None):
         interrupted = self.interrupted_calls()
         if interrupted:
-            print(f"[VERRUN] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} interrupted "
-                  "before its result was saved. Verrun cannot tell whether the provider finished it, so it counts "
-                  "as made.", flush=True)
+            progress.say(f"[VERRUN] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} "
+                         "interrupted before its result was saved. Verrun cannot tell whether the provider "
+                         "finished it, so it counts as made.")
         with self.timer.work():
             self._advance(stop)
 
@@ -1458,8 +1457,8 @@ class Workflow(Rules):
                     because = f"the controller refused the previous proposal: {str(error)[:160]}"
                     require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "
                                                 f"The last reason: {error}")
-                    print(f"[VERRUN] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
-                          f"writer: {str(error)[:200]}", flush=True)
+                    progress.say(f"[VERRUN] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
+                                 f"writer: {str(error)[:200]}")
                     context = {**context,
                                "The controller refused your previous proposal and applied none of it. Send the "
                                "whole proposal again and correct exactly this":

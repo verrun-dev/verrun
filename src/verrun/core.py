@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 from datetime import datetime, timezone
 
+from . import progress
 from .cli import cli
 from .classification import file_rules
 
@@ -575,4 +576,4 @@ class State:
         self.data["stage"] = stage
         self.data["events"].append({"from": old, "to": stage, "at": now(), "note": note})
         self.save()
-        print(f"[VERRUN] {stage} · {note}", flush=True)
+        progress.say(f"[VERRUN] {stage} · {note}")
