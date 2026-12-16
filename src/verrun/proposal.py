@@ -13,6 +13,7 @@ import re
 ROOT_FILES = ("README.md", "AGENTS.md", "CHANGELOG.md", ".gitignore")
 PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt")
 JVM = {".kt": "Kotlin", ".java": "Java"}
+RESOURCES = (".properties", ".yml", ".yaml", ".xml", ".sql", ".json", ".html", ".txt")
 RED_NOTES = {
     ".kt": ("a kotlin.test or JUnit assertion", 'assertEquals(0, count, "{marker} reason")'),
     ".java": ("a JUnit assertion", 'assertEquals(0, count, "{marker} reason")'),
@@ -92,6 +93,19 @@ def java_version(pom):
     return None, None
 
 
+def resources(names, bases):
+    """The resource extensions tracked under src/main/resources, in the order of RESOURCES, and why they are named."""
+    found = {base + "src/main/resources/": {Path(name).suffix for name in names
+                                           if name.startswith(base + "src/main/resources/")} & set(RESOURCES)
+             for base in bases}
+    added = [extension for extension in RESOURCES if any(extension in held for held in found.values())]
+    if not added:
+        return [], None
+    holders = [folder for folder, held in found.items() if held]
+    return added, (f"resource files ({', '.join(added)}) in {', '.join(holders)}: source_extensions names them "
+                   "so that a task can change those files")
+
+
 def maven(root, names, read, project):
     if "pom.xml" not in names:
         return None
@@ -108,6 +122,7 @@ def maven(root, names, read, project):
         return "it has a pom.xml and no Kotlin or Java tests under src/test"
     extensions = sorted({Path(name).suffix for name in names if Path(name).suffix in JVM
                          and any(name.startswith(base + "src/") for base in bases)})
+    added, said = resources(names, bases)
     version, tag = java_version(pom)
     java = [f"java = {version}"] if version else []
     assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
@@ -128,7 +143,7 @@ def maven(root, names, read, project):
         "reports = { " + (groups or f"tests = {json.dumps(reports)}") + " }", "",
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
-        *classification(root, extensions, ["*/src/main"] if modules else ["src/main"],
+        *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]
     evidence = ["pom.xml at the top of the repository: a Maven project"
                 + (f" with the modules {', '.join(modules)}" if modules else " with one module"),
@@ -137,6 +152,8 @@ def maven(root, names, read, project):
                 (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
+    if said:
+        evidence.append(said)
     return {"shape": "a Maven project", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(verify)]}
 
@@ -271,6 +288,7 @@ def gradle(root, names, read, project, tracked=None):
     bases = [module + "/" for module in modules] or [""]
     extensions = sorted({Path(name).suffix for name in names if Path(name).suffix in JVM
                          and any(name.startswith(base + "src/") for base in bases)})
+    added, said = resources(names, bases)
     folders = [*GRADLE_FOLDERS, *([".kotlin"] if ".kt" in extensions else [])]
     prefixes = ["gradle/", *(["buildSrc/"] if any(name.startswith("buildSrc/") for name in names) else []),
                 *(bases if modules else ["src/"])]
@@ -307,7 +325,7 @@ def gradle(root, names, read, project, tracked=None):
         "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
         "reports = { " + (groups or f"tests = {json.dumps(GRADLE_REPORTS)}") + " }", "",
         "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
-        *classification(root, extensions, ["*/src/main"] if modules else ["src/main"],
+        *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]
     declared = ("several Java toolchains" if len(versions) > 1 else f"a Java {versions[0]} toolchain" if versions
                 else "no Java toolchain written as a number")
@@ -322,6 +340,8 @@ def gradle(root, names, read, project, tracked=None):
                 "init scripts stay out; the first run downloads Gradle and the dependencies again",
                 "the checks run in a copy that holds the files of [workspace] only: a file the build reads from "
                 "another place, such as config/, must be added there"]
+    if said:
+        evidence.append(said)
     return {"shape": "a Gradle project", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(verify)]}
 

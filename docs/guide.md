@@ -541,6 +541,8 @@ documentation_files = ["README.md", "CHANGELOG.md", "AGENTS.md"]
 documentation_directories = ["docs"]
 ```
 
+For Maven and Gradle projects, init also puts the resource extensions it finds under `src/main/resources` (`.properties`, `.yml`, `.yaml`, `.xml`, `.sql`, `.json`, `.html`, `.txt`) into `source_extensions`, so that a task can change those files. To let a task change a file with another extension, add that extension to `source_extensions` in `.verrun/verrun.toml` by hand, for example `".conf"`; the file must still lie in a production or test folder.
+
 The same code classifies a small Python project from this:
 
 ```toml
