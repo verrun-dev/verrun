@@ -1,0 +1,1 @@
+The approved verification of this task is GREEN only: every check must pass with the change. The tests are not run before the change. A test that fails first, or that loads or compiles without the change, is not required, and its absence is no finding. A missing test of behaviour that the change adds or fixes is still a finding.

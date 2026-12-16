@@ -673,6 +673,12 @@ class Workflow(Rules):
             "plan-files", test_files=", ".join(self.task.get("test_files") or []) or "none",
             implementation_files=", ".join(self.task.get("implementation_files") or []) or "none")}
 
+    def route_context(self):
+        """How the approved task is verified, for those who plan it and those who review the plan."""
+        if not self.red_route():
+            return {"Verification": self.wording("route-green")}
+        return {"Verification": self.wording("route-red", suite=self.task["red_suite"])}
+
     def consolidation_context(self, reports):
         """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
         return {f"Independent report {role}": reports[role] for role in reports}
@@ -944,17 +950,20 @@ class Workflow(Rules):
     def reviews(self, stage):
         reviews = self.current_reviews(stage)
         pending = [role for role in self.review_roles() if role not in reviews]
+        context = self.route_context()  # the same for the question whether a result is saved and for the call
         if self.cfg["verrun"]["parallel_reviews"] and pending:
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
             # A saved result of the same call is reused without a model call, so only the others are counted.
             binding = {**self.binding(), "stage": stage}
-            calls = [role for role in pending if not self.saved_call(stage, role, self.model_for(role), binding)[3]]
+            calls = [role for role in pending
+                     if not self.saved_call(stage, role, self.model_for(role), binding, context=context)[3]]
             for role in calls:
                 self.ready(self.model_for(role))
             self.keep_limit(len(calls))
             self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None)
             pool = ThreadPoolExecutor(max_workers=len(pending))
-            futures = {pool.submit(self.invoke, stage, role, reserved=role in calls): role for role in pending}
+            futures = {pool.submit(self.invoke, stage, role, context=context, reserved=role in calls): role
+                       for role in pending}
             errors = []
             try:
                 for future in as_completed(futures):
@@ -975,7 +984,8 @@ class Workflow(Rules):
                             if not isinstance(error, ProcessFailure) or error.kind != "cancelled"), errors[0])
         else:
             for role in pending:
-                reviews[role] = self.invoke(stage, role, because=REVISED if stage == "rereview" else None)
+                reviews[role] = self.invoke(stage, role, context=context,
+                                            because=REVISED if stage == "rereview" else None)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
         for role, review in reviews.items():
@@ -1555,7 +1565,8 @@ class Workflow(Rules):
                     self.state.move("TEST_IMPLEMENTATION",
                                     f"Specification approved; pipeline {self.pipeline} has no plan stage")
             elif stage == "PLANNING":
-                self.set_plan(self.invoke("plan", "planner", context=self.plan_files_context()))
+                self.set_plan(self.invoke("plan", "planner",
+                                          context={**self.route_context(), **self.plan_files_context()}))
                 self.data["review_round"] = "review"
                 self.state.move("PLAN_READY", "Initial plan available")
             elif stage == "PLAN_READY":
@@ -1580,7 +1591,8 @@ class Workflow(Rules):
                 context = self.consolidation_context({role: self.read_artifact(reviews[role]["artifact"])
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
-                self.set_plan(self.invoke("consolidate", "orchestrator", context={**context, **self.plan_files_context()}, because=(
+                self.set_plan(self.invoke("consolidate", "orchestrator", context={
+                    **context, **self.route_context(), **self.plan_files_context()}, because=(
                     f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
                     "reviewed again")))
                 self.data["plan_revisions"] += 1
