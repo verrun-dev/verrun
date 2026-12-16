@@ -1,3 +1,5 @@
+# The formula in the tap verrun-dev/homebrew-tap (brew install verrun-dev/tap/verrun), as Formula/verrun.rb there.
+# At each release: set url to the sdist of that version and sha256 to its checksum (docs/RELEASING.md).
 class Verrun < Formula
   include Language::Python::Virtualenv
 
