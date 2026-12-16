@@ -136,6 +136,17 @@ class ReviewerFailureTest(unittest.TestCase):
         self.assertIn("security_reviewer", self.saved(), f"{MARK} the review that succeeded is saved")
         self.assertFalse(self.providers.cancel.is_set(), f"{MARK} a reviewer failure does not cancel the others")
 
+    def test_two_quota_failures_of_one_provider_stay_a_quota_failure(self):
+        failures = {role: ProcessFailure("quota", "fake") for role in ("architect", "tester")}
+        for failure in failures.values():
+            failure.resets_at = 1_800_000_000
+        self.cfg["roles"]["tester"] = dict(self.cfg["roles"]["architect"])
+        error = self.stopped(failures)
+        self.assertIsInstance(error, ProcessFailure, "the command still knows that the quota is empty")
+        self.assertEqual((error.kind, error.resets_at), ("quota", 1_800_000_000))
+        for role in failures:
+            self.assertIn(role, str(error))
+
 
 if __name__ == "__main__":
     unittest.main()

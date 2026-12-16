@@ -1278,6 +1278,12 @@ class Workflow(Rules):
             real = [(role, failed[role]) for role in pending if role in failed
                     and not (isinstance(failed[role], ProcessFailure) and failed[role].kind == "cancelled")]
             if len(real) > 1:
+                first = real[0][1]
+                if all(isinstance(error, ProcessFailure) and (error.kind, getattr(error, "provider", None))
+                       == (getattr(first, "kind", None), getattr(first, "provider", None)) for _, error in real):
+                    # One cause, such as the quota of the provider they share: the command still says when it lifts.
+                    first.args = (f"Independent reviews failed: {', '.join(role for role, _ in real)}: {first}",)
+                    raise first
                 raise Blocked("Independent reviews failed: " + "; ".join(f"{role}: {error}" for role, error in real))
             if real:
                 raise real[0][1]
