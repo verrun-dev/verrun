@@ -683,7 +683,7 @@ class InitToSetupTest(Repositories):
         for answers in ([("Continue to setup now?", INTERRUPT)],
                         [("Continue to setup now?", ""), ("Model: ", INTERRUPT)]):
             with self.subTest(at=answers[-1][0]):
-                code, out = converse([str(VERRUN), "init"], repo, self.env, answers, 30)
+                code, out = converse([str(VERRUN), "init"], repo, self.env, answers)
                 self.assertEqual(code, 130, out)
                 self.assertNotIn("Traceback", out)
                 self.assertEqual(local.read_bytes(), before, "nothing half written")

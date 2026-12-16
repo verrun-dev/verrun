@@ -26,7 +26,7 @@ CREDENTIAL_NAMES = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|BASE_U
                               re.IGNORECASE)
 CREDENTIAL_VALUE = re.compile(
     r"(?i)(?:\b(?:sk-|ghp_|AIza)[A-Za-z0-9_\-]{12,}\b|\beyJ[A-Za-z0-9_.\-]{22,}\b"
-    r"|(?<=Bearer)(?P<bearer>[ \t]+)[A-Za-z0-9_.~+/\-]{20,}=*|(?<=://)[^/\s:@]+:[^/\s@]+@)"
+    r"|(?<=Bearer)(?P<bearer>[ \t]+)[A-Za-z0-9_.~+/\-]{20,}=*|(?<=://)[^/\s:@]+:[^/\s]+@)"
 )
 
 

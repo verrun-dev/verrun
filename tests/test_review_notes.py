@@ -296,40 +296,42 @@ class FindingValidationTest(NotesFixture):
     def test_malformed_findings_are_refused(self):
         bad = [[{"text": "Rename", "severity": "minor"}], [{"text": "Rename", "severity": "NOTE"}],
                [{"text": "Rename"}], [{"severity": "note"}], [note("")], [{"text": 7, "severity": "note"}],
-               [{**NOTE, "category": "style"}], ["Rename helper"], NOTE, [note("x" * 301)],
-               [note(f"Point {n}") for n in range(11)]]
+               [{**NOTE, "category": "style"}], ["Rename helper"], NOTE, [note("x" * 2001)],
+               [note(f"Point {n}") for n in range(51)], [note(" \n\t ")]]
         self.refused_each(CODE, bad)
 
     def test_control_characters_in_a_finding_are_refused_and_never_printed(self):
-        raws = ("\n", "\x1b", "\t", " ", "​", "\x7f", "\x9b")
+        raws = ("\x1b", "\x00", "\u202e", "​", "\x7f", "\x9b")
         bad = [[note("Colour " + raw + "[31m red")] for raw in raws]
         output = self.refused_each(CODE, bad)
-        for raw in raws[1:]:
+        for raw in raws:
             self.assertNotIn(raw, output, f"{MARK} {raw!r} never reaches the terminal")
             self.assertNotIn(raw, "".join(self.said), f"{MARK} {raw!r} is never passed to progress.say")
 
-    def test_a_credential_shaped_finding_is_refused_and_never_stored(self):
+    def test_a_credential_shaped_finding_is_kept_without_the_credential(self):
         secret = test_verrun.FAKE_KEY
-        output = self.refused_each(CODE, [[note("Token " + secret + " is logged")]])
+        output, error = self.review_run({CODE: [("CHANGES_REQUIRED", REPORT, [note("Token " + secret + " is logged")])]})
+        self.approved(error)
+        self.assertEqual(self.flow.data["final_review"]["findings"], [note("Token [redacted] is logged")],
+                         f"{MARK} the finding keeps its meaning")
         self.assertNotIn(secret, output, f"{MARK} the value never reaches the terminal")
         self.assertNotIn(secret, "".join(self.said), f"{MARK} the value is never passed to progress.say")
         self.assertNotIn(secret, self.stored_text(), f"{MARK} the value is never stored")
 
-    def test_a_credential_in_a_security_finding_url_is_refused(self):
+    def test_a_credential_in_a_security_finding_url_is_redacted_and_the_defect_still_blocks(self):
         secret = "pw" + "Synth" + "42x"
         text = "Leak at " + "https" + "://" + "fixture" + ":" + secret + "@" + "example.invalid/r"
-        self.providers.risk = "security"
-        self.providers.script = {SECURITY: [("CHANGES_REQUIRED", REPORT, [{**DEFECT, "text": text}])]}
-        output, error = self.final_review()
-        self.refused(error, "a credential-shaped security finding")
-        self.assertIn("Credential-shaped", str(error), f"{MARK} the stop names the credential-shaped finding")
+        output, error = self.review_run({SECURITY: [("APPROVED", REPORT, [{**DEFECT, "text": text}]),
+                                                    ("APPROVED", CLEAN, [])]}, "security")
+        self.corrected_once(error, SECURITY_SOURCE)
+        self.assertIn("Leak at https://[redacted]example.invalid/r", output, f"{MARK} the defect is shown without it")
         self.assertNotIn(secret, output + "".join(self.said), f"{MARK} the password never reaches the terminal")
         self.assertNotIn(secret, self.stored_text(), f"{MARK} the password is never stored")
 
     def test_the_credential_stop_names_the_finding(self):
-        self.providers.script = {CODE: [("APPROVED", REPORT, [note("Key " + test_verrun.FAKE_KEY)])]}
+        self.providers.script = {CODE: [("APPROVED", REPORT, [note(test_verrun.FAKE_KEY + " .")])]}
         output, error = self.final_review()
-        self.refused(error, "a credential-shaped finding")
+        self.refused(error, "a finding that is nothing but a credential")
         self.assertIn("Credential-shaped", str(error), f"{MARK} the stop names the credential-shaped finding")
 
     def test_ten_notes_of_300_characters_are_accepted_and_printed_whole(self):

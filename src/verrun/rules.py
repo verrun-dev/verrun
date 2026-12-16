@@ -15,7 +15,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, n
                    safe_path, sha)
 from .intake import validate_scope
 from .prompts import prompt_hashes
-from .providers import SCHEMA, redact
+from .providers import CREDENTIAL_VALUE, SCHEMA, redact
 from . import progress
 
 
@@ -61,7 +61,8 @@ def validate_learning(value):
     return kept
 
 
-FINDINGS_MAX, FINDING_MAX = 10, 300
+FINDINGS_MAX, FINDING_MAX = 10, 300  # what a reviewer is asked for, and how much of one text is shown
+FINDINGS_ACCEPTED, FINDING_ACCEPTED = 50, 2000  # what is accepted, kept and counted in the verdict; more is refused
 SEVERITIES = {"blocking", "note"}
 
 
@@ -75,25 +76,56 @@ def findings_schema(security):
                       "properties": properties}}
 
 
-def validate_findings(value, security=False):
-    """Findings of a final review: untrusted model output, each a short single-line text and a severity.
+def redact_broken(text):
+    """The text without the credentials a line break runs through. Their parts would each look harmless.
 
-    None means no findings. A finding flagged as a security defect is stored as blocking, never as a note."""
+    The breaks are taken out, with the spaces around them, and what is a credential then is redacted where it stood.
+    Reading starts anew after each break, where a word starts too. A word after the credential can go with it."""
+    breaks = [found.span() for found in re.finditer(r"\s+", text) if set(found[0]) - {" ", "\u00a0"}]
+    starts, ends = [0, *(end for _, end in breaks)], [*(start for start, _ in breaks), len(text)]
+    hidden = set()
+    for first in range(len(starts) if breaks else 0):
+        places, joined = [], ""
+        for start, end in zip(starts[first:], ends[first:]):
+            if joined[-6:].lower() == "bearer":  # this break is the space the pattern needs after the label
+                places.append(start - 1)
+                joined += " "
+            places += range(start, end)
+            joined += text[start:end]
+        for found in CREDENTIAL_VALUE.finditer(joined):
+            start = found.end("bearer") if found["bearer"] else found.start()
+            hidden.update(range(places[start], places[found.end() - 1] + 1))
+    return "".join("" if place in hidden and place - 1 in hidden else "[redacted]" if place in hidden else character
+                   for place, character in enumerate(text))
+
+
+def validate_findings(value, security=False):
+    """Findings of a final review: untrusted model output, each a text and a severity, as they are kept.
+
+    None means no findings. A finding flagged as a security defect is stored as blocking, never as a note.
+    The form of a text is repaired: white space and line breaks become one space, and a credential is redacted.
+    Everything else that is wrong stops the review. No finding is ever dropped: a blocking one could be lost."""
     if value is None:
         return []
-    require(isinstance(value, list) and len(value) <= FINDINGS_MAX,
-            f"Review findings must be a list of at most {FINDINGS_MAX}")
+    require(isinstance(value, list) and len(value) <= FINDINGS_ACCEPTED,
+            f"Review findings must be a list of at most {FINDINGS_ACCEPTED}")
     allowed = {"text", "severity"} | ({"security"} if security else set())
     kept = []
     for item in value:
         require(isinstance(item, dict) and {"text", "severity"} <= set(item) <= allowed, "Invalid review finding")
         text = item["text"]
         require(isinstance(text, str), "Review finding text must be text")
-        require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text),
-                "Review finding text must be a single line of plain text")
-        text = text.strip()
-        require(text and len(text) <= FINDING_MAX, f"Review finding text must be 1 to {FINDING_MAX} characters")
-        require(redact(text) == text, "Credential-shaped review finding")
+        # A placeholder can be longer than what it replaced and does not count, so a kept text is accepted again.
+        require(len(text) <= 3 * FINDING_ACCEPTED and len(text.replace("[redacted]", "")) <= FINDING_ACCEPTED,
+                f"Review finding text must be 1 to {FINDING_ACCEPTED} characters")
+        text = " ".join(redact_broken(text).split())
+        require(text, f"Review finding text must be 1 to {FINDING_ACCEPTED} characters")
+        # What is left of these can hide or reorder what the owner reads, so it is not repaired.
+        require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in text),
+                "Review finding text must be plain text")
+        text = redact(text)  # after the repair, which puts a label and the value after it on one line
+        require(any(c.isalnum() for c in text.replace("[redacted]", "")),
+                "Credential-shaped review finding: nothing is left of it without the credential")
         severity = item["severity"]
         require(isinstance(severity, str) and severity in SEVERITIES, "Review finding severity must be blocking or note")
         flag = item.get("security", False)
@@ -110,6 +142,21 @@ def effective_verdict(verdict, findings):
     if verdict not in {"APPROVED", "CHANGES_REQUIRED"} or not findings:
         return verdict
     return "CHANGES_REQUIRED" if any(item["severity"] == "blocking" for item in findings) else "APPROVED"
+
+
+def shown_finding(item):
+    """The text of a finding as a terminal shows it. The whole text is kept with the review."""
+    text = item["text"]
+    return text if len(text) <= FINDING_MAX else text[:FINDING_MAX] + " [cut]"
+
+
+def findings_record(review):
+    """Where every finding of a review is kept whole: the record of the call, next to the report."""
+    return (Path(review["artifact"]["path"]).parent / "result.json").as_posix()
+
+
+def any_cut(findings):
+    return any(len(item["text"]) > FINDING_MAX for item in findings)
 
 
 def blocking_findings(review):

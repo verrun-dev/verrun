@@ -24,7 +24,7 @@ from .core import build_output
 from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
-from .rules import effective_verdict, findings_schema, validate_findings
+from .rules import any_cut, effective_verdict, findings_record, findings_schema, shown_finding, validate_findings
 from .timing import TaskTimer
 
 PLAN_STAGES = {"plan", "consolidate"}
@@ -760,9 +760,10 @@ class Workflow(Rules):
                 "Invalid agent verdict for this assignment")
         if "learning_candidates" in required:
             validate_learning(payload.get("learning_candidates"))
-        if "findings" in required:
-            validate_findings(payload.get("findings"),
-                              "security" in schema_definition["properties"]["findings"]["items"]["properties"])
+        if payload.get("findings") is not None:
+            # the kept form is what is saved: no raw text of a finding is stored
+            payload["findings"] = validate_findings(
+                payload["findings"], "security" in schema_definition["properties"]["findings"]["items"]["properties"])
         if "plan_files" in required:
             validate_plan_files(payload.get("plan_files"))
         self.refuse_unsafe_changes(payload["changes"], allowed)
@@ -920,9 +921,12 @@ class Workflow(Rules):
                 progress.say(out)
         notes = review.get("findings")
         if notes:
-            lines = [f"- {item['severity']}{' (security)' if item.get('security') else ''}: {item['text']}"
+            lines = [f"- {item['severity']}{' (security)' if item.get('security') else ''}: {shown_finding(item)}"
                      for item in sorted(notes, key=lambda item: item["severity"] != "blocking")]
-            progress.say(findings("Review findings:\n" + "\n".join(lines), self.shown(review["artifact"]["path"])))
+            record = self.shown(findings_record(review))
+            progress.say(findings("Review findings:\n" + "\n".join(lines), record))
+            if any_cut(notes):
+                progress.say(f"  [cut findings are whole in {record}]")
         if review.get("returned_verdict"):
             why = "every finding is a note" if review["verdict"] == "APPROVED" else "a blocking finding"
             progress.say(f"[VERRUN] final-review · {why}: counted as {review['verdict']}")

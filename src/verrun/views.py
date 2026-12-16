@@ -16,6 +16,7 @@ from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha
 from .display import effort_text
 from .providers import effort_of, redact
+from .rules import any_cut, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
 
@@ -653,7 +654,8 @@ def note_lines(title, review):
     if not found:
         return []
     clean = lambda text: redact("".join(c if c.isprintable() else "?" for c in str(text)))
-    return [f"{title} ({len(found)}):", *("  - " + clean(item.get("text", "")) for item in found)]
+    whole = [f"  cut texts are whole in {findings_record(review)} of the task's folder"] if any_cut(found) else []
+    return [f"{title} ({len(found)}):", *("  - " + clean(shown_finding(item)) for item in found), *whole]
 
 
 def review_lines(data, binding):
