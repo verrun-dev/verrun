@@ -3,8 +3,10 @@ from pathlib import Path
 from copy import deepcopy
 import difflib
 import json
+import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -20,7 +22,7 @@ from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEM
                      planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement)
-from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
+from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
 from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
@@ -84,6 +86,92 @@ ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|.)', re.S)
 ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
+# A break in a credential of saved text: line breaks with the blanks around them, real or as the escapes of JSON. The
+# checks that refuse an edit keep the stricter one-line pattern. Every repetition here is possessive, so that no text
+# takes more than one pass.
+GAP = (r"(?:(?:[^\S\r\n]|\\++(?:t|u0009))*+(?:[\r\n]|\\++(?:[nr]|u000[ad]))(?:\s|\\++(?:[nrt]|u000[9ad]))*+)")
+BREAK = re.compile(GAP, re.I)
+# Only whether a stretch has a line break in it: one step for each character, also in a long run of blanks.
+LINE = re.compile(r"[\r\n]|\\(?:[nr]|u000[ad])", re.I)
+
+
+def broken_credential(characters, *labels, start=r"(?:\b|(?<=\\[nrt]))", after=""):
+    """A label and a value of these characters, with breaks anywhere in them."""
+    label = "|".join(f"{GAP}?+".join(map(re.escape, label)) for label in labels)
+    return re.compile(rf"{start}(?:{label})(?:{after or GAP + '?+'})"
+                      rf"(?P<value>[{characters}]++(?:{GAP}[{characters}]++)*+)(?P<padding>=*+)", re.I)
+
+
+# The forms of CREDENTIAL_VALUE: the pattern, and how many characters its value has at least.
+BROKEN = ((broken_credential(r"A-Za-z0-9_\-", "sk-", "ghp_", "AIza"), 12),
+          (broken_credential(r"A-Za-z0-9_.\-", "eyJ"), 22),
+          (broken_credential(r"A-Za-z0-9_.~+/\-", "Bearer", start="",
+                             after=rf"{GAP}|(?:[^\S\r\n]|\\++(?:t|u0009))++"), 20))
+# A quote or backslash ends an address: past it is another value of a JSON event.
+BROKEN_URL = re.compile(rf""":{GAP}?+/{GAP}?+/{GAP}?+(?P<user>[^/\s:@"\\]++(?:{GAP}[^/\s:@"\\]++)*+){GAP}?+:"""
+                        rf"""(?P<rest>(?:[^/\s"\\]++|{GAP})++)""", re.I)
+# Words, names and numbers, also joined as in Content-Type, 2026-12-16 or src/main/OrderService2.kt. Random
+# characters rarely look like it.
+WORD = r"(?:[A-Z]?[a-z]{1,16}+(?:[A-Z][a-z]{1,16}+)*+[0-9]{0,4}+|[A-Z]{1,16}+|[0-9]{1,11}+)"
+ORDINARY = re.compile(rf"[-_./]*+{WORD}(?:[-_./]++{WORD})*+[-_./]*+")
+PORT = re.compile(r"[0-9]{2,5}")
+
+
+def broken_spans(text):
+    """Where the text holds a credential that breaks run through, as (start, end).
+
+    Ordinary text is told from a part of a value by its look only. A label before nothing but ordinary words is no
+    credential. A first line that is long enough to be a whole credential ends before ordinary lines: when nothing else
+    follows it, or when three or more of them close the run. In every other case all the parts count. So lines without
+    blanks after a credential can go with it, and a last part that looks like a word can stay after a whole first line."""
+    for pattern, least in BROKEN:
+        position = 0
+        while match := pattern.search(text, position):
+            begin, end = match.span("value")
+            gaps = [gap.span() for gap in BREAK.finditer(text, begin, end)]
+            parts = list(zip([begin, *(after for _, after in gaps)], [*(before for before, _ in gaps), end]))
+            if sum(after - before for before, after in parts) < least:
+                position = begin  # another label can start inside what is too short for this one
+                continue
+            last = max((at for at, part in enumerate(parts) if not ORDINARY.fullmatch(text, *part)), default=None)
+            whole, closing = parts[0][1] - parts[0][0] >= least, len(parts) - 1 - (last or 0)
+            # One or two ordinary lines after a part that is not ordinary can be the end of the value. More are not.
+            stop = parts[last or 0][1] if whole and (closing >= 3 or closing and not last) else match.end()
+            if last is not None and LINE.search(text, match.start(), stop):
+                yield begin if pattern is BROKEN[-1][0] else match.start(), stop
+            # Every label before the end has its value up to the same end. Only a label that is the end itself, as
+            # Bearer before a space can be, has another one.
+            position, left = end, len("Bearer")
+            for before, after in reversed(parts):
+                position = max(before, after - left)
+                left -= after - position
+                if not left:
+                    break
+            position = max(position, begin)
+    position = 0
+    while match := BROKEN_URL.search(text, position):
+        position = match.start("user")  # the next address can start in what this one took
+        rest = match["rest"]
+        at, first = rest.rfind("@"), re.match(r"[^\s\\]*", rest)[0]
+        # host:8080 at the end of a line, also as [::1]:8080 or with a full stop after it, has no user and password
+        port = at > len(first) and not LINE.search(match["user"]) and PORT.fullmatch(first.rstrip(".,;:!?)]}>'`").rpartition(":")[2])
+        if (at > 0 and not port and BREAK.sub("", rest[:at])
+                and LINE.search(text, match.start(), match.start("rest") + at)):
+            yield match.start("user"), match.start("rest") + at + 1
+
+
+def redact_saved(text):
+    """redact for text that is saved to be read later, where a credential can run over several lines."""
+    spans = [(found.end("bearer") if found["bearer"] else found.start(), found.end())
+             for found in CREDENTIAL_VALUE.finditer(text)]
+    kept, position = [], 0
+    for start, end in sorted([*spans, *broken_spans(text)]):
+        if start >= position:
+            kept += [text[position:start], "[redacted]"]
+        position = max(position, end)
+    return "".join([*kept, text[position:]])
+
+
 def unescape(inner):
     """The text of a quoted stretch without its JSON escapes. An invalid escape stays as it is."""
     try:
@@ -97,7 +185,7 @@ def unescape(inner):
         return ESCAPE.sub(one, inner)
 
 
-def log_text(text):
+def log_text(text, clean=redact):
     """The saved copy of provider output: every quoted stretch is redacted raw and with its JSON escapes decoded.
 
     Escaped JSON inside a stretch is checked down to LOG_DEPTH levels; deeper text is left out. A stretch is
@@ -110,19 +198,19 @@ def log_text(text):
             if decoded == inner:
                 return match.group(0)
             if depth == 0:
-                clean = OMITTED if unescape(decoded) != decoded else redact(decoded)
+                cleaned = OMITTED if unescape(decoded) != decoded else clean(decoded)
             else:
-                clean = walk(decoded, depth - 1)
-            if clean == decoded:
+                cleaned = walk(decoded, depth - 1)
+            if cleaned == decoded:
                 return match.group(0)
-            return json.dumps(clean, ensure_ascii=True)[:None if match.group(2) else -1]
+            return json.dumps(cleaned, ensure_ascii=True)[:None if match.group(2) else -1]
         # Decoded first: redacting the raw text could take only the part of a value up to an escape inside it, and the
         # rest would look like nothing.
-        return redact(QUOTED.sub(stretch, raw))
+        return clean(QUOTED.sub(stretch, raw))
     result = walk(text, LOG_DEPTH)
     flat = result
     for _ in range(4 * LOG_DEPTH):  # decode again until nothing changes: a missed pairing of quotes still gets checked
-        if redact(flat) != flat or PARTLY.search(flat):
+        if clean(flat) != flat or PARTLY.search(flat):
             return WITHHELD
         decoded = unescape(flat)
         if decoded == flat:
@@ -136,9 +224,49 @@ def log_text(text):
 def saved_log(raw):
     """The bytes of a log file. Any failure of the redaction withholds the log instead of saving it raw."""
     try:
-        return log_text(raw).encode()
+        return log_text(raw, redact_saved).encode()
     except Exception:
         return WITHHELD.encode()
+
+
+def read_regular(path):
+    """The bytes of a regular file. Never follows a link and never waits for a pipe, also when one appears just now."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        require(stat.S_ISREG(os.fstat(descriptor).st_mode), "not a regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as file:
+            return file.read()
+    finally:
+        os.close(descriptor)
+
+
+def clean_native_log(path):
+    """Replace the log a provider wrote itself by its cleaned copy. Returns whether no raw log is left.
+
+    No error gets out: the caller still has the record of the call to save and the snapshot to delete. An interruption
+    does, after the raw log is removed."""
+    try:
+        if not os.path.lexists(path):
+            return True
+        if path.is_symlink():  # a link is removed, and what it names is never opened
+            path.unlink()
+            return True
+        if path.is_dir():
+            shutil.rmtree(path)
+        try:
+            saved = saved_log(read_regular(path).decode(errors="replace"))
+        except Exception:
+            saved = WITHHELD.encode()
+        atomic_write(path, saved)
+        return True
+    except BaseException as error:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            return False
+        if not isinstance(error, Exception):
+            raise
+        return True
 
 
 def findings(text, shown):
@@ -210,11 +338,18 @@ def gate_line(record):
     return f"{record['gate']} · failed · " + ", ".join([f"{record.get('tests', 'see evidence')} tests", *counts])
 
 
+def printable(text, keep=""):
+    """Text from a test report for the terminal: a character the terminal would act on becomes a ?. The spaces that
+    numbers are written with in some languages stay."""
+    return "".join(c if c in keep or c in "\u00a0\u202f" or c.isprintable() else "?" for c in str(text))
+
+
 def failure_text(item):
     """One failed test: its class, name, whether it failed an assertion or stopped on an error, and why."""
-    suite = item.get("suite")
-    name = item["test"] if not suite or item["test"] == suite else f"{suite} · {item['test']}"
-    return f"{name} ({item.get('kind', 'failure')} {item.get('type') or 'unknown type'}): {item.get('message', '')}"
+    suite, test = item.get("suite"), printable(item["test"])
+    name = test if not suite or item["test"] == suite else f"{printable(suite)} · {test}"
+    return (f"{name} ({printable(item.get('kind', 'failure'))} {printable(item.get('type') or 'unknown type')}): "
+            f"{printable(item.get('message', ''), keep=chr(10) + chr(9))}")
 
 
 def first_failure(record):
@@ -766,7 +901,7 @@ class Workflow(Rules):
                 json.dumps(payload, ensure_ascii=False).encode()
             except UnicodeEncodeError as error:  # half a surrogate pair: JSON can escape it, no file can hold it
                 raise Blocked("The answer holds text that is not valid Unicode") from error
-            report = redact(payload["report"])
+            report = redact_saved(payload["report"])
             artifact = self.artifact(f"{label}/report.md", report)
             payload["report"] = report
             self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
@@ -797,11 +932,19 @@ class Workflow(Rules):
         finally:
             record["finished_at"] = now()
             record.setdefault("seconds", round(time.monotonic() - timer, 3))
-            native_log = run_dir / "antigravity.log"
-            if native_log.is_file() and not native_log.is_symlink():
-                atomic_write(native_log, saved_log(native_log.read_bytes().decode(errors="replace")))
-            write_json(run_dir / "result.json", record)
-            shutil.rmtree(work)
+            native_log, clean = run_dir / "antigravity.log", False
+            try:  # each step also when the one before it failed or was interrupted
+                clean = clean_native_log(native_log)
+            finally:
+                try:
+                    write_json(run_dir / "result.json", record)
+                finally:
+                    try:
+                        shutil.rmtree(work)
+                    finally:
+                        if not clean and os.path.lexists(native_log):  # replaces the error of the call, which the record has
+                            raise Blocked(f"Delete {self.shown(native_log.relative_to(self.state.directory))} yourself: the "
+                                          "provider's log may hold a credential and could be neither cleaned nor removed")
 
     def calls_made(self):
         """Model calls this task has started, each recorded by its result.json. Reused results are not calls."""
@@ -1754,7 +1897,7 @@ class Workflow(Rules):
                                "whole proposal again and correct exactly this":
                                    f"Refused proposal {attempt} of {attempts}. {error}"}
             if failing and not result["changes"]:
-                report, names = self.read_artifact(result["artifact"]), ", ".join(test["test"] for test in failing)
+                report, names = self.read_artifact(result["artifact"]), ", ".join(printable(test["test"]) for test in failing)
                 # Surefire can report an internal Kotlin method with its JVM module suffix, such as $shop_dsl.
                 reported_names = (test["test"].split("(", 1)[0] for test in failing)
                 require(any(re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*$", "", name) in report for name in reported_names),
@@ -1779,7 +1922,7 @@ class Workflow(Rules):
             require(not any(r.get("environment_failure") for r in records),
                     "Build environment or dependency resolution is blocked; inspect local evidence")
             if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):
-                names, name = lacking["absent"], self.task["id"]
+                names, name = [printable(item) for item in lacking["absent"]], self.task["id"]
                 more = f" and {len(names) - 10} more" if len(names) > 10 else ""
                 raise Blocked(
                     f"GREEN did not run and pass every test that failed in RED. Missing: {'; '.join(names[:10])}{more}. "
