@@ -23,7 +23,7 @@ from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
 from .display import Display, VIEWERS
-from .intake import KINDS, PRIORITIES, load_tasks, register
+from .intake import KINDS, PRIORITIES, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
 from .providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
 from .quality import Quality
@@ -595,7 +595,33 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
         if not auto or auto.asks(flow):
             offer_review(flow, screen)
         return approve("final")
-    raise Blocked("This stage is not awaiting approval")
+    data = dict(flow.data)
+    if stage in {"PAUSED", "BLOCKED"}:
+        # An interrupted task is asked again by resume. Nothing is approved from an interrupted stage.
+        data.update(stage=views.effective_stage(data), stale=False)
+        waits = views.pending_approval(data)
+        if waits in {"scope", "plan", "final"}:
+            raise Blocked(f"{flow.task['id']} is {stage.lower()} at the {waits} approval. "
+                          f"Run {views.command(flow, 'resume')} to be asked again.")
+    try:
+        what = views.headline(flow.data, planned=flow.planned())
+    except (KeyError, StopIteration):
+        what = stage
+    raise Blocked(f"{flow.task['id']} waits for no approval: {what}. See {views.command(flow, 'status')}.")
+
+
+def duplicate_text(cfg, local, key, text):
+    """The notice for a text that matches a registered task: which part matched and where that task stands."""
+    task = cfg["tasks"].get(key)
+    stage = "unknown"
+    if task:
+        try:
+            stage = State(safe_path(local, key), task).data["stage"]
+        except (VerrunError, OSError, ValueError, KeyError):
+            pass
+    part = duplicate_part(task, text) if task else "same first line"
+    note = " A new task needs a different first line." if stage in {"CANCELLED", "COMPLETED"} else ""
+    return f"[VERRUN] {key} · duplicate of existing task ({part}), status {stage}.{note}"
 
 
 def look(flow):
@@ -816,6 +842,7 @@ def diff(flow, screen, args):
         shown = None
         if not args.viewer and screen.options["worktree"] == "on":
             try:
+                flow.state.command = "diff"
                 with flow.state.lock():
                     shown = mirror(flow, screen)
             except Blocked:
@@ -1051,7 +1078,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
         key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake")
-        progress.say(f"[VERRUN] {key} · {'registered' if created else 'duplicate of existing task'}")
+        progress.say(f"[VERRUN] {key} · registered" if created else duplicate_text(cfg, local, key, text))
         cfg["tasks"].clear()
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
@@ -1164,6 +1191,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     state = State(directory, task, None if command == "refine" else args.pipeline)
     dry = getattr(args, "dry_run", False)
     if command in {"worktree", "commit"}:
+        state.command = command
         with state.lock():  # both write or remove the worktree, so never beside a run of the same task
             state = State(directory, task, args.pipeline)
             flow = flow_for(root, cfg, task, state, args)
@@ -1179,6 +1207,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if code is not None:
             return code
         state = State(directory, task, args.pipeline)
+    state.command = command
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)

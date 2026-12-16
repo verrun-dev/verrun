@@ -534,11 +534,47 @@ TRANSITIONS = {
     "COMPLETED": set(),
 }
 INTERRUPTED = {"BLOCKED", "FAILED", "PAUSED", "CANCELLED"}
+# The subcommands that take the task lock. The lock record names one of these and nothing else of the command line.
+LOCK_COMMANDS = ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
+                 "report", "pause", "cancel")
+LOCK_REFUSED = "Another controller owns this task"
+LOCK_RECORD_LIMIT = 256
+LOCK_RECORD = re.compile(r"(\d{1,10}) (" + "|".join(map(re.escape, LOCK_COMMANDS)) + r") (F\d{3,}) "
+                         r"(?:([A-Za-z0-9/]{1,32}) )?((?:[01]\d|2[0-3]):[0-5]\d) UTC\n?")
+
+
+def lock_record(command, task_id):
+    """The line a controller leaves in the lock file while it holds the task, or empty when it has no known command."""
+    if command not in LOCK_COMMANDS or not re.fullmatch(r"F\d{3,}", str(task_id)):
+        return b""
+    try:
+        tty = os.ttyname(0).removeprefix("/dev/")
+    except (OSError, ValueError):
+        tty = ""
+    if not re.fullmatch(r"[A-Za-z0-9/]{1,32}", tty):
+        tty = ""
+    started = datetime.now(timezone.utc).strftime("%H:%M")
+    return f"{os.getpid()} {command} {task_id}{' ' + tty if tty else ''} {started} UTC\n".encode("ascii")
+
+
+def lock_owner(fd):
+    """What a refused controller says. The record is untrusted: only a record that passes the strict pattern is shown."""
+    try:
+        raw = os.pread(fd, LOCK_RECORD_LIMIT + 1, 0)
+        found = LOCK_RECORD.fullmatch(raw.decode("ascii")) if len(raw) <= LOCK_RECORD_LIMIT else None
+    except (OSError, UnicodeDecodeError):
+        found = None
+    if not found:
+        return LOCK_REFUSED
+    pid, command, task, tty, started = found.groups()
+    return (f"{LOCK_REFUSED}: verrun {command} {task}, process {pid}" + (f" on {tty}" if tty else "")
+            + f", since {started} UTC. Answer it in that terminal, or stop it there.")
 
 
 class State:
     def __init__(self, directory, task, pipeline=None):
         self.directory = directory
+        self.command = None  # the verrun subcommand that takes the lock, for the lock record
         self.file = directory / "state.json"
         require(not self.file.is_symlink(), "Unsafe state path")
         if self.file.exists():
@@ -558,8 +594,21 @@ class State:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise Blocked("Another controller owns this task") from error
-            yield
+                raise Blocked(lock_owner(fd)) from error
+            try:
+                os.ftruncate(fd, 0)  # a record left by a controller that was killed is not ours
+                record = lock_record(self.command, self.data.get("task_id"))
+                if record:
+                    os.pwrite(fd, record, 0)
+            except OSError:
+                pass
+            try:
+                yield
+            finally:
+                try:
+                    os.ftruncate(fd, 0)  # still holding the flock: no stale record is left behind
+                except OSError:
+                    pass
 
     def save(self):
         write_json(self.file, self.data)

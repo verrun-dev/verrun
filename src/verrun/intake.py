@@ -111,6 +111,11 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
         return key, True
 
 
+def duplicate_part(task, text):
+    """Which part of a new text matched a registered task: the whole text, or only the first line."""
+    return "same text" if task.get("intake_hash") == sha(text.strip().encode()) else "same first line"
+
+
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
     code = [p for p in names if cfg["file_rules"].is_source(p)]
