@@ -20,7 +20,7 @@ sys.path.insert(0, str(SCRIPTS / "src"))
 
 import test_fast_flow as fast
 from verrun import main as app
-from verrun import suggest
+from verrun import progress, suggest
 from verrun.core import Blocked
 from verrun.prompts import prompt_hashes
 from verrun.providers import AgentResult, ProcessFailure, ProcessResult, SUBSCRIPTION_MISSING
@@ -54,6 +54,7 @@ class Provider:
         self.calls.append({"role": role, "model": model, "prompt": prompt,
                            "files": sorted(path.relative_to(cwd).as_posix() for path in cwd.rglob("*") if path.is_file()),
                            "schema": json.loads(Path(schema).read_text())})
+        progress.say(f"[CODEX/{role}] starting")  # as the real provider says while it runs
         answer = self.answer(cwd) if callable(self.answer) else self.answer
         if isinstance(answer, Exception):
             raise answer
@@ -85,8 +86,9 @@ class Suggest(unittest.TestCase):
     def suggest(self, answer, *argv):
         """The command with a simulated provider: (exit code, what was printed, the provider)."""
         self.provider = answer if isinstance(answer, Provider) else Provider(answer)
-        out = StringIO()
-        with patch("verrun.main.Providers", return_value=self.provider), redirect_stdout(out), redirect_stderr(out):
+        out, self.said = StringIO(), StringIO()
+        with patch("verrun.main.Providers", return_value=self.provider), redirect_stdout(out), \
+                redirect_stderr(self.said if "--json" in argv else out):
             code = app.main(["suggest", "--subscription-only", *argv], self.root)
         return code, out.getvalue()
 
@@ -357,6 +359,8 @@ class CheckedTest(Suggest):
         self.assertEqual((code, found["calls"], found["failure"], len(found["suggestions"]), len(found["dropped"]),
                           found["uncommitted_changes"]), (0, 1, None, 1, 1, False))
         self.assertEqual(found["suggestions"][0]["known"], None)
+        self.assertIn("[CODEX/refiner] starting", self.said.getvalue(), "what the call says is on standard error")
+        self.assertIn("[MODEL] suggest · refiner", self.said.getvalue())
 
 
 class KnownTaskTest(fast.FastFlow):

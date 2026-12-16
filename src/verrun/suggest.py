@@ -216,7 +216,7 @@ def known_match(cfg, entries, title, request):
     return None
 
 
-def search(root, cfg, local, providers, kind, scope, *, quiet=False):
+def search(root, cfg, local, providers, kind, scope):
     """Check consent and quota, make the one call, and check what came back. Returns what is shown.
 
     scope is what arguments returned: the caller has them checked before it looks at consent."""
@@ -243,7 +243,7 @@ def search(root, cfg, local, providers, kind, scope, *, quiet=False):
     snapshot(root, work, base)
     signature = tree_signature(work)
     start, timer = now(), time.monotonic()
-    quiet or progress.say(f"[MODEL] suggest · {ROLE} · {model['provider']}/{model['model']} · {effort_text(effort_of(model))} "
+    progress.say(f"[MODEL] suggest · {ROLE} · {model['provider']}/{model['model']} · {effort_text(effort_of(model))} "
                  "· looks for small tasks worth starting · one call")
     record = {"stage": "suggest", "role": ROLE, "slot": ROLE, "provider": model["provider"],
               "requested_model": model["model"], "effort": effort_of(model), "started_at": start,

@@ -1,5 +1,6 @@
 """The verrun command."""
 
+import contextlib
 import sys
 
 if sys.version_info < (3, 11):
@@ -1131,8 +1132,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if reason:
             setup_required(reason, typed)
             return STOPPED
-        found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
-                               args.type, scope, quiet=args.json)
+        # With --json standard output is the one document: what a call says while it runs goes to standard error.
+        with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+            found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
+                                   args.type, scope)
         emit(found) if args.json else print(suggest.text(found))
         return 1 if found["failure"] else 0
     if command == "setup":
