@@ -1261,14 +1261,13 @@ class Workflow(Rules):
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, context=context, reserved=role in calls): role
                        for role in pending}
-            errors = []
+            failed = {}  # role -> error, in completion order; a failure does not cancel the other reviewers
             try:
                 for future in as_completed(futures):
                     try:
                         reviews[futures[future]] = self.judged(future.result())
                     except (Blocked, ProcessFailure) as error:
-                        errors.append(error)
-                        self.providers.cancel.set()
+                        failed[futures[future]] = error
             except KeyboardInterrupt:
                 self.providers.cancel.set()
                 raise
@@ -1276,9 +1275,14 @@ class Workflow(Rules):
                 pool.shutdown(wait=True, cancel_futures=True)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
-            if errors:
-                raise next((error for error in errors
-                            if not isinstance(error, ProcessFailure) or error.kind != "cancelled"), errors[0])
+            real = [(role, failed[role]) for role in pending if role in failed
+                    and not (isinstance(failed[role], ProcessFailure) and failed[role].kind == "cancelled")]
+            if len(real) > 1:
+                raise Blocked("Independent reviews failed: " + "; ".join(f"{role}: {error}" for role, error in real))
+            if real:
+                raise real[0][1]
+            if failed:
+                raise next(iter(failed.values()))
         else:
             for role in pending:
                 reviews[role] = self.judged(self.invoke(stage, role, context=context,
