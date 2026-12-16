@@ -29,6 +29,7 @@ from .rules import any_cut, effective_verdict, findings_record, findings_schema,
 from .timing import TaskTimer
 
 PLAN_STAGES = {"plan", "consolidate"}
+PLAN_REVIEWS = {"review", "rereview"}
 
 engine_identity()  # computed now, so it names the code this process loaded, not a later edit
 
@@ -62,6 +63,12 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
            "correct": "corrects the change", "final-review": "reviews the verified candidate independently"}
 
 
+PLAN_NOTES = ("Notes from the plan reviews. Follow each one that concerns your files, also where the plan names or words "
+              "something differently; where two notes conflict, keep what the plan says. No note changes what the "
+              "specification asks for or adds a file")
+NOTES_GIVEN = ("Notes from the plan reviews, which the writers were told to follow, also where the plan names something "
+               "differently. The specification decides: a note excuses no defect, and a note that was not followed is "
+               "blocking only if the result is wrong")
 REVISED = "the plan was revised, so it is reviewed again"
 FINDING_LINES = 40  # lines of a non-approving review report that are printed; fixed, not a setting
 FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line breaks included
@@ -604,7 +611,9 @@ class Workflow(Rules):
             parts.append(self.wording("planning"))
         elif stage in {"review", "rereview", "final-review"}:
             parts.append(self.wording("review"))
-            declared = self.declared_files() if stage in {"review", "rereview"} else None
+            if stage in PLAN_REVIEWS:
+                parts.append(self.wording("plan-review-notes"))
+            declared = self.declared_files() if stage in PLAN_REVIEWS else None
             if declared is not None:
                 parts.append(self.wording("plan-files-review", files="\n".join(
                     f"{entry['path']}: {entry['change']}" for entry in declared)))
@@ -630,12 +639,17 @@ class Workflow(Rules):
         source = self.wording("tests-green-source-plan" if self.planned() else "tests-green-source-specification")
         return parts + [self.wording("tests-green", source=source)]
 
+    @staticmethod
+    def gives_findings(stage, role):
+        """Whether this review answers with a findings list, from which the engine decides the verdict."""
+        return stage in PLAN_REVIEWS or stage == "final-review" and role in {"code_reviewer", "security_reviewer"}
+
     def schema_for(self, stage, allowed, role=None):
         definition = deepcopy(SCHEMA)
         if stage == "final-review" and role == "code_reviewer":
             definition["required"].append("learning_candidates")
             definition["properties"]["learning_candidates"] = deepcopy(LEARNING_SCHEMA)
-        if stage == "final-review" and role in {"code_reviewer", "security_reviewer"}:
+        if self.gives_findings(stage, role):
             definition["required"].append("findings")
             definition["properties"]["findings"] = findings_schema(role == "security_reviewer")
         if stage in PLAN_STAGES:
@@ -894,7 +908,7 @@ class Workflow(Rules):
         learning, kept = [], []
         if stage == "final-review" and role == "code_reviewer":
             learning = validate_learning(payload.pop("learning_candidates", None))
-        if stage == "final-review" and role in {"code_reviewer", "security_reviewer"}:
+        if self.gives_findings(stage, role):
             kept = validate_findings(payload.pop("findings", None), role == "security_reviewer")
         declared = validate_plan_files(payload.pop("plan_files", None)) if stage in PLAN_STAGES else None
         detail = payload.pop("refinement", None)
@@ -968,7 +982,7 @@ class Workflow(Rules):
             try:
                 for future in as_completed(futures):
                     try:
-                        reviews[futures[future]] = future.result()
+                        reviews[futures[future]] = self.judged(future.result())
                     except (Blocked, ProcessFailure) as error:
                         errors.append(error)
                         self.providers.cancel.set()
@@ -984,8 +998,8 @@ class Workflow(Rules):
                             if not isinstance(error, ProcessFailure) or error.kind != "cancelled"), errors[0])
         else:
             for role in pending:
-                reviews[role] = self.invoke(stage, role, context=context,
-                                            because=REVISED if stage == "rereview" else None)
+                reviews[role] = self.judged(self.invoke(stage, role, context=context,
+                                                        because=REVISED if stage == "rereview" else None))
                 self.data["reviews"][stage] = reviews
                 self.state.save()
         for role, review in reviews.items():
@@ -1017,7 +1031,7 @@ class Workflow(Rules):
                 progress.say(f"  [cut findings are whole in {record}]")
         if review.get("returned_verdict"):
             why = "every finding is a note" if review["verdict"] == "APPROVED" else "a blocking finding"
-            progress.say(f"[VERRUN] final-review · {why}: counted as {review['verdict']}")
+            progress.say(f"[VERRUN] {review['binding']['stage']} · {why}: counted as {review['verdict']}")
 
     def judged(self, review):
         """The review with the verdict the engine acts on. The model's own answer is kept as returned_verdict."""
@@ -1026,13 +1040,25 @@ class Workflow(Rules):
             review["returned_verdict"], review["verdict"] = review["verdict"], verdict
         return review
 
-    def correction_reason(self, review):
-        """The report of a review, followed by its blocking findings, which an approving report may not mention."""
+    def correction_reason(self, review, *, notes=False):
+        """The report of a review, followed by its blocking findings, which an approving report may not mention.
+
+        notes: with its notes as well, for the revision of a plan."""
         reason = self.read_artifact(review["artifact"])
-        blocking = [item for item in review.get("findings") or [] if item["severity"] == "blocking"]
-        if blocking:
-            reason += "\n\nBlocking findings:\n" + "\n".join(f"- {item['text']}" for item in blocking)
+        for severity, heading in (("blocking", "Blocking findings"), *((("note", "Notes"),) if notes else ())):
+            found = [item for item in review.get("findings") or [] if item["severity"] == severity]
+            if found:
+                reason += f"\n\n{heading}:\n" + "\n".join(f"- {item['text']}" for item in found)
         return reason
+
+    def plan_notes(self, heading=PLAN_NOTES):
+        """The notes on the approved plan, for the writers and the final reviewers: a plan that was reviewed with notes is not revised for them."""
+        if not self.planned():
+            return {}
+        reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
+        notes = [f"- {role}: {item['text']}" for role in self.review_roles() if role in reviews
+                 for item in reviews[role].get("findings") or []]
+        return {heading: "\n".join(notes)} if notes else {}
 
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
@@ -1588,7 +1614,7 @@ class Workflow(Rules):
                         "Plan revision limit reached")
                 reviews = self.current_reviews(self.data["consolidation_from"])
                 require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
-                context = self.consolidation_context({role: self.read_artifact(reviews[role]["artifact"])
+                context = self.consolidation_context({role: self.correction_reason(reviews[role], notes=True)
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
                 self.set_plan(self.invoke("consolidate", "orchestrator", context={
@@ -1615,6 +1641,7 @@ class Workflow(Rules):
             if self.planned():
                 strategy = self.current_reviews(self.data.get("plan_review_round", "rereview"))["tester"]
                 context["Independent test strategy"] = self.read_artifact(strategy["artifact"])
+                context.update(self.plan_notes())
             correcting = self.data.get("correction_reason")
             if correcting:
                 context["What is wrong in your earlier test proposal must be replaced. The specification's acceptance criteria "
@@ -1692,7 +1719,8 @@ class Workflow(Rules):
             correcting = self.data.get("correction_reason")
             role = self.implementation_role()
             context = {"Approved test diff and candidate": self.diff_text(),
-                       "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:])}
+                       "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:]),
+                       **self.plan_notes()}
             failing = self.data.get("test_failures") if correcting else None
             if failing:
                 context["A failing test may itself be wrong"] = (
@@ -1769,7 +1797,8 @@ class Workflow(Rules):
                 self.state.save()
         else:
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Quality evidence is stale")
-            context = {"Candidate diff": self.diff_text(), "Quality results": self.quality_summary()}
+            context = {"Candidate diff": self.diff_text(), "Quality results": self.quality_summary(),
+                       **self.plan_notes(NOTES_GIVEN)}
             if self.security_review():
                 security = self.data.get("security_final_review")
                 if not security:

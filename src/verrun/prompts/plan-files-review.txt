@@ -1,3 +1,3 @@
 The plan under review declares the files it writes, one path and change per line:
 $files
-Compare this list with the plan text. A file that the text creates or changes and that is missing from the list, or that is listed with a change the text contradicts, is a finding: return verdict CHANGES_REQUIRED and name the file. Apply this as an independent check of your own.
+Compare this list with the plan text. A file that the text creates or changes and that is missing from the list, or that is listed with a change the text contradicts, is a blocking finding: return verdict CHANGES_REQUIRED and name the file. Apply this as an independent check of your own.

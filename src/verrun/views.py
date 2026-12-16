@@ -760,11 +760,16 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     elif kind == "plan":
         plan = flow.read_artifact(data["plan"])
         reviews = data["reviews"].get(data.get("plan_review_round", "rereview"), {})
-        verdicts = [f"{role} {reviews[role]['verdict']}" for role in sorted(binding["re_reviews"])]
+        roles = sorted(binding["re_reviews"])
+        verdicts = [f"{role} {reviews[role]['verdict']}{returned_text(reviews[role])}" for role in roles]
+        notes = [line for role in roles for line in (
+            *([f"Report of the {role}: {flow.shown(reviews[role]['artifact']['path'])}"]
+              if reviews[role].get("returned_verdict") else []),
+            *note_lines(f"Notes from the {role}, which the writers get", reviews[role]))]
         pairs = [("Why", ["Tests and code are written only from a plan you have accepted.",
                           "The independent reviews approved exactly this plan."]),
                  ("You approve", [f"The plan, {len(plan.splitlines())} lines  (read it: {command(flow, 'show', '--plan')})",
-                                  "Reviews: " + " · ".join(verdicts)]),
+                                  "Reviews: " + " · ".join(verdicts), *notes]),
                  ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
                  ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
                            "You approve the result before the task completes."])]

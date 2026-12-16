@@ -67,7 +67,7 @@ SEVERITIES = {"blocking", "note"}
 
 
 def findings_schema(security):
-    """The findings list of a final review. Only the security reviewer may flag a finding as a security defect."""
+    """The findings list of a plan or final review. Only the security reviewer may flag a finding as a security defect."""
     properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
     if security:
         properties["security"] = {"type": "boolean"}
@@ -100,7 +100,7 @@ def redact_broken(text):
 
 
 def validate_findings(value, security=False):
-    """Findings of a final review: untrusted model output, each a text and a severity, as they are kept.
+    """Findings of a plan or final review: untrusted model output, each a text and a severity, as they are kept.
 
     None means no findings. A finding flagged as a security defect is stored as blocking, never as a note.
     The form of a text is repaired: white space and line breaks become one space, and a credential is redacted.
@@ -317,8 +317,11 @@ class Rules:
                      review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
                      scope={k: detail[k] for k in ("test_files", "implementation_files", "verification")})
         if kind != "baseline" and self.planned():
+            reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
             value.update(plan_hash=self.data["plan"]["sha256"],
-                         re_reviews={k: v["artifact"]["sha256"] for k, v in self.current_reviews(self.data.get("plan_review_round", "rereview")).items()})
+                         re_reviews={k: v["artifact"]["sha256"] for k, v in reviews.items()})
+            if found := {k: findings_digest(v) for k, v in reviews.items() if v.get("findings")}:
+                value["plan_findings"] = found
         if kind == "final":
             if self.security_review():
                 security = self.data["security_final_review"]
@@ -386,6 +389,7 @@ class Rules:
             reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
             require(set(reviews) == set(self.review_roles()) and all(r["verdict"] == "APPROVED" for r in reviews.values()),
                     "Both re-review reports must approve the exact plan")
+            require(not any(blocking_findings(r) for r in reviews.values()), "A plan review has a blocking finding")
         if kind == "final":
             require(stage == "FINAL_APPROVAL_REQUIRED", "Final gates and independent review must finish first")
             require(self.has_approval("plan" if self.planned() else "baseline"),

@@ -60,7 +60,7 @@ flowchart TD
 
 ### Standard
 
-Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either requests changes, Verrun revises the plan and submits it for review again. Security-sensitive work can add a security reviewer at both plan and final review.
+Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either has a blocking finding, Verrun revises the plan and submits it for review again. Smaller points are notes: they cost no new round and go to the writers with the plan. Security-sensitive work can add a security reviewer at both plan and final review.
 
 ```mermaid
 flowchart TD
@@ -169,7 +169,7 @@ Each screen says what you approve, why, what earlier approvals are kept, and wha
 | Approval | When | What it covers |
 | --- | --- | --- |
 | Scope | After refinement | The specification, the files that may change, risk, pipeline and review independence. For a change under `src/main` Verrun adds `CHANGELOG.md` to those files when the [classification](#which-files-are-code-tests-and-documentation) rules let a writer change it, so the entry is written, reviewed and approved with the code |
-| Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan |
+| Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan and the notes of its reviewers |
 | Final | After the build checks and final review | The exact verified candidate diff |
 | New baseline | When the source, the specification or the Verrun rules changed after an approval | The current working tree as the new starting point. Lists what changed, keeps the refined specification, resets earlier approvals of that task |
 
