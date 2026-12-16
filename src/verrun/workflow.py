@@ -1108,9 +1108,10 @@ class Workflow(Rules):
     def quality_run(self, stage):
         options = self.cfg["quality"]
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
-        key = json_sha([stage, self.candidate_hash(), options, runtime_identity])
+        policy = self.data["policy_hash"]
+        key = json_sha([stage, self.candidate_hash(), options, runtime_identity, policy])
         verified = self.data.get("quality_checkpoints", {}).get(key)
-        if verified:
+        if verified and verified.get("policy_hash") == policy:
             records = self.checked_quality_records(verified)
             self.data.setdefault("reused", []).append("check:" + stage)
             progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
@@ -1151,6 +1152,7 @@ class Workflow(Rules):
                 progress.say(f"  first failure: {first}")
         if records and all(item["passed"] and not item.get("missing") for item in records):
             self.data.setdefault("quality_checkpoints", {})[key] = {
+                "policy_hash": policy,
                 "records": records,
                 "evidence": {p.relative_to(self.state.directory).as_posix(): sha(p.read_bytes())
                              for p in evidence.rglob("*") if p.is_file()},
@@ -1309,7 +1311,7 @@ class Workflow(Rules):
             # A new approval clears the gate history but can reuse checkpoints of those exact inputs.
             for checkpoint in reversed(self.data.get("quality_checkpoints", {}).values()):
                 records = checkpoint["records"]
-                if not records:
+                if not records or checkpoint.get("policy_hash") != self.data["policy_hash"]:
                     continue
                 key = records[0]["candidate"], records[0]["evidence"]
                 if matches(key, records, checkpoint_fingerprint) and all(
