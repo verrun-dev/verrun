@@ -19,7 +19,7 @@ from .core import (STAGE_ROLES, Blocked, VerrunError, assigned_role, atomic_writ
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
-from .core import check_programs
+from .core import build_folder_problem, check_programs, enumerate_source
 from .quality import java_runtimes
 from . import progress
 
@@ -132,6 +132,18 @@ def capabilities(root, cfg, name):
     return executable, match.group()
 
 
+def source_problem(root, cfg):
+    """Why no check of this project can run as its files lie now, or None. Git's list of file names is read and
+    nothing is hashed, so doctor stays fast."""
+    if "workspace" not in cfg or not (root / ".git").exists():
+        return None  # no checks are configured yet, or no repository: nothing says which files are source
+    try:
+        names, _ = enumerate_source(root, cfg)
+    except (subprocess.CalledProcessError, OSError):
+        return None  # not a repository: a task would say so
+    return build_folder_problem(names, cfg["quality"].get("build_directories", []))
+
+
 def survey(root, cfg, which=shutil.which, *, auth=False):
     """What this machine has, as data: doctor prints it, setup acts on it, --json returns it.
 
@@ -158,6 +170,8 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         # The programs the configured checks start by name, and the JDKs they name.
         "build": {**{name: which(name) for name in check_programs(cfg["quality"])},
                   "java": {str(v): (runtimes[v][1] if v in runtimes else None) for v in required}},
+        # A source file where the checks may write: no task could be verified, so it is said before one starts.
+        "source_problem": source_problem(root, cfg),
         "recommended": {**{name: find_tool(name, which) for name in TOOLS}, "rg": which("rg")},
         "install_hint": install_hint([name for name in TOOLS if not find_tool(name, which)], which),
         "local_configuration": (root / LOCAL_FILE).is_file(),
@@ -220,7 +234,7 @@ def setup_problems(found):
 def ready(found):
     """doctor's exit code and the JSON verdict: 0 is ready to run a task as far as was checked."""
     found["problems"] = setup_problems(found)
-    found["ready"] = healthy(found) and not found["problems"]
+    found["ready"] = healthy(found) and not found["problems"] and not found.get("source_problem")
     return found["ready"]
 
 
@@ -230,6 +244,8 @@ def next_steps(found):
     gemini = found["providers"].get("gemini", {}).get("sign_in", {}).get("state")
     if not healthy(found) or any(problem.startswith("java") for problem in setup_problems(found)):
         return [f"Install what is marked MISSING, then: {cli()} doctor --auth"]
+    if found.get("source_problem"):
+        return [f"Move the file or change build_directories, then: {cli()} doctor"]
     if UNVERIFIED in states:
         return [f"{cli()} doctor --auth"]
     if "gemini" in found.get("used", []) and gemini in {SIGN_IN_REQUIRED, INVALID_MODE}:
@@ -261,6 +277,8 @@ def doctor_text(root, found, next_step=True):
               for name, path in found["build"].items() if name != "java"]
     lines += [line(f"java {version}", detail, "install this JDK; a candidate cannot complete without it")
               for version, detail in found["build"]["java"].items()]
+    if found.get("source_problem"):
+        lines.append("  NOT USABLE · " + found["source_problem"])
     lines += ["", "Recommended (Verrun works without them, output is then plain text)"]
     lines += [line(name, found["recommended"][name], PURPOSE[name]) for name in TOOLS]
     lines.append(line("rg", found["recommended"]["rg"], "faster, better targeted refinement context"))
@@ -282,11 +300,14 @@ def doctor_text(root, found, next_step=True):
                  + (", ".join(found["credential_names_excluded"]) or "none detected"))
     if found.get("auth_checked"):
         problems = setup_problems(found)
+        if found.get("source_problem"):
+            problems = [*problems, "a source file is inside a build folder"]
         lines += ["", "Status: " + ("SETUP REQUIRED · " + "; ".join(problems) if problems else "READY"),
                   "  A valid sign-in does not show that paid overages, purchased credits and extra usage are off; that is checked in each account."]
     else:
-        lines += ["", "Ready." if healthy(found) else "Not ready: install what is marked MISSING under "
-                  + " and ".join(missing_sections(found)) + ".",
+        lines += ["", "Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + "."
+                  if not healthy(found) else "Not ready: a source file is inside a build folder, see Build checks."
+                  if found.get("source_problem") else "Ready.",
                   f"Sign-ins were not checked: {cli()} doctor --auth asks each configured CLI."]
     return "\n".join([*lines, *(["", "Next", *("  " + line for line in next_steps(found))] if next_step else [])])
 

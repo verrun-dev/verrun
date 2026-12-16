@@ -12,7 +12,7 @@ import unicodedata
 
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
-                   safe_path, sha)
+                   require_sources_outside_build_folders, safe_path, sha)
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import CREDENTIAL_VALUE, SCHEMA, redact
@@ -292,6 +292,8 @@ class Rules:
                 self.data["stale"] = True
                 self.state.move("BLOCKED", "Identity drift invalidated reviews and approvals")
             raise
+        # Asked here, where a task first reads its source and before any model is called, and again before a check.
+        require_sources_outside_build_folders(current["manifest"], self.cfg["quality"]["build_directories"])
         # The project's guidance is taken with the baseline and kept until the next one (Workflow.read_agents).
         self.data.update(baseline=current, task_hash=task_hash, policy_hash=policy, agents=self.read_agents())
         if write:
@@ -404,6 +406,7 @@ class Rules:
 
         if kind == "baseline" and self.data.get("stale"):
             replacement = identity(self.root, self.cfg)
+            require_sources_outside_build_folders(replacement["manifest"], self.cfg["quality"]["build_directories"])
             task_hash = sha(self.spec_path.read_bytes())
             if not self.refinement_current(replacement, task_hash):
                 self.require_refinement()

@@ -23,7 +23,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
-from .core import build_output
+from .core import build_output, require_sources_outside_build_folders
 from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
@@ -1331,8 +1331,7 @@ class Workflow(Rules):
             before = read_manifest(work, source_names)[0]
             folders = options["build_directories"]
             # A check may write there and a copy leaves it out, so nothing the task covers can live there.
-            require(not any(build_output(name, folders) for name in source_names),
-                    "A source file is inside a folder listed in build_directories")
+            require_sources_outside_build_folders(source_names, folders)
             if stage == "red":
                 new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)

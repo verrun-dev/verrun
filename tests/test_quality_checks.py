@@ -8,6 +8,8 @@ No program starts: the process runner is replaced.
 from contextlib import redirect_stdout
 import copy
 from io import StringIO
+import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -17,7 +19,7 @@ from unittest.mock import patch
 import test_verrun as legacy
 import test_fast_flow as fast
 from verrun import onboarding
-from verrun.core import Blocked, VerrunError, check_programs, quality_checks
+from verrun.core import Blocked, VerrunError, check_command, check_programs, quality_checks
 from verrun.providers import ProcessResult
 from verrun.quality import Quality, expected_red, junit, red_command
 from verrun.workflow import Workflow
@@ -91,6 +93,24 @@ class ContractTest(unittest.TestCase):
         self.refused("needs names an earlier check", lambda q: q["checks"][1].update(java=11))
         # One level only: a check that needs another cannot itself be needed.
         self.refused("needs names an earlier check", lambda q: q["checks"][2].update(needs="CONSUMERS", java=21))
+
+    def test_a_script_of_the_repository_may_be_named_as_a_shell_names_it(self):
+        # Regression: ./gradlew was refused as an invalid repository path, so a wrapper needed ["sh", "gradlew"].
+        for script in ("./gradlew", "./scripts/test.sh", "scripts/test.sh"):
+            with self.subTest(script):
+                quality = python_project()
+                quality["checks"][0]["argv"] = [script, "test"]
+                quality["red"]["argv"] = [script, "test", "--tests", "{suite}"]
+                checks = quality_checks(quality)
+                self.assertEqual(checks[0]["argv"][0], script, "the command is started as it was written")
+                self.assertEqual(check_programs(quality), [], "a script of the repository is not looked for on PATH")
+
+    def test_a_path_out_of_the_repository_is_refused_behind_a_leading_dot_slash_too(self):
+        for program in ("./../tool", "../tool", "/bin/tool", "./.git/hooks/tool", "./.env", "./.envrc", "./a/../tool",
+                        ".//tool", "././tool", "./a/./tool", "./", "./.", "./..", "./a\\tool"):
+            with self.subTest(program):
+                with self.assertRaisesRegex(VerrunError, "Invalid repository path"):
+                    check_command("TESTS", {"argv": [program]})
 
     def test_unknown_options_and_tools_are_refused(self):
         self.refused(r"Unsupported \[quality\] options: shell", lambda q: q.update(shell=True))
@@ -536,6 +556,129 @@ class MavenProfileTest(Runs):
                          {"passed": False, "reason": "Java 11 unavailable", "missing": True})
 
 
+class RepositoryScriptTest(unittest.TestCase):
+    """One real start: the script is found from the folder the check runs in, under the name the project wrote."""
+
+    def test_a_script_named_with_dot_slash_is_started_in_the_copy_and_its_report_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder) / "candidate"
+            work.mkdir()
+            script = work / "build-check"
+            script.write_text("#!/bin/sh\nmkdir -p out\nprintf '%s' \"$1\" > out/tests.xml\n")
+            os.chmod(script, 0o755)
+            quality = {"diff": ["git", "diff", "--check"], "build_directories": ["out"],
+                       "red": {"argv": ["./build-check", PASSED], "reports": "out/red.xml"},
+                       "checks": [{"name": "TESTS", "argv": ["./build-check", PASSED],
+                                   "reports": {"tests": "out/tests.xml"}}]}
+            checks = quality_checks(quality)
+            cfg = {"quality": {**quality, "java_versions": []}, "verrun": {"timeout_seconds": 60, "heartbeat_seconds": 15}}
+            with redirect_stdout(StringIO()):
+                evidence = Path(folder) / "evidence"
+                evidence.mkdir()
+                record = Quality(cfg).check(checks[0], work, evidence, None)
+        self.assertEqual((record["command"], record["exit_code"], record["passed"], record["tests"]),
+                         (["./build-check", PASSED], 0, True, 2))
+
+
+# What Maven 3.9.11 printed, offline, for a dependency, a plugin, a parent POM and a test provider it could not
+# fetch. The paths are shortened; the lines are Maven's.
+HELP = ("[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e "
+        "switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more "
+        "information about the errors and possible solutions, please read the following articles:\n"
+        "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/")
+OFFLINE = "Cannot access central (https://repo.maven.apache.org/maven2) in offline mode and the artifact"
+NOT_FETCHED = {
+    "a dependency": (
+        "[ERROR] Failed to execute goal on project shop: Could not resolve dependencies for project x:shop:jar:1\n"
+        "[ERROR] dependency: no.such.group:missing:jar:9.9 (compile)\n"
+        f"[ERROR] \t{OFFLINE} no.such.group:missing:jar:9.9 has not been downloaded from it before.\n"
+        + HELP + "DependencyResolutionException\n"),
+    "a plugin": (
+        "[ERROR] Plugin no.such.group:missing-maven-plugin:9.9 or one of its dependencies could not be resolved:\n"
+        f"[ERROR] \t{OFFLINE} no.such.group:missing-maven-plugin:jar:9.9 has not been downloaded from it before.\n"
+        + HELP + "PluginResolutionException\n"),
+    "a parent POM": (
+        "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n"
+        "[FATAL] Non-resolvable parent POM for no.such.group:shop:9.9: The following artifacts could not be resolved: "
+        f"no.such.group:missing-parent:pom:9.9 (absent): {OFFLINE} no.such.group:missing-parent:pom:9.9 has not been "
+        "downloaded from it before. and 'parent.relativePath' points at wrong local POM @ line 2, column 9\n @ \n"
+        "[ERROR] The build could not read 1 project -> [Help 1]\n[ERROR]   \n"
+        "[ERROR]   The project no.such.group:shop:9.9 (/work/pom.xml) has 1 error\n"
+        "[ERROR]     Non-resolvable parent POM for no.such.group:shop:9.9: The following artifacts could not be "
+        f"resolved: no.such.group:missing-parent:pom:9.9 (absent): {OFFLINE} no.such.group:missing-parent:pom:9.9 "
+        "has not been downloaded from it before. -> [Help 2]\n[ERROR] \n"
+        "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/ProjectBuildingException\n"
+        "[ERROR] [Help 2] http://cwiki.apache.org/confluence/display/MAVEN/UnresolvableModelException\n"),
+    "the test provider of Surefire": (
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.3:test (default-test) on "
+        "project shop: The following artifacts could not be resolved: org.apache.maven.surefire:"
+        f"surefire-junit-platform:jar:3.5.3 (absent): {OFFLINE} org.apache.maven.surefire:surefire-junit-platform:"
+        "jar:3.5.3 has not been downloaded from it before. -> [Help 1]\n" + HELP + "MojoExecutionException\n"),
+    # Written after the form of the lines above for a repository that cannot be reached: not captured from a run.
+    "a transfer that the network refused": (
+        "[ERROR] Failed to execute goal on project shop: Could not resolve dependencies for project x:shop:jar:1: "
+        "Could not transfer artifact org.acme:tool:jar:1 from/to central (https://repo.maven.apache.org/maven2): "
+        "Operation not permitted -> [Help 1]\n" + HELP + "DependencyResolutionException\n"),
+}
+# What a failed test leaves in the same output. The last block is Surefire's, as a pilot run printed it.
+TESTS_FAILED = (
+    "[ERROR] Tests run: 7, Failures: 0, Errors: 1, Skipped: 0\n[INFO] \n"
+    "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.3:test (default-test) on "
+    "project shop: There are test failures.\n[ERROR] \n"
+    "[ERROR] See /work/target/surefire-reports for the individual test results.\n" + HELP + "MojoFailureException\n")
+FOR_A_WRITER = {
+    "a Spring placeholder that is not set": (
+        "java.lang.IllegalStateException: Failed to load ApplicationContext\nCaused by: java.lang."
+        "IllegalArgumentException: Could not resolve placeholder 'shop.rate' in value \"${shop.rate}\"\n"
+        "[ERROR]   ShopTest.rate » IllegalState Failed to load ApplicationContext\n" + TESTS_FAILED),
+    "a host a test could not look up": (
+        "java.net.UnknownHostException: api.example.test: nodename nor servname provided, or not known\n"
+        "\tat java.base/java.net.InetAddress.getAllByName(InetAddress.java:1385)\n"
+        "[ERROR]   ClientTest.fetches:31 » UnknownHost api.example.test\n" + TESTS_FAILED),
+    "a socket a test could not open": (
+        "java.net.SocketException: Operation not permitted\n"
+        "[ERROR]   ServerTest.listens:12 » Socket Operation not permitted\n" + TESTS_FAILED),
+    "a test whose own message speaks of artifacts": (
+        "[ERROR]   ResolverTest.missing:21 » IllegalState Could not find artifact org.acme:tool:jar:1 in mirror\n"
+        "[ERROR]   ResolverTest.plugin:30 expected PluginResolutionException but Could not transfer artifact x\n"
+        + TESTS_FAILED),
+    "a compilation error beside a log line of a passing test": (
+        "WARN lookup failed: java.net.UnknownHostException: metrics.internal\n[INFO] Tests run: 3, Failures: 0\n"
+        "[ERROR] COMPILATION ERROR : \n[ERROR] /work/src/main/java/A.java:[3,9] cannot find symbol\n"
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.14.0:compile "
+        "(default-compile) on project shop-web: Compilation failure\n" + HELP + "MojoFailureException\n"),
+}
+
+
+class EnvironmentFailureTest(Runs):
+    """A failed check stops for the owner as an environment failure only when Maven itself could not fetch an
+    artifact. Everything else that fails is a failure a writer may be asked to correct."""
+
+    def record(self, output, code=1, uses=("maven",)):
+        cfg, run = self.quality(maven_project(), lambda argv: None, code, output)
+        (self.work / "evidence").mkdir(exist_ok=True)
+        with patch("verrun.quality.run_process", side_effect=run), redirect_stdout(StringIO()):
+            return Quality(cfg).process(["mvn", "-B", "verify"], self.work / "candidate", self.work / "evidence",
+                                        "MAVEN-JAVA-21", uses=uses)[1]
+
+    def test_an_artifact_maven_could_not_fetch_is_an_environment_failure(self):
+        for what, output in NOT_FETCHED.items():
+            with self.subTest(what):
+                self.assertTrue(self.record("[INFO] Scanning for projects...\n" + output).get("environment_failure"),
+                                f"{what} that Maven could not fetch stops for the owner, not for a writer")
+
+    def test_what_a_test_or_the_application_prints_is_not_an_environment_failure(self):
+        # Regression: these words anywhere in the output sent a failed test to the owner as a blocked environment.
+        for what, output in FOR_A_WRITER.items():
+            with self.subTest(what):
+                self.assertNotIn("environment_failure", self.record(output), f"{what} is a failure for a writer")
+
+    def test_a_passed_command_and_a_command_without_maven_are_never_an_environment_failure(self):
+        output = NOT_FETCHED["a dependency"]
+        self.assertNotIn("environment_failure", self.record(output, code=0))
+        self.assertNotIn("environment_failure", self.record(output, uses=()))
+
+
 class EvidenceTest(unittest.TestCase):
     """The summary of a passed GREEN holds a real record to what its check is configured to prove."""
 
@@ -581,18 +724,53 @@ class SourceInBuildFolderTest(fast.FastFlow):
         self.assertEqual((code, runs), (1, []))
         self.assertIn("is inside a folder listed in build_directories", output)
 
-    def test_a_source_file_outside_the_scope_but_inside_a_build_folder_stops_before_a_check_runs(self):
-        # Not a file of the task, so the refinement has nothing to refuse: the workspace itself holds it.
+    GENERATED = "shop-dsl/src/main/kotlin/generated/G.kt"
+
+    def generated(self):
+        """A source file no task names, deep inside a folder that build_directories lists by name."""
         self.settings('["target", "generated"]')
-        extra = self.root / "shop-dsl/src/main/kotlin/generated/G.kt"
+        extra = self.root / self.GENERATED
         extra.parent.mkdir(parents=True)
         extra.write_text("generated\n")
-        self.registered()
+
+    def assert_names_the_file(self, output):
+        for part in ("A source file is inside a folder listed in build_directories", self.GENERATED,
+                     "has generated in its path", "Rename or move it, or take generated out of build_directories"):
+            self.assertIn(part, output, "the file, the folder and what the owner can do")
+
+    def test_a_source_file_outside_the_scope_but_inside_a_build_folder_stops_before_a_check_runs(self):
+        # Not a file of the task, so the refinement has nothing to refuse: the workspace itself holds it. The
+        # baseline is one an earlier engine took, before the same question was asked where a task starts.
+        self.generated()
+        with patch("verrun.rules.require_sources_outside_build_folders"):
+            self.registered()
         passing, runs = self.gates.green, []
         self.gates.green = lambda *arguments: runs.append(1) or passing(*arguments)
         code, output = self.cli("run", "F001")
         self.assertEqual((code, runs), (1, []))
-        self.assertIn("A source file is inside a folder listed in build_directories", output)
+        self.assert_names_the_file(output)
+
+    def test_a_source_file_inside_a_build_folder_stops_a_task_before_its_first_model_call(self):
+        # Regression: the task was refined, its tests written and its code implemented before the first check
+        # said that no check could run.
+        self.generated()
+        self.ok("new", "bug", "Keep path encoding stable")
+        code, output = self.cli("refine", "F001")
+        self.assertEqual((code, self.stages()), (1, []), "stopped where the task first reads its source: no model call")
+        self.assert_names_the_file(output)
+        self.assertNotIn("baseline", self.state(), "no baseline is taken of a source no check can run on")
+
+    def test_a_new_baseline_is_refused_for_a_source_file_inside_a_build_folder(self):
+        self.registered()
+        extra = self.root / "shop-dsl/src/main/kotlin/target/T.kt"  # target is this project's build folder
+        extra.parent.mkdir(parents=True)
+        extra.write_text("moved\n")
+        self.cli("run", "F001")  # the source drifted: reviews and approvals are set aside
+        self.assertTrue(self.state().get("stale"), "the drift is seen")
+        code, output = self.cli("approve", "F001", "--baseline")
+        self.assertEqual(code, 1, output)
+        self.assertIn("shop-dsl/src/main/kotlin/target/T.kt has target in its path", self.err.getvalue())
+        self.assertTrue(self.state().get("stale"), "no new baseline was taken")
 
 
 class NewRedFileFlowTest(fast.FastFlow):
@@ -665,6 +843,40 @@ class DoctorTest(unittest.TestCase):
         self.assertFalse(onboarding.healthy(found), "a program a check starts is missing")
         self.assertIn("ruff     MISSING · install ruff; a configured check starts it", text)
         self.assertNotIn("mvn", text)
+        self.assertIsNone(found["source_problem"], "a folder that is no repository has no source to place wrongly")
+
+
+class DoctorSourceTest(fast.FastFlow):
+    """doctor says that a source file lies where the checks may write, before a task is started."""
+
+    def doctor(self, *flags):
+        with patch("verrun.onboarding.capabilities", return_value=("/bin/claude", "1.0")):
+            return self.cli("doctor", *flags)
+
+    def test_doctor_names_a_source_file_inside_a_build_folder_and_is_not_ready(self):
+        code, output = self.doctor()
+        self.assertNotIn("NOT USABLE", output)
+        ready = code
+        path = self.root / ".verrun/verrun.toml"
+        path.write_text(path.read_text().replace('build_directories = ["target"]',
+                                                 'build_directories = ["target", "generated"]'))
+        extra = self.root / "shop-dsl/src/main/kotlin/generated/G.kt"
+        extra.parent.mkdir(parents=True)
+        extra.write_text("generated\n")
+        code, output = self.doctor()
+        self.assertEqual(code, 1, "no task can be verified, so the project is not ready")
+        self.assertIn("NOT USABLE · A source file is inside a folder listed in build_directories: "
+                      "shop-dsl/src/main/kotlin/generated/G.kt has generated in its path", output)
+        self.assertIn("Not ready: a source file is inside a build folder, see Build checks.", output)
+        self.assertIn("Move the file or change build_directories, then:", output)
+        code, output = self.doctor("--json")
+        found = json.loads(output)
+        self.assertEqual((code, found["ready"]), (1, False))
+        self.assertIn("shop-dsl/src/main/kotlin/generated/G.kt", found["source_problem"])
+        extra.unlink()
+        code, output = self.doctor()
+        self.assertEqual(code, ready, "with the file gone doctor says what it said before")
+        self.assertNotIn("NOT USABLE", output)
 
 
 if __name__ == "__main__":

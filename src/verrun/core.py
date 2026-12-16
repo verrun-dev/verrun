@@ -72,6 +72,31 @@ def build_output(name, folders):
     return bool(set(PurePosixPath(name).parts) & set(folders))
 
 
+def sources_in_build_folders(names, folders):
+    """The source files that have a folder of build_directories in their path, each with that folder's name."""
+    return [(name, next(part for part in PurePosixPath(name).parts if part in folders))
+            for name in sorted(names) if build_output(name, folders)]
+
+
+def build_folder_problem(names, folders):
+    """Why no check can run when a source file lives where the checks may write, or None. A check may write in a
+    build folder and a copy leaves it out, so a task that reads or changes such a file can never be verified."""
+    found = sources_in_build_folders(names, folders)
+    if not found:
+        return None
+    name, folder = found[0]
+    more = f" {len(found) - 1} more source files are in such a folder." if len(found) > 1 else ""
+    return (f"A source file is inside a folder listed in build_directories: {name} has {folder} in its path, and "
+            f"build_directories names {folder} at any depth. A check may write there and a copy leaves it out. "
+            f"Rename or move it, or take {folder} out of build_directories in .verrun/verrun.toml.{more}")
+
+
+def require_sources_outside_build_folders(names, folders):
+    problem = build_folder_problem(names, folders)
+    if problem:
+        raise Blocked(problem)
+
+
 def strings(value):
     return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
 
@@ -99,7 +124,9 @@ def check_command(name, item, placeholders=False):
                                         for brace in "{}"),
             f"{name}: argv may only use " + ", ".join((*PLACEHOLDERS, *ENGINE_FILES)))
     if "/" in argv[0]:
-        relative_path(argv[0])  # a script of the repository, never a path outside it
+        # A script of the repository, never a path outside it. ./name is that script as a shell names it: the
+        # command is started as written, and what follows the ./ is held to the rules of every repository path.
+        require(relative_path(argv[0].removeprefix("./")).parts, f"Invalid repository path: {argv[0]!r}")
     require("java" not in item or (type(item["java"]) is int and item["java"] >= 11), f"{name}: invalid java")
     require(strings(item.get("uses", [])) and set(item.get("uses", [])) <= set(BUILD_TOOLS),
             f"{name}: uses can name " + ", ".join(sorted(BUILD_TOOLS)))

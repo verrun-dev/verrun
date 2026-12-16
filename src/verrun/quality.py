@@ -222,6 +222,16 @@ def testcases(found, folders):
     return items
 
 
+# A failed Maven command could not fetch an artifact when Maven says so itself, at the start of a line it wrote:
+# the help link names a resolution error as the reason the build stopped, or a goal failed on artifacts that
+# could not be resolved, found or transferred. What a test or the application prints is never read for this:
+# "Could not resolve placeholder" and an UnknownHostException in a test are failures for a writer, not for the owner.
+MAVEN_RESOLUTION = re.compile(
+    r"^\[ERROR\] \[Help \d+\] \S*/(\w*Resolution\w*Exception|UnresolvableModelException)\s*$"
+    r"|^\[ERROR\] Failed to execute goal \S.*(artifacts? could not be resolved|Could not (find|transfer) artifact )",
+    re.M)
+
+
 def identity_text(item):
     """A test accepted in RED as a person reads it: shop com.example.CalcTest.adds. The suite is named when it is
     not the class, such as the file of a Python test."""
@@ -273,11 +283,7 @@ class Quality:
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
                   "jdk": version, "maven": build_tool, "maven_settings": "empty user settings" if maven else None}
-        if maven and result.code and re.search(
-            r"SocketException: Operation not permitted|Could not (resolve|transfer)|"
-            r"Could not find artifact|PluginResolutionException|UnknownHostException",
-            result.stdout + result.stderr, re.I,
-        ):
+        if maven and result.code and MAVEN_RESOLUTION.search(result.stdout + result.stderr):
             record["environment_failure"] = True
         # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
         if not name.startswith("DIFF-"):
