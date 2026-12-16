@@ -23,7 +23,8 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
-from .core import build_output, require_sources_outside_build_folders
+from .check import tree_changes
+from .core import require_sources_outside_build_folders
 from .quality import Quality, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
@@ -1328,7 +1329,7 @@ class Workflow(Rules):
             self.make_snapshot(work, self.data["edits"])
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(self.data["edits"])
-            before = read_manifest(work, source_names)[0]
+            before = read_manifest(work, source_names)[1]
             folders = options["build_directories"]
             # A check may write there and a copy leaves it out, so nothing the task covers can live there.
             require_sources_outside_build_folders(source_names, folders)
@@ -1339,11 +1340,9 @@ class Workflow(Rules):
                 self.make_snapshot(original)
                 records = self.quality.green({**self.task, "red_tests": accepted} if accepted else self.task,
                                              work, evidence, original, self.data["edits"])
-            require(read_manifest(work, source_names)[0] == before, "Quality command changed candidate files")
-            require(all(p.relative_to(work).as_posix() in source_names
-                        or build_output(p.relative_to(work).as_posix(), folders)
-                        for p in work.rglob("*") if p.is_file() or p.is_symlink()),
-                    "Quality command wrote files outside build outputs")
+            changed, written = tree_changes(work, source_names, before, folders)
+            require(not changed, "Quality command changed candidate files")
+            require(not written, "Quality command wrote files outside build outputs")
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
             progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · "

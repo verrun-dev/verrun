@@ -18,7 +18,7 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, commit, initialize, metrics, progress, views, worktree
+from . import __version__, check, commit, initialize, metrics, progress, views, worktree
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
@@ -659,6 +659,9 @@ def build_parser():
     doctor.add_argument("--json", action="store_true", help=machine)
     doctor.add_argument("--auth", action="store_true",
                         help="also ask each configured provider's CLI whether it is signed in (no model call)")
+    commands.add_parser(
+        "check", help="run the build checks on the working tree: no model call, no task").add_argument(
+        "--json", action="store_true", help=machine)
     commands.add_parser("list", help="all tasks, one line each").add_argument(
         "--json", action="store_true", help=machine)
     status = commands.add_parser("status", help="where each task is and what to run next")
@@ -761,9 +764,12 @@ def flow_for(root, cfg, task, state, args):
     subscription, claude = permissions(cfg, args)
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
-    # Dependencies a check downloads stay here between tasks, in the ignored local area (cache_env).
-    kept = root / cfg["verrun"]["local_directory"] / "cache/consumers"
-    return Workflow(root, cfg, task, state, providers, Quality(cfg, kept))
+    return Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
+
+
+def check_cache(root, cfg):
+    """Where the dependencies a check downloads stay between runs, in the ignored local area (cache_env)."""
+    return root / cfg["verrun"]["local_directory"] / "cache/consumers"
 
 
 def show(flow, screen, args, *, dry=False):
@@ -1101,6 +1107,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         verdict = ready(found)
         emit(found) if args.json else print(doctor_text(root, found))
         return 0 if verdict else 1
+    if command == "check":  # the checks of [quality] on the working tree: no provider, no consent, no task
+        found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)
+        emit(found) if args.json else print(check.text(found))
+        return 0 if found["passed"] else 1
     if command == "setup":
         return setup(root, cfg, ask=input if interactive else None, provider=getattr(args, "provider", None))
     if command == "config":
