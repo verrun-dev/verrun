@@ -151,6 +151,26 @@ class ArgumentsTest(Suggest):
         self.assertEqual(str(refused.exception), SUBSCRIPTION_MISSING)
         self.assertFalse((self.root / ".verrun/local/suggest").exists())
 
+    def test_history_reads_a_commit_without_a_message_and_a_folder_with_other_letters(self):
+        (self.root / "src/kjøring").mkdir()
+        (self.root / "src/kjøring/a.py").write_text("A = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fix: Kjøring")
+        self.git("commit", "-q", "--allow-empty", "--allow-empty-message", "-m", "")
+        head = self.git("rev-parse", "HEAD~1")
+        code, output = self.suggest(self.answered(suggestion(
+            files=["src/kjøring/a.py"], evidence=[{"file": "", "quote": "", "commit": head}])), "--path", "src/kjøring")
+        self.assertEqual(code, 0, output)
+        self.assertIn("1. Reject a text given to double", output)
+        self.assertIn("1 src/kjøring/a.py", self.provider.calls[0]["prompt"])
+
+    def test_a_copy_that_cannot_be_made_leaves_nothing_behind_and_calls_nothing(self):
+        (self.root / "src/link.py").symlink_to("/etc/hosts")
+        with self.assertRaises(Blocked):
+            self.suggest(self.answered(suggestion()))
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(list((self.root / ".verrun/local/suggest").iterdir()), [])
+
     def test_a_provider_that_said_it_refuses_calls_is_not_called(self):
         earlier = self.root / ".verrun/local/suggest/earlier"
         earlier.mkdir(parents=True)
@@ -233,8 +253,8 @@ class OneCallTest(Suggest):
                 code, output = self.suggest(answer)
                 self.assertEqual((code, len(self.provider.calls)), (1, 1), output)
                 self.assertIn(f"No suggestions: {said}", output)
-                self.assertIn("The call was used and no other was made. What came back is in .verrun/local/suggest/",
-                              output)
+                self.assertIn("The call was used and no other was made. Its record, and what came back if anything "
+                              "did, is in .verrun/local/suggest/", output)
                 self.assertNotIn("1. ", output)
                 record = self.record()
                 self.assertTrue(record["failure"], "the one call is recorded with why it failed")
@@ -265,7 +285,7 @@ class CheckedTest(Suggest):
 
     def test_a_suggestion_outside_the_folder_is_dropped_when_a_folder_was_asked_for(self):
         self.dropped(suggestion(files=["src/calc.py", "tests/test_calc.py"]),
-                     "it expects to change tests/test_calc.py, outside src/", "--path", "src")
+                     "it expects to change 'tests/test_calc.py', outside src/", "--path", "src")
 
     def test_evidence_outside_the_folder_alone_is_not_enough_for_it(self):
         inside = suggestion(files=["tests/test_calc.py"], title="The one that holds",
@@ -284,11 +304,11 @@ class CheckedTest(Suggest):
                 ("a path out of the repository", [{"file": "../calc/src/calc.py", "quote": QUOTE, "commit": ""}],
                  "the file '../calc/src/calc.py' is not in the workspace"),
                 ("a quote that is not in the file", [{"file": "src/calc.py", "quote": "def triple(", "commit": ""}],
-                 "the quote from src/calc.py is not in that file exactly once"),
+                 "the quote from 'src/calc.py' is not in that file exactly once"),
                 ("a quote that is there twice", [{"file": "src/calc.py", "quote": "def ", "commit": ""}],
-                 "the quote from src/calc.py is not in that file exactly once"),
+                 "the quote from 'src/calc.py' is not in that file exactly once"),
                 ("an empty quote", [{"file": "src/calc.py", "quote": " ", "commit": ""}],
-                 "the quote from src/calc.py is not in that file exactly once"),
+                 "the quote from 'src/calc.py' is not in that file exactly once"),
                 ("a commit that does not exist", [{"file": "", "quote": "", "commit": "0123456789abcdef"}],
                  "the commit '0123456789abcdef' does not exist"),
                 ("an option where a commit should be", [{"file": "", "quote": "", "commit": "--all"}],
@@ -314,10 +334,13 @@ class CheckedTest(Suggest):
 
     def test_files_that_are_no_repository_paths_and_texts_that_cannot_be_shown_drop_the_suggestion(self):
         self.dropped(suggestion(files=["../outside.py"]), "the file '../outside.py' it expects to change is not a "
-                                                           "repository path")
-        self.dropped(suggestion(files=["docs/new.txt"]), "the file docs/new.txt it expects to change is outside the "
+                                                           "plain repository path")
+        self.dropped(suggestion(files=["docs/new.txt"]), "the file 'docs/new.txt' it expects to change is outside the "
                                                          "workspace")
-        self.dropped(suggestion(files=[]), "it names no files it expects to change")
+        self.dropped(suggestion(files=[]), "it does not name 1 to 20 files it expects to change")
+        self.dropped(suggestion(files=["src/a.py"] * 21), "it does not name 1 to 20 files it expects to change")
+        self.dropped(suggestion(title="hidden \x1b[2J text"), "its title is not plain text the controller can show")
+        self.dropped(suggestion(verification="a\u202eb"), "its verification is not plain text the controller can show")
         self.dropped(suggestion(benefit="hidden \x1b[2J text"), "its benefit is not plain text the controller can show")
         self.dropped(suggestion(request=""), "it has no request")
 
@@ -327,6 +350,98 @@ class CheckedTest(Suggest):
         self.assertEqual(code, 0, output)
         self.assertNotIn(secret, output)
         self.assertIn("Removes the token [redacted] from the log.", output)
+
+    def test_nothing_the_model_wrote_reaches_the_screen_or_the_record_raw(self):
+        secret = "sk-" + "a1" * 12
+        forged = "src/x\n\n9. Forged  [bug]\n   Start it      rm -rf"
+        for what, item in (("an escape in a file name", suggestion(files=["src/\x1b[2Jevil.py"])),
+                           ("lines in a file name", suggestion(files=[forged])),
+                           ("a credential in a file name", suggestion(files=[f"src/{secret}.py"])),
+                           ("a credential as the kind", suggestion(kind=secret)),
+                           ("a credential as the evidence file", suggestion(
+                               evidence=[{"file": f"src/{secret}.py", "quote": "x", "commit": ""}])),
+                           ("a file name outside the folder", suggestion(files=[f"tests/{secret}\x1b.py"]))):
+            with self.subTest(what):
+                self.setUp()
+                code, output = self.suggest(self.answered(item, suggestion(title="The one that holds")), "--path", "src")
+                self.assertEqual(code, 0, output)
+                saved = "".join(path.read_text() for path in self.records()[0].parent.iterdir())
+                for where in (output, saved):
+                    self.assertNotIn(secret, where)
+                    self.assertNotIn("\x1b", where)
+                self.assertNotIn("\n9. Forged", output)
+                self.assertIn("1 suggestion dropped", output)
+                self.assertIn("1. The one that holds", output)
+                self.assertNotIn("2. ", output)
+
+    def test_a_credential_broken_over_lines_is_not_saved_with_the_answer(self):
+        secret = "sk-" + "a1" * 12
+        broken = f"Removes the token {secret[:9]}\n{secret[9:]} from the log."
+        code, output = self.suggest(self.answered(suggestion(benefit=broken)))
+        self.assertEqual(code, 0, output)
+        saved = (self.records()[0].parent / "answer.json").read_text()
+        self.assertIn("Removes the token", saved)
+        for where in (output, saved):
+            self.assertNotIn(secret[9:], where)
+
+    def test_a_quote_is_redacted_before_it_is_cut_for_the_screen(self):
+        secret = "sk-" + "Zq9" * 9
+        line = "x" * 150 + " " + secret
+        (self.root / "src/calc.py").write_text((self.root / "src/calc.py").read_text() + f"# {line}\n")
+        code, output = self.suggest(self.answered(suggestion(
+            evidence=[{"file": "src/calc.py", "quote": f"# {line}", "commit": ""}])))
+        self.assertEqual(code, 0, output)
+        self.assertIn("1. Reject a text given to double", output)
+        self.assertNotIn("sk-Zq9", output)
+
+    def test_an_answer_of_another_form_than_the_schema_ends_one_suggestion_and_not_the_command(self):
+        for what, item in (("a list as the kind", suggestion(kind=["bug"])), ("a text as a suggestion", "x"),
+                           ("a number as the evidence", suggestion(evidence=7)),
+                           ("a number as an evidence item", suggestion(evidence=[7])),
+                           ("a list as the quote", suggestion(evidence=[{"file": "src/calc.py", "quote": [], "commit": ""}])),
+                           ("a table as a file", suggestion(files=[{}])), ("a number as the title", suggestion(title=7))):
+            with self.subTest(what):
+                self.setUp()
+                code, output = self.suggest(self.answered(suggestion(title="The one that holds"), item))
+                self.assertEqual(code, 0, output)
+                self.assertIn("1. The one that holds", output)
+                self.assertIn("1 suggestion dropped", output)
+                self.assertIn("suggestion 2: ", output)
+                self.assertEqual((len(self.provider.calls), self.record()["suggestions"]), (1, 1))
+
+    def test_the_line_shown_is_the_line_of_the_first_text_in_the_quote(self):
+        text = (self.root / "src/calc.py").read_text()
+        line = text.splitlines().index(QUOTE) + 1
+        for quote in (QUOTE, "\n" + QUOTE, "\n\n" + QUOTE + "\n    return a * 2"):
+            with self.subTest(quote):
+                self.assertEqual(text.count(quote), 1)
+                code, output = self.suggest(self.answered(suggestion(
+                    evidence=[{"file": "src/calc.py", "quote": quote, "commit": ""}])))
+                self.assertIn(f"Evidence      src/calc.py:{line} · {QUOTE}", output)
+        path = self.root / "src/calc.py"
+        path.write_text(text + "\n    \ndef triple(a):\n    return a * 3\n")
+        code, output = self.suggest(self.answered(suggestion(
+            evidence=[{"file": "src/calc.py", "quote": "    \ndef triple(a):", "commit": ""}])))
+        self.assertIn(f"Evidence      src/calc.py:{path.read_text().splitlines().index('def triple(a):') + 1} · def triple", output)
+
+    def test_a_quote_that_overlaps_itself_or_crosses_other_line_endings_is_not_found_once(self):
+        path = self.root / "src/calc.py"
+        path.write_bytes(path.read_bytes() + b"# ababab\r\n# crlf one\r\n# crlf two\r\n")
+        self.dropped(suggestion(evidence=[{"file": "src/calc.py", "quote": "abab", "commit": ""}]),
+                     "the quote from 'src/calc.py' is not in that file exactly once")
+        self.dropped(suggestion(evidence=[{"file": "src/calc.py", "quote": "# crlf one\n# crlf two", "commit": ""}]),
+                     "the quote from 'src/calc.py' is not in that file exactly once")
+        code, output = self.suggest(self.answered(suggestion(
+            evidence=[{"file": "src/calc.py", "quote": "# crlf one\r\n# crlf two", "commit": ""}])))
+        self.assertIn("· # crlf one", output)
+        self.assertNotIn("dropped", output)
+
+    def test_a_name_git_would_take_for_something_else_is_no_commit(self):
+        (self.root / "abcdef1").write_text("a file named like a hash\n")
+        for name in ("HEAD", "main", "abcdef1", "-1"):
+            with self.subTest(name):
+                self.dropped(suggestion(evidence=[{"file": "", "quote": "", "commit": name}]),
+                             f"the commit '{name}' does not exist")
 
     def test_at_most_three_are_shown_and_a_sixth_is_never_read(self):
         items = [suggestion(title=f"Suggestion {number}", request=f"Suggestion {number}\n\nText.") for number in range(1, 7)]
@@ -361,6 +476,19 @@ class CheckedTest(Suggest):
         self.assertEqual(found["suggestions"][0]["known"], None)
         self.assertIn("[CODEX/refiner] starting", self.said.getvalue(), "what the call says is on standard error")
         self.assertIn("[MODEL] suggest · refiner", self.said.getvalue())
+
+
+class KnownMatchTest(unittest.TestCase):
+    def test_the_same_text_is_a_known_task_also_under_another_title(self):
+        from verrun.core import sha
+        cfg = {"tasks": {"F007": {"id": "F007", "title": "Imported under its own title",
+                                  "intake_hash": sha("First line\n\nThe same text.".encode())}}}
+        entries = [{"id": "F007", "status": "Completed"}]
+        self.assertEqual(suggest.known_match(cfg, entries, "A title", "First line\n\nThe same text.\n"),
+                         {"id": "F007", "status": "Completed"})
+        self.assertIsNone(suggest.known_match(cfg, entries, "A title", "First line\n\nAnother text."))
+        self.assertEqual(suggest.known_match(cfg, [], "imported, under its OWN title", "x"),
+                         {"id": "F007", "status": "unknown"})
 
 
 class KnownTaskTest(fast.FastFlow):

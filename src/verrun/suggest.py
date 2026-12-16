@@ -8,6 +8,7 @@ is registered, read for writing or started: the search writes its own record and
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -21,7 +22,7 @@ from .intake import KINDS, title_key
 from .metrics import engine_identity
 from .providers import NAMES, ProcessFailure, effort_of, redact
 from .rules import validate_findings
-from .workflow import AGENTS_LIMIT, answer, read_agents, recorded_call, redact_saved, require_quota
+from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
 
 FOLDER = "suggest"  # in the local directory: its result.json files are where the quota of every call is read
 ROLE = "refiner"  # the role that turns a request into a specification also looks for requests: same model, same effort
@@ -64,6 +65,9 @@ def arguments(root, cfg, kind, path):
     return folder, names
 
 
+PLAIN_NAMES = ("-c", "core.quotePath=false")  # file names as they are, not quoted and escaped
+
+
 def git_text(root, *args):
     return git_read(root, *args).decode("utf-8", errors="replace")
 
@@ -73,10 +77,11 @@ def history(root, folder):
     limit = ["--", folder] if folder else []
     recent = git_text(root, "log", f"-n{COMMITS}", "--format=%h %s", *limit).strip()
     touched = {}
-    for block in git_text(root, "log", f"-n{FIX_COMMITS}", "--format=%x00%s", "--name-only", *limit).split("\0")[1:]:
-        subject, *files = [line for line in block.splitlines() if line.strip()]
+    listed = git_text(root, *PLAIN_NAMES, "log", f"-n{FIX_COMMITS}", "--format=%x00%s%x01", "--name-only", *limit)
+    for block in listed.split("\0")[1:]:
+        subject, _, files = block.partition("\1")  # a commit can have no message, and no files
         if re.match(r"fix\b", subject, re.I):
-            for name in files:
+            for name in filter(str.strip, files.splitlines()):
                 touched[name] = touched.get(name, 0) + 1
     fixed = sorted(touched.items(), key=lambda item: (-item[1], item[0]))[:15]
     where = f" under {folder}" if folder else ""
@@ -123,26 +128,40 @@ def evidence(root, cfg, names, item, folder):
         require_dropped(COMMIT.fullmatch(commit) and subprocess.run(
             ["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True).returncode == 0,
             f"the commit {commit[:40]!r} does not exist")
-        subject = git_text(root, "log", "-1", "--format=%h %s", commit).strip()
-        touched = git_text(root, "show", "--name-only", "--format=", commit).splitlines()
+        subject = git_text(root, "log", "-1", "--format=%h %s", commit, "--").strip()
+        touched = git_text(root, *PLAIN_NAMES, "show", "--name-only", "--format=", commit, "--").splitlines()
         return {"shown": "commit " + clean(subject, "commit subject"), "code": True,
                 "inside": bool(folder) and any(name.startswith(folder + "/") for name in touched)}
     require_dropped(file in names and selected(cfg, file), f"the file {file[:200]!r} is not in the workspace")
     try:
-        text = safe_path(root, file).read_text(encoding="utf-8")
+        path = safe_path(root, file)
+        require_dropped(path.stat().st_size <= EVIDENCE_FILE, f"the file {file!r} is too large to search for a quote")
+        text = path.read_bytes().decode("utf-8")  # as it is on disk: no line ending is translated
     except (VerrunError, OSError, UnicodeDecodeError):
         raise Dropped(f"the file {file!r} could not be read") from None
-    require_dropped(quote.strip() and text.count(quote) == 1,
-                    f"the quote from {file} is not in that file exactly once")
-    line = text[:text.index(quote)].count("\n") + 1 + (len(quote) - len(quote.lstrip("\n")))
-    first = next(part.strip() for part in quote.splitlines() if part.strip())
+    at = text.find(quote) if quote.strip() else -1
+    require_dropped(at >= 0 and text.find(quote, at + 1) < 0, f"the quote from {file!r} is not in that file exactly once")
+    parts = quote.split("\n")
+    blank = next(number for number, part in enumerate(parts) if part.strip())  # lines of the quote before its text
+    line = text[:at].count("\n") + 1 + blank
     rules = cfg["file_rules"]  # code by its extension, or any file of a production or test folder, such as a build file
-    return {"shown": f"{file}:{line} · " + clean(first[:160], "quote"),
+    # Redacted before it is cut: a credential that the cut would halve is not shown as its first half.
+    return {"shown": f"{file}:{line} · " + clean(redact_saved(parts[blank].strip())[:160], "quote"),
             "code": rules.is_source(file) or rules.category(file) in {"production", "test"},
             "inside": bool(folder) and file.startswith(folder + "/")}
 
 
 REQUEST_ACCEPTED = 8000  # characters of a request text; register itself takes more
+EVIDENCE_FILE = 2 * 1024 * 1024  # bytes of a file that is searched for a quote
+FILES_ACCEPTED = 20  # files one suggestion may expect to change
+# What a model's answer can make the checks raise besides Dropped. It ends one suggestion, never the command.
+UNREADABLE = (TypeError, ValueError, KeyError, AttributeError, OSError, subprocess.SubprocessError, VerrunError)
+
+
+def reason_text(text):
+    """A reason as it is shown and saved. It can quote what the model wrote: on one line, with no character a
+    terminal acts on, and with no credential."""
+    return redact_saved(printable(" ".join(str(text).split())))[:400]
 
 
 def clean_request(text):
@@ -161,11 +180,11 @@ def clean_request(text):
 def redacted(value):
     """The answer as it is saved: every text in it redacted, its form kept."""
     if isinstance(value, str):
-        return redact(value)
+        return redact_saved(value)
     if isinstance(value, list):
         return [redacted(item) for item in value]
     if isinstance(value, dict):
-        return {redact(key): redacted(item) for key, item in value.items()}
+        return {redact_saved(str(key)): redacted(item) for key, item in value.items()}
     return value
 
 
@@ -178,7 +197,7 @@ def examine(root, cfg, names, item, kind, folder):
     """One suggestion as it is shown, or Dropped with the reason."""
     require_dropped(isinstance(item, dict), "it is not an object")
     found = item.get("kind")
-    require_dropped(found in KINDS, f"its kind {str(found)[:40]!r} is not a task kind")
+    require_dropped(isinstance(found, str) and found in KINDS, f"its kind {str(found)[:40]!r} is not a task kind")
     require_dropped(kind is None or found == kind, f"its kind is {found}, and {kind} was asked for")
     texts = {}
     for key in ("title", "benefit", "verification", "request"):
@@ -188,17 +207,21 @@ def examine(root, cfg, names, item, kind, folder):
     checked = [evidence(root, cfg, names, entry, folder) for entry in item["evidence"][:6]]
     require_dropped(any(entry["code"] for entry in checked), "none of its evidence is code, a test or a commit")
     files = item.get("files")
-    require_dropped(isinstance(files, list) and files and all(isinstance(name, str) for name in files),
-                    "it names no files it expects to change")
+    require_dropped(isinstance(files, list) and 0 < len(files) <= FILES_ACCEPTED
+                    and all(isinstance(name, str) for name in files),
+                    f"it does not name 1 to {FILES_ACCEPTED} files it expects to change")
     for name in files:
         try:
+            # A name is shown as it is, so it must already be what clean would make of it: plain text on one
+            # line with nothing redacted.
+            require_dropped(clean(name, "file name") == name, "is not plain")
             relative_path(name)
-        except VerrunError:
-            raise Dropped(f"the file {name[:200]!r} it expects to change is not a repository path") from None
-        require_dropped(selected(cfg, name), f"the file {name} it expects to change is outside the workspace")
+        except (Dropped, VerrunError):
+            raise Dropped(f"the file {name[:200]!r} it expects to change is not a plain repository path") from None
+        require_dropped(selected(cfg, name), f"the file {name!r} it expects to change is outside the workspace")
     if folder:
         for name in files:
-            require_dropped(name.startswith(folder + "/"), f"it expects to change {name}, outside {folder}/")
+            require_dropped(name.startswith(folder + "/"), f"it expects to change {name!r}, outside {folder}/")
         require_dropped(any(entry["inside"] for entry in checked),
                         f"none of its evidence is a file in {folder}/ or a commit that touched it")
     return {"kind": found, **texts, "evidence": [entry["shown"] for entry in checked], "files": list(files)}
@@ -237,11 +260,14 @@ def search(root, cfg, local, providers, kind, scope):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"suggest-{ROLE}-", dir=home))
     label = run_dir.relative_to(root).as_posix()
-    schema = run_dir / "schema.json"
-    write_json(schema, SCHEMA)
-    work = run_dir / "snapshot"
-    snapshot(root, work, base)
-    signature = tree_signature(work)
+    schema, work = run_dir / "schema.json", run_dir / "snapshot"
+    try:
+        write_json(schema, SCHEMA)
+        snapshot(root, work, base)
+        signature = tree_signature(work)
+    except BaseException:  # no call was started: nothing of this run is kept
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
     start, timer = now(), time.monotonic()
     progress.say(f"[MODEL] suggest · {ROLE} · {model['provider']}/{model['model']} · {effort_text(effort_of(model))} "
                  "· looks for small tasks worth starting · one call")
@@ -265,12 +291,14 @@ def search(root, cfg, local, providers, kind, scope):
                     kept["known"] = known_match(cfg, entries, kept["title"], kept["request"])
                     found["suggestions"].append(kept)
                 except Dropped as reason:
-                    found["dropped"].append(f"suggestion {number}: {reason}")
+                    found["dropped"].append(reason_text(f"suggestion {number}: {reason}"))
+                except UNREADABLE as error:  # not the form the schema asks for, in a place no check names
+                    found["dropped"].append(f"suggestion {number}: it could not be read ({type(error).__name__})")
             record.update(suggestions=len(found["suggestions"]), dropped=found["dropped"])
     except (Blocked, ProcessFailure) as error:
         # One call was started and is recorded. No second one is made, whatever came back.
         kind_of = getattr(error, "kind", None)
-        found["failure"] = "the call ran out of time" if kind_of == "timeout" else str(error) or kind_of
+        found["failure"] = "the call ran out of time" if kind_of == "timeout" else reason_text(str(error) or kind_of)
         found["suggestions"], found["dropped"] = [], []
     return found
 
@@ -289,7 +317,8 @@ def text(found):
              f"One model call was made ({found['provider']} {found['model']}). Its record is in {found['record']}."]
     if found["failure"]:
         return "\n".join([*lines, "", f"No suggestions: {found['failure']}",
-                          f"The call was used and no other was made. What came back is in {found['record']}."])
+                          "The call was used and no other was made. Its record, and what came back if anything "
+                          f"did, is in {found['record']}."])
     shown = found["suggestions"][:SHOWN]
     if not shown:
         lines += ["", "No suggestions. That is a valid answer: nothing held that was small, useful and backed by "
