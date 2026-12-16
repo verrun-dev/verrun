@@ -4,164 +4,191 @@
 [![Release](https://img.shields.io/github/v/release/verrun-dev/verrun?include_prereleases&label=release)](https://github.com/verrun-dev/verrun/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**Automate the work. Keep the control.**
+**Describe a change in one sentence. Get back a tested, reviewed commit on its own branch.**
 
-Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has the result reviewed in a separate model call, and ends with a commit on a local task branch that you merge yourself.
+Verrun (Verified Run) is a command-line tool that puts the AI coding CLI you already subscribe to through a fixed process: agree on the scope, write the tests, make the change, run your own build, review the result. The models propose. Verrun decides what they may change, runs the checks itself, and stops when it needs you.
 
-> **Preview, 0.1.2.** Verrun has completed tasks with real models on a Maven/Kotlin library ([httpkt](https://github.com/httpkt/httpkt)) and a Spring Boot 3 application ([httpkt-spring-boot-demo](https://github.com/httpkt/httpkt-spring-boot-demo)), and its tests run whole tasks on a Python `unittest` example project. Expect rough edges elsewhere.
+- **You keep control.** You approve the scope and merge the branch yourself. Verrun never merges or pushes.
+- **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
+- **It runs on your machine.** It uses the `codex`, `claude` or `agy` command you are signed in to. No API keys, no server, no account with Verrun.
 
-## Local-first, inference at the provider
+> **Preview, 0.1.2.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
 
-| On your machine | At the AI provider |
-| --- | --- |
-| Verrun itself: Python 3.11+, standard library only | Model inference on prompts and relevant project context |
-| Git, and your project's own build and test commands | Reached through the official CLI you are signed in to: `codex`, `claude` or `agy` |
-| All task state, in `.verrun/` in your repository | Usage is charged to the account signed in to that CLI |
+## Get started
 
-Verrun uses no API keys, never reads or stores a provider's sign-in, and never falls back to paid API usage. No server, no database, no account with Verrun.
+You need macOS or Linux, Python 3.11+, Git, and one AI subscription with its CLI signed in:
 
-**One subscription is enough.** `verrun setup --provider codex`, `claude` or `gemini` puts every role on that provider; writers and reviewers still run in separate sessions. With two or three subscriptions, the work is reviewed by another provider than the one that wrote it. Use `verrun models` to see the configured models and review mode before starting a task.
+| Subscription | CLI | Sign in |
+| --- | --- | --- |
+| ChatGPT | `codex` | `codex login`, and choose ChatGPT |
+| Claude | `claude` | `claude auth login --claudeai` |
+| Google | `agy` | open `agy` and sign in with Google |
 
-## Install
-
-You need macOS or Linux, Python 3.11+, Git, and one signed-in provider CLI. Verrun has no third-party Python dependencies. The preview is a tag on GitHub and a formula in a Homebrew tap; it is not on PyPI yet.
-
-Pick one of the two routes.
-
-### Homebrew
+**1. Install**
 
 ```sh
 brew install verrun-dev/tap/verrun
-verrun --version
 ```
 
-### pipx
+Or with pipx: `pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.2`
 
-```sh
-pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.2
-verrun --version
-```
-
-Both install the same released preview.
-
-### Providers, CLIs and sign-in
-
-| Provider | `--provider` | CLI | Sign in |
-| --- | --- | --- | --- |
-| Codex | `codex` | `codex` | Run `codex login` and choose ChatGPT |
-| Claude | `claude` | `claude` | Run `claude auth login --claudeai` |
-| Gemini | `gemini` | `agy` | Open `agy` and sign in with Google |
-
-Your provider account controls purchased credits and extra usage. Check those settings before running a task. Verrun limits the number of calls, which can vary in token usage.
-
-To follow `main`, link the cloned repository's `verrun` script into a directory on your PATH. Run `git pull` in the clone to update it.
-
-## Quick start
-
-Start in a Git project you can build locally with Maven, the Gradle wrapper or Python `unittest`; `init` proposes checks for those three. For other projects, [configure the build checks manually](docs/guide.md#the-build-checks-are-configuration). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
+**2. Set up your project.** Stand in a Git repository that builds with Maven, the Gradle wrapper or Python `unittest`.
 
 ```sh
 cd ~/git/my-project
-verrun init       # review the proposed checks and type y to accept
-verrun doctor
+verrun init
+```
+
+`init` shows the build and test commands it found. Type `y` to accept them, then press Enter to go on to setup, where you choose your provider.
+
+**3. Check that your build works in Verrun.** This calls no model and changes no source file.
+
+```sh
+verrun check
+```
+
+**4. Start with something small**
+
+```sh
 verrun new bug "Describe a small bug and how to reproduce it"
 ```
 
-- `init` proposes checks for Maven, for a Java or Kotlin project with the Gradle wrapper and for Python `unittest`, and shows the commands before asking to save them. At `[y/N]`, type `y` to save the checks. Pressing Enter declines them.
-- If README.md or AGENTS.md is missing or empty, `init` in a terminal offers to draft it with one model call that you see before anything is written, or you write it yourself and run `init` again. Without a terminal, `init` makes no model call and does not create the missing or empty document; it says what is missing.
-- If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. Run `verrun init` again and accept the checks, or configure them manually before starting a task.
-- When `init` finishes cleanly in a terminal, it asks `Continue to setup now? [Y/n]`; Enter continues, so you choose the provider and sign in there. If you answered no, run `verrun setup --provider codex` yourself (or `claude`, `gemini`). With no accepted checks, `setup --provider` is unavailable: plain `verrun setup` only saves your personal provider choice and consents.
-- `.verrun/verrun.toml`, `.verrun/.gitignore`, any `.verrun/policies/` and `.verrun/agents/` overrides, and your `README.md` and `AGENTS.md` belong in Git. `.verrun/verrun.local.toml` and everything under `.verrun/local/` stay local; `init` writes the ignore rules for them.
-- Not sure what to start with? `verrun suggest` proposes up to three small tasks with one model call, each with the `verrun new` command that starts it. It shows only suggestions whose evidence it found in your code or Git history, and it changes nothing.
-- For your first run, read the proposed scope and the final diff before approving. Use the task ID printed by Verrun in the commands below.
+Verrun asks before it calls a model, shows the scope for you to approve, and asks again before the change is final. Lost track? `verrun status` always shows where a task is and the exact command that comes next.
+
+**5. Read the change and commit it.** Use the task ID Verrun printed.
 
 ```sh
-verrun status F001
 verrun diff F001
-verrun commit F001    # after final approval
+verrun commit F001
 ```
 
-- `verrun report F001` reports the saved state, also after the source changed, and never changes the task. `verrun report --stats` (`--json` for JSON) shows totals over every saved task: outcomes, model calls, corrections since the latest baseline, tokens per role and provider, active time, and the cost per completed task with the cost of cancelled tasks included. It uses no model, network or Git. A value nobody recorded is shown as not measured. A task you delivered by hand is not recorded, so it counts as cancelled and not as completed.
-- Once you know the workflow, `verrun new bug "Describe the bug" --auto --max-calls 7` preapproves the run with a hard cap of seven calls for that task. It can stop at a checkpoint when the limit is reached or a check fails. Follow the next command shown by `verrun status` to resume with the same task ID.
-- The result is a verified commit on a local branch such as `verrun/F001`. Verrun never automatically pushes or merges.
+The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 
-## The Fast workflow
+<details>
+<summary>Good to know the first time</summary>
+
+- **No idea what to start with?** `verrun suggest` proposes up to three small tasks, with one model call.
+- **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved.
+- **Another build tool?** You can [write the checks yourself](docs/guide.md#the-build-checks-are-configuration), about 25 lines. npm and pytest have no tested example yet.
+- **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.
+- **Costs.** Calls count against your subscription. Purchased credits and extra usage are settings in your provider account, so check them first. Verrun limits the number of calls, not their size.
+
+</details>
+
+## Let it run by itself
+
+```sh
+verrun new bug "add subtracts instead of adding" --auto --max-calls 7
+```
+
+`--auto` answers the approvals for that one command and ends in the local commit. `--max-calls` is a hard limit. This is the output of the repository's own example test, which uses stand-in models, shortened and with explanations added:
+
+```text
+[MODEL] F001 · refine · turns your description into a specification and proposes the scope
+        scope: tests/test_calc.py, src/calc.py
+[MODEL] F001 · tests · writes the tests
+[CHECK] TEST-RED · passed · 3 tests          the new test fails without the fix, as it should
+[MODEL] F001 · implement · writes the change
+[CHECK] UNITTEST · passed · 3 tests          your own build and tests pass
+[MODEL] F001 · final-review · APPROVED
+[VERRUN] Automatic run finished: F001 is committed as d860c387b6 on verrun/F001.
+         Nothing was merged or pushed: read it, then merge it yourself.
+```
+
+It stops and saves the task when something needs a person, such as a build that fails without the change, a limit that is reached or an existing test that must change. `verrun resume F001 --auto` continues from there.
+
+## How it works
 
 ```mermaid
 flowchart TD
-    D["Your sentence"] --> R["Model · Refine into a specification and a scope"]
-    R --> S{"You approve the scope?"}
-    S -->|No| X["Task saved; your branch is unchanged"]
-    S -->|Yes| T["Model · Write tests"]
-    T --> RED["RED · the new test fails for the expected reason, where required"]
-    RED --> I["Model · Implement the change"]
-    I --> G["GREEN · your project's build and tests pass"]
-    G --> V["Model · Independent review of the verified diff"]
-    V --> A{"Approve the verified candidate?"}
-    A -->|Yes| M["Manual commit · you run verrun commit F001 · local commit on verrun/F001"]
-    A -->|Yes, run started with --auto| U["Automatic commit · --auto commits the verified candidate on verrun/F001"]
-    A -->|No| X
+    A["You describe the change"] --> B["Refine: specification and scope"]
+    B --> C{"You approve the scope"}
+    C -->|"Fast: small, low risk"| T["Write the tests"]
+    C -->|"Standard: larger or riskier"| P["Write a plan"]
+    P --> Q["Independent plan reviews"]
+    Q -->|"changes wanted"| P
+    Q --> R{"You approve the plan"}
+    R --> T
+    T --> RED["RED: the new test fails for the right reason"]
+    RED --> I["Make the change"]
+    I --> G["GREEN: your build and tests pass"]
+    G -->|"fails"| I
+    G --> V["Independent review of the change"]
+    V -->|"changes wanted"| I
+    V --> D{"You approve the result"}
+    D --> E["Local commit on verrun/F001"]
+    E --> M["You merge it"]
+    classDef you fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d;
     classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
-    class R,T,I,V model;
+    classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16;
+    class A,C,R,D,M you;
+    class B,T,P,Q,I,V model;
+    class RED,G,E engine;
 ```
 
-Four model calls in a run that goes through; a task on existing tests skips the test writer. A failed check or a review that wants changes can add calls, within the limit you set.
+**Blue is you, purple is a model call, green is Verrun.** Every step is saved, so a stopped task continues where it was. RED is skipped for work that cannot have a failing test first, such as documentation; the scope you approve says which applies.
 
 | | Fast | Standard |
 | --- | --- | --- |
-| For | Small, low-risk changes | More design, a larger change or higher risk |
-| Steps | The diagram above | A written plan, reviewed independently by an architect and a tester and approved by you, before any test or code |
-| Model calls in a run that goes through | Usually 4 | Usually 7 |
+| For | Small, low-risk changes | Larger changes, design or higher risk |
+| Adds | | A plan, reviewed by an architect and a tester before any code |
+| Model calls when nothing has to be redone | Usually 4 | Usually 7 |
 
-The refiner recommends one and you decide when you approve the scope. Security-relevant work runs on Standard, with a security review of the plan and of the candidate.
+Verrun recommends one and you decide. Security work always runs on Standard, with a security review as well.
 
-## What a run looks like
+### The parts
 
-One task, from the sentence to the local commit, shortened where marked. It comes from the repository's own example test: the real `verrun`, Git and `unittest`, with stand-in models, so the model calls take no time.
-
-```text
-$ verrun new bug "add subtracts instead of adding" --auto --max-calls 7
-[MODEL] F001 · refine · refiner · codex/gpt-6.2-sol · effort high · turns your description into a specification and proposes the scope
-[VERRUN] REFINED · ready · low · fast
-…the specification and the scope: tests/test_calc.py, src/calc.py, RED before GREEN…
-[MODEL] F001 · tests · test_writer · gemini/gemini-4-hydrogen-medium · model preset · writes the tests
-[CHECK] TEST-RED · passed · 3 tests · .verrun/local/F001/red-evidence-q_3yki60
-[MODEL] F001 · implement · developer · codex/gpt-6.2-sol · effort medium · writes the change
-[CHECK] whitespace · passed · 2 files · .verrun/local/F001/green-evidence-4y6mnxul
-[CHECK] UNITTEST · passed · 3 tests · .verrun/local/F001/green-evidence-4y6mnxul
-[MODEL] F001 · final-review · code_reviewer · claude/claude-opus-5-5 · effort high · reviews the verified candidate independently
-[MODEL] final-review · APPROVED · 0 s · .verrun/local/F001/final-review-code_reviewer-84zw5zo5/report.md
-[VERRUN] Automatic run finished: F001 is committed as d860c387b6 on verrun/F001. Nothing was merged or pushed: read it, then merge it yourself.
-$ git status --short    # prints nothing: your branch and working tree are as they were
+```mermaid
+flowchart LR
+    CLI["verrun command line"] --> CORE["Verrun core"]
+    CORE --> POL["Approvals and evidence"]
+    CORE --> FLOW["Workflow: Fast and Standard"]
+    CORE --> BUILD["Your build and tests"]
+    CORE --> AI["AI providers, through their own CLI"]
+    BUILD --> MVN["Maven"]
+    BUILD --> GRD["Gradle wrapper"]
+    BUILD --> PY["Python unittest"]
+    BUILD --> OTHER["Other tools, with your own settings"]
+    AI --> CODEX["Codex"]
+    AI --> CLAUDE["Claude"]
+    AI --> GEMINI["Gemini"]
 ```
 
-`[MODEL]` lines are calls on your subscriptions, four in all here. `[CHECK]` and `[VERRUN]` lines are local work that calls no model.
+One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemini`) uses it for every role, and the reviewer still gets a session of its own. With two or three, another provider than the writer does the review.
 
-## What it guarantees
+## What you can rely on, and what not
 
-| | |
+| Verrun makes sure that | |
 | --- | --- |
-| Two pipelines | Fast for small, low-risk changes; Standard adds a reviewed plan |
-| Hard budgets | A hard call cap with `--auto --max-calls N` and a bounded number of correction rounds. A provider can still refuse a call when your allowance runs out |
-| Quota | `verrun status ID` shows the latest limits Claude reported for that task. If Claude refused calls until a known reset time, Verrun waits for you to [resume](docs/guide.md#when-a-provider-runs-out-of-quota) and skips calls to Claude before that time |
-| Tests that ran | Every candidate passes your project's own build and test commands (GREEN). The scope you approve also says whether new tests must first fail for the expected reason without the change (RED). That needs tests that can run before the change; tests of code that does not exist yet, tasks on existing tests and documentation tasks are verified by GREEN alone. The evidence is the test reports |
-| Independent review | Every review is a separate model call in a session of its own, with the diff and the build results and not the writer's conversation. By default it runs on another provider than the writer; with one subscription it runs on the same provider, in that separate session. Security-relevant changes get a security review |
-| Approvals that bind | An approval covers one exact scope or candidate; when the source, the specification or the rules change, it no longer applies |
-| Resumable | Every stage is checkpointed; a stopped run continues with one command |
-| Git-native | Work happens in copies and optional worktrees; the outcome is a local commit on a task branch |
+| Models stay in scope | A model proposes edits. Verrun applies them only to the files you approved |
+| Tests really ran | The proof is your build's own test reports, not what a model says. A test that failed in RED must pass in GREEN |
+| Reviews are independent | The reviewer gets the change and the test results, not the writer's conversation |
+| An approval means one thing | It covers one exact scope or change. If the source, the specification or the rules change, you are asked again |
+| Runs are bounded | Calls beyond the approved number need your yes or fit the limit you typed |
 
-## What it does not do
+> **Verrun is not a sandbox.** Your build and tests run as ordinary processes on your machine, as you, with the generated code in them. Use it only on repositories you would build yourself.
 
-No local model inference, no API-key mode, no automatic merge or push, no server, database or GUI.
+Verrun also does not run models locally, use API keys, merge, push, or have a server or GUI. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
 
-Verrun is not a sandbox. The build and test commands you approve run as ordinary local processes: your project's code, with the generated change in it, on your machine and as you. Do not point it at a repository you would not build yourself. What Verrun controls is which files a model may change, which commands run, and what an approval covers.
+## Everyday commands
 
-Build checks are proposed for Maven, Gradle with the wrapper and Python `unittest` only; other projects write the roughly 25 lines of settings themselves, and npm and pytest have no tested example. The Gradle proposal is tried on one Java project with one Gradle project in it; Kotlin and builds with several projects are proposed from the same rules and not yet tried on a real build, and Kotlin Multiplatform, Android, composite builds and nested projects get no proposal.
+| Command | What it does |
+| --- | --- |
+| `verrun new "..."` | Start a task |
+| `verrun status` | Where every task is, and what comes next |
+| `verrun resume F001` | Continue a task that stopped |
+| `verrun diff F001` | Show the change |
+| `verrun commit F001` | Commit the approved change on its own branch |
+| `verrun check` | Run your build checks, without a model |
+| `verrun suggest` | Get up to three small tasks to start with |
+| `verrun report --stats` | Calls, tokens and time over all tasks |
+| `verrun doctor` | What is installed and what is missing |
 
 ## More
 
-- [Guide](docs/guide.md): workflows, commands, approvals, settings.
-- [Roadmap](docs/ROADMAP.md): what is open and what comes next, in order, including the first task of developing Verrun with Verrun.
-- [Releasing](docs/RELEASING.md) and [moving from Factory](docs/MIGRATING.md), the name this tool had before 0.1.0.
-- [Contributing](CONTRIBUTING.md): what is welcome during the preview, and how to run the tests.
+- [Guide](docs/guide.md): every command, approval and setting.
+- [Roadmap](docs/ROADMAP.md): what comes next, and what is not built.
+- [Changelog](CHANGELOG.md): what changed, and how to upgrade.
+- [Contributing](CONTRIBUTING.md): bug reports and experience from real projects are welcome.
+- [Moving from Factory](docs/MIGRATING.md), the name before 0.1.0.
 - License: [Apache 2.0](LICENSE).

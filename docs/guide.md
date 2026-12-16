@@ -4,7 +4,7 @@ Verrun turns a short change request into a tested Git commit on a dedicated loca
 
 Verrun runs on your machine and orchestrates the official command-line tools of AI providers you already subscribe to (`codex`, `claude`, `agy`). The models themselves run at the provider: Verrun does no local model inference, uses no API keys and never falls back to paid API usage.
 
-[Quick start](#quick-start) · [Fast and Standard workflows](#how-a-request-becomes-a-commit) · [Install](../README.md#install) · [Apache 2.0 license](../LICENSE)
+[Quick start](#quick-start) · [Fast and Standard workflows](#how-a-request-becomes-a-commit) · [Install](../README.md#get-started) · [Apache 2.0 license](../LICENSE)
 
 ## Quick start
 
@@ -17,7 +17,7 @@ verrun setup    # only if you answered no, or to change your choices later
 
 Init reads the repository without running any of its commands and creates your personal settings file, which Git ignores. In a Maven project, in a Java or Kotlin project built with the Gradle wrapper and in a Python project tested with `unittest` it proposes the build and test settings and writes them only after your yes. Setup checks your tools, guides you through sign-in when needed and saves your consents. It makes no model call.
 
-Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. From a clone of Verrun, `./verrun` at its top does the same as the installed command, and hints show the command as you started it. [Install](../README.md#install) has the ways to get the command.
+Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. From a clone of Verrun, `./verrun` at its top does the same as the installed command, and hints show the command as you started it. [Install](../README.md#get-started) has the ways to get the command.
 
 Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
 
@@ -434,7 +434,7 @@ The consent is your statement, not something Verrun can verify. A program cannot
 
 ### Display
 
-`[display]` in [verrun.toml](verrun.toml) sets `markdown`, `diff`, `syntax_highlighting`, `theme` and `width`, all `auto` by default, `diff_viewer`, which is `terminal` by default, and `worktree`, which is `off` by default. The same section in your `verrun.local.toml` overrides them for you. `auto` leaves theme and width to each tool and the terminal. If that gives poor contrast, set `theme = "light"` or `"dark"`, or export `VERRUN_THEME=light` for your own shell. `NO_COLOR=1` turns the tools off. Verrun changes no global Git or terminal configuration.
+`[display]` in [verrun.toml](../src/verrun/defaults/verrun.toml) sets `markdown`, `diff`, `syntax_highlighting`, `theme` and `width`, all `auto` by default, `diff_viewer`, which is `terminal` by default, and `worktree`, which is `off` by default. The same section in your `verrun.local.toml` overrides them for you. `auto` leaves theme and width to each tool and the terminal. If that gives poor contrast, set `theme = "light"` or `"dark"`, or export `VERRUN_THEME=light` for your own shell. `NO_COLOR=1` turns the tools off. Verrun changes no global Git or terminal configuration.
 
 ## When a provider runs out of quota
 
@@ -446,7 +446,7 @@ verrun resume F001 --provider claude
 
 Claude reports its subscription limits with every call: how much of the five-hour and the seven-day window is used, when each resets, and whether extra usage is off. Verrun keeps that report with the call, reads nothing else for it and makes no extra call. `verrun status ID` shows the last report per provider and when it was made, as a line such as `claude: 5 h 27% used, resets 2026-12-12 20:30 UTC · 7 days 43% used, … · extra usage off (from its call at …)`. A provider that reported nothing is not shown, and is never taken to have quota left. When the last report says the provider refuses calls until a given time, the next call to it stops before it starts, so it uses none of the approved calls, and the message names that time. Codex and Gemini report no limits with their calls, so Verrun learns of their quota only when a call is refused.
 
-The remaining model stages of F001 then run on Claude. The interrupted stage starts again, completed stages and approvals are kept, and the next `resume` remembers the choice. Add `--model NAME` for a model other than the provider's `default_model` in [verrun.toml](verrun.toml). A pipeline with `independence = "provider"` refuses a switch that would give a writer and its reviewer the same provider, before any model is called.
+The remaining model stages of F001 then run on Claude. The interrupted stage starts again, completed stages and approvals are kept, and the next `resume` remembers the choice. Add `--model NAME` for a model other than the provider's `default_model` in [verrun.toml](../src/verrun/defaults/verrun.toml). A pipeline with `independence = "provider"` refuses a switch that would give a writer and its reviewer the same provider, before any model is called.
 
 ## Pipelines and models
 
@@ -471,7 +471,7 @@ verrun models             # who runs each role, and the steps of each pipeline
 verrun models --catalog   # also checks the names against each provider's catalog, without inference
 ```
 
-Each role has one provider, one model and one effort, set under `[roles.NAME]` and the same in both pipelines. The shared defaults are in [verrun.toml](verrun.toml): Codex for refinement, planning and implementation (medium effort for the implementation writer), Gemini Carbon Medium for test design, Gemini Hydrogen Medium for writing tests, and Claude Opus for the independent architecture, security and final reviews. Opus counts against a Claude plan's general usage; Fable has a tighter allowance of its own, so name it per role only where you want it. Your own choices go in `verrun.local.toml`, which is not committed:
+Each role has one provider, one model and one effort, set under `[roles.NAME]` and the same in both pipelines. The shared defaults are in [verrun.toml](../src/verrun/defaults/verrun.toml): Codex for refinement, planning and implementation (medium effort for the implementation writer), Gemini Carbon Medium for test design, Gemini Hydrogen Medium for writing tests, and Claude Opus for the independent architecture, security and final reviews. Opus counts against a Claude plan's general usage; Fable has a tighter allowance of its own, so name it per role only where you want it. Your own choices go in `verrun.local.toml`, which is not committed:
 
 ```toml
 [roles.developer]
@@ -484,7 +484,7 @@ A pipeline cannot set a provider, model or effort; the configuration is refused 
 
 A pipeline may explicitly choose `independence = "session"` to use fewer providers. This gives separate review sessions. It does not give cross-provider review. The owner sees the mode at approval.
 
-Provider scope and availability are verified with their official CLI capabilities where exposed. API keys, alternate gateways and paid fallback are excluded. Model names and provider billing choices never fall back silently. [Cost policy](policies/cost.md)
+Provider scope and availability are verified with their official CLI capabilities where exposed. API keys, alternate gateways and paid fallback are excluded. Model names and provider billing choices never fall back silently. [Cost policy](../src/verrun/defaults/policies/cost.md)
 
 ## Measuring Verrun versions
 
@@ -518,7 +518,7 @@ Start with a pilot: the Fast scenario once per version. That is 2 task runs and 
 
 ## Which files are code, tests and documentation
 
-`[classification]` in [verrun.toml](verrun.toml) tells Verrun which files of this project are production code, tests and documentation. The controller itself knows no language or folder layout.
+`[classification]` in [verrun.toml](../src/verrun/defaults/verrun.toml) tells Verrun which files of this project are production code, tests and documentation. The controller itself knows no language or folder layout.
 
 | Setting | Meaning |
 | --- | --- |
