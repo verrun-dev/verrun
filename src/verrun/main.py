@@ -18,10 +18,10 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, check, commit, initialize, metrics, progress, views, worktree
+from . import __version__, check, commit, initialize, metrics, progress, suggest, views, worktree
 from .cli import INSTALLED, cli, started_as, use
-from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
-                                 safe_path)
+from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, profile, require,
+                   safe_path)
 from .display import Display, VIEWERS
 from .intake import KINDS, PRIORITIES, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
@@ -60,6 +60,8 @@ Step by step, instead of answering the questions of new:
   refine ID   show ID   approve ID   plan ID   review-plan ID   run ID
 
 More:
+  suggest [KIND]        up to three small tasks worth starting, found with one model call
+  check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
   report ID             the result, its checks, approvals and measurements
@@ -662,6 +664,15 @@ def build_parser():
     commands.add_parser(
         "check", help="run the build checks on the working tree: no model call, no task").add_argument(
         "--json", action="store_true", help=machine)
+    suggestions = commands.add_parser(
+        "suggest", help="one model call that proposes small tasks backed by evidence in the code and its history")
+    suggestions.add_argument("type", nargs="?", metavar="TYPE", help="only this kind: " + ", ".join(sorted(KINDS)))
+    suggestions.add_argument("--path", metavar="FOLDER", help="only tasks inside this folder of the repository")
+    suggestions.add_argument("--json", action="store_true", help=machine)
+    suggestions.add_argument("--subscription-only", action="store_true",
+                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
+    suggestions.add_argument("--authorize-claude", action="store_true",
+                             help="for this command only: authorize this Claude account (setup saves it for the project)")
     commands.add_parser("list", help="all tasks, one line each").add_argument(
         "--json", action="store_true", help=machine)
     status = commands.add_parser("status", help="where each task is and what to run next")
@@ -1111,6 +1122,19 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)
         emit(found) if args.json else print(check.text(found))
         return 0 if found["passed"] else 1
+    if command == "suggest":  # one model call under the same consent as a task; no task is made or changed
+        scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
+        subscription, claude = permissions(cfg, args)
+        reason = (SUBSCRIPTION_REASON if not subscription else
+                  claude_reason([suggest.ROLE]) if not claude and profile(cfg, suggest.ROLE)["provider"] == "claude"
+                  else None)
+        if reason:
+            setup_required(reason, typed)
+            return STOPPED
+        found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
+                               args.type, scope, quiet=args.json)
+        emit(found) if args.json else print(suggest.text(found))
+        return 1 if found["failure"] else 0
     if command == "setup":
         return setup(root, cfg, ask=input if interactive else None, provider=getattr(args, "provider", None))
     if command == "config":

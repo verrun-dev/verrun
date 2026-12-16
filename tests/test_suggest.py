@@ -1,0 +1,410 @@
+"""verrun suggest makes one model call, and shows only the suggestions whose evidence the controller found.
+
+The repository is the fixture in fixtures/python-project and the provider is simulated: it records every start
+and answers what the test gives it. Git is real. No model is called.
+"""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS / "src"))
+
+import test_fast_flow as fast
+from verrun import main as app
+from verrun import suggest
+from verrun.core import Blocked
+from verrun.prompts import prompt_hashes
+from verrun.providers import AgentResult, ProcessFailure, ProcessResult, SUBSCRIPTION_MISSING
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
+QUOTE = "def double(a):"
+
+
+def suggestion(**changes):
+    """A suggestion that holds in the fixture: a quote that is in src/calc.py once, and a file under src/."""
+    return {"kind": "improvement", "title": "Reject a text given to double",
+            "evidence": [{"file": "src/calc.py", "quote": QUOTE, "commit": ""}],
+            "benefit": "A caller that passes a text gets an error instead of a repeated text.",
+            "verification": "A unit test that double('a') raises TypeError.",
+            "files": ["src/calc.py"],
+            "request": "Reject a text given to double\n\ndouble('ab') returns 'abab'. It should raise TypeError.",
+            **changes}
+
+
+class Provider:
+    """The provider of one command: every check and every start is counted, and nothing is started."""
+
+    def __init__(self, answer):
+        self.answer, self.ready_calls, self.calls = answer, 0, []
+
+    def ready(self, model, cwd):
+        self.ready_calls += 1
+
+    def invoke(self, role, model, prompt, cwd, schema):
+        cwd = Path(cwd)
+        self.calls.append({"role": role, "model": model, "prompt": prompt,
+                           "files": sorted(path.relative_to(cwd).as_posix() for path in cwd.rglob("*") if path.is_file()),
+                           "schema": json.loads(Path(schema).read_text())})
+        answer = self.answer(cwd) if callable(self.answer) else self.answer
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, AgentResult):
+            return answer
+        return AgentResult(ProcessResult(["codex", "exec"], 0, 2.0, "", ""), answer, model["model"], {}, None)
+
+
+class Suggest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve() / "calc"
+        shutil.copytree(FIXTURE, self.root, ignore=shutil.ignore_patterns("build", "__pycache__", "local"))
+        (self.root / "docs").mkdir()
+        (self.root / "docs/empty.txt").write_text("not a file of the workspace\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Owner")
+        self.git("config", "user.email", "owner@example.invalid")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "calc as the owner wrote it")
+        (self.root / "src/calc.py").write_text((self.root / "src/calc.py").read_text() + "\n# a note\n")
+        self.git("commit", "-qam", "fix: Note what double does")
+        self.assertEqual((self.root / "src/calc.py").read_text().count(QUOTE), 1)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.STDOUT).decode().strip()
+
+    def suggest(self, answer, *argv):
+        """The command with a simulated provider: (exit code, what was printed, the provider)."""
+        self.provider = answer if isinstance(answer, Provider) else Provider(answer)
+        out = StringIO()
+        with patch("verrun.main.Providers", return_value=self.provider), redirect_stdout(out), redirect_stderr(out):
+            code = app.main(["suggest", "--subscription-only", *argv], self.root)
+        return code, out.getvalue()
+
+    def answered(self, *items, report="Read the code and the tests."):
+        return {"report": report, "suggestions": list(items)}
+
+    def records(self):
+        return sorted((self.root / ".verrun/local/suggest").glob("*/result.json"))
+
+    def record(self):
+        found, = self.records()
+        return json.loads(found.read_text())
+
+
+class ArgumentsTest(Suggest):
+    def test_an_unknown_type_or_an_unusable_folder_is_refused_before_anything_is_checked_or_called(self):
+        for argv, message in ((["chore"], "Unknown type 'chore'"), (["--path", "no-such-folder"], "is not a folder"),
+                              (["--path", "../calc"], "is not a folder"), (["--path", "src/calc.py"], "is not a folder"),
+                              (["--path", "/tmp"], "is not a folder"), (["--path", "."], "is not a folder"),
+                              (["bug", "--path", "docs"], "no source file of the workspace is in that folder")):
+            with self.subTest(argv):
+                with self.assertRaisesRegex(Blocked, message):
+                    self.suggest(self.answered(suggestion()), *argv)
+                self.assertEqual((self.provider.ready_calls, self.provider.calls), (0, []))
+                self.assertFalse((self.root / ".verrun/local/suggest").exists(), "nothing was recorded")
+
+    def test_without_consent_the_usual_message_is_given_and_no_call_starts(self):
+        started, out = [], StringIO()
+        with patch("verrun.providers.Providers.invoke", side_effect=lambda *a: started.append(a)), \
+                patch("verrun.providers.run_process", side_effect=AssertionError("a CLI was started")), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = app.main(["suggest", "bug", "--path", "src"], self.root)
+        self.assertEqual(code, app.STOPPED)
+        for part in ("[VERRUN] Verrun setup required", app.SUBSCRIPTION_REASON, " setup\n",
+                     "suggest bug --path src", "No model call was started."):
+            self.assertIn(part, out.getvalue())
+        self.assertEqual(started, [])
+        self.assertFalse((self.root / ".verrun/local/suggest").exists())
+
+    def test_claude_as_the_refiner_needs_the_authorization_a_task_needs(self):
+        config = self.root / ".verrun/verrun.toml"
+        config.write_text(config.read_text() + '\n[roles.refiner]\nprovider = "claude"\nmodel = "claude-opus-5-5"\n')
+        out = StringIO()
+        with patch("verrun.providers.Providers.invoke", side_effect=AssertionError("a model was called")), \
+                patch("verrun.providers.run_process", side_effect=AssertionError("a CLI was started")), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = app.main(["suggest", "--subscription-only"], self.root)
+        self.assertEqual(code, app.STOPPED)
+        self.assertIn("Claude is configured for refiner, but this project has no saved authorization", out.getvalue())
+        self.assertIn("No model call was started.", out.getvalue())
+
+    def test_the_provider_refuses_a_call_without_consent_also_when_asked_directly(self):
+        from verrun.core import load_config
+        from verrun.providers import Providers
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        with patch("verrun.providers.run_process", side_effect=AssertionError("a CLI was started")):
+            with self.assertRaises(Blocked) as refused:
+                suggest.search(self.root, cfg, self.root / ".verrun/local", Providers(cfg, subscription=False, claude=False),
+                               None, suggest.arguments(self.root, cfg, None, None))
+        self.assertEqual(str(refused.exception), SUBSCRIPTION_MISSING)
+        self.assertFalse((self.root / ".verrun/local/suggest").exists())
+
+    def test_a_provider_that_said_it_refuses_calls_is_not_called(self):
+        earlier = self.root / ".verrun/local/suggest/earlier"
+        earlier.mkdir(parents=True)
+        (earlier / "result.json").write_text(json.dumps({
+            "provider": "codex", "finished_at": "2026-12-16T10:00:00Z",
+            "quota": {"status": "rejected", "resets_at": int(time.time()) + 3600}}))
+        with self.assertRaisesRegex(Blocked, "Codex has said that it refuses calls until .* No model call was started"):
+            self.suggest(self.answered(suggestion()))
+        self.assertEqual(self.provider.calls, [])
+
+
+class OneCallTest(Suggest):
+    def test_a_suggestion_that_holds_is_shown_with_its_evidence_and_the_command_that_starts_it(self):
+        code, output = self.suggest(self.answered(suggestion()), "improvement", "--path", "src")
+        self.assertEqual(code, 0, output)
+        line = (self.root / "src/calc.py").read_text().splitlines().index(QUOTE) + 1
+        for part in ("Verrun suggest · improvement suggestions in src/", "with a clean working tree.",
+                     "One model call was made (Codex gpt-6.2-sol).", "1. Reject a text given to double  [improvement]",
+                     f"Evidence      src/calc.py:{line} · {QUOTE}", "Benefit       A caller that passes a text",
+                     "Verification  A unit test that double('a') raises TypeError.",
+                     "Files         src/calc.py",
+                     "new improvement 'Reject a text given to double", "Nothing was registered or started."):
+            self.assertIn(part, output)
+        self.assertIn(self.git("rev-parse", "HEAD")[:9], output)
+        call, = self.provider.calls
+        self.assertEqual((call["role"], call["model"]["provider"], call["model"]["model"], call["model"]["effort"]),
+                         ("refiner", "codex", "gpt-6.2-sol", "high"), "the refiner's provider, model and effort")
+        self.assertEqual(call["files"], [".gitignore", "README.md", "src/calc.py", "tests/test_calc.py"],
+                         "the whole workspace, and nothing of Git, also when a folder is named")
+        for part in ("Limit every suggestion to the folder src/", "every one of kind improvement",
+                     "fix: Note what double does", "1 src/calc.py", "Known tasks:\n(none)"):
+            self.assertIn(part, call["prompt"])
+        self.assertEqual(call["schema"], suggest.SCHEMA)
+
+    def test_after_a_search_the_repository_is_as_it_was_and_one_record_is_kept(self):
+        before = self.git("status", "--short", "--ignored"), self.git("rev-parse", "HEAD")
+        code, output = self.suggest(self.answered(suggestion()))
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.git("status", "--short", "--ignored"), self.git("rev-parse", "HEAD")),
+                         ("!! .verrun/local/", before[1]))
+        self.assertEqual(before[0], "")
+        record = self.record()
+        self.assertEqual((record["stage"], record["role"], record["provider"], record["suggestions"],
+                          record.get("unfinished"), record.get("failure")), ("suggest", "refiner", "codex", 1, None, None))
+        run, = (self.root / ".verrun/local/suggest").iterdir()
+        self.assertEqual(sorted(path.name for path in run.iterdir()),
+                         ["answer.json", "result.json", "schema.json", "stderr.log", "stdout.log"],
+                         "the record, the logs and the answer: the copy the model read is removed")
+        self.assertEqual(sorted(path.name for path in (self.root / ".verrun/local").iterdir()), ["suggest"],
+                         "no task was registered, and no task folder was made")
+
+    def test_no_suggestions_is_a_valid_answer(self):
+        code, output = self.suggest(self.answered())
+        self.assertEqual(code, 0, output)
+        self.assertIn("No suggestions. That is a valid answer", output)
+        self.assertEqual((len(self.provider.calls), self.record()["suggestions"]), (1, 0))
+
+    def test_uncommitted_changes_are_said_and_the_model_reads_them(self):
+        (self.root / "README.md").write_text("changed and not committed\n")
+        code, output = self.suggest(lambda cwd: self.answered(report=(cwd / "README.md").read_text()))
+        self.assertEqual(code, 0, output)
+        self.assertIn("with uncommitted changes in the working tree.", output)
+        run, = (self.root / ".verrun/local/suggest").iterdir()
+        self.assertEqual(json.loads((run / "answer.json").read_text())["report"], "changed and not committed\n")
+
+    def test_an_answer_that_cannot_be_used_a_failed_provider_and_a_timeout_each_cost_exactly_one_call(self):
+        failed = AgentResult(ProcessResult(["codex", "exec"], 1, 2.0, "", "internal error"), None, None, {}, None)
+        for what, answer, said in (
+                ("no report", {"suggestions": []}, "Missing agent report"),
+                ("no list", {"report": "x", "suggestions": "none"}, "The answer has no list of suggestions"),
+                ("a failed provider", failed, "refiner: process_error"),
+                ("a provider that reports an error",
+                 AgentResult(ProcessResult(["codex"], 0, 2.0, "", ""), None, None, {}, None, "no structured result"),
+                 "refiner: process_error"),
+                ("a timeout", ProcessFailure("timeout", "CODEX/refiner"), "the call ran out of time"),
+                ("a write to the copy", lambda cwd: (cwd / "new.txt").write_text("x") and self.answered(),
+                 "Agent wrote to its read-only review snapshot")):
+            with self.subTest(what):
+                self.setUp()
+                code, output = self.suggest(answer)
+                self.assertEqual((code, len(self.provider.calls)), (1, 1), output)
+                self.assertIn(f"No suggestions: {said}", output)
+                self.assertIn("The call was used and no other was made. What came back is in .verrun/local/suggest/",
+                              output)
+                self.assertNotIn("1. ", output)
+                record = self.record()
+                self.assertTrue(record["failure"], "the one call is recorded with why it failed")
+                self.assertNotIn("unfinished", record)
+
+    def test_a_credential_in_the_answer_is_not_saved(self):
+        secret = "sk-" + "a1" * 12
+        code, output = self.suggest(self.answered(report=f"token {secret}"))
+        self.assertEqual(code, 0, output)
+        run, = (self.root / ".verrun/local/suggest").iterdir()
+        for path in run.iterdir():
+            self.assertNotIn(secret, path.read_text(), path.name)
+
+
+class CheckedTest(Suggest):
+    def dropped(self, item, reason, *argv):
+        code, output = self.suggest(self.answered(item, suggestion(title="The one that holds")), *argv)
+        self.assertEqual(code, 0, output)
+        self.assertIn("1 suggestion dropped, because the controller could not confirm them:", output)
+        self.assertIn(f"suggestion 1: {reason}", output)
+        self.assertIn("1. The one that holds", output)
+        self.assertNotIn("2. ", output)
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_a_suggestion_of_another_type_is_dropped_when_a_type_was_asked_for(self):
+        self.dropped(suggestion(kind="bug"), "its kind is bug, and improvement was asked for", "improvement")
+        self.dropped(suggestion(kind="chore"), "its kind 'chore' is not a task kind")
+
+    def test_a_suggestion_outside_the_folder_is_dropped_when_a_folder_was_asked_for(self):
+        self.dropped(suggestion(files=["src/calc.py", "tests/test_calc.py"]),
+                     "it expects to change tests/test_calc.py, outside src/", "--path", "src")
+
+    def test_evidence_outside_the_folder_alone_is_not_enough_for_it(self):
+        inside = suggestion(files=["tests/test_calc.py"], title="The one that holds",
+                            evidence=[{"file": "tests/test_calc.py", "quote": "def test_double(self):", "commit": ""}])
+        code, output = self.suggest(self.answered(suggestion(files=["tests/test_calc.py"]), inside), "--path", "tests")
+        self.assertIn("suggestion 1: none of its evidence is a file in tests/ or a commit that touched it", output)
+        self.assertIn("1. The one that holds", output)
+
+    def test_evidence_that_is_not_there_drops_the_suggestion(self):
+        head = self.git("rev-parse", "HEAD")
+        for what, evidence, reason in (
+                ("a file that is not in the workspace", [{"file": "src/none.py", "quote": "x", "commit": ""}],
+                 "the file 'src/none.py' is not in the workspace"),
+                ("a file outside the workspace", [{"file": "docs/empty.txt", "quote": "not a file", "commit": ""}],
+                 "the file 'docs/empty.txt' is not in the workspace"),
+                ("a path out of the repository", [{"file": "../calc/src/calc.py", "quote": QUOTE, "commit": ""}],
+                 "the file '../calc/src/calc.py' is not in the workspace"),
+                ("a quote that is not in the file", [{"file": "src/calc.py", "quote": "def triple(", "commit": ""}],
+                 "the quote from src/calc.py is not in that file exactly once"),
+                ("a quote that is there twice", [{"file": "src/calc.py", "quote": "def ", "commit": ""}],
+                 "the quote from src/calc.py is not in that file exactly once"),
+                ("an empty quote", [{"file": "src/calc.py", "quote": " ", "commit": ""}],
+                 "the quote from src/calc.py is not in that file exactly once"),
+                ("a commit that does not exist", [{"file": "", "quote": "", "commit": "0123456789abcdef"}],
+                 "the commit '0123456789abcdef' does not exist"),
+                ("an option where a commit should be", [{"file": "", "quote": "", "commit": "--all"}],
+                 "the commit '--all' does not exist"),
+                ("a file and a commit at once", [{"file": "src/calc.py", "quote": QUOTE, "commit": head}],
+                 "an evidence item is neither a file with a quote nor a commit"),
+                ("documentation alone", [{"file": "README.md", "quote": "# calc", "commit": ""}],
+                 "none of its evidence is code, a test or a commit"),
+                ("no evidence", [], "it has no evidence")):
+            with self.subTest(what):
+                self.dropped(suggestion(evidence=evidence), reason)
+
+    def test_a_commit_is_evidence_and_is_shown_with_its_subject(self):
+        head = self.git("rev-parse", "HEAD")
+        code, output = self.suggest(self.answered(suggestion(
+            evidence=[{"file": "README.md", "quote": "# calc", "commit": ""}, {"file": "", "quote": "", "commit": head}])),
+            "--path", "src")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Evidence      README.md:1 · # calc", output)
+        self.assertIn(f"Evidence      commit {head[:7]}", output)
+        self.assertIn("fix: Note what double does", output)
+        self.assertNotIn("dropped", output)
+
+    def test_files_that_are_no_repository_paths_and_texts_that_cannot_be_shown_drop_the_suggestion(self):
+        self.dropped(suggestion(files=["../outside.py"]), "the file '../outside.py' it expects to change is not a "
+                                                           "repository path")
+        self.dropped(suggestion(files=["docs/new.txt"]), "the file docs/new.txt it expects to change is outside the "
+                                                         "workspace")
+        self.dropped(suggestion(files=[]), "it names no files it expects to change")
+        self.dropped(suggestion(benefit="hidden \x1b[2J text"), "its benefit is not plain text the controller can show")
+        self.dropped(suggestion(request=""), "it has no request")
+
+    def test_a_credential_in_a_suggestion_is_redacted_before_it_is_shown(self):
+        secret = "sk-" + "a1" * 12
+        code, output = self.suggest(self.answered(suggestion(benefit=f"Removes the token {secret} from the log.")))
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(secret, output)
+        self.assertIn("Removes the token [redacted] from the log.", output)
+
+    def test_at_most_three_are_shown_and_a_sixth_is_never_read(self):
+        items = [suggestion(title=f"Suggestion {number}", request=f"Suggestion {number}\n\nText.") for number in range(1, 7)]
+        code, output = self.suggest(self.answered(*items))
+        self.assertEqual(code, 0, output)
+        self.assertIn("3. Suggestion 3", output)
+        self.assertNotIn("4. Suggestion 4", output)
+        self.assertIn("2 more held and are not shown: at most 3 are.", output)
+        self.assertIn("suggestion 6: more than 5 suggestions were returned", output)
+
+    def test_the_request_keeps_its_lines_and_is_one_argument_of_the_command(self):
+        import shlex
+        request = "Reject a text\n\n\nFirst  paragraph\twith   spaces.\nSecond line.\n"
+        code, output = self.suggest(self.answered(suggestion(request=request)), "--json")
+        found, = json.loads(output)["suggestions"]
+        self.assertEqual(found["request"], "Reject a text\n\nFirst paragraph with spaces.\nSecond line.")
+        code, output = self.suggest(self.answered(suggestion(request=request)))
+        typed = shlex.split(output[output.index("Start it") + len("Start it"):output.index("\n\nNothing was registered")])
+        self.assertEqual(typed[1:], ["new", "improvement", found["request"]])
+        self.dropped(suggestion(request="x" * 8001), "its request is over 8000 characters")
+
+    def test_a_possible_defect_is_marked_as_not_reproduced(self):
+        code, output = self.suggest(self.answered(suggestion(kind="bug")), "bug")
+        self.assertIn("1. Reject a text given to double  [bug · possible defect, not reproduced]", output)
+        self.assertIn("new bug 'Reject a text given to double", output)
+
+    def test_json_holds_what_is_shown(self):
+        code, output = self.suggest(self.answered(suggestion(), suggestion(kind="chore")), "--json")
+        found = json.loads(output)
+        self.assertEqual((code, found["calls"], found["failure"], len(found["suggestions"]), len(found["dropped"]),
+                          found["uncommitted_changes"]), (0, 1, None, 1, 1, False))
+        self.assertEqual(found["suggestions"][0]["known"], None)
+
+
+class KnownTaskTest(fast.FastFlow):
+    """In a repository with a task: the suggestion that matches it says so, and the task is left as it was."""
+
+    def suggest(self, *items):
+        provider = Provider({"report": "Read.", "suggestions": list(items)})
+        with patch("verrun.main.Providers", return_value=provider):
+            code, output = self.cli("suggest", "--subscription-only")
+        return code, output, provider
+
+    def held(self, **changes):
+        import test_verrun as legacy
+        text = (self.root / legacy.PROD_PATH).read_text()
+        quote = next(line for line in text.splitlines() if line.strip() and text.count(line) == 1)
+        return suggestion(evidence=[{"file": legacy.PROD_PATH, "quote": quote, "commit": ""}],
+                          files=[legacy.PROD_PATH], **changes)
+
+    def test_a_suggestion_that_is_already_a_task_is_shown_with_its_id_and_status(self):
+        self.registered()
+        self.ok("cancel", "F001")
+        code, output, provider = self.suggest(
+            self.held(title="The same text", request="Keep path encoding stable"),
+            self.held(title="KEEP path encoding: stable!", request="Other words\n\nBut the title of the task."),
+            self.held(title="Another one", request="Keep path encoding stable\n\nIts first line is that title."),
+            self.held(title="New to the project", request="Something else entirely"))
+        self.assertEqual(code, 0, output)
+        shown = output.split("\n\n")
+        for number in (1, 2, 3):
+            block = next(part for part in shown if part.startswith(f"{number}. "))
+            self.assertIn("Already a task: F001, Cancelled at: Scope approval", block)
+        self.assertEqual(output.count("Already a task"), 3)
+        self.assertIn("1 more held and is not shown", output)
+        self.assertIn("- F001 (Cancelled at: Scope approval): ", provider.calls[0]["prompt"])
+
+    def test_a_search_leaves_an_open_task_and_its_policy_hash_as_they_were(self):
+        self.registered()
+        state = self.root / ".verrun/local/F001/state.json"
+        before = state.read_bytes()
+        policy = json.loads(before)["policy_hash"]
+        code, output, provider = self.suggest(self.held())
+        self.assertEqual((code, len(provider.calls)), (0, 1), output)
+        self.assertEqual(state.read_bytes(), before, "the task's saved state is byte for byte what it was")
+        self.assertNotIn("suggest.txt", prompt_hashes(), "the prompt of suggest is not part of a task's policy")
+        self.ok("approve", "F001")
+        self.assertEqual(self.state()["policy_hash"], policy, "and the task goes on under the same policy hash")
+        self.assertEqual(sorted(path.name for path in (self.root / ".verrun/local/tasks").iterdir()), ["F001"])
+
+
+if __name__ == "__main__":
+    unittest.main()

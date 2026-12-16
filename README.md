@@ -72,6 +72,7 @@ verrun new bug "Describe a small bug and how to reproduce it"
 - If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. Run `verrun init` again and accept the checks, or configure them manually before starting a task.
 - When `init` finishes cleanly in a terminal, it asks `Continue to setup now? [Y/n]`; Enter continues, so you choose the provider and sign in there. If you answered no, run `verrun setup --provider codex` yourself (or `claude`, `gemini`). With no accepted checks, `setup --provider` is unavailable: plain `verrun setup` only saves your personal provider choice and consents.
 - `.verrun/verrun.toml`, `.verrun/.gitignore`, any `.verrun/policies/` and `.verrun/agents/` overrides, and your `README.md` and `AGENTS.md` belong in Git. `.verrun/verrun.local.toml` and everything under `.verrun/local/` stay local; `init` writes the ignore rules for them.
+- Not sure what to start with? `verrun suggest` proposes up to three small tasks with one model call, each with the `verrun new` command that starts it. It shows only suggestions whose evidence it found in your code or Git history, and it changes nothing.
 - For your first run, read the proposed scope and the final diff before approving. Use the task ID printed by Verrun in the commands below.
 
 ```sh
