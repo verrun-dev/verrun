@@ -10,7 +10,9 @@ from io import StringIO
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_review_findings
 import test_verrun
 from verrun.rules import validate_findings
+from verrun.workflow import log_text
 
 MARK = "[F029 regression]"
 GUARD = "[F029]"
@@ -133,6 +136,9 @@ class EscapedCredentialTest(LogRedactionFixture):
         answer = json.dumps({"verdict": "APPROVED", "report": "auth " + bearer() + "\t" + token()})
         line = json.dumps({"type": "result", "result": answer})
         self.assert_masked(event("started", "system") + "\n" + line + "\n", [token()])
+        for name, data in self.saved_logs():
+            self.assertTrue(b"APPROVED" in data and event("started", "system").encode() in data,
+                            f"{GUARD} {name} keeps the answer around the value")
 
     def test_only_the_stretch_that_held_a_credential_is_rewritten(self):
         clean = event('Plain "quoted" text\twith a tab and café')
@@ -185,6 +191,52 @@ class FailOpenTest(LogRedactionFixture):
         self.assert_masked(line + "\n", [token()])
 
 
+class EscapeInsideTheValueTest(LogRedactionFixture):
+    """A credential whose own characters are escaped is masked whole, not up to the first escape."""
+
+    def test_an_escape_inside_a_long_value(self):
+        rest = "w" * 17
+        for name, value in {"slash": bearer() + " " + token() + "\\/" + rest, "digit": key() + "\\u0037" + rest,
+                            "letter": bearer() + "\\t" + token() + "\\u0041" + rest}.items():
+            for before in ("", 'say "x '):
+                with self.subTest(value=name, stray_quote=bool(before)):
+                    self.setUp()
+                    self.assert_masked(before + '{"type": "assistant", "text": "auth ' + value + ' end"}\n',
+                                       [token(), key(), rest])
+                    for log, data in self.saved_logs() if not before else ():
+                        self.assertTrue(b" end" in data, f"{GUARD} {log} keeps the text around the value")
+
+
+class SavedLogTest(LogRedactionFixture):
+    def test_a_redaction_that_fails_withholds_all_three_logs(self):
+        self.output(event("auth " + bearer() + "\t" + token()) + "\n")
+        with patch("verrun.workflow.log_text", side_effect=RecursionError("synthetic")):
+            error = self.refine()
+        self.assertIsNone(error, f"{GUARD} the task goes on (raised {type(error).__name__})")
+        for name, data in self.saved_logs():
+            self.assertEqual(data, b"[log withheld: redaction failed]", f"{GUARD} {name} holds nothing of the output")
+
+
+class CutOffOutputTest(LogRedactionFixture):
+    """A provider that is stopped in the middle of an event leaves a quote that is never closed."""
+
+    def test_a_credential_in_an_event_that_was_cut_off_is_masked_and_the_rest_is_kept(self):
+        whole = event("auth " + bearer() + "\t" + token() + " and more text")
+        text = event("first") + "\n" + whole[:-2] + "\n" + event("last") + "\n"
+        self.assert_masked(text, [token()])
+        for name, data in self.saved_logs():
+            kept = data.decode()
+            self.assertTrue(event("first") in kept and event("last") in kept and "and more text\n" in kept,
+                            f"{GUARD} {name} keeps everything else")
+
+    def test_a_long_event_that_was_cut_off_takes_no_time(self):
+        # 200 kB took 40 seconds, and four times as much for twice the length.
+        cut = event('val x = "some text" // line\n' * 7000)[:-2]
+        began = time.monotonic()
+        self.assertTrue(log_text(cut) == cut, f"{GUARD} harmless output stays as it is")
+        self.assertLess(time.monotonic() - began, 10, f"{GUARD} the time grows with the length, not with its square")
+
+
 class HarmlessOutputTest(LogRedactionFixture):
     def test_harmless_output_is_saved_byte_for_byte_in_all_three_logs(self):
         nested = json.dumps({"verdict": "APPROVED", "report": "Line one\nLine two \\ back \"q\""})
@@ -195,6 +247,7 @@ class HarmlessOutputTest(LogRedactionFixture):
             json.dumps({"type": "result", "result": nested}),
             event("auth " + bearer() + "\tshort"),
             'plain text with "a quoted stretch" and no escapes',
+            '{"path": "src\\/main\\/A.kt", "text": "Café \\u2603"}',  # escapes another writer would choose
             ""])
         self.output(text)
         error = self.refine()

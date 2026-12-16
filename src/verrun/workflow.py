@@ -66,7 +66,11 @@ FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line 
 LOG_DEPTH = 4  # levels of escaped JSON inside a saved log that are checked; fixed, not a setting
 OMITTED = "[omitted: nested too deep]"
 WITHHELD = "[log withheld: redaction failed]"
-QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"')  # one quoted stretch, never across a real line break
+# One quoted stretch, never across a real line break. Without a closing quote, as in an event that was cut off, it ends
+# with the line: looking for another start in it would take time that grows with the square of its length.
+QUOTED = re.compile(r'"((?:[^"\\\n]+|\\.)*)("?)')
+# A redacted value that goes on in an escaped character a credential can have: / + - . = _ ~, a digit or a letter.
+PARTLY = re.compile(r"\[redacted\]\\+(?:/|u00(?:2[bdef]|3[0-9d]|[46][1-9a-f]|[57][0-9a]|5f|7e))", re.I)
 ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|.)', re.S)
 ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
@@ -102,12 +106,14 @@ def log_text(text):
                 clean = walk(decoded, depth - 1)
             if clean == decoded:
                 return match.group(0)
-            return json.dumps(clean, ensure_ascii=True)
-        return QUOTED.sub(stretch, redact(raw))
+            return json.dumps(clean, ensure_ascii=True)[:None if match.group(2) else -1]
+        # Decoded first: redacting the raw text could take only the part of a value up to an escape inside it, and the
+        # rest would look like nothing.
+        return redact(QUOTED.sub(stretch, raw))
     result = walk(text, LOG_DEPTH)
     flat = result
     for _ in range(4 * LOG_DEPTH):  # decode again until nothing changes: a missed pairing of quotes still gets checked
-        if redact(flat) != flat:
+        if redact(flat) != flat or PARTLY.search(flat):
             return WITHHELD
         decoded = unescape(flat)
         if decoded == flat:
@@ -758,7 +764,7 @@ class Workflow(Rules):
             record.setdefault("seconds", round(time.monotonic() - timer, 3))
             native_log = run_dir / "antigravity.log"
             if native_log.is_file() and not native_log.is_symlink():
-                atomic_write(native_log, saved_log(native_log.read_text(errors="replace")))
+                atomic_write(native_log, saved_log(native_log.read_bytes().decode(errors="replace")))
             write_json(run_dir / "result.json", record)
             shutil.rmtree(work)
 
