@@ -1137,8 +1137,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         for task in ([find(args.task)] if args.task
                      else sorted(cfg["tasks"].values(), key=lambda item: order[item["id"]])):
             flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
-            if flow.data.get("timing", {}).get("active"):
-                flow.collect_runs()  # include calls that finished since the live command started
+            flow.collect_runs()  # count every finished call, also while a live command waits for an answer
             info = views.status(flow, look(flow))
             detail = views.technical(flow) if args.verbose or args.json else None
             blocks.append({**info, "technical": detail} if args.json else views.status_text(info, detail))

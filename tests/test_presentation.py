@@ -1299,6 +1299,46 @@ class StatusTest(Presentation):
             self.assertEqual(status["next"]["commands"], ["./verrun status F001"])
             self.assertEqual(flow.state.file.read_bytes(), saved)
 
+    def finished_call_while_idle(self):
+        """A task waiting with no active command, with one finished model call state.json does not list yet."""
+        self.refined()
+        self.ok("approve", "F001")
+        flow = self.flow()
+        self.assertNotIn("active", flow.data.get("timing", {}), "no command is active")
+        result = flow.state.directory / "finished-review" / "result.json"
+        result.parent.mkdir()
+        result.write_text(json.dumps({"stage": "review", "seconds": 7}))
+        records = [json.loads(path.read_text()) for path in sorted(flow.state.directory.glob("*/result.json"))]
+        self.assertLess(len(flow.data.get("runs", [])), len(records), "state.json lists fewer calls than finished")
+        by_stage = {}
+        for record in records:
+            by_stage[record["stage"]] = by_stage.get(record["stage"], 0) + 1
+        seconds = round(sum(record.get("seconds") or 0 for record in records), 1)
+        return flow, len(records), by_stage, seconds
+
+    def test_status_counts_finished_model_calls_while_no_command_is_active(self):
+        flow, total, by_stage, seconds = self.finished_call_while_idle()
+        saved = flow.state.file.read_bytes()
+        files = self.task_files()
+        status = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
+        self.assertEqual(status["model_calls"]["total"], total,
+                         "[F035 regression] status counts every finished result.json without an active command")
+        self.assertEqual(status["model_calls"]["by_stage"], by_stage,
+                         "[F035 regression] the per-stage split comes from the same finished calls")
+        self.assertEqual(status["timing"]["model_seconds"], seconds,
+                         "[F035 regression] model seconds include the finished calls")
+        self.assertEqual(flow.state.file.read_bytes(), saved, "status never writes state.json")
+        self.assertEqual(self.task_files(), files, "status writes no task file")
+
+    def test_status_of_all_tasks_counts_finished_model_calls_as_text(self):
+        flow, total, by_stage, seconds = self.finished_call_while_idle()
+        files = self.task_files()
+        text = self.ok("status")
+        self.assertIn(f"Model use   {total} calls so far", text,
+                      "[F035 regression] the text status of all tasks counts every finished result.json")
+        self.assertIn("review 1", text, "[F035 regression] the split names the finished review call")
+        self.assertEqual(self.task_files(), files, "status of all tasks writes no task file")
+
     def test_status_reads_as_text_and_ends_with_the_exact_next_command(self):
         self.ok("new", "bug", "Keep path encoding stable")
         status = self.ok("status")
