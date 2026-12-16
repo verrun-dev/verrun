@@ -22,11 +22,11 @@ from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
-                     validate_refinement)
+                     validate_refinement, declared_suite)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .check import tree_changes
 from .core import require_sources_outside_build_folders
-from .quality import Quality, red_file_new, required
+from .quality import Quality, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .rules import any_cut, effective_verdict, findings_record, findings_schema, shown_finding, validate_findings
@@ -360,6 +360,61 @@ def failure_text(item):
 def first_failure(record):
     found = (record.get("failure_details") or [None])[0]
     return failure_text(found) if found else None
+
+
+TESTS_FIRST = "TESTS-BEFORE-IMPLEMENTATION"
+TESTS_FIRST_STAGE = "preview"
+
+
+def tests_first_record(record, suite, source):
+    """A record of Quality.red as the run of the new tests before implementation: a marker-free result.
+
+    It is not RED evidence: the expected_red verdict, the red_tests and the assertions of the record are dropped."""
+    details = record.get("failure_details") or []
+    named = [*(record.get("assertions") or []),
+             *(item.get("test") for item in details if item.get("kind", "failure") in ("failure", "error"))]
+    names = list(dict.fromkeys(name for name in named if name))
+    counts = {key: record.get(key) for key in ("tests", "failures", "errors")}
+    counted = all(type(value) is int for value in counts.values())
+    result = {key: value for key, value in record.items() if key not in ("red_tests", "assertions", "passed")}
+    result.update(gate=TESTS_FIRST, not_passed=names, suite=suite, suite_source=source)
+    if record.get("environment_failure"):
+        outcome = "not run"
+        result["reason"] = "a build environment failure was recognised"
+    elif (record.get("exit_code") == 0 and counted and counts["tests"] > 0
+          and counts["failures"] == counts["errors"] == 0):
+        outcome = "passed"
+    else:
+        outcome = "failed"
+        if not counted or counts["tests"] == 0:
+            result["no_report"] = True
+    result.update(outcome=outcome, passed=outcome == "passed")
+    return result
+
+
+def tests_first_skipped(reason, suite=None, source=None):
+    """The record of a run of the new tests that could not be made, with the reason."""
+    return {"gate": TESTS_FIRST, "passed": False, "outcome": "not run", "reason": reason, "not_passed": [],
+            "suite": suite, "suite_source": source}
+
+
+def tests_first_fact_text(gate):
+    """One line for the writers and the final reviewer: what the new tests did on the approved source."""
+    outcome, suite = gate.get("outcome"), gate.get("suite") or "the new tests"
+    basis = "on the approved source with only the test changes"
+    if outcome == "not run":
+        return f"not run: {gate.get('reason') or 'no reason recorded'}"
+    if outcome == "passed":
+        return (f"all {gate.get('tests')} new tests of {suite} passed {basis} (exit {gate.get('exit_code')}); "
+                f"evidence {gate.get('evidence')}")
+    if gate.get("no_report"):
+        return (f"no test report from {suite} {basis} (exit {gate.get('exit_code')}); the tests may not build or "
+                f"load without the production change; evidence {gate.get('evidence')}")
+    names = gate.get("not_passed") or []
+    shown = (", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+             if names else "none named in the report")
+    return (f"{gate.get('failures')} failed and {gate.get('errors')} in error of {gate.get('tests')} tests of "
+            f"{suite} {basis} (exit {gate.get('exit_code')}); did not pass: {shown}; evidence {gate.get('evidence')}")
 
 
 def read_agents(root):
@@ -833,6 +888,10 @@ class Workflow(Rules):
         return prompt
 
     def wording(self, file, /, **values):
+        if file in ("implement", "final-review-test-route"):
+            # The last sentence of these two files speaks of a reported run of the new tests before implementation.
+            fact = self.tests_first_fact()
+            return prompts.fill(file, last_sentence=bool(fact) and not fact.startswith("not run"), **values)
         return prompts.fill(file, **values)
 
     def refine_wording(self):
@@ -1370,14 +1429,14 @@ class Workflow(Rules):
                     "Cached verification evidence differs")
         return checkpoint["records"]
 
-    def quality_run(self, stage):
+    def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
         key = json_sha([stage, self.candidate_hash(), options, runtime_identity, policy,
-                        *([accepted] if accepted else [])])
+                        *([accepted] if accepted else []), *([suite] if suite else [])])
         verified = self.data.get("quality_checkpoints", {}).get(key)
         if verified and verified.get("policy_hash") == policy:
             records = self.checked_quality_records(verified)
@@ -1394,7 +1453,14 @@ class Workflow(Rules):
             folders = options["build_directories"]
             # A check may write there and a copy leaves it out, so nothing the task covers can live there.
             require_sources_outside_build_folders(source_names, folders)
-            if stage == "red":
+            if stage == TESTS_FIRST_STAGE:
+                task = {**self.task, "red_suite": suite, "red_file_new": True}
+                try:
+                    records = [tests_first_record(item, suite, suite_source)
+                               for item in self.quality.red(task, work, evidence)]
+                except Blocked as error:
+                    records = [tests_first_skipped(f"the command could not run: {error}", suite, suite_source)]
+            elif stage == "red":
                 new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
@@ -1416,7 +1482,13 @@ class Workflow(Rules):
             progress.say(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}")
             if not item["passed"] and (first := first_failure(item)):
                 progress.say(f"  first failure: {first}")
-        if records and all(item["passed"] and not item.get("missing") for item in records):
+        if stage == TESTS_FIRST_STAGE:
+            # A failed run with a test report is a result worth reusing; a run that was not made is not.
+            savable = bool(records) and all(item["outcome"] != "not run" and not item.get("no_report")
+                                            for item in records)
+        else:
+            savable = bool(records) and all(item["passed"] and not item.get("missing") for item in records)
+        if savable:
             self.data.setdefault("quality_checkpoints", {})[key] = {
                 "policy_hash": policy,
                 "records": records,
@@ -1425,6 +1497,74 @@ class Workflow(Rules):
             }
         self.state.save()
         return records
+
+    def tests_first_skip(self, reason):
+        """Records that the new tests were not run before implementation, and why."""
+        record = {**tests_first_skipped(reason), "candidate": self.candidate_hash(), "at": now()}
+        if not any(item.get("gate") == TESTS_FIRST and item.get("candidate") == record["candidate"]
+                   and item.get("reason") == reason for item in self.data["gates"]):
+            self.data["gates"].append(record)
+            progress.say(f"[CHECK] {gate_line(record)}")
+        self.data.pop("tests_first_stale", None)
+        self.state.save()
+
+    def tests_first_suite(self):
+        """The suite the [quality.red] command runs for the new tests, and where it comes from; (None, None) when
+        the task names none: the suite of the task, else the one test file read from the candidate."""
+        if self.task.get("red_suite"):
+            return self.task["red_suite"], "task"
+        files = self.task.get("test_files") or []
+        if len(files) != 1:
+            return None, None
+        path = files[0]
+        try:
+            with tempfile.TemporaryDirectory(prefix="suite-", dir=self.state.directory) as temporary:
+                source = self.root
+                edited = self.data["edits"].get(path)
+                if edited is not None:
+                    source = Path(temporary)
+                    target = safe_path(source, path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(edited)
+                file = safe_path(source, path)
+                if not file.is_file():
+                    return None, None
+                return (declared_suite(source, path) or file.stem), "file"
+        except (OSError, UnicodeError, VerrunError):
+            return None, None
+
+    def tests_before_implementation(self):
+        """Runs the [quality.red] command once on the candidate with only the test changes and saves the result as
+        a gate of its own. It is a fact for the writers and the reviewer, not RED evidence, and it never stops the
+        task: only the integrity checks of quality_run can."""
+        if not (self.cfg["quality"].get("red") or {}).get("argv"):
+            return self.tests_first_skip("the project has no [quality.red]")
+        if not isinstance(self.quality, Quality):
+            return None
+        suite, source = self.tests_first_suite()
+        if suite:
+            try:
+                red_file(self.task["test_files"], suite)
+            except VerrunError:
+                suite = None
+        if not suite:
+            return self.tests_first_skip("the task names no suite that [quality.red] can run")
+        progress.say("[CHECK] New tests before implementation: the [quality.red] command runs on the tests-only "
+                     "candidate. This is not RED evidence, and a failure does not stop the task")
+        for record in self.quality_run(TESTS_FIRST_STAGE, suite, source):
+            if record not in self.data["gates"]:
+                self.data["gates"].append(record)
+        self.data.pop("tests_first_stale", None)
+        self.state.save()
+        return None
+
+    def tests_first_fact(self):
+        """The latest run of the new tests before implementation as one line, or None when there is none or the
+        tests were corrected since."""
+        if self.data.get("tests_first_stale"):
+            return None
+        gate = next((item for item in reversed(self.data["gates"]) if item.get("gate") == TESTS_FIRST), None)
+        return tests_first_fact_text(gate) if gate else None
 
     def diff_text(self, names=None):
         chunks = []
@@ -1628,6 +1768,8 @@ class Workflow(Rules):
             lines.append("RED: no approved result from before the fix is recorded.")
         else:
             lines.append("RED: not on this route; GREEN alone verifies the tests.")
+            if fact := self.tests_first_fact():
+                lines.append("New tests before implementation: " + fact)
         return "\n".join(lines)
 
     def gate_line(self, record, real):
@@ -1990,10 +2132,13 @@ class Workflow(Rules):
                 return
             if correcting:
                 self.data.pop("correction_reason", None)
+                self.data["tests_first_stale"] = True
                 self.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
                 return
-            self.state.move("RED_VERIFICATION" if self.task.get("verification", "red") == "red" else "IMPLEMENTATION",
-                            "Test-only change prepared")
+            red = self.task.get("verification", "red") == "red"
+            if not red:
+                self.tests_before_implementation()
+            self.state.move("RED_VERIFICATION" if red else "IMPLEMENTATION", "Test-only change prepared")
         elif stage == "RED_VERIFICATION":
             records = self.quality_run("red")
             require(records, "RED assertion was not demonstrated")
@@ -2038,6 +2183,8 @@ class Workflow(Rules):
             context = {"Approved test diff and candidate": self.diff_text(),
                        "Gate or review evidence summary": correcting or json.dumps(self.data["gates"][-1:]),
                        **self.plan_notes()}
+            if fact := self.tests_first_fact():
+                context["New tests on the approved source before implementation (engine fact)"] = fact
             failing = self.data.get("test_failures") if correcting else None
             if failing:
                 context["A failing test may itself be wrong"] = (

@@ -1,1 +1,1 @@
-Implement production or documentation only. Preserve approved tests. For corrections address only current failed evidence.
+Implement production or documentation only. Preserve approved tests. For corrections address only current failed evidence. A test run before implementation that the context reports is a measured fact about the approved source without your change: a new test that already passes there needs no production change for it.

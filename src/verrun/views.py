@@ -21,6 +21,7 @@ from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
+from .workflow import TESTS_FIRST
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -363,6 +364,36 @@ def pending_approval(data, attention=None):
     return None
 
 
+def tests_first_status(data):
+    """The run of the new tests before implementation as data, or None for a task that has none."""
+    gate = next((item for item in reversed(data.get("gates", [])) if item.get("gate") == TESTS_FIRST), None)
+    if gate is None:
+        return None
+    return {"outcome": gate.get("outcome") or ("passed" if gate.get("passed") else "failed"),
+            **{key: gate.get(key) for key in ("tests", "failures", "errors", "reason", "evidence", "command", "suite")},
+            "not_passed": list(gate.get("not_passed") or []), "no_report": bool(gate.get("no_report")),
+            "stale": bool(data.get("tests_first_stale"))}
+
+
+def tests_first_text(shown):
+    """The result of the new tests before implementation in one line for status and report."""
+    def plain(text):
+        return "".join(c if c.isprintable() else "?" for c in str(text))
+
+    outcome = shown.get("outcome")
+    if outcome == "passed":
+        text = f"passed ({shown.get('tests')} tests)"
+    elif outcome == "failed":
+        names = [plain(name) for name in shown.get("not_passed") or []]
+        if names:
+            text = "failed: " + ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+        else:
+            text = "failed: no test report" if shown.get("no_report") else "failed: see evidence"
+    else:
+        text = "not run: " + plain(shown.get("reason") or "no reason recorded")
+    return text + (" (before the test correction)" if shown.get("stale") else "")
+
+
 def status(flow, attention=None):
     """Everything the status view says, as data. The text view and --json both come from this."""
     data = flow.data
@@ -403,6 +434,7 @@ def status(flow, attention=None):
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": approval or timing["approval"],
         "next": following,
+        "tests_before_implementation": tests_first_status(data),
         **({"recheck": note} if (note := flow.recheck_note()) else {}),
     }
 
@@ -503,6 +535,8 @@ def status_text(info, detail=None, *, full=False):
         pairs.append(("Model use", text))
     if info.get("recheck"):
         pairs.append(("Recheck", info["recheck"]))
+    if info.get("tests_before_implementation"):
+        pairs.append(("Tests first", tests_first_text(info["tests_before_implementation"])))
     if info.get("quota"):
         pairs.append(("Quota", [quota_text(name, item) for name, item in sorted(info["quota"].items())]))
     if info["approvals"]:
@@ -803,7 +837,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         diff = flow.read_artifact(data["exported_diff"])
         if data["exported_diff"]["sha256"] != binding["exported_diff"]:
             return None
-        checks = gate_lines(latest_gates(data, binding["diff_hash"]).values())
+        checks = gate_lines([gate for gate in latest_gates(data, binding["diff_hash"]).values()
+                             if gate["gate"] != TESTS_FIRST])
         # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
         if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
             checks.insert(0, "new tests failed before the fix (RED)")
@@ -901,6 +936,8 @@ def report_markdown(flow, info, *, verbose=False):
                   for g in data["gates"]]
     else:
         lines.append("None run yet.")
+    if shown := info.get("tests_before_implementation"):
+        lines += ["", f"- **New tests before implementation:** {tests_first_text(shown)}"]
     if info.get("recheck"):
         lines += ["", f"- **Build checked again:** {learning_text(info['recheck'])}"]
     lines += ["", "## Approvals", ""]

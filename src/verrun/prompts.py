@@ -23,18 +23,24 @@ def prompt_hashes():
     return {path.name: sha(path.read_bytes()) for path in sorted(DIRECTORY.glob("*.txt"))}
 
 
-def read(name):
-    """The text of one prompt file without its final line break, which is there for editors only."""
+def read(name, last_sentence=True):
+    """The text of one prompt file without its final line break, which is there for editors only.
+
+    With last_sentence False the final sentence is left out: a file may end with a sentence that only applies when
+    the caller has something to report."""
     path = DIRECTORY / f"{name}.txt"
     require(DIRECTORY.resolve() in path.resolve().parents and path.is_file(), f"Missing {shown(name)}")
     text = path.read_text(encoding="utf-8")
-    return text[:-1] if text.endswith("\n") else text
+    text = text[:-1] if text.endswith("\n") else text
+    if not last_sentence and ". " in text:
+        text = text.rsplit(". ", 1)[0] + "."
+    return text
 
 
-def fill(name, /, **values):
+def fill(name, /, last_sentence=True, **values):
     """One prompt file with its placeholders filled in. Every placeholder in the file needs a value."""
     try:
-        return Template(read(name)).substitute(values)
+        return Template(read(name, last_sentence)).substitute(values)
     except KeyError as error:
         raise Blocked(f"Unknown placeholder ${error.args[0]} in {shown(name)}") from None
     except ValueError as error:
