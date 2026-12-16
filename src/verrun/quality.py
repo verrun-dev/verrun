@@ -119,6 +119,13 @@ def passed(result, counts):
     return result.code == 0 and counts["tests"] > 0 and not any(counts[k] for k in ("failures", "errors", "skipped"))
 
 
+def only_skipped(record):
+    """Whether nothing but skipped tests made this check fail."""
+    return bool(record.get("skipped") and record["exit_code"] == 0 and record.get("expected_output", True)
+                and not record["failures"] and not record["errors"]
+                and all(counts["tests"] for counts in record["reports"].values()))
+
+
 def red_file(test_files, suite):
     """The one approved test file that holds the RED suite: its name without extension is a part of the suite's
     dotted name. RED runs that file and nothing else, whatever language it is written in."""
@@ -178,11 +185,57 @@ def files(directory):
             if path.is_symlink() or path.is_file()}
 
 
+def module_of(shown, folders):
+    """The module of a report: the folders above the first build folder in its path, such as shop for
+    shop/target/surefire-reports/TEST-x.xml. Empty when the build folder is at the root."""
+    parts = shown.split("/")[:-1]
+    stop = next((index for index, part in enumerate(parts) if part in folders), len(parts))
+    return "/".join(parts[:stop])
+
+
+def plain(value):
+    """A part of a test's identity: redacted, on one line, and without the hash Java gives an object per run."""
+    text = re.sub(r"(?<=\w@)[0-9a-f]{5,8}\b", "#", redact(str(value or "")))
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def testcases(found, folders):
+    """Each test in the reports as (identity, status). The identity is its module, suite, class and name;
+    where the report gives an origin (file::Class.method) that replaces suite, class and name. The status is
+    failure, error, skipped or passed."""
+    items = []
+    for shown, source in found:
+        module = module_of(shown, folders)
+        root = ET.parse(source).getroot()
+        for suite in [root] if root.tag == "testsuite" else root.findall("testsuite"):
+            for case in suite.findall("testcase"):
+                status = next((kind for kind in ("failure", "error", "skipped") if case.find(kind) is not None),
+                              "passed")
+                if case.get("origin"):
+                    place, _, owner = case.get("origin").partition("::")
+                    owner_class, _, name = owner.rpartition(".")
+                    values = (place, owner_class, name)
+                else:
+                    values = (suite.get("name"), case.get("classname") or suite.get("name"), case.get("name"))
+                items.append((dict(zip(("module", "suite", "class", "name"),
+                                       [plain(value) for value in (module, *values)])), status))
+    return items
+
+
+def identity_text(item):
+    """A test accepted in RED as a person reads it: shop com.example.CalcTest.adds. The suite is named when it is
+    not the class, such as the file of a Python test."""
+    suite = item["suite"] if item["suite"] != item["class"] else ""
+    return " ".join(part for part in (item["module"], suite, f"{item['class']}.{item['name']}") if part)
+
+
 class Quality:
     def __init__(self, cfg, cache=None):
         self.cfg = cfg
         self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
         self.cancel = None  # set to stop the checks that run side by side when one of them cannot finish
+        self.cases = {}  # the tests of each group of reports read, by the name it was collected under
+        self.ran = {}  # each test and its status in each check of the GREEN that runs, by check name
 
     def runtime_identity(self, cwd):
         """The programs and JDKs the checks run with: a changed one means saved GREEN evidence is not reused."""
@@ -246,14 +299,24 @@ class Quality:
         """The JUnit XML a command left where the project said it would, copied to the evidence and read."""
         found = report_paths(directory, pattern)
         paths = [path for _, path in found]
+        names, used = [source.name for _, source in found], set()
         for shown, source in found:
             # Two groups that name the same file would count its tests twice. Compared as resolved paths.
             require(seen is None or source not in seen, f"{name}: {shown} is counted by two groups of reports")
             if seen is not None:
                 seen.add(source)
-            atomic_write(evidence / name / source.name, redact(source.read_text()).encode())
+            # Reports of one file name from different modules are all kept, each under the path it was found at.
+            target = source.name if names.count(source.name) == 1 else shown.replace("/", "-")
+            base, number = target, 1
+            while target in used:
+                number += 1
+                target = f"{number}-{base}"
+            used.add(target)
+            atomic_write(evidence / name / target, redact(source.read_text()).encode())
         try:
-            return junit(paths)
+            result = junit(paths)
+            self.cases[name] = testcases(found, self.cfg["quality"]["build_directories"])
+            return result
         except (ET.ParseError, KeyError, ValueError) as error:
             raise Blocked(f"{name}: invalid JUnit XML evidence") from error
 
@@ -274,6 +337,13 @@ class Quality:
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
+        if record["passed"]:
+            accepted = []
+            for item, status in self.cases.get("red-xml", []):
+                if status in {"failure", "error"} and item not in accepted:
+                    accepted.append(item)
+            if accepted:
+                record["red_tests"] = accepted
         return [record]
 
     def check(self, check, directory, evidence, runtime, name=None):
@@ -284,8 +354,11 @@ class Quality:
         result, record = self.process(check["argv"], directory, evidence, name, runtime, uses)
         totals = dict(tests=0, failures=0, errors=0, skipped=0)
         groups, failures, seen = {}, [], set()
+        ran = self.ran[name] = []
         for label, pattern in check["reports"].items():
-            counts, failed = self.collect(directory, pattern, evidence, f"{name}-" + label.replace("/", "-"), seen)
+            group = f"{name}-" + label.replace("/", "-")
+            counts, failed = self.collect(directory, pattern, evidence, group, seen)
+            ran += self.cases.get(group, [])
             groups[label] = counts
             failures += failed
             for key, count in counts.items():
@@ -318,8 +391,36 @@ class Quality:
         """The checks that use what another check has just built, one after the other in its folder."""
         return [self.check(check, directory, evidence, runtime) for check in checks]
 
+    def red_in_green(self, task, records):
+        """Every test accepted in RED must have passed in a check of this GREEN, never in a baseline run.
+
+        All present: the last counted check says how many, and no record is added. Otherwise one failed
+        record names the tests that are not there. A GREEN is judged when the checks that ran passed, or failed
+        only because tests were skipped: a skipped test did not pass. Any other failure is left to the correction.
+        After a check with skipped tests the others do not run, so then only a RED test that was skipped counts."""
+        wanted = task.get("red_tests")
+        ran = [record for record in records if "reason" not in record]
+        if not wanted or not all(record["passed"] or only_skipped(record) for record in ran):
+            return
+        tests = [test for record in ran for test in self.ran.get(record["gate"], [])]
+        passed_tests = [item for item, status in tests if status == "passed"]
+        absent = [item for item in wanted if item not in passed_tests]
+        if any("reason" in record and not record.get("missing") for record in records):
+            absent = [item for item in absent if (item, "skipped") in tests]
+        if absent:
+            records.append({"gate": "RED-IN-GREEN", "passed": False, "expected": len(wanted),
+                            "absent": [identity_text(item) for item in absent]})
+            return
+        if not all(record["passed"] for record in records):
+            return
+        last = next((record for record in reversed(records)
+                     if type(record.get("tests")) is int and not record["gate"].startswith("DIFF-")), None)
+        if last is not None:
+            last["accepted_red"] = len(wanted)
+
     def green(self, task, workspace, evidence, before, edited):
         options = self.cfg["quality"]
+        self.ran = {}
         checks = [check for check in options["checks"] if required(check, task)]
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
@@ -382,4 +483,5 @@ class Quality:
         # Not run, which is not the same as unavailable: "missing" is for a Java runtime that is not installed.
         records += [{"gate": check["name"], "passed": False, "reason": f"{check['needs']} did not pass"}
                     for check in checks if "needs" in check and check["name"] not in ran]
+        self.red_in_green(task, records)
         return records

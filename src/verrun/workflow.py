@@ -197,6 +197,8 @@ def gate_line(record):
         return f"{record['gate']} · passed · {record.get('tests', 'see evidence')} tests"
     if record.get("reason"):
         return f"{record['gate']} · not run · {record['reason']}"
+    if "absent" in record:
+        return f"{record['gate']} · failed · {len(record['absent'])} of {record['expected']} RED tests did not pass"
     counts = [f"{record[key]} {key}" for key in ("failures", "errors") if type(record.get(key)) is int]
     return f"{record['gate']} · failed · " + ", ".join([f"{record.get('tests', 'see evidence')} tests", *counts])
 
@@ -1109,7 +1111,10 @@ class Workflow(Rules):
         options = self.cfg["quality"]
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
-        key = json_sha([stage, self.candidate_hash(), options, runtime_identity, policy])
+        # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
+        accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
+        key = json_sha([stage, self.candidate_hash(), options, runtime_identity, policy,
+                        *([accepted] if accepted else [])])
         verified = self.data.get("quality_checkpoints", {}).get(key)
         if verified and verified.get("policy_hash") == policy:
             records = self.checked_quality_records(verified)
@@ -1132,7 +1137,8 @@ class Workflow(Rules):
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
                 self.make_snapshot(original)
-                records = self.quality.green(self.task, work, evidence, original, self.data["edits"])
+                records = self.quality.green({**self.task, "red_tests": accepted} if accepted else self.task,
+                                             work, evidence, original, self.data["edits"])
             require(read_manifest(work, source_names)[0] == before, "Quality command changed candidate files")
             require(all(p.relative_to(work).as_posix() in source_names
                         or build_output(p.relative_to(work).as_posix(), folders)
@@ -1343,6 +1349,9 @@ class Workflow(Rules):
                          f"{totals[0]}, {totals[1]}, {totals[2]}; GREEN passes only when all three are 0.")
         else:
             lines.append("No check in this GREEN reported test counts.")
+        accepted = next((record["accepted_red"] for record in records if type(record.get("accepted_red")) is int), None)
+        if accepted:
+            lines.append(f"RED tests that passed in this GREEN: {accepted}")
         red_route = self.red_route()
         red = None
         if red_route:
@@ -1654,6 +1663,11 @@ class Workflow(Rules):
                 return
             self.data.pop("red_feedback", None)
             self.data.pop("dropped_tests", None)
+            # What GREEN must show again: each test that failed in the accepted RED.
+            if tests := [item for record in records for item in record.get("red_tests") or []]:
+                self.data["red_tests"] = tests
+            else:
+                self.data.pop("red_tests", None)
             if "set_aside" in self.data:
                 # Tests corrected after a final review: the implementation is not written again.
                 self.data["edits"].update(self.data.pop("set_aside"))
@@ -1722,6 +1736,15 @@ class Workflow(Rules):
                     "A required Java runtime is unavailable")
             require(not any(r.get("environment_failure") for r in records),
                     "Build environment or dependency resolution is blocked; inspect local evidence")
+            if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):
+                names, name = lacking["absent"], self.task["id"]
+                more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+                raise Blocked(
+                    f"GREEN did not run and pass every test that failed in RED. Missing: {'; '.join(names[:10])}{more}. "
+                    "Each must pass in a build check under the same module, suite, class and name. No writer was asked "
+                    "for a correction: the owner decides. If the build left the test out, such as for a missing JDK, "
+                    f"fix that and run {cli()} resume {name}: the checks run again without a model call. Otherwise "
+                    f"{cli()} cancel {name}. Evidence: {self.shown(lacking['evidence'])}")
             if records and all(r["passed"] for r in records):
                 self.data["verified_candidate"] = self.candidate_hash()
                 self.data["exported_diff"] = self.artifact("candidate.diff", self.diff_text())

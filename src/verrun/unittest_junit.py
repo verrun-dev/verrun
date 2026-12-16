@@ -9,6 +9,8 @@ project under test, in that project's folder, and must work there on its own.
 
 A suite in the report is one test file, named as Python imports it (test_calc, or unit.test_calc below a
 --discover folder), so the name is known before the file is written. A test is named Class.method.
+Each testcase also has the attribute origin: its test file relative to the folder of the run, then ::Class.method,
+also for a subtest. A report merged from processes keeps it.
 
 What a report says:
   failure   an assertion did not hold (the test's failureException), in a test or in one of its subtests
@@ -65,11 +67,34 @@ def identity(test):
     return type_name(type(test)), str(test)
 
 
+def origin(test, home):
+    """Where a test lives: its file relative to home, the folder of the run, then ::Class.method. None when unknown.
+
+    A subtest has the origin of the test method that runs it."""
+    if isinstance(test, unittest.case._SubTest):
+        test = test.test_case
+    method = getattr(test, "_testMethodName", None)
+    kind = type(test)
+    if (not isinstance(test, unittest.TestCase) or not method
+            or kind.__name__ in {"_FailedTest", "ModuleImportFailure", "LoadTestsFailure"}):
+        return None
+    file = getattr(sys.modules.get(kind.__module__), "__file__", None)
+    if not file:
+        return None
+    try:
+        shown = Path(file).resolve().relative_to(home).as_posix()
+    except (ValueError, OSError):
+        shown = Path(file).as_posix()
+    return f"{shown}::{kind.__qualname__}.{method}"
+
+
 class Recorder(unittest.TestResult):
     def __init__(self):
         super().__init__()
         self.cases = []
         self.started = {}
+        # Read once: a test may change the folder, and a failure is recorded before it changes back, a pass after.
+        self.home = Path.cwd().resolve()
 
     def startTest(self, test):
         super().startTest(test)
@@ -79,6 +104,8 @@ class Recorder(unittest.TestResult):
         suite, name = identity(test)
         began = self.started.get(id(getattr(test, "test_case", test)))
         case = {"suite": suite, "name": name, "kind": kind, "seconds": time.monotonic() - began if began else 0.0}
+        if place := origin(test, self.home):
+            case["origin"] = place
         if error is not None:
             case.update(type=type_name(error[0]), message=str(error[1]),
                         text="".join(traceback.format_exception(*error)))
@@ -161,6 +188,8 @@ def cases_of(report):
         for element in suite.iter("testcase"):
             case = {"suite": suite.get("name"), "name": element.get("name"), "kind": "passed",
                     "seconds": float(element.get("time", 0))}
+            if element.get("origin"):
+                case["origin"] = element.get("origin")
             for kind in ("failure", "error", "skipped"):
                 found = element.find(kind)
                 if found is not None:
@@ -229,8 +258,10 @@ def document(cases, seconds):
         suite = ET.SubElement(root, "testsuite", {"name": xml_text(name), **counts(items),
                                                   "time": f"{sum(c['seconds'] for c in items):.3f}"})
         for case in items:
-            element = ET.SubElement(suite, "testcase", {"classname": xml_text(name), "name": xml_text(case["name"]),
-                                                        "time": f"{case['seconds']:.3f}"})
+            attributes = {"classname": xml_text(name), "name": xml_text(case["name"]), "time": f"{case['seconds']:.3f}"}
+            if case.get("origin"):
+                attributes["origin"] = xml_text(case["origin"])
+            element = ET.SubElement(suite, "testcase", attributes)
             if case["kind"] in {"failure", "error"}:
                 ET.SubElement(element, case["kind"], {"type": xml_text(case.get("type", "")),
                                                       "message": xml_text(case.get("message", ""))}
