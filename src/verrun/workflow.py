@@ -18,7 +18,7 @@ from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
-                     validate_edit_changes, validate_refinement)
+                     validate_refinement)
 from .providers import ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .core import build_output
 from .quality import Quality, red_file_new, required
@@ -666,6 +666,10 @@ class Workflow(Rules):
             require(tree_signature(work) == signature, "Agent wrote to its read-only review snapshot")
             payload = dict(result.data or {})
             require(isinstance(payload.get("report"), str), "Missing agent report")
+            try:
+                json.dumps(payload, ensure_ascii=False).encode()
+            except UnicodeEncodeError as error:  # half a surrogate pair: JSON can escape it, no file can hold it
+                raise Blocked("The answer holds text that is not valid Unicode") from error
             report = redact(payload["report"])
             artifact = self.artifact(f"{label}/report.md", report)
             payload["report"] = report
@@ -751,6 +755,9 @@ class Workflow(Rules):
         require(required - optional <= set(payload) <= required
                 and all(payload.get(k) == v for k, v in binding.items()),
                 "Deliverable fields or task/input hashes differ")
+        verdict = payload.get("verdict")
+        require(isinstance(verdict, str) and verdict in stage_verdicts(binding["stage"]),
+                "Invalid agent verdict for this assignment")
         if "learning_candidates" in required:
             validate_learning(payload.get("learning_candidates"))
         if "findings" in required:
@@ -758,18 +765,46 @@ class Workflow(Rules):
                               "security" in schema_definition["properties"]["findings"]["items"]["properties"])
         if "plan_files" in required:
             validate_plan_files(payload.get("plan_files"))
-        validate_edit_changes(self.root, self.data["edits"], payload["changes"], allowed)
-        for change in payload["changes"]:
-            for key in ("before", "after"):
-                for index, line in enumerate(change[key].splitlines(), start=1):
-                    require(redact(line) == line,
-                            f"Credential-shaped patch data: {change['path']} ({key}, line {index})")
+        self.refuse_unsafe_changes(payload["changes"], allowed)
         if "refinement" in payload:
             metadata = json.dumps(payload["refinement"], ensure_ascii=False)
             require(redact(metadata) == metadata, "Credential-shaped refinement metadata")
-        # A verdict this stage may not return makes the deliverable unusable.
-        if payload.get("verdict") in stage_verdicts(binding["stage"]) - {"BLOCKED", "UNVERIFIED"}:
+        # What is left is the form of the edits: check_delivery returns those errors to the writer. Such an answer is
+        # saved like any other, so a resume meets the same refusal and buys no new call for it.
+        # A review that could not judge is asked for again.
+        if verdict not in {"BLOCKED", "UNVERIFIED"}:
             write_json(cached, {"digest": json_sha(payload), "result": payload, "artifact": artifact})
+
+    def refuse_unsafe_changes(self, changes, allowed):
+        """The stops no new answer may talk its way past: edits where none are allowed, a file outside the approved
+        scope, a path through a symlink and credential-shaped text. They are checked before the form of the edits,
+        so an answer with both kinds of error stops the task. A message quotes no text of an edit but a path outside
+        the scope. An edit whose path is missing or no text names no file: its form is wrong, and nothing is applied."""
+        require(isinstance(changes, list), "The edits are not a list")
+        require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")
+        for change in changes:
+            path = change.get("path") if isinstance(change, dict) else None
+            if isinstance(path, str):
+                shown = "".join(c if c.isprintable() else "?" for c in redact(path)[:200])
+                require(path in allowed, f"Invalid or out-of-scope edit hunk: {shown} is not a file approved for this stage")
+                safe_path(self.root, path)
+        for change in changes:
+            path = change.get("path") if isinstance(change, dict) else None
+            place = path if isinstance(path, str) else "an edit without a path"
+            # Every text of the edit, also under a wrong key or in a value of the wrong type. A stack, not recursion:
+            # the nesting is the model's.
+            waiting = [("unexpected text", change)]
+            while waiting:
+                label, value = waiting.pop()
+                if isinstance(value, dict):
+                    waiting += [("key", key) for key in value]
+                    waiting += [(key if key in ("before", "after") else "unexpected key", text)
+                                for key, text in value.items()]
+                elif isinstance(value, list):
+                    waiting += [(label, text) for text in value]
+                elif isinstance(value, str):
+                    for index, line in enumerate(value.splitlines(), start=1):
+                        require(redact(line) == line, f"Credential-shaped patch data: {place} ({label}, line {index})")
 
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False, role=None):
         payload = dict(payload)

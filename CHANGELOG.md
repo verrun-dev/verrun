@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A writer's answer whose edits are too large, too many or wrongly formed goes back to that writer with the reason, within the correction and call limits, instead of stopping the task. Edits outside the approved scope, through a symlink, in a stage that changes no files or with credential-shaped text stop the task as before, also when the answer has a correctable error too. Credential-shaped text is now found in every part of an edit, not only in its `before` and `after` text.
 - A plan now declares the files it writes. The planner and the orchestrator return `plan_files`, one path and change (`create`, `modify`, `add_tests` or `change_tests`) per file, and the controller checks that declaration before every plan review instead of reading the plan's prose. A file outside the approved scope, a change to existing test lines or an empty declaration stops the plan before any reviewer is called, with every such file named. Plan reviewers compare the declaration with the plan text. A plan without a declaration is checked as before. The new prompts and the change to `intake.py` change the policy hash, so open tasks on an upgraded engine need a new baseline approval.
 - The final code reviewer can suggest up to two project conventions in the existing review call. They stay pending in local task evidence and appear in `verrun report ID`. Verrun leaves `AGENTS.md` unchanged. The new prompt and validation rules change the policy hash. Open tasks need `approve ID --baseline` after an upgrade.
 
