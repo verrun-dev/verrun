@@ -159,6 +159,12 @@ class ScopeMentionRun(auto.AutoRun):
         self.assertIn("tests", self.stages(), f"{MARK} the run went on past the scope approval: {output}")
         return output
 
+    def shown_and_not_stopped(self, path):
+        """The scope approval names the file, and the automatic run goes on to the writers."""
+        code, output = self.auto(*auto.NEW)
+        self.assertIn(f"{path} is {REASON}", output, f"{MARK} {output}")
+        self.assertIn("tests", self.stages(), f"{MARK} the run went on past the scope approval: {output}")
+
     def refined(self, sections, *paths):
         if paths:
             self.add(*paths)
@@ -205,13 +211,13 @@ class AutomaticRunTest(ScopeMentionRun):
     def test_a_file_the_specification_says_stays_as_it_is_does_not_stop_it(self):
         self.add(PROPERTIES)
         self.sections = {"Scope": f"Change {legacy.PROD_PATH}.", "Requirements": f"1. Make no change to {PROPERTIES}."}
-        self.not_stopped_for_it()
+        self.shown_and_not_stopped(PROPERTIES)
 
     def test_a_file_a_task_may_change_is_shown_and_does_not_stop_it(self):
         other = legacy.PROD_PATH.replace("P.kt", "Other.kt")
         self.add(other)
         self.sections = {"Requirements": f"1. Encode the path as {other} does."}
-        self.not_stopped_for_it()
+        self.shown_and_not_stopped(other)
 
 
 class ScopeApprovalTest(ScopeMentionRun):
