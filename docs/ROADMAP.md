@@ -1,6 +1,6 @@
 # Roadmap
 
-The first section is what has shipped. Of everything after it, only what is marked delivered is on `main`.
+The sections named after a released version are what has shipped. Of everything after them, only what is marked delivered is on `main`.
 
 ## v0.1.0, released as a preview on 2026-12-12
 
@@ -21,16 +21,21 @@ that stops a plan which creates a file outside the approved scope before any rev
 instead of Fable by default. `setup --provider` (one subscription for every role) and `init --accept-proposal`
 were already in v0.1.0.
 
+## v0.1.2, released as a preview on 2026-12-16
+
+Verrun develops Verrun: the tasks from F002 on ran in this repository, most of them with `--auto`, and several were
+finished by hand after they reached a limit. What they taught is most of this release: a refused edit goes back to
+its writer with the reason, a plan declares the files it writes, review notes that do not block, stops when a
+correction makes no progress, and evidence bound to the rules it was made with. New commands: `verrun check`,
+`verrun suggest` and `verrun report --stats`. `init` proposes checks for a Gradle project with the wrapper.
+
 ## Next, in this order
 
-1. **Developing Verrun with Verrun (dogfooding), first whole task.** Verrun changes Verrun: the status text of a completed task, on Fast,
-   within four to seven model calls. The first attempt, on Standard, used fourteen calls and stopped at the
-   implementation because the plan named two files the approved scope did not hold.
-2. **Fewer calls for small tasks.** The reason for a refused edit given to the writer on the retry, and Fast as
-   the route small tasks actually get. The plan check that is delivered is a heuristic pre-check of the plan's text, not a full
-   validation of the plan. It stops at new files the plan marks as new, and it stops the task: a plan that changes an existing file outside the scope is still caught at the edit, and a plan
-   that only needs rewriting within the scope costs a new baseline where a reviewer could have asked for the
-   rewrite. Sending the check's finding to the plan's revision instead is the next step.
+1. **A run by someone other than the author.** Three to five people on their own projects with v0.1.2: where it
+   stopped, what it cost in calls and what was unclear.
+2. **Fewer calls for small tasks.** Fast as the route small tasks actually get. A plan whose declared files are
+   outside the approved scope still stops the task; sending that finding to the plan's revision instead is the
+   next step.
 3. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
 4. **Gradle.** A proposal from `init` and a tested example, as for Maven. Delivered for a Java project with one
    Gradle project: init proposes the wrapper as the checks, and `verrun check` and the RED run are tried on a

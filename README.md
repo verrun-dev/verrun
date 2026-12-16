@@ -8,7 +8,7 @@
 
 Verrun (Verified Run) is a local-first AI software engineering orchestration tool with human governance, bounded model calls, verified tests, independent reviews and Git-native delivery. You describe a change in one sentence. Verrun proposes a scope, has AI agents write the tests and the change, runs your project's own build and test commands, has the result reviewed in a separate model call, and ends with a commit on a local task branch that you merge yourself.
 
-> **Preview, 0.1.1.** Verrun has completed tasks with real models on a Maven/Kotlin library ([httpkt](https://github.com/httpkt/httpkt)) and a Spring Boot 3 application ([httpkt-spring-boot-demo](https://github.com/httpkt/httpkt-spring-boot-demo)), and its tests run whole tasks on a Python `unittest` example project. Expect rough edges elsewhere.
+> **Preview, 0.1.2.** Verrun has completed tasks with real models on a Maven/Kotlin library ([httpkt](https://github.com/httpkt/httpkt)) and a Spring Boot 3 application ([httpkt-spring-boot-demo](https://github.com/httpkt/httpkt-spring-boot-demo)), and its tests run whole tasks on a Python `unittest` example project. Expect rough edges elsewhere.
 
 ## Local-first, inference at the provider
 
@@ -38,7 +38,7 @@ verrun --version
 ### pipx
 
 ```sh
-pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.1
+pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.2
 verrun --version
 ```
 
@@ -143,7 +143,7 @@ $ git status --short    # prints nothing: your branch and working tree are as th
 | --- | --- |
 | Two pipelines | Fast for small, low-risk changes; Standard adds a reviewed plan |
 | Hard budgets | A hard call cap with `--auto --max-calls N` and a bounded number of correction rounds. A provider can still refuse a call when your allowance runs out |
-| Quota on `main` (unreleased) | `verrun status ID` shows the latest limits Claude reported for that task. If Claude refused calls until a known reset time, Verrun waits for you to [resume](docs/guide.md#when-a-provider-runs-out-of-quota) and skips calls to Claude before that time |
+| Quota | `verrun status ID` shows the latest limits Claude reported for that task. If Claude refused calls until a known reset time, Verrun waits for you to [resume](docs/guide.md#when-a-provider-runs-out-of-quota) and skips calls to Claude before that time |
 | Tests that ran | Every candidate passes your project's own build and test commands (GREEN). The scope you approve also says whether new tests must first fail for the expected reason without the change (RED). That needs tests that can run before the change; tests of code that does not exist yet, tasks on existing tests and documentation tasks are verified by GREEN alone. The evidence is the test reports |
 | Independent review | Every review is a separate model call in a session of its own, with the diff and the build results and not the writer's conversation. By default it runs on another provider than the writer; with one subscription it runs on the same provider, in that separate session. Security-relevant changes get a security review |
 | Approvals that bind | An approval covers one exact scope or candidate; when the source, the specification or the rules change, it no longer applies |
