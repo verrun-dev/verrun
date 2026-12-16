@@ -63,6 +63,67 @@ PURPOSE = {"refine": "turns your description into a specification and proposes t
 REVISED = "the plan was revised, so it is reviewed again"
 FINDING_LINES = 40  # lines of a non-approving review report that are printed; fixed, not a setting
 FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line breaks included
+LOG_DEPTH = 4  # levels of escaped JSON inside a saved log that are checked; fixed, not a setting
+OMITTED = "[omitted: nested too deep]"
+WITHHELD = "[log withheld: redaction failed]"
+QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"')  # one quoted stretch, never across a real line break
+ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|.)', re.S)
+ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def unescape(inner):
+    """The text of a quoted stretch without its JSON escapes. An invalid escape stays as it is."""
+    try:
+        return json.loads('"' + inner + '"', strict=False)
+    except ValueError:
+        def one(match):
+            escape = match.group(0)
+            if len(escape) == 6:
+                return chr(int(escape[2:], 16))
+            return ESCAPED.get(escape[1], escape)
+        return ESCAPE.sub(one, inner)
+
+
+def log_text(text):
+    """The saved copy of provider output: every quoted stretch is redacted raw and with its JSON escapes decoded.
+
+    Escaped JSON inside a stretch is checked down to LOG_DEPTH levels; deeper text is left out. A stretch is
+    written again, re-escaped, only when it held a credential. A credential that is still found in the decoded
+    result withholds the whole log."""
+    def walk(raw, depth):
+        def stretch(match):
+            inner = match.group(1)
+            decoded = unescape(inner)
+            if decoded == inner:
+                return match.group(0)
+            if depth == 0:
+                clean = OMITTED if unescape(decoded) != decoded else redact(decoded)
+            else:
+                clean = walk(decoded, depth - 1)
+            if clean == decoded:
+                return match.group(0)
+            return json.dumps(clean, ensure_ascii=True)
+        return QUOTED.sub(stretch, redact(raw))
+    result = walk(text, LOG_DEPTH)
+    flat = result
+    for _ in range(4 * LOG_DEPTH):  # decode again until nothing changes: a missed pairing of quotes still gets checked
+        if redact(flat) != flat:
+            return WITHHELD
+        decoded = unescape(flat)
+        if decoded == flat:
+            break
+        flat = decoded
+    else:  # still changing after the last round: nested too deep to check, so the log is withheld
+        return WITHHELD
+    return result
+
+
+def saved_log(raw):
+    """The bytes of a log file. Any failure of the redaction withholds the log instead of saving it raw."""
+    try:
+        return log_text(raw).encode()
+    except Exception:
+        return WITHHELD.encode()
 
 
 def findings(text, shown):
@@ -643,14 +704,8 @@ class Workflow(Rules):
                                              "failure": "The call was interrupted before its result was saved"})
         try:
             result = self.providers.invoke(role, model, prompt, work, schema)
-            # The answer is decoded model output. A credential the raw scan misses, such as a JSON-escaped space
-            # after a Bearer label, is redacted from the decoded text, and the log then keeps that redacted form.
-            decoded = json.dumps(result.data, ensure_ascii=False, default=str) if result.data else ""
             for stream in ("stdout", "stderr"):
-                text = redact(getattr(result.process, stream))
-                if stream == "stdout" and decoded and redact(decoded) != decoded:
-                    text = redact(decoded)
-                atomic_write(run_dir / f"{stream}.log", text.encode())
+                atomic_write(run_dir / f"{stream}.log", saved_log(getattr(result.process, stream)))
             quota = reported_quota(result.process.stdout)
             if quota:
                 record["quota"] = quota
@@ -703,7 +758,7 @@ class Workflow(Rules):
             record.setdefault("seconds", round(time.monotonic() - timer, 3))
             native_log = run_dir / "antigravity.log"
             if native_log.is_file() and not native_log.is_symlink():
-                atomic_write(native_log, redact(native_log.read_text(errors="replace")).encode())
+                atomic_write(native_log, saved_log(native_log.read_text(errors="replace")))
             write_json(run_dir / "result.json", record)
             shutil.rmtree(work)
 
