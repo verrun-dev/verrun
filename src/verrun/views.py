@@ -5,6 +5,7 @@ is built from the exact binding that is stored when the owner approves. The text
 come from the same dictionary. Outside the policy hash: wording never touches an approval.
 """
 from datetime import datetime, timezone
+import difflib
 import json
 import re
 
@@ -13,8 +14,9 @@ import time
 
 from . import commit
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, sha
+from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
 from .display import effort_text
+from .intake import with_test_updates
 from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
@@ -691,6 +693,18 @@ def review_lines(data, binding):
             *(note_lines("Notes from the security review", security) if secured else [])]
 
 
+def test_update_lines(root, updates):
+    """Each approved change of existing test lines as a diff with its reason, whole: what is read is what is made."""
+    lines = []
+    for number, item in enumerate(updates, start=1):
+        before = safe_path(root, item["path"]).read_bytes().decode()
+        after = with_test_updates(item["path"], before, [item])
+        diff = list(difflib.unified_diff(before.split("\n"), after.split("\n"), n=3, lineterm=""))[2:]
+        lines += [f"{number}. {item['path']}: {item['reason']}",
+                  *("   " + "".join(c if c.isprintable() or c == "\t" else "?" for c in line) for line in diff)]
+    return lines
+
+
 def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
@@ -700,6 +714,9 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     data, task = flow.data, flow.task
     name = f"{task['id']} · {task_title(flow.root, task, data)}".rstrip(" ·")
     show = command(flow, "show")
+    updates = (binding.get("scope") or {}).get("test_updates") or []
+    existing = ([f"Existing test lines that change ({len(updates)}). The engine makes exactly these, and no model changes "
+                 "an existing test line:", *test_update_lines(flow.root, updates)] if updates else [])
     if kind == "new source baseline":
         current = identity(flow.root, flow.cfg)
         if current["fingerprint"] != binding["source_fingerprint"] or current["commit"] != binding["baseline_commit"]:
@@ -727,7 +744,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                           *reasons]),
                  ("You approve", [f"The working tree as it is now as the new starting point: commit "
                                   f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
-                                  f"Specification: {show}"]),
+                                  f"Specification: {show}", *existing]),
                  ("Kept", kept),
                  ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
                  ("Then", "Planning starts from this baseline.")]
@@ -749,6 +766,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
             subject.append(f"Commit title: {title}")
         subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
                        f"({len(data['baseline']['manifest'])} files in scope)")
+        subject += existing
         after = (["The plan is drafted and reviewed independently.",
                   "You approve the plan before any code is written."] if flow.planned() else
                  [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
@@ -787,6 +805,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                           "Approving completes the task. It does not apply anything to your working tree."]),
                  ("You approve", ["The verified candidate: " + changes_text(changes(diff))[0],
                                   *("  " + line for line in changes_text(changes(diff))[1:]),
+                                  *(["Existing test lines changed as approved with the scope: "
+                                     + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
                                   "Checks:", *("  " + line for line in checks or ["see the report"]),
                                   *review_lines(data, binding),
                                   f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),

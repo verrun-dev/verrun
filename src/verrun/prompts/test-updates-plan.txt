@@ -1,0 +1,1 @@
+Plan for the new lines, and declare such a file as change_tests. If the task needs any other change of an existing test line, do not plan around it: say so first in the plan, because the specification must change.

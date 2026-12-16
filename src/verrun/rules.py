@@ -13,7 +13,7 @@ import unicodedata
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
                    safe_path, sha)
-from .intake import validate_scope
+from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import CREDENTIAL_VALUE, SCHEMA, redact
 from . import progress
@@ -315,7 +315,7 @@ class Rules:
         require(detail and detail["outcome"] == "ready", "Refine to a ready specification before approval")
         value.update(risk=detail["risk"], pipeline=self.pipeline,
                      review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
-                     scope={k: detail[k] for k in ("test_files", "implementation_files", "verification")})
+                     scope=self.approved_scope())
         if kind != "baseline" and self.planned():
             reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
             value.update(plan_hash=self.data["plan"]["sha256"],
@@ -339,6 +339,57 @@ class Rules:
                 value["final_findings"] = findings_digest(self.data["final_review"])
         return value
 
+    def approved_scope(self):
+        """What a scope approval says yes to: the files, how they are verified, and each existing test line that changes."""
+        detail = self.data["refinement"]
+        return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
+                **({"test_updates": detail["test_updates"]} if detail.get("test_updates") else {})}
+
+    def test_updates(self, path=None):
+        """The changes of existing test lines in the scope, in one file or in all of them."""
+        updates = (self.data.get("refinement") or {}).get("test_updates") or []
+        return [item for item in updates if path in (None, item["path"])]
+
+    def with_updates(self, path, text=None):
+        """The baseline text of a test file, or text, with its approved changes made."""
+        if text is None:
+            text = safe_path(self.root, path).read_bytes().decode()
+        updates = self.test_updates(path)
+        return with_test_updates(path, text, updates) if updates else text
+
+    def use_test_updates(self):
+        """Make the approved changes of existing test lines in the candidate. Only the engine does this, never a model,
+        and only once: what each file was before is kept, for the test writer and for the RED evidence."""
+        if not self.test_updates() or "before_updates" in self.data:
+            return False
+        before = {item["path"]: self.data["edits"].get(item["path"]) for item in self.test_updates()}
+        self.data["edits"].update({path: self.with_updates(path, text) for path, text in before.items()})
+        self.data["before_updates"] = before
+        return True
+
+    def tests_before_updates(self):
+        """The proposed test files as their writer left them, without the approved changes the engine made."""
+        edits = {path: self.data["edits"].get(path) for path in self.task["test_files"]}
+        edits.update(self.data.get("before_updates") or {})
+        return {path: text for path, text in edits.items() if text is not None}
+
+    def undo_test_updates(self):
+        tests = self.tests_before_updates()
+        for path in self.data.pop("before_updates", {}):
+            self.data["edits"].pop(path, None)
+        self.data["edits"].update(tests)
+
+    def require_approved_test_lines(self):
+        """Every existing test line is in the candidate as it was, except the exact changes a person approved."""
+        if not self.test_updates():
+            return  # no line changes: apply let only added lines through
+        for path in self.task["test_files"]:
+            if not safe_path(self.root, path).is_file() or not self.test_updates(path) and path not in self.data["edits"]:
+                continue
+            require(only_adds_lines(self.with_updates(path), self.data["edits"].get(path, "")),
+                    f"{path} is not the approved test file: every existing line must be there unchanged, apart from "
+                    "the exact changes approved with the scope")
+
     def has_approval(self, kind):
         return self.data["approvals"].get(kind, {}).get("binding") == self.approval_value(kind)
 
@@ -346,6 +397,11 @@ class Rules:
         """Store an approval of exactly what confirm was shown. actor: who said yes. An automatic run names
         its command there, so a stored approval always says whether a person gave it."""
         by = "Owner" if actor == OWNER else "Automatic run"
+
+        def given_by_a_person():
+            require(kind != "baseline" or actor == OWNER or not self.test_updates(),
+                    "A person approves a change of existing test lines, never an automatic run")
+
         if kind == "baseline" and self.data.get("stale"):
             replacement = identity(self.root, self.cfg)
             task_hash = sha(self.spec_path.read_bytes())
@@ -359,8 +415,10 @@ class Rules:
             policy = self.policy_hash()
             if not confirm("new source baseline", {"baseline_commit": replacement["commit"],
                                                     "source_fingerprint": replacement["fingerprint"],
-                                                    "task_hash": task_hash, "policy_hash": policy}):
+                                                    "task_hash": task_hash, "policy_hash": policy,
+                                                    **({"scope": self.approved_scope()} if self.test_updates() else {})}):
                 return False
+            given_by_a_person()
             require(replacement == identity(self.root, self.cfg)
                     and task_hash == sha(self.spec_path.read_bytes())
                     and policy == self.policy_hash(), "Baseline changed during confirmation")
@@ -372,7 +430,7 @@ class Rules:
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
                         "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
-                        "correction_history"):
+                        "correction_history", "before_updates"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
@@ -400,9 +458,11 @@ class Rules:
             require(self.data["final_review"]["binding"] == self.binding(diff=True)
                     and self.data["final_review"]["verdict"] == "APPROVED", "Final review is stale")
             require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
+            self.require_approved_test_lines()
         binding = self.approval_value(kind)
         if not confirm(kind, binding):
             return False
+        given_by_a_person()
         self.prepare()
         require(binding == self.approval_value(kind), "Approval subject changed during confirmation")
         self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
@@ -437,12 +497,12 @@ class Rules:
         # Changed requirements, evidence or rules: the old scope and risk must not be approved again.
         self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
         for key in ("test_files", "implementation_files", "verification", "production_changed", "consumer_required",
-                    "red_marker", "red_suite", "red"):
+                    "red_marker", "red_suite", "red", "test_updates"):
             self.task.pop(key, None)
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
-                    "set_aside", "learning_candidates", "correction_history"):
+                    "set_aside", "learning_candidates", "correction_history", "before_updates"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)
@@ -487,6 +547,8 @@ class Rules:
                     matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
                     require(all(op in {"insert", "equal"} for op, *_ in matcher.get_opcodes()),
                             "Test-first proposals may only add lines to existing test files")
+                if before:
+                    self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
             matcher = difflib.SequenceMatcher(None, before.splitlines(), contents.splitlines(), autojunk=False)
             additions = contents.splitlines()
             for op, _, _, start, end in matcher.get_opcodes():

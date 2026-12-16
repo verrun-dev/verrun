@@ -1,0 +1,1 @@
+If the new lines already show everything that changes, return changes as an empty list and say so in the report.

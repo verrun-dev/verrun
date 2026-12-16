@@ -114,6 +114,7 @@ It stops and leaves the task for you when:
 
 - the refinement is not `ready`;
 - the task's risk is `deep`, which `--auto` never approves. Risk `security` is approved automatically; its independent security review of the plan and of the candidate still runs and has to end in `APPROVED`. At a terminal, with interactive use on, each approval of a `deep` task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `verrun approve`;
+- the specification [changes existing test lines](#changing-existing-tests): you approve the exact lines yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there;
 - the source, the specification or the Verrun rules changed after an approval;
 - the build is blocked, or fails without the change;
 - a review needs more evidence, or the correction limit is reached;
@@ -168,7 +169,7 @@ Each screen says what you approve, why, what earlier approvals are kept, and wha
 
 | Approval | When | What it covers |
 | --- | --- | --- |
-| Scope | After refinement | The specification, the files that may change, risk, pipeline and review independence. For a change under `src/main` Verrun adds `CHANGELOG.md` to those files when the [classification](#which-files-are-code-tests-and-documentation) rules let a writer change it, so the entry is written, reviewed and approved with the code |
+| Scope | After refinement | The specification, the files that may change, each [existing test line that changes](#changing-existing-tests), risk, pipeline and review independence. For a change under `src/main` Verrun adds `CHANGELOG.md` to those files when the [classification](#which-files-are-code-tests-and-documentation) rules let a writer change it, so the entry is written, reviewed and approved with the code |
 | Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan and the notes of its reviewers |
 | Final | After the build checks and final review | The exact verified candidate diff |
 | New baseline | When the source, the specification or the Verrun rules changed after an approval | The current working tree as the new starting point. Lists what changed, keeps the refined specification, resets earlier approvals of that task |
@@ -178,6 +179,16 @@ The text you read is built from the same identity that is stored with the approv
 You answer with `y`, `yes` or `approve`, in any letter case. Enter, `n` and anything else decline. The question is read from the terminal itself, never from a pipe or an agent, and keys pressed before the question appeared are discarded, so a `y` typed by habit during a long run approves nothing.
 
 At the final approval, `c` or `commit` approves and makes the local commit described below in one answer. It is offered only when that commit can be made, and the reason is printed when it cannot. If the commit then fails, the approval stands.
+
+### Changing existing tests
+
+A test writer only adds lines to an existing test file, so a failing test can never be made to pass by editing it. When a request changes behavior that a current test checks, the refinement lists the test lines that have to change: the exact old lines, the exact new lines and the requirement behind them. At most five places, each at most 40 lines.
+
+- **You approve the lines.** The scope approval shows each change as a diff with its reason, whole, and so do a new baseline approval and `verrun show ID`. `--auto` never approves them. Such a task always gets a pipeline with a reviewed plan.
+- **The engine makes the change**, exactly as approved, after the new tests have run without the change (RED) and before the build checks (GREEN). No model gets write access to an existing test line, and before GREEN and at the final approval Verrun checks that every other existing line of the test files is still there.
+- **The reviewers judge it.** They see the list and are asked whether each change follows from a requirement and still checks what stays. If one is wrong, the task stops for you: correct the specification and run `verrun approve ID --baseline`.
+
+Verrun cannot judge what an assertion is worth, so read the diff: it makes sure that what you read is what is written. Files with Windows line breaks, lines with credential-shaped text and expected-output files that are not source files cannot be changed this way.
 
 ### Reviewing a candidate
 

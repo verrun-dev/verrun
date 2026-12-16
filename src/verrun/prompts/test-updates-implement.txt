@@ -1,0 +1,1 @@
+The candidate has the new lines. Never bend production code to a changed line that contradicts the specification: name it in the report instead.

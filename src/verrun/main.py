@@ -129,8 +129,8 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a changed source, a blocked "
-              "build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a change of existing test lines, "
+              "a changed source, a blocked build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
 PERSON_RISKS = {"deep"}
@@ -191,6 +191,8 @@ class Auto:
             return "the source, the specification or the Verrun rules changed since the last approval"
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
+        if label == "baseline" and flow.test_updates() and not asked:
+            return "the specification changes existing test lines, which a person approves"
         if calls is not None and not self.within(flow, planned=calls):
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
                     "this command allows (--max-calls)")
@@ -537,6 +539,10 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             except (VerrunError, KeyError, OSError):
                 # The explanation is a convenience. The exact identity can always be approved as it is.
                 summary = False
+            if summary is False and (binding.get("scope") or {}).get("test_updates"):
+                progress.say("[VERRUN] The changes of existing test lines could not be shown, so they cannot be approved. "
+                             "Nothing was approved.")
+                return False
             if summary is None:
                 progress.say("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
                              "run the command again.")
@@ -745,7 +751,7 @@ def show(flow, screen, args, *, dry=False):
     specification = flow.spec_path.read_text() if flow.spec_path.is_file() else None
     if getattr(args, "json", False):
         emit({**views.status(flow, attention), "technical": views.technical(flow),
-              "specification": specification, "plan": plan})
+              "specification": specification, "plan": plan, "test_updates": flow.test_updates()})
         return 0
     describe(flow, attention=attention, verbose=getattr(args, "verbose", False), full=True, gap=False)
     if dry:
@@ -757,6 +763,12 @@ def show(flow, screen, args, *, dry=False):
         return 0
     print(flush=True)
     screen.markdown(document)
+    if flow.test_updates() and not wants_plan:
+        print("\nExisting test lines that change with this task:")
+        try:
+            print("\n".join(views.test_update_lines(flow.root, flow.test_updates())))
+        except (VerrunError, OSError) as error:
+            print(f"not shown: {error}")
     if plan and not wants_plan:
         print(f"\nThere is a plan: {views.command(flow, 'show', '--plan')}")
     return 0

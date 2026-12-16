@@ -11,7 +11,7 @@ import shutil
 import subprocess
 
 from .cli import cli
-from .core import (atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
+from .core import (Blocked, atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .providers import redact
 from .quality import red_file
@@ -23,6 +23,9 @@ CHANGELOG = "CHANGELOG.md"
 MAX_EDIT_HUNKS = 24
 MAX_EDIT_CHARS = 16_000
 MAX_NEW_FILE_CHARS = 32_768
+# Printable for Python and empty on the screen: fillers, variation selectors and the like.
+INVISIBLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+MAX_TEST_UPDATES, MAX_TEST_UPDATE_LINES, MAX_TEST_UPDATE_CHARS = 5, 40, 2_000
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
@@ -40,6 +43,10 @@ REFINEMENT = {
         "red_suite": {"type": ["string", "null"],
                       "description": "For RED: the name the test report gives the suite of the new tests, "
                                      "never a file path. Null for GREEN."},
+        "test_updates": {
+            "type": "array",
+            "items": {"type": "object", "additionalProperties": False, "required": ["path", "before", "after", "reason"],
+                      "properties": {key: {"type": "string"} for key in ("path", "before", "after", "reason")}}},
     },
 }
 REFINEMENT["required"] = list(REFINEMENT["properties"])
@@ -172,13 +179,20 @@ def planned_pipeline(cfg):
 def planned_instead(cfg, task, detail):
     """The pipeline with a plan stage this task needs when the recommended one has none, else None.
 
-    A recommendation of Fast for work above low risk is not an error to stop at: the task takes the
-    pipeline with the plan and its reviews instead. Reads an answer that is not validated yet.
+    A recommendation of Fast for work above low risk, or for a change of existing test lines, is not an error to
+    stop at: the task takes the pipeline with the plan and its reviews instead. Reads an answer that is not
+    validated yet.
     """
     recommended = cfg["pipelines"].get(detail.get("pipeline")) if isinstance(detail.get("pipeline"), str) else None
     if recommended is None or recommended.get("plan", True) or detail.get("risk") not in RISKS:
         return None
-    return None if task_risk(task, detail) == "low" else planned_pipeline(cfg)
+    return None if task_risk(task, detail) == "low" and not detail.get("test_updates") else planned_pipeline(cfg)
+
+
+def plan_reason(task, detail):
+    """Why a task needs a pipeline with a plan stage."""
+    return (risk_source(task, detail) if task_risk(task, detail) != "low"
+            else "the specification changes existing test lines")
 
 
 def unplanned_refusal(cfg, task, detail):
@@ -187,13 +201,21 @@ def unplanned_refusal(cfg, task, detail):
     onward = (f" Leave out --pipeline, or name one with a plan stage. The saved answer is judged again without "
               f"a new model call: {cli()} refine {task['id']} --pipeline {planned}") if planned else ""
     return (f"Selected pipeline does not satisfy the task risk: {detail['pipeline']} has no plan stage and takes "
+            f"low risk without changes of existing test lines only, and {plan_reason(task, detail)}.{onward}"
+            if detail.get("test_updates") else
+            f"Selected pipeline does not satisfy the task risk: {detail['pipeline']} has no plan stage and takes "
             f"low risk only, and {risk_source(task, detail)}.{onward}")
 
 
 def validate_refinement(root, cfg, task, detail, spec):
     require(isinstance(detail, dict), "Invalid refinement metadata")
     title = clean_title(detail.get("title"))
-    require(set(detail) == set(REFINEMENT["required"]), "Invalid refinement metadata")
+    # Left out, as in a refinement saved by an earlier version, or empty: no existing test line changes. Nor does one
+    # when the specification is not ready: what the refiner asks or found is the result then.
+    updates = detail.get("test_updates", []) if detail.get("outcome") == "ready" else []
+    detail = {key: value for key, value in detail.items() if key != "test_updates" or updates}
+    require(set(detail) | {"test_updates"} == set(REFINEMENT["required"]), "Invalid refinement metadata")
+    require(isinstance(updates, list), "Invalid refinement test_updates")
     require(detail["outcome"] in REFINEMENT["properties"]["outcome"]["enum"]
             and detail["risk"] in RISKS
             and detail["verification"] in {"red", "green"}, "Invalid refinement outcome, risk or gate")
@@ -202,7 +224,9 @@ def validate_refinement(root, cfg, task, detail, spec):
     require(pipeline in cfg["pipelines"], "Selected pipeline does not exist")
     # Without a plan and its two independent reviews, only low-risk work is accepted. Security and deep risk
     # add the independent security review to the plan reviews and to the final review (Rules.security_review).
-    require(risk == "low" or cfg["pipelines"][pipeline].get("plan", True), unplanned_refusal(cfg, task, detail))
+    # A change of existing test lines needs them too: they judge whether the new lines still check what stays.
+    require(risk == "low" and not updates or cfg["pipelines"][pipeline].get("plan", True),
+            unplanned_refusal(cfg, task, detail))
     for key in ("paths", "test_files", "implementation_files", "findings"):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= 16 and len(set(values)) == len(values)
@@ -268,6 +292,10 @@ def validate_scope(root, cfg, detail):
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
     require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
             "Test files must belong to a configured module")
+    try:
+        validate_test_updates(root, tests, detail.get("test_updates") or [])
+    except Blocked as error:
+        raise RefusedTestUpdate(str(error)) from None
     if detail["verification"] == "red":
         suite = detail.get("red_suite")
         require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite) and tests
@@ -279,6 +307,94 @@ def validate_scope(root, cfg, detail):
         # A file that declares a package is reported as package.Name; a bare name would only fail later, at RED.
         declared = declared_suite(root, held)
         require(declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
+
+
+class RefusedTestUpdate(Blocked):
+    """A proposed change of existing test lines that no person is asked to approve."""
+
+
+def validate_test_updates(root, tests, updates):
+    """The changes of existing test lines a person may approve: exact old lines and exact new lines.
+
+    Checked so that what the person reads is what the engine writes. Nothing here judges whether the new lines
+    are as strict as the old ones: the person and the reviewers do."""
+    require(len(updates) <= MAX_TEST_UPDATES, f"At most {MAX_TEST_UPDATES} changes of existing test lines in one task")
+    files, plain = {}, lambda text: all((c.isprintable() or c == "\t") and not INVISIBLE.match(c) for c in text)
+    for item in updates:
+        require(isinstance(item, dict) and set(item) == {"path", "before", "after", "reason"}
+                and all(isinstance(value, str) for value in item.values()), "Invalid change of existing test lines")
+        path, before, after, reason = (item[key] for key in ("path", "before", "after", "reason"))
+        require(path in tests and safe_path(root, path).is_file(),
+                "A change of existing test lines names a file that is not an existing, approved test file")
+        for text in (before.removesuffix("\n"), after.removesuffix("\n")):
+            lines = text.split("\n")
+            require(0 < len(text) <= MAX_TEST_UPDATE_CHARS and len(lines) <= MAX_TEST_UPDATE_LINES,
+                    f"{path}: the old and the new test lines are 1 to {MAX_TEST_UPDATE_LINES} lines and at most "
+                    f"{MAX_TEST_UPDATE_CHARS} characters each")
+            require(text.strip() and not any(line != line.rstrip() for line in lines),
+                    f"{path}: the old and the new test lines are not blank and have no trailing space. "
+                    "A test is not removed on this route")
+            # Anything else can hide, reorder or stand in for what the person reads.
+            require(all(plain(line) for line in lines), f"{path}: the old and the new test lines must be plain text")
+            require(redact(text) == text, f"{path}: credential-shaped text in a change of existing test lines")
+        require(before.strip("\n") != after.strip("\n"), f"{path}: the new test lines are the same as the old ones")
+        # GREEN starts with git diff --check, and no writer can repair these lines.
+        old, new = before.removesuffix("\n").split("\n"), after.removesuffix("\n").split("\n")
+        # Lines that open or close both texts stay as they are, whatever they hold: git reports new lines only.
+        head = next((at for at, (one, other) in enumerate(zip(old, new)) if one != other), min(len(old), len(new)))
+        tail = next((at for at, (one, other) in enumerate(zip(old[head:][::-1], new[head:][::-1])) if one != other),
+                    min(len(old), len(new)) - head)
+        require(not any(re.match(r"[ \t]* \t|[<=>|]{7}(\s|$)", line) for line in new[head:len(new) - tail]),
+                f"{path}: git diff --check refuses a space before a tab in the indent and a conflict marker")
+        require(0 < len(reason.strip()) <= 300 and plain(reason) and "\t" not in reason and redact(reason) == reason,
+                f"{path}: a change of existing test lines needs a reason on one line of at most 300 characters")
+        files.setdefault(path, []).append(item)
+    for path, items in files.items():
+        try:
+            text = safe_path(root, path).read_bytes().decode()
+        except UnicodeDecodeError:
+            raise Blocked(f"{path}: existing test lines are only changed in a UTF-8 file") from None
+        changed = with_test_updates(path, text, items)
+        blank = [len(each) - len(each.rstrip("\n")) for each in (text, changed)]
+        require(blank[1] <= max(blank[0], 1),
+                f"{path}: git diff --check refuses a new blank line at the end of the file")
+
+
+def with_test_updates(path, text, updates):
+    """The text of a test file with its approved changes made. Whole lines are compared, never parts of one.
+
+    Raises Blocked unless the old lines of each change are there exactly once and no two changes overlap."""
+    require("\r" not in text, f"{path}: existing test lines are only changed in a file with plain line breaks")
+    lines, spans = text.split("\n"), []
+    for item in updates:
+        old, new = (item[key].removesuffix("\n").split("\n") for key in ("before", "after"))
+        found = [index for index in range(len(lines) - len(old) + 1) if lines[index:index + len(old)] == old]
+        require(len(found) == 1, f"{path}: the old test lines of an approved change must be in the file exactly once, "
+                                 f"as whole lines next to each other. They are there {len(found)} times, starting with: "
+                                 f"{next(line for line in old if line.strip()).strip()[:120]}")
+        spans.append((found[0], found[0] + len(old), new))
+    spans.sort(key=lambda span: span[0])
+    require(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), f"{path}: approved changes of test lines overlap")
+    for start, end, new in reversed(spans):
+        lines[start:end] = new
+    return "\n".join(lines)
+
+
+def only_adds_lines(before, after):
+    """Whether every line of before is in after, in the same order."""
+    rest = iter(after.split("\n"))
+    return all(line in rest for line in before.split("\n"))
+
+
+def added_lines(before, after):
+    """The lines of after that are not lines of before, when after only adds lines."""
+    old, added = before.split("\n"), []
+    for line in after.split("\n"):
+        if old and line == old[0]:
+            del old[0]
+        else:
+            added.append(line)
+    return added
 
 
 def declared_suite(root, path):
@@ -416,17 +532,19 @@ def validate_plan_files(value):
     return files
 
 
-def plan_file_conflicts(root, plan_files, tests, implementation):
+def plan_file_conflicts(root, plan_files, tests, implementation, updated=()):
     """What a plan's declaration cannot carry out: (outside, test_lines, empty), paths in declaration order.
 
     outside: declared files that are not among the approved test and implementation files, whatever their change.
-    test_lines: approved test files that exist and are declared with anything but add_tests.
+    test_lines: approved test files that exist and are declared with anything but add_tests. A file in updated has
+    approved changes of its lines and may be declared with change_tests too.
     empty: the declaration lists no file at all.
     """
     approved = {*tests, *implementation}
     outside = [entry["path"] for entry in plan_files if entry["path"] not in approved]
     test_lines = [entry["path"] for entry in plan_files
-                  if entry["path"] in tests and entry["change"] != "add_tests" and (root / entry["path"]).is_file()]
+                  if entry["path"] in tests and entry["change"] != "add_tests" and (root / entry["path"]).is_file()
+                  and not (entry["change"] == "change_tests" and entry["path"] in updated)]
     return outside, test_lines, not plan_files
 
 

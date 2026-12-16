@@ -18,8 +18,8 @@ from . import prompts
 from .cli import cli
 from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
-from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
-                     planned_instead, risk_source, unapproved_modified_files, unapproved_new_files,
+from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
+                     plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
@@ -456,6 +456,9 @@ class Workflow(Rules):
                          production_changed=any(self.cfg["file_rules"].category(p) == "production"
                                                for p in detail["implementation_files"]),
                          red_marker=f"[{self.task['id']} regression]")
+        self.task.pop("test_updates", None)
+        if detail.get("test_updates"):
+            self.task["test_updates"] = detail["test_updates"]
         if detail["verification"] == "red":
             suite = detail["red_suite"]
             self.task.update(red_suite=suite)  # the command itself is [quality.red], filled in when it runs
@@ -580,7 +583,9 @@ class Workflow(Rules):
         if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):
             self.replaced = (detail["pipeline"], needed)
             progress.say(f"[VERRUN] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
-                         f"{risk_source(self.task, detail)}, and {detail['pipeline']} takes low risk only.")
+                         f"{plan_reason(self.task, detail)}, and {detail['pipeline']} takes "
+                         + ("low risk only." if not detail.get("test_updates") else
+                            "low risk without such changes only."))
         return {**detail, "pipeline": needed} if needed else detail
 
     def finish_refinement(self, pending):
@@ -742,6 +747,8 @@ class Workflow(Rules):
             parts.append(self.wording("plan", plan=self.read_artifact(self.data["plan"])))
         elif not self.planned():
             parts.append(self.wording("no-plan-stage"))
+        if self.test_updates():
+            parts.append(self.test_updates_wording(stage))
         if stage in {"plan", "consolidate"}:
             parts.append(self.wording("planning"))
         elif stage in {"review", "rereview", "final-review"}:
@@ -761,6 +768,16 @@ class Workflow(Rules):
                                       max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
             parts += self.tests_wording(detail) if stage == "tests" else [self.wording("implement")]
         return parts
+
+    def test_updates_wording(self, stage):
+        """The approved changes of existing test lines, and what this stage does with them."""
+        role = ("plan" if stage in PLAN_STAGES else "tests" if stage == "tests" else
+                "review" if stage in PLAN_REVIEWS or stage == "final-review" else "implement")
+        listed = "\n\n".join(f"{number}. {item['path']}: {item['reason']}\nOld lines:\n{item['before']}\nNew lines:\n"
+                             f"{item['after']}" for number, item in enumerate(self.test_updates(), start=1))
+        own = {"empty": " " + self.wording("test-updates-tests-empty") if self.updates_may_suffice() else ""
+               } if role == "tests" else {}
+        return self.wording("test-updates", updates=listed, task=self.wording(f"test-updates-{role}", **own))
 
     def tests_wording(self, detail):
         parts = [self.wording("tests-security")] if detail["risk"] == "security" else []
@@ -1071,7 +1088,8 @@ class Workflow(Rules):
                 progress.say(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
                              f"change{'s' * (unchanged == 1)} nothing")
             # An implementation writer may answer a failed check in the task's own tests without a change.
-            hand_over = stage == "correct" and self.data.get("test_failures") and not payload["changes"]
+            hand_over = (stage == "correct" and self.data.get("test_failures") and not payload["changes"]
+                         or stage == "tests" and self.updates_may_suffice())
             require(payload["changes"] or hand_over,
                     f"The writer proposed no file changes; its reasons are in {artifact['path']}. "
                     "A resume replays this saved answer: add --retry-agent to ask again"
@@ -1080,7 +1098,10 @@ class Workflow(Rules):
             allowed = allowed if payload["changes"] else ()
         validate_result(payload, binding, stage, allowed)
         if stage == "refine":
-            validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
+            try:
+                validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
+            except RefusedTestUpdate as error:
+                raise Blocked(f"{error}. A resume replays this saved answer: add --retry-agent to ask again") from None
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.
             self.data.setdefault("reused", []).append(stage)
@@ -1152,7 +1173,8 @@ class Workflow(Rules):
         if stalled:
             for role in stalled:
                 reviews.pop(role)
-            raise Blocked("Independent review requires more evidence. Inspect the latest local reports.")
+            raise Blocked("Independent review requires more evidence. Inspect the latest local reports"
+                          + (self.wrong_update_way() or "."))
         return reviews
 
     def show_findings(self, review):
@@ -1226,7 +1248,7 @@ class Workflow(Rules):
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
-        changed = changed_existing_test_lines(self.root, plan, tests)
+        changed = [path for path in changed_existing_test_lines(self.root, plan, tests) if not self.test_updates(path)]
         shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
         require(not changed,
                 f"The plan replaces or removes existing test lines in {', '.join(shown)}. {TEST_LINES_RULE} "
@@ -1234,13 +1256,15 @@ class Workflow(Rules):
 
     def test_lines_ways(self):
         key = self.task["id"]
-        return ("For existing test lines: either make the small test change in a commit of your own and run "
-                f"approve {key} --baseline, or change the specification so the plan only adds tests and run "
+        return ("For existing test lines: either say in the specification which of them must change and run "
+                f"approve {key} --baseline, so that a new refinement lists the exact lines for your approval, or make "
+                f"the small test change in a commit of your own and run approve {key} --baseline, or change the specification so the plan only adds tests and run "
                 f"approve {key} --baseline, or cancel the task.")
 
     def stop_on_declared_files(self, declared, tests, implementation, approved):
         """Stops, naming every conflict of the plan's declaration in one message, before any reviewer is called."""
-        outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation)
+        outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation,
+                                                         {item["path"] for item in self.test_updates()})
         if not (outside or test_lines or empty):
             return
         shown = lambda paths: ", ".join("".join(c if c.isprintable() else "?" for c in path[:200]) for path in paths)
@@ -1534,7 +1558,7 @@ class Workflow(Rules):
         red_route = self.red_route()
         red = None
         if red_route:
-            tests = {path: self.data["edits"][path] for path in self.task["test_files"] if path in self.data["edits"]}
+            tests = self.tests_before_updates()
             test_candidate = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": tests})
             # The live history records the accepted RED. If it was cleared, only these pre-fix inputs can supply it.
             red = passed_batch("red", None, test_candidate)
@@ -1597,6 +1621,7 @@ class Workflow(Rules):
 
         On the RED route the production changes are set aside instead, and return unchanged once the changed
         tests have failed without them."""
+        self.undo_test_updates()  # the writer gets its own proposal back; the engine makes the changes again later
         rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
         kept = self.keep_new_tests()
         if self.red_route():
@@ -1669,6 +1694,32 @@ class Workflow(Rules):
             return 0
         return self.data.get("review_corrections", 0)
 
+    def updates_may_suffice(self):
+        """Whether the test writer may answer without a test: the approved changes of existing lines can be all that a
+        task without a RED check needs."""
+        return bool(self.test_updates()) and not (self.red_route() or self.data.get("correction_reason"))
+
+    def in_updated_tests(self, failing):
+        """Whether every failure is in a test that existed, in a file whose existing lines changed as approved. A name that
+        the added lines have too may be a new test: it stays with the writers."""
+        def existed(test, path):
+            # unittest reports Class.method (subtest), and Surefire a Kotlin method with a suffix such as $shop_dsl().
+            name = re.sub(r"\$\w+$", "", re.split(r"[(\[]", test["test"])[0].strip()).rsplit(".", 1)[-1]
+            suite = (test.get("suite") or "").rsplit(".", 1)[-1]
+            if not name or Path(path).stem != suite:
+                return False
+            whole = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+            before = safe_path(self.root, path).read_bytes().decode()
+            added = added_lines(before, self.tests_before_updates().get(path, before))
+            return bool(whole.search(before)) and not any(whole.search(line) for line in added)
+        paths = {item["path"] for item in self.test_updates()}
+        return bool(failing and paths) and all(any(existed(test, path) for path in paths) for test in failing)
+
+    def wrong_update_way(self):
+        """What the owner does when a reviewer stopped the task over an approved change of existing test lines."""
+        return (f". If an approved change of existing test lines is wrong, correct {self.spec_path.relative_to(self.root).as_posix()} and run "
+                f"{cli()} approve {self.task['id']} --baseline" if self.test_updates() else "")
+
     def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None):
         budget = self.cfg["verrun"]["max_correction_iterations"]
         reviewed = self.review_corrections()
@@ -1701,6 +1752,8 @@ class Workflow(Rules):
                 and all((test.get("suite") or "").rsplit(".", 1)[-1] in own for test in failing)):
             # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
             self.data["test_failures"] = failing
+        elif self.in_updated_tests(failing):
+            self.data["test_failures"] = failing  # an approved change may be wrong, on either route
         # The first line says where the correction comes from: the writer reads it, and so does the owner
         # when the correction needs a model call beyond the approved number.
         self.data["correction_reason"] = f"{source}\n\n{reason}" if source else reason
@@ -1776,6 +1829,11 @@ class Workflow(Rules):
                 raise Blocked(f"Unsupported workflow stage: {stage}")
 
     def implement(self, stage):
+        # Every way to GREEN passes one of these two stages, whichever comes first. RED has run on the old lines then.
+        if stage in {"IMPLEMENTATION", "GREEN_VERIFICATION"} and self.use_test_updates():
+            self.state.save()
+            progress.say("[VERRUN] The approved changes of existing test lines are made in "
+                         f"{', '.join(self.data['before_updates'])}")
         if stage == "TEST_IMPLEMENTATION":
             if not self.task["test_files"]:
                 self.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
@@ -1807,7 +1865,8 @@ class Workflow(Rules):
                                  proposal=error.proposal)
                 return
             try:
-                self.apply(result, tests=True)
+                if result["changes"] or not self.updates_may_suffice():
+                    self.apply(result, tests=True)
             except Blocked as error:
                 self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
                                  proposal=result["changes"])
@@ -1871,8 +1930,11 @@ class Workflow(Rules):
                 context["A failing test may itself be wrong"] = (
                     "Never change production to satisfy an incorrect test: behavior the specification does not "
                     "change stays as it is. If a failure above is a defect in the test, return no changes and "
-                    "name that test and its failure message in the report. The test then returns to the test "
-                    "writer, your production changes are kept, and the checks and the final review run again.")
+                    "name that test and its failure message in the report. "
+                    + ("These tests existed before the task and the owner approved their changed lines, so the task "
+                       "then stops for the owner." if self.in_updated_tests(failing) else
+                       "The test then returns to the test writer, your production changes are kept, and the checks "
+                       "and the final review run again."))
             # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
             # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
             attempts = 1 + self.cfg["verrun"]["max_correction_iterations"]
@@ -1904,6 +1966,11 @@ class Workflow(Rules):
                         f"The implementation writer changed nothing and its report names none of the failing tests "
                         f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
                         "add --retry-agent to ask again.")
+                require(not self.in_updated_tests(failing),
+                        f"The implementation writer says that a change of existing test lines approved with the scope is "
+                        f"wrong ({names}). Read {self.shown(result['artifact']['path'])}. Nobody changes those lines but "
+                        f"you: correct them in {self.spec_path.relative_to(self.root).as_posix()} and run {cli()} approve {self.task['id']} "
+                        f"--baseline, or {cli()} resume {self.task['id']} --retry-agent to ask the writer again.")
                 self.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
                                 f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
                                 f"Correction {self.data['corrections'] - self.review_corrections()}/"
@@ -1916,6 +1983,7 @@ class Workflow(Rules):
                 self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
+            self.require_approved_test_lines()
             records = self.quality_run("green")
             require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")
@@ -1955,7 +2023,8 @@ class Workflow(Rules):
                         self.correction(self.correction_reason(security), tests=security.get("test_changes"),
                                         source="The final security review requires changes.", review=True)
                         return
-                    require(security["verdict"] == "APPROVED", "Final security review requires more evidence")
+                    require(security["verdict"] == "APPROVED",
+                            "Final security review requires more evidence" + self.wrong_update_way())
                     self.data["security_final_review"] = security
                     self.state.save()
             result = self.judged(self.invoke(
@@ -1975,4 +2044,4 @@ class Workflow(Rules):
                 self.correction(self.correction_reason(result), tests=result.get("test_changes"),
                                 source="The final review requires changes.", review=True)
             else:
-                raise Blocked("Final review requires more evidence")
+                raise Blocked("Final review requires more evidence" + self.wrong_update_way())
