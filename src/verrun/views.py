@@ -308,6 +308,10 @@ def following(flow, attention):
                       if name != spent.get("provider") and name not in refusing]
             return {"text": "The provider ran out of quota. Continue on another signed-in provider.",
                     "commands": [command(flow, "resume", "--provider", name, live=True) for name in others]}
+        if stage == "BLOCKED" and data.get("resume_stage") == "BACKLOG":
+            # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
+            return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
+                    "commands": [command(flow, "refine", live=True)]}
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
                 else "Fix what stopped it, then continue from the saved checkpoint.")
         return {"text": text, "commands": [command(flow, "resume", live=True)]}

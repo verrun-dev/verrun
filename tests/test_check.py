@@ -19,18 +19,19 @@ sys.path.insert(0, str(SCRIPTS / "src"))
 
 from verrun import check
 from verrun import main as app
+from verrun.core import Blocked
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
 REPORT = '<testsuite name="extra.Suite" tests="1" failures="0" errors="0" skipped="0"><testcase name="t"/></testsuite>'
 FAILING = '\n    def test_adds(self):\n        self.assertEqual(add(2, 2), 4, "sum")\n'
 
 
-def extra_check(name, code):
-    """A second configured check: a line of Python that writes its own passing report in the build folder."""
+def extra_check(name, code, more="", report=REPORT):
+    """A second configured check: a line of Python that writes its own report in the build folder."""
     program = ("import pathlib; pathlib.Path('build').mkdir(exist_ok=True); "
-               f"pathlib.Path('build/{name.lower()}.xml').write_text({REPORT!r}); " + code)
+               f"pathlib.Path('build/{name.lower()}.xml').write_text({report!r}); " + code)
     return (f'\n[[quality.checks]]\nname = "{name}"\nargv = ["python3", "-B", "-c", {json.dumps(program)}]\n'
-            f'reports = {{ extra = "build/{name.lower()}.xml" }}\n')
+            f'reports = {{ extra = "build/{name.lower()}.xml" }}\n{more}')
 
 
 class Check(unittest.TestCase):
@@ -54,8 +55,8 @@ class Check(unittest.TestCase):
         self.assertIn(old, text)
         self.settings.write_text(text.replace(old, new))
 
-    def add_check(self, name, code):
-        self.configure("\n[workspace]", extra_check(name, code) + "\n[workspace]")
+    def add_check(self, name, code, more="", report=REPORT):
+        self.configure("\n[workspace]", extra_check(name, code, more, report) + "\n[workspace]")
 
     def check(self, *flags):
         """The command as a person runs it. No provider may be built or started, and nothing may be asked."""
@@ -83,8 +84,8 @@ class PassingTest(Check):
                      "suites: test_calc", "Written outside build_directories: none",
                      "Source files changed by a check: none", "RED\n  not tried", "Result: PASSED"):
             self.assertIn(part, output)
-        self.assertEqual(self.local(), ["check/logs/UNITTEST-tests/tests.xml", "check/logs/UNITTEST.stderr.log",
-                                        "check/logs/UNITTEST.stdout.log"],
+        self.assertEqual(self.local(), ["check/lock", "check/logs/UNITTEST-tests/tests.xml",
+                                        "check/logs/UNITTEST.stderr.log", "check/logs/UNITTEST.stdout.log"],
                          "one folder of logs: no task folder, no state and no workspace left behind")
         self.assertFalse((self.root / "build").exists(), "the checks ran in a copy, not in the working tree")
         self.assertEqual(self.git("status", "--short"), "", "the working tree is as it was")
@@ -169,6 +170,69 @@ class NotPassingTest(Check):
         self.assertIn("UNITTEST  FAILED · exit ", output)
         self.assertIn("LATER  not run · UNITTEST failed first", output)
 
+    def test_a_check_that_runs_only_for_changed_production_code_runs_here_too(self):
+        self.add_check("CONSUMERS", "pass", more='when = "production"\n')
+        code, output, _ = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("CONSUMERS  passed · exit 0 · ", output)
+
+    def test_files_of_a_check_that_ran_in_the_copy_of_another_checks_folder_are_named(self):
+        # Review finding: a check after one that others need runs in a copy GREEN makes and removes. Its files
+        # stopped the run there, and the report then showed no check and no file.
+        self.add_check("USER", "pass", more='needs = "UNITTEST"\n')
+        self.add_check("LATER", "pathlib.Path('notes').mkdir(); pathlib.Path('notes/stray.txt').write_text('x'); "
+                                "pathlib.Path('README.md').write_text('rewritten')")
+        code, output, _ = self.check("--json")
+        found = json.loads(output)
+        self.assertEqual((code, found["passed"]), (1, False))
+        self.assertEqual(sorted((item["name"], item["passed"]) for item in found["checks"]),
+                         [("LATER", True), ("UNITTEST", True), ("USER", True)], "every check that ran is shown")
+        self.assertTrue(found["stopped"], "and the rule a GREEN holds that copy to is why the run stopped")
+        self.assertEqual((found["written_outside_build_directories"], found["changed_source_files"]),
+                         (["notes/stray.txt"], ["README.md"]))
+
+    def test_a_report_that_cannot_be_read_stops_the_run_and_keeps_the_checks_before_it(self):
+        self.add_check("BROKEN", "pass", report="<testsuite")
+        code, output, _ = self.check()
+        self.assertEqual(code, 1, output)
+        self.assertIn("UNITTEST  passed · exit 0 · ", output)
+        self.assertIn("stopped: BROKEN-extra: invalid JUnit XML evidence", output)
+        self.assertIn("Result: FAILED", output)
+        self.assertIn("check/logs/UNITTEST.stdout.log", self.local(), "the logs of what ran are kept")
+        self.assertEqual([name for name in self.local() if "/run-" in name], [], "no copy is left behind")
+
+    def test_a_check_that_does_not_finish_in_time_stops_the_run_with_a_report(self):
+        self.configure("\n[quality]", "\n[verrun]\ntimeout_seconds = 1\n\n[quality]")
+        self.add_check("SLOW", "import time; time.sleep(30)")
+        code, output, _ = self.check("--json")
+        found = json.loads(output)
+        self.assertEqual((code, found["passed"]), (1, False))
+        self.assertEqual([item["name"] for item in found["checks"]], ["UNITTEST"])
+        self.assertIn("SLOW", found["stopped"])
+
+    def test_a_second_run_at_the_same_time_is_refused_and_a_killed_runs_copy_is_removed(self):
+        import fcntl
+        home = self.root / ".verrun/local/check"
+        (home / "run-left").mkdir(parents=True)
+        (home / "run-left/tree.py").write_text("left by a run that was killed\n")
+        with open(home / "lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(Blocked, "Another .* check is running in this repository"):
+                self.check()  # the command line prints a refusal as [VERRUN] and exits 1
+        self.assertTrue((home / "run-left").exists(), "a refused run removes nothing")
+        code, output, _ = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertFalse((home / "run-left").exists())
+
+    def test_a_java_version_that_is_missing_and_not_required_is_counted_as_a_green_counts_it(self):
+        missing = {"gate": "JAVA-11", "passed": True, "reason": "Java 11 unavailable", "missing": True}
+        item = check.entry(missing, {"name": "JAVA-11"}, Path("."))
+        self.assertEqual((item["ran"], item["passed"]), (False, True))
+        self.assertEqual(check.check_lines(item), ["  JAVA-11  not run · Java 11 unavailable (not required: "
+                                                   "require_all_java_versions is false)"])
+        after = check.entry({"gate": "LATER", "passed": False, "reason": "TESTS failed first"}, {"name": "LATER"}, Path("."))
+        self.assertEqual((after["passed"], check.check_lines(after)), (False, ["  LATER  not run · TESTS failed first"]))
+
     def test_a_source_file_inside_a_build_folder_is_said_first_and_no_check_runs(self):
         self.configure('build_directories = ["build", "__pycache__"]',
                        'build_directories = ["build", "__pycache__", "generated"]')
@@ -182,6 +246,31 @@ class NotPassingTest(Check):
         self.assertIn("Result: FAILED · no check was run", output)
         self.assertNotIn("[UNITTEST]", output + errors)
         self.assertFalse((self.root / ".verrun/local").exists(), "nothing was copied or run")
+
+
+class TreeChangesTest(unittest.TestCase):
+    """The two rules a task's checks and verrun check share: what a command did to the copy it ran in."""
+
+    def test_changed_deleted_and_stray_files_are_named_and_build_output_is_not(self):
+        from verrun.core import read_manifest
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            for name in ("src/a.py", "src/b.py", "src/c.py"):
+                (work / name).parent.mkdir(exist_ok=True)
+                (work / name).write_text(name)
+            names = {"src/a.py", "src/b.py", "src/c.py"}
+            before = read_manifest(work, names)[1]
+            self.assertEqual(check.tree_changes(work, names, before, ["build"]), ([], []))
+            (work / "src/a.py").write_text("changed")
+            (work / "src/b.py").unlink()
+            (work / "build/deep").mkdir(parents=True)
+            (work / "build/deep/out.txt").write_text("output")
+            (work / "src/build").mkdir()
+            (work / "src/build/out.txt").write_text("output at any depth")
+            (work / "stray.txt").write_text("stray")
+            (work / "link").symlink_to("src/c.py")
+            self.assertEqual(check.tree_changes(work, names, before, ["build"]),
+                             (["src/a.py", "src/b.py"], ["link", "stray.txt"]))
 
 
 if __name__ == "__main__":

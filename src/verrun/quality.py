@@ -227,9 +227,15 @@ def testcases(found, folders):
 # could not be resolved, found or transferred. What a test or the application prints is never read for this:
 # "Could not resolve placeholder" and an UnknownHostException in a test are failures for a writer, not for the owner.
 MAVEN_RESOLUTION = re.compile(
-    r"^\[ERROR\] \[Help \d+\] \S*/(\w*Resolution\w*Exception|UnresolvableModelException)\s*$"
+    r"^\[ERROR\] \[Help \d+\] \S*/(Dependency|Plugin|PluginVersion)ResolutionException\s*$"
+    r"|^\[ERROR\] \[Help \d+\] \S*/UnresolvableModelException\s*$"
     r"|^\[ERROR\] Failed to execute goal \S.*(artifacts? could not be resolved|Could not (find|transfer) artifact )",
     re.M)
+COLOR = re.compile(r"\x1b\[[0-9;]*m")  # a project can tell Maven to colour its lines also when no terminal reads them
+
+
+def maven_could_not_fetch(stdout, stderr):
+    return bool(MAVEN_RESOLUTION.search(COLOR.sub("", stdout + "\n" + stderr)))
 
 
 def identity_text(item):
@@ -283,7 +289,7 @@ class Quality:
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
                   "jdk": version, "maven": build_tool, "maven_settings": "empty user settings" if maven else None}
-        if maven and result.code and MAVEN_RESOLUTION.search(result.stdout + result.stderr):
+        if maven and result.code and maven_could_not_fetch(result.stdout, result.stderr):
             record["environment_failure"] = True
         # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
         if not name.startswith("DIFF-"):

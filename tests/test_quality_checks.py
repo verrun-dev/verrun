@@ -614,7 +614,18 @@ NOT_FETCHED = {
         "project shop: The following artifacts could not be resolved: org.apache.maven.surefire:"
         f"surefire-junit-platform:jar:3.5.3 (absent): {OFFLINE} org.apache.maven.surefire:surefire-junit-platform:"
         "jar:3.5.3 has not been downloaded from it before. -> [Help 1]\n" + HELP + "MojoExecutionException\n"),
-    # Written after the form of the lines above for a repository that cannot be reached: not captured from a run.
+    # As a project that sets -Dstyle.color=always in .mvn/maven.config gets it: captured by the reviewer.
+    "a plugin, in colour": (
+        "[\x1b[1;31mERROR\x1b[m] Plugin org.apache.maven.plugins:maven-resources-plugin:3.3.1 or one of its "
+        "dependencies could not be resolved:\n[\x1b[1;31mERROR\x1b[m] \x1b[1;31m\x1b[m\n"
+        "[\x1b[1;31mERROR\x1b[m] \x1b[1m[Help 1]\x1b[m http://cwiki.apache.org/confluence/display/MAVEN/"
+        "PluginResolutionException\n"),
+    # The two below are written after the form of the lines above: not captured from a run.
+    "a transfer inside a goal": (
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.3:test (default-test) on "
+        "project shop: Unable to generate classpath: Could not transfer artifact org.apache.maven.surefire:"
+        "surefire-junit-platform:jar:3.5.3 from/to central (https://repo.maven.apache.org/maven2): Operation not "
+        "permitted -> [Help 1]\n" + HELP + "MojoExecutionException\n"),
     "a transfer that the network refused": (
         "[ERROR] Failed to execute goal on project shop: Could not resolve dependencies for project x:shop:jar:1: "
         "Could not transfer artifact org.acme:tool:jar:1 from/to central (https://repo.maven.apache.org/maven2): "
@@ -642,6 +653,14 @@ FOR_A_WRITER = {
         "[ERROR]   ResolverTest.missing:21 » IllegalState Could not find artifact org.acme:tool:jar:1 in mirror\n"
         "[ERROR]   ResolverTest.plugin:30 expected PluginResolutionException but Could not transfer artifact x\n"
         + TESTS_FAILED),
+    "a test that prints the address of Maven's help page": (
+        "INFO docs: see [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/PluginResolutionException\n"
+        "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/DependencyResolutionException is what "
+        "ResolverTest.explains:9 expected\n" + TESTS_FAILED),
+    "a class path that was asked for too early": (
+        "[ERROR] Failed to execute goal org.acme:tool-maven-plugin:1.0:run (default) on project shop: "
+        "Execution default of goal org.acme:tool-maven-plugin:1.0:run failed\n"
+        + HELP + "DependencyResolutionRequiredException\n"),
     "a compilation error beside a log line of a passing test": (
         "WARN lookup failed: java.net.UnknownHostException: metrics.internal\n[INFO] Tests run: 3, Failures: 0\n"
         "[ERROR] COMPILATION ERROR : \n[ERROR] /work/src/main/java/A.java:[3,9] cannot find symbol\n"
@@ -672,6 +691,16 @@ class EnvironmentFailureTest(Runs):
         for what, output in FOR_A_WRITER.items():
             with self.subTest(what):
                 self.assertNotIn("environment_failure", self.record(output), f"{what} is a failure for a writer")
+
+    def test_a_line_on_standard_error_is_read_from_its_own_start(self):
+        cfg, run = self.quality(maven_project(), lambda argv: None)
+        (self.work / "evidence").mkdir(exist_ok=True)
+        split = lambda argv, cwd, **options: ProcessResult(argv, 0 if "-version" in argv else 1, 1.0, "[INFO] BUILD",
+                                                           NOT_FETCHED["a plugin"])
+        with patch("verrun.quality.run_process", side_effect=split), redirect_stdout(StringIO()):
+            record = Quality(cfg).process(["mvn", "-B", "verify"], self.work / "candidate", self.work / "evidence",
+                                          "MAVEN-JAVA-21", uses=("maven",))[1]
+        self.assertTrue(record.get("environment_failure"))
 
     def test_a_passed_command_and_a_command_without_maven_are_never_an_environment_failure(self):
         output = NOT_FETCHED["a dependency"]
@@ -760,17 +789,56 @@ class SourceInBuildFolderTest(fast.FastFlow):
         self.assert_names_the_file(output)
         self.assertNotIn("baseline", self.state(), "no baseline is taken of a source no check can run on")
 
-    def test_a_new_baseline_is_refused_for_a_source_file_inside_a_build_folder(self):
+    def test_the_next_command_after_the_early_stop_continues_the_task_once_the_file_is_moved(self):
+        # Review finding: a task stopped before its refinement was told to resume, and resume cannot refine.
+        self.generated()
+        self.terminal = True
+        code, output = self.cli("new", "bug", "Keep path encoding stable")
+        self.assertEqual((code, self.state()["stage"], self.state().get("resume_stage"), self.stages()),
+                         (1, "BLOCKED", "BACKLOG", []))
+        self.assertIn("verrun refine F001", output)
+        self.assertNotIn("verrun resume F001", output)
+        (self.root / self.GENERATED).unlink()
+        code, shown = self.cli("status", "F001", "--json")
+        step = json.loads(shown)["tasks"][0]["next"]
+        self.assertEqual([command.split()[1:3] for command in step["commands"] if " setup" not in command],
+                         [["refine", "F001"]], step)
+        self.terminal = False
+        self.ok("refine", "F001")
+        self.assertEqual((self.state()["stage"], self.stages()), ("REFINED", ["refine"]))
+
+    def test_more_files_in_build_folders_are_counted_after_the_first(self):
+        from verrun.core import build_folder_problem
+        self.assertIsNone(build_folder_problem(["src/a.py", "docs/b.md"], ["build", "out"]))
+        self.assertIn("src/build/a.py has build in its path", build_folder_problem(["src/build/a.py"], ["build"]))
+        self.assertNotIn("more source file", build_folder_problem(["src/build/a.py"], ["build"]))
+        self.assertTrue(build_folder_problem(["src/build/a.py", "out/b.py"], ["build", "out"]).endswith(
+            "out/b.py has out in its path, and build_directories names out at any depth. A check may write there "
+            "and a copy leaves it out. Rename or move it, or take out out of build_directories in "
+            ".verrun/verrun.toml. 1 more source file is in such a folder."))
+        self.assertIn("2 more source files are in such a folder.",
+                      build_folder_problem(["build/a", "build/b", "build/c"], ["build"]))
+
+    def stopped_by(self, write):
+        """A task whose GREEN check did this to the copy it ran in: the two rules verrun check shares."""
         self.registered()
-        extra = self.root / "shop-dsl/src/main/kotlin/target/T.kt"  # target is this project's build folder
-        extra.parent.mkdir(parents=True)
-        extra.write_text("moved\n")
-        self.cli("run", "F001")  # the source drifted: reviews and approvals are set aside
-        self.assertTrue(self.state().get("stale"), "the drift is seen")
-        code, output = self.cli("approve", "F001", "--baseline")
+        passing = self.gates.green
+
+        def green(task, work, *rest):
+            write(Path(work))
+            return passing(task, work, *rest)
+        self.gates.green = green
+        code, output = self.cli("run", "F001")
         self.assertEqual(code, 1, output)
-        self.assertIn("shop-dsl/src/main/kotlin/target/T.kt has target in its path", self.err.getvalue())
-        self.assertTrue(self.state().get("stale"), "no new baseline was taken")
+        return output + self.err.getvalue()
+
+    def test_a_check_that_leaves_a_file_outside_the_build_folders_stops_the_task(self):
+        self.assertIn("Quality command wrote files outside build outputs",
+                      self.stopped_by(lambda work: (work / "stray.txt").write_text("x")))
+
+    def test_a_check_that_changes_a_source_file_stops_the_task(self):
+        self.assertIn("Quality command changed candidate files",
+                      self.stopped_by(lambda work: (work / legacy.PROD_PATH).write_text("rewritten by a check\n")))
 
 
 class NewRedFileFlowTest(fast.FastFlow):
@@ -850,7 +918,9 @@ class DoctorSourceTest(fast.FastFlow):
     """doctor says that a source file lies where the checks may write, before a task is started."""
 
     def doctor(self, *flags):
-        with patch("verrun.onboarding.capabilities", return_value=("/bin/claude", "1.0")):
+        # doctor reads names from Git and never a file's content: it stays quick in a large repository.
+        with patch("verrun.onboarding.capabilities", return_value=("/bin/claude", "1.0")), \
+                patch("verrun.core.read_manifest", side_effect=AssertionError("doctor hashed the source")):
             return self.cli("doctor", *flags)
 
     def test_doctor_names_a_source_file_inside_a_build_folder_and_is_not_ready(self):

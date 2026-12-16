@@ -4,16 +4,19 @@ It answers one question before a task is started: does [quality] say something t
 controller can read? The checks run as a GREEN runs them, in a copy of the source. Nothing here is evidence of a
 task: no task is read or written, and the logs are kept in one folder that the next run replaces.
 """
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
+import fcntl
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 from .cli import cli
-from .core import Blocked, build_folder_problem, build_output, identity, read_manifest, require, safe_path, snapshot
+from .core import (Blocked, VerrunError, build_folder_problem, build_output, identity, read_manifest, require,
+                   safe_path, snapshot)
 from .quality import Quality
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
@@ -31,11 +34,46 @@ def tree_changes(work, names, before, folders):
 
 
 class TreeQuality(Quality):
-    """The checks as GREEN runs them. The second run a GREEN makes of the approved source, to see whether a test
-    outside the task failed there too, is left out: here there is no candidate, only the tree."""
+    """The checks as GREEN runs them, each remembered as it finishes: when a later check stops the run, what the
+    earlier ones did is still shown. A check that uses what another built runs in a copy GREEN makes and removes,
+    so the files of each folder are compared right after the check that ran there."""
+
+    def __init__(self, cfg, cache, names, before):
+        super().__init__(cfg, cache)
+        self.names, self.before = names, before
+        self.finished, self.changed, self.written = [], set(), set()
 
     def baseline(self, check, before, evidence, runtime):
+        """The second run a GREEN makes of the approved source, to see whether a test outside the task failed
+        there too, is left out: here there is no candidate, only the tree."""
         return None
+
+    def check(self, check, directory, evidence, runtime, name=None):
+        try:
+            record = super().check(check, directory, evidence, runtime, name)
+            self.finished.append(record)
+            return record
+        finally:
+            self.compare(directory)
+
+    def compare(self, directory):
+        changed, written = tree_changes(directory, self.names, self.before, self.cfg["quality"]["build_directories"])
+        self.changed.update(changed)
+        self.written.update(written)
+
+
+@contextmanager
+def one_run(home):
+    """One verrun check at a time in a repository: they share the folder of logs. What a run that was killed left
+    behind is removed by the next one."""
+    with open(home / "lock", "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Blocked(f"Another {cli()} check is running in this repository") from None
+        for left in home.glob("run-*"):
+            shutil.rmtree(left, ignore_errors=True)
+        yield
 
 
 def suites(folder):
@@ -61,7 +99,8 @@ def group(check, label, counts, evidence):
 
 def entry(record, check, evidence):
     if "reason" in record:
-        return {"name": record["gate"], "ran": False, "passed": False, "reason": record["reason"]}
+        # A JDK that is not installed and not required: a GREEN counts that check as passed, and so does this.
+        return {"name": record["gate"], "ran": False, "passed": bool(record["passed"]), "reason": record["reason"]}
     groups = [group(check, label, counts, evidence) for label, counts in record["reports"].items()]
     return {"name": record["gate"], "ran": True, "passed": bool(record["passed"]), "exit_code": record["exit_code"],
             "seconds": record["seconds"], "command": record["command"], "jdk": record.get("jdk"),
@@ -75,7 +114,10 @@ def run(root, cfg, local, cache, *, quiet=False):
     running check prints go to standard error, so that standard output can hold one JSON document."""
     options = cfg["quality"]
     folders = options["build_directories"]
-    base = identity(root, cfg)
+    try:
+        base = identity(root, cfg)
+    except subprocess.CalledProcessError:
+        raise Blocked("The working tree could not be read: verrun check needs a Git repository with a commit") from None
     names = set(base["manifest"])
     found = {"root": str(root), "source_files": len(names), "source_problem": build_folder_problem(names, folders),
              "checks": [], "changed_source_files": [], "written_outside_build_directories": [], "stopped": None,
@@ -84,28 +126,35 @@ def run(root, cfg, local, cache, *, quiet=False):
         return found
     home = safe_path(local, FOLDER)
     home.mkdir(parents=True, exist_ok=True)
+    kept = home / "logs"
+    require(not kept.is_symlink(), f"{kept.relative_to(root).as_posix()} is a link: remove it")
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="run-", dir=home) as temporary:
+    with one_run(home), tempfile.TemporaryDirectory(prefix="run-", dir=home) as temporary:
         work, evidence = Path(temporary) / "tree", Path(temporary) / "logs"
         evidence.mkdir()
-        snapshot(root, work, base)
-        require(identity(root, cfg) == base, "Source changed during copying")
-        before = read_manifest(work, names)[1]
-        quality = TreeQuality(cfg, cache)
         try:
-            with redirect_stdout(sys.stderr if quiet else sys.stdout):
-                records = quality.green({"production_changed": True}, work, evidence, Path(temporary) / "none", {})
-        except Blocked as error:
-            records, found["stopped"] = [], str(error)
-        checks = {check["name"]: check for check in options["checks"]}
-        found["checks"] = [entry(record, checks[record["gate"]], evidence) for record in records
-                           if record["gate"] in checks]
-        found["changed_source_files"], found["written_outside_build_directories"] = tree_changes(
-            work, names, before, folders)
-        # One folder of logs, replaced by every run: the output of each command and the reports that were read.
-        kept = home / "logs"
-        shutil.rmtree(kept, ignore_errors=True)
-        shutil.move(evidence, kept)
+            snapshot(root, work, base)
+            require(identity(root, cfg) == base, "Source changed during copying")
+            quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1])
+            checks = {check["name"]: check for check in options["checks"]}
+            try:
+                with redirect_stdout(sys.stderr if quiet else sys.stdout):
+                    records = quality.green({"production_changed": True}, work, evidence, Path(temporary) / "none", {})
+            except VerrunError as error:
+                # A check that could not finish, or a report that could not be read: the checks before it are kept.
+                records, found["stopped"] = quality.finished, str(error)
+            found["checks"] = [entry(record, checks[record["gate"]], evidence) for record in records
+                               if record["gate"] in checks]
+            try:
+                quality.compare(work)
+            except VerrunError as error:
+                found["stopped"] = found["stopped"] or str(error)
+            found["changed_source_files"] = sorted(quality.changed)
+            found["written_outside_build_directories"] = sorted(quality.written)
+        finally:
+            # One folder of logs, replaced by every run: the output of each command and the reports that were read.
+            shutil.rmtree(kept, ignore_errors=True)
+            shutil.move(evidence, kept)
     found["logs"] = kept.relative_to(root).as_posix()
     found["seconds"] = round(time.monotonic() - started, 1)
     found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
@@ -119,7 +168,8 @@ def listed(names):
 
 def check_lines(item):
     if not item["ran"]:
-        return [f"  {item['name']}  not run · {item['reason']}"]
+        return [f"  {item['name']}  not run · {item['reason']}"
+                + (" (not required: require_all_java_versions is false)" if item["passed"] else "")]
     lines = [f"  {item['name']}  {'passed' if item['passed'] else 'FAILED'} · exit {item['exit_code']} · "
              f"{item['seconds']}s" + (f" · {item['jdk']}" if item["jdk"] else "")]
     if item["could_not_fetch"]:

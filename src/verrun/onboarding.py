@@ -139,8 +139,8 @@ def source_problem(root, cfg):
         return None  # no checks are configured yet, or no repository: nothing says which files are source
     try:
         names, _ = enumerate_source(root, cfg)
-    except (subprocess.CalledProcessError, OSError):
-        return None  # not a repository: a task would say so
+    except (subprocess.SubprocessError, OSError):
+        return None  # Git could not list the files: a task would say so
     return build_folder_problem(names, cfg["quality"].get("build_directories", []))
 
 

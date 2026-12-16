@@ -85,7 +85,8 @@ def build_folder_problem(names, folders):
     if not found:
         return None
     name, folder = found[0]
-    more = f" {len(found) - 1} more source files are in such a folder." if len(found) > 1 else ""
+    others = len(found) - 1
+    more = f" {others} more source file{' is' if others == 1 else 's are'} in such a folder." if others else ""
     return (f"A source file is inside a folder listed in build_directories: {name} has {folder} in its path, and "
             f"build_directories names {folder} at any depth. A check may write there and a copy leaves it out. "
             f"Rename or move it, or take {folder} out of build_directories in .verrun/verrun.toml.{more}")
