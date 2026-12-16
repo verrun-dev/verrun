@@ -12,6 +12,7 @@ from .intake import HEADINGS
 REPORTED = ("Scope", "Requirements", "Acceptance criteria")
 assert set(REPORTED) <= set(HEADINGS)
 LIMIT = 10  # paths named in one message; the rest are counted
+KEPT = re.compile(r"\b(not|no|never|unchanged|untouched|without)\b|n't\b", re.IGNORECASE)
 SPLIT = re.compile(r"[\s`'\"()\[\]{}<>,;:*|]+")
 
 
@@ -32,17 +33,21 @@ def section_text(spec):
     return "\n".join(kept)
 
 
-def named_outside(spec, files, scope):
+def named_outside(spec, files, scope, *, changed=False):
     """Workspace files named in the reported sections that are not in scope, in order of first mention.
 
-    A token counts when it is the full path of a file, or a name with a dot that exactly one file has."""
+    A token counts when it is the full path of a file, or a name with a dot that exactly one file has.
+    With changed, a sentence that says what is not done, such as "make no change to pom.xml", names nothing."""
     files = list(files)
     known = set(files)
     names = Counter(posixpath.basename(path) for path in files)
     owner = {posixpath.basename(path): path for path in files}
     inside = set(scope)
     found = {}
-    for token in SPLIT.split(section_text(spec)):
+    text = section_text(spec)
+    if changed:
+        text = "\n".join(part for part in re.split(r"(?<=[.;])\s+|\n", text) if not KEPT.search(part))
+    for token in SPLIT.split(text):
         token = token[2:] if token.startswith("./") else token
         token = token.rstrip(".")
         if token in known and ("/" in token or "." in token):
@@ -56,7 +61,7 @@ def named_outside(spec, files, scope):
     return list(found)
 
 
-def outside_scope(flow):
+def outside_scope(flow, *, changed=False):
     """The files the specification of this task names outside its approved scope.
 
     The approved scope is read from flow.data['refinement'], the source of the scope approval binding. The
@@ -69,9 +74,16 @@ def outside_scope(flow):
         files = [path for path, entry in baseline["manifest"].items() if entry.get("kind") != "M"]
         scope = [*detail["test_files"], *detail["implementation_files"]]
         spec = flow.spec_path.read_text(encoding="utf-8")
-        return named_outside(spec, files, scope)
+        return named_outside(spec, files, scope, changed=changed)
     except (OSError, KeyError, ValueError):
         return []
+
+
+def contradictions(flow):
+    """The named files that make the task impossible as it stands: the specification asks for a change of a file that
+    is outside the scope and that no task may change. These stop an automatic run. Every other file outside the scope
+    is only shown at the scope approval: a specification often names files to say that they stay as they are."""
+    return [path for path in outside_scope(flow, changed=True) if not writable_as(flow.cfg, path)]
 
 
 def shown(path):
@@ -79,14 +91,18 @@ def shown(path):
     return "".join(c if c.isprintable() else "?" for c in path[:200])
 
 
+def writable_as(cfg, path):
+    """The kind of file a task may change it as under [classification], or None."""
+    rules = cfg["file_rules"]
+    return next((label for label, allowed in (("test", rules.writable_test), ("production", rules.writable_production),
+                                              ("documentation", rules.writable_documentation)) if allowed(path)), None)
+
+
 def writable_answer(cfg, path):
     """Whether a task may change the file under [classification]."""
-    rules = cfg["file_rules"]
-    for label, allowed in (("test", rules.writable_test), ("production", rules.writable_production),
-                           ("documentation", rules.writable_documentation)):
-        if allowed(path):
-            return f"a task may change it under [classification] as a {label} file"
-    return "no task may change it under [classification]"
+    label = writable_as(cfg, path)
+    return (f"a task may change it under [classification] as a {label} file" if label
+            else "no task may change it under [classification]")
 
 
 def listed(files):

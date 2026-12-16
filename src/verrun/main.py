@@ -196,10 +196,10 @@ class Auto:
             return f"the task's risk is {risk}, which a person approves"
         if label == "baseline" and flow.test_updates() and not asked:
             return "the specification changes existing test lines, which a person approves"
-        if label == "baseline" and not asked and (outside := scope_mentions.outside_scope(flow)):
+        if label == "baseline" and not asked and (outside := scope_mentions.contradictions(flow)):
             many = len(outside) > 1
             return (f"{scope_mentions.listed(outside)} {'are' if many else 'is'} named by the specification but "
-                    f"not in the scope, so a person decides whether a task changes {'them' if many else 'it'}")
+                    f"not in the scope, and no task may change {'them' if many else 'it'} under [classification]")
         if calls is not None and not self.within(flow, planned=calls):
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
                     "this command allows (--max-calls)")

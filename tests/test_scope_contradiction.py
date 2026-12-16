@@ -202,6 +202,18 @@ class AutomaticRunTest(ScopeMentionRun):
         self.not_stopped_for_it()
 
 
+    def test_a_file_the_specification_says_stays_as_it_is_does_not_stop_it(self):
+        self.add(PROPERTIES)
+        self.sections = {"Scope": f"Change {legacy.PROD_PATH}.", "Requirements": f"1. Make no change to {PROPERTIES}."}
+        self.not_stopped_for_it()
+
+    def test_a_file_a_task_may_change_is_shown_and_does_not_stop_it(self):
+        other = legacy.PROD_PATH.replace("P.kt", "Other.kt")
+        self.add(other)
+        self.sections = {"Requirements": f"1. Encode the path as {other} does."}
+        self.not_stopped_for_it()
+
+
 class ScopeApprovalTest(ScopeMentionRun):
     def test_the_files_are_found_on_a_refined_task(self):
         flow = self.refined({"Scope": f"Change {legacy.PROD_PATH} and {PROPERTIES}."}, PROPERTIES)

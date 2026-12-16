@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The scope approval names the files that the specification mentions but the scope leaves out. `--auto` stops there when the specification asks for a change of a file that no task may change under `[classification]`.
 - On the route without RED, the new tests run once on the unchanged production code before the implementation writer is called. The writer and the final reviewer are told the result, and `verrun status` and `verrun report` show it. It is not RED evidence and never stops a task. Two prompt texts change, so an open task needs `verrun approve ID --baseline` once.
 - When the refiner leaves out a required section of the specification, it is asked once more with the reason, within the call limit. A refused answer is no longer saved for reuse, so `verrun resume` asks again instead of meeting the same refusal.
 
