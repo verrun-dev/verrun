@@ -148,7 +148,7 @@ class GoldenPromptTest(PromptFixture):
             "final-review": "Set test_changes_required to true",
             "final-review-test-route": "Set test_changes_required to true",
             "final-review-without-plan-stage": "This pipeline has no plan stage.",
-            "tests-red": "Before the fix the new tests must fail",
+            "tests-red": "Before the fix every new test of what the change adds or fixes must fail",
             "tests-green-with-plan": "Write the tests the approved plan describes",
             "tests-green-without-plan-stage": "the specification's acceptance criteria call for",
             "tests-security": "Include adversarial regression cases",

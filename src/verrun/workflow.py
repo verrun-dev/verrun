@@ -1691,9 +1691,11 @@ class Workflow(Rules):
                           and record["failures"] == record["errors"] == 0)
                 reason = ("Every test passed before the fix, so the new tests did not reproduce the behavior gap."
                           if no_gap else
-                          f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'failure_details')})}. "
-                          f"Every new test must fail on an assertion in {self.task.get('red_suite')} whose failure "
-                          f"message contains {self.task.get('red_marker')}; every existing test must pass. "
+                          f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'skipped', 'failure_details')})}. "
+                          "Every new test of what the change adds or fixes must fail on an assertion in "
+                          f"{self.task.get('red_suite')} whose failure message contains {self.task.get('red_marker')}, "
+                          "and at least one must. A test of behavior that stays may pass. No test may be skipped or end "
+                          "in an error, and every existing test must pass. "
                           + ("The RED file is new in this task, so every test in it may fail."
                              if red_file_new(self.task, self.data["baseline"]["manifest"]) else
                              "The RED file exists in the baseline, so at least one of its tests must pass."))

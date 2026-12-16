@@ -355,7 +355,7 @@ class GreenOnlyTestsTest(Fixture):
         # test writer never named the alias in source and checked compiler metadata by reflection instead.
         prompt = self.prompt_to_the_test_writer(verification="green", red_suite=None)
         self.assertEqual(self.gates.calls, ["green"])
-        self.assertNotIn("Before the fix the new tests must fail", prompt)
+        self.assertNotIn("Before the fix every new test of what the change adds or fixes must fail", prompt)
         self.assertNotIn("not on an exception or compile error", prompt)
         self.assertNotIn("the RED gate reads it", prompt)
         self.assertIn("This task has no RED check", prompt)
@@ -365,9 +365,11 @@ class GreenOnlyTestsTest(Fixture):
     def test_a_behavior_gap_keeps_the_red_rule_word_for_word(self):
         prompt = self.prompt_to_the_test_writer()
         self.assertEqual(self.gates.calls, ["red", "green"])
-        self.assertIn("Before the fix the new tests must fail on an assertion (a kotlin.test or JUnit assertion), not "
-                      "on an exception or compile error and not because a test file cannot be loaded, and every "
-                      "existing test must still pass. Put [F001 regression] in the failure message argument of every "
+        self.assertIn("Before the fix every new test of what the change adds or fixes must fail on an assertion (a "
+                      "kotlin.test or JUnit assertion), not on an exception or compile error and not because a test "
+                      "file cannot be loaded, and at least one must. A new test that guards behavior that stays may "
+                      "pass before the fix; name it in your report. No test may be skipped or end in an error, and "
+                      "every existing test must still pass. Put [F001 regression] in the failure message argument of every "
                       'assertion expected to fail before the fix, e.g. assertEquals(0, count, "[F001 regression] '
                       'reason"): the RED check reads it', prompt)
         self.assertNotIn("This task has no RED check", prompt)
@@ -499,8 +501,9 @@ class TestCorrectionRouteTest(Fixture):
         prompt = self.final_review_prompt()
         self.assertIn("Set test_changes_required to true only when", prompt)
         self.assertIn("This task verifies with RED: tests that return to their writer are built again without the "
-                      "production changes and must fail there on an assertion, not on a compile error or a test file "
-                      "that cannot be loaded.", prompt)
+                      "production changes. Those of what the change adds or fixes must fail there on an assertion, "
+                      "not on a compile error or a test file that cannot be loaded; a test of behavior that stays "
+                      "may pass.", prompt)
 
     def test_on_the_red_route_changed_tests_fail_again_without_the_production_changes(self):
         # Live regression: F012's final review accepted the production code and rejected only the test. On the
@@ -532,7 +535,7 @@ class TestCorrectionRouteTest(Fixture):
         self.assertEqual(len(correction), 1)
         self.assertIn(REVIEW, correction[0])
         self.assertIn("+    fun redaction()", correction[0], "the writer sees the proposal that was rejected")
-        self.assertIn("Before the fix the new tests must fail", correction[0])
+        self.assertIn("Before the fix every new test of what the change adds or fixes must fail", correction[0])
         with redirect_stdout(StringIO()):
             self.assertTrue(flow.approve("final", self.base.fixture.confirm))
         self.assertEqual(flow.data["stage"], "COMPLETED")
