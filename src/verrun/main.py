@@ -18,7 +18,7 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, commit, initialize, progress, views, worktree
+from . import __version__, commit, initialize, metrics, progress, views, worktree
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, require,
                                  safe_path)
@@ -663,7 +663,7 @@ def build_parser():
                  "run-all", "report", "pause", "cancel"):
         sub = commands.add_parser(name)
         if name != "run-all":
-            sub.add_argument("task")
+            sub.add_argument("task", nargs="?" if name == "report" else None)
         else:
             sub.add_argument("--priority", choices=sorted(PRIORITIES))
         sub.add_argument("--pipeline")
@@ -671,6 +671,9 @@ def build_parser():
             sub.add_argument("--verbose", action="store_true", help=technical)
         if name in {"show", "diff", "report"}:
             sub.add_argument("--json", action="store_true", help=machine)
+        if name == "report":
+            sub.add_argument("--stats", action="store_true",
+                             help="totals over every saved task, from the saved state only; takes no task ID")
         if name == "show":
             sub.add_argument("--plan", action="store_true", help="show the current plan instead of the specification")
         if name == "diff":
@@ -957,7 +960,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if not argv:
         build_parser().print_help()
         return 0
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "report" and bool(args.task) == args.stats:
+        parser.error("report takes a task ID, or --stats for the totals of all tasks, but not both")
     if getattr(args, "json", False):
         progress.style(False)
     direct = typed is None
@@ -1049,6 +1055,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "list":
         entries = views.task_list(root, cfg, local)
         emit({"tasks": entries}) if args.json else print(views.list_text(entries))
+        return 0
+    if command == "report" and args.stats:
+        result = metrics.stats(local)  # the saved state.json files only: no lock, flow, model, network or Git
+        emit(result) if args.json else print("\n".join(metrics.stats_lines(result)))
         return 0
     if command == "backlog":
         backlog = root / ".verrun/BACKLOG.md"  # optional: a project's own list of recommendations
@@ -1151,6 +1161,20 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
             flow.call_limit = auto.limit
         try:
+            if command == "report":
+                # Reading only: no prepare(), so a changed source neither refuses the report nor moves the task.
+                flow.collect_runs()
+                info = views.status(flow)
+                text = views.report_markdown(flow, info, verbose=verbose)
+                saved = (state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(root).as_posix()
+                if args.json:
+                    emit({**info, "technical": views.technical(flow), "benchmark": views.measurements(flow, info),
+                          "runs": flow.data["runs"],
+                          "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
+                else:
+                    screen.markdown(text)
+                    print(f"\nSaved as {saved}")
+                return 0
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
                 # baseline first. A change in the source is still found when the task is taken up again.
@@ -1183,19 +1207,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
                 print(f"[VERRUN] {refusal}", file=sys.stderr)
                 return 1
-            if command == "report":
-                flow.collect_runs()
-                info = views.status(flow)
-                text = views.report_markdown(flow, info, verbose=verbose)
-                saved = (state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(root).as_posix()
-                if args.json:
-                    emit({**info, "technical": views.technical(flow), "benchmark": views.measurements(flow, info),
-                          "runs": flow.data["runs"],
-                          "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
-                else:
-                    screen.markdown(text)
-                    print(f"\nSaved as {saved}")
-                return 0
             if command == "approve":
                 if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
                                          screen=screen):
@@ -1345,7 +1356,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 return STOPPED
             return 1
         finally:
-            if state.file.exists():
+            if command != "report" and state.file.exists():  # report only reads: it never rewrites the state
                 flow.collect_runs()
                 state.save()
 

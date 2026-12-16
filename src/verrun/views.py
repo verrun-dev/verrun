@@ -130,6 +130,8 @@ def committed_headline(data, root, task_id):
 
 def headline(data, attention=None, planned=True, root=None, task_id=None):
     """One sentence saying where the task is."""
+    if data["stage"] == "CANCELLED":
+        return f"{INTERRUPTION['CANCELLED']} at: {current_step(data, planned) or 'the start'}"
     if data.get("stale") or attention:
         return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
     stage = data["stage"]
