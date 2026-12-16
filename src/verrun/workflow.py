@@ -822,7 +822,7 @@ class Workflow(Rules):
         if allowed:
             proposed = payload.get("changes")
             try:
-                payload["changes"] = apply_edit_contract(self.root, self.data["edits"], proposed, allowed)
+                payload["changes"] = apply_edit_contract(self.root, self.edited_by(proposed), proposed, allowed)
             except Blocked as error:
                 raise Rejected(str(error)) from error
             unchanged = sum(change["before"] == change["after"] for change in proposed)
@@ -1095,6 +1095,27 @@ class Workflow(Rules):
         return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
                        for line in chunks)
 
+    def new_test(self, path):
+        """Whether the task creates this test file: it is approved and the baseline does not have it."""
+        entry = self.data["baseline"]["manifest"].get(path) or {}
+        return path in (self.task.get("test_files") or []) and entry.get("kind", "M") == "M"
+
+    def keep_new_tests(self):
+        """Drops the proposed lines of every test file that was there before the task. A test file the task creates
+        stays, so that its writer can correct it with small edits. Returns the edits that stay for such files."""
+        for path in self.task["test_files"]:
+            if not self.new_test(path):
+                self.data["edits"].pop(path, None)
+        return {path: text for path, text in self.data["edits"].items() if self.new_test(path)}
+
+    def edited_by(self, changes):
+        """The edits a proposal builds on. One insertion without a before text gives a new test file anew; any other
+        edit changes the proposal of it that was kept."""
+        changes = [change for change in changes if isinstance(change, dict)] if isinstance(changes, list) else []
+        anew = {change["path"] for change in changes if change.get("before") == "" and isinstance(change.get("path"), str)
+                and self.new_test(change["path"])}
+        return {path: text for path, text in self.data["edits"].items() if path not in anew}
+
     def retry_tests(self, reason, limit=None):
         """Send a rejected test proposal back to the test writer, a bounded number of times."""
         budget = self.cfg["verrun"]["max_correction_iterations"]
@@ -1104,8 +1125,11 @@ class Workflow(Rules):
         self.data["red_corrections"] = used + 1
         # The attempt number keeps a repeated rejection from replaying the saved, already rejected proposal.
         self.data["red_feedback"] = f"Correction {used + 1} of {budget}. {reason}"
-        for path in self.task["test_files"]:
-            self.data["edits"].pop(path, None)
+        # What is dropped is named until it is sent again or the tests pass RED: it could be lost unseen.
+        dropped = self.data.setdefault("dropped_tests", {})
+        dropped.update({path: self.diff_text([path]) for path in self.task["test_files"]
+                        if path in self.data["edits"] and not self.new_test(path)})
+        self.keep_new_tests()
         note = f"Test correction {used + 1}/{budget}: {reason[:160]}"
         if self.data["stage"] == "TEST_IMPLEMENTATION":
             self.state.save()
@@ -1279,14 +1303,14 @@ class Workflow(Rules):
 
         On the RED route the production changes are set aside instead, and return unchanged once the changed
         tests have failed without them."""
-        rejected = self.diff_text(self.task["test_files"])
-        for path in self.task["test_files"]:
-            self.data["edits"].pop(path, None)
+        rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
+        kept = self.keep_new_tests()
         if self.red_route():
-            self.data["set_aside"], self.data["edits"] = self.data["edits"], {}
-        for key in ("red_feedback", "test_failures", "green_correction"):
+            self.data["set_aside"] = {path: text for path, text in self.data["edits"].items() if path not in kept}
+            self.data["edits"] = kept
+        for key in ("red_feedback", "dropped_tests", "test_failures", "green_correction"):
             self.data.pop(key, None)
-        self.data["correction_reason"] = f"{reason}\n\nThe rejected test proposal:\n{rejected}"
+        self.data["correction_reason"] = reason + (f"\n\nThe rejected test proposal:\n{rejected}" if rejected else "")
         self.state.move("TEST_IMPLEMENTATION", note)
 
     def recheck_refusal(self):
@@ -1458,14 +1482,21 @@ class Workflow(Rules):
                 context["Independent test strategy"] = self.read_artifact(strategy["artifact"])
             correcting = self.data.get("correction_reason")
             if correcting:
-                context["Your earlier test proposal must be replaced. The specification's acceptance criteria "
+                context["What is wrong in your earlier test proposal must be replaced. The specification's acceptance criteria "
                         "decide what the tests must show: correct the defect, and never weaken or drop a check "
                         "of an approved criterion to make the build pass. Correct exactly this"] = correcting
             if feedback := self.data.get("red_feedback"):
                 context["Your previous test proposal was rejected. Correct exactly this"] = feedback
+            if dropped := self.data.get("dropped_tests"):
+                context["Your earlier additions to these existing test files are no longer in the snapshot. Send them "
+                        "again, corrected where that is needed"] = "\n".join(dropped.values())
+            if kept := [path for path in self.task["test_files"] if path in self.data["edits"] and self.new_test(path)]:
+                context["Your earlier version of these new test files is in the snapshot. Correct it with small edits "
+                        "that name the text to replace, and leave the rest; one edit with an empty before text "
+                        "replaces the whole file"] = ", ".join(kept)
             try:
                 result = self.invoke("tests", "test_writer",
-                                     self.task["test_files"], context, edited=bool(correcting))
+                                     self.task["test_files"], context, edited=bool(correcting or self.data["edits"]))
             except Rejected as error:
                 self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}")
                 return
@@ -1506,6 +1537,7 @@ class Workflow(Rules):
                 self.retry_tests(reason, limit=1 if no_gap else None)
                 return
             self.data.pop("red_feedback", None)
+            self.data.pop("dropped_tests", None)
             if "set_aside" in self.data:
                 # Tests corrected after a final review: the implementation is not written again.
                 self.data["edits"].update(self.data.pop("set_aside"))
