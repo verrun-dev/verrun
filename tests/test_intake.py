@@ -1012,12 +1012,12 @@ class PhaseThreeTest(unittest.TestCase):
     def test_failed_scope_validation_reuses_safe_delivery(self):
         flow = self.approved_flow()
         self.providers.invalid_anchor = True
-        # The refused proposal returns to the test writer within the correction limit (1 + 2 proposals).
+        # The refused proposal returns to the test writer, who sends the same again: the task stops there.
         # The second run replays the saved proposals: a resume buys no further model call.
         for _ in range(2):
             with self.assertRaisesRegex(Blocked, "one exact anchor"):
                 flow.advance()
-            self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 3)
+            self.assertEqual(sum(stage == "tests" for stage, _, _ in self.providers.calls), 2)
         self.assertFalse(flow.data["edits"])
         self.assertTrue(list((flow.state.directory / "deliverables").glob("*.json")))
 

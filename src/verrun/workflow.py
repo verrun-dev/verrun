@@ -13,6 +13,7 @@ from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
 from . import progress
 from . import prompts
+from .cli import cli
 from .display import effort_text
 from .metrics import engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
@@ -38,6 +39,7 @@ TEST_LINES_RULE = ("The test writer only adds lines to existing test files and k
 
 class Rejected(Blocked):
     """The edit contract refused a writer's proposal. Nothing was applied, so the writer can be told why."""
+    proposal = None  # the refused edits, to see whether the writer sends the same again
 
 
 class Unauthorized(Blocked):
@@ -163,6 +165,17 @@ def findings(text, shown):
     if cut:
         out.append(f"  [report cut; full text in {shown}]")
     return "\n".join(out)
+
+
+def failure_signature(records):
+    """How checks failed, worded the same for the same failure: no times, addresses, paths of one run or counts."""
+    def plain(text):
+        text = re.sub(r"(?<![\w.])/(?:[^\s/:]+/)+", "", str(text or ""))  # the folders of an absolute path
+        return re.sub(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+"
+                      r"|(?<=@)[0-9a-f]+\b|\btmp\w+|\d+", "#", text)  # Java prints an object as Type@1b6d3586
+    return [[record["gate"], record.get("exit_code"),
+             sorted([item.get("suite"), item["test"], item.get("type"), plain(item.get("message"))]
+                    for item in record.get("failure_details") or [])] for record in records if not record["passed"]]
 
 
 AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
@@ -885,7 +898,9 @@ class Workflow(Rules):
             try:
                 payload["changes"] = apply_edit_contract(self.root, self.edited_by(proposed), proposed, allowed)
             except Blocked as error:
-                raise Rejected(str(error)) from error
+                refused = Rejected(str(error))
+                refused.proposal = proposed
+                raise refused from error
             unchanged = sum(change["before"] == change["after"] for change in proposed)
             if unchanged:
                 progress.say(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
@@ -1177,12 +1192,39 @@ class Workflow(Rules):
                 and self.new_test(change["path"])}
         return {path: text for path, text in self.data["edits"].items() if path not in anew}
 
-    def retry_tests(self, reason, limit=None):
+    def seen_before(self, stage, work, signature, what):
+        """Stop for the owner when the same work fails in the same way again: another model call that starts from
+        there would only repeat it. Returns the note of any other failure, for failures_seen: it is kept in the
+        same save as the correction it leads to, so that an interruption never makes a first failure a second.
+        A new baseline clears the notes.
+
+        work: the candidate or the refused edits. signature: how it failed, without what differs per run."""
+        key = json_sha([stage, work, signature])
+        require(key not in self.data.get("failures_seen", []), self.no_progress(what, stage == "tests"))
+        return key
+
+    def no_progress(self, what, refused):
+        """The stop for a repeated failure and the owner's ways on."""
+        name, again = self.task["id"], (
+            "To ask the writer anew: {} resume {} --retry-agent." if refused else
+            "If the cause is outside the task, fix it and run {} resume {}: the check runs again without a model call."
+        ).format(cli(), self.task["id"])
+        return (f"No progress: {what} Another correction from here would only repeat it. {again} To change what is "
+                f"asked for, edit {self.spec_path.relative_to(self.root).as_posix()} and run {cli()} approve {name} "
+                f"--baseline. To give up: {cli()} cancel {name}.")
+
+    def retry_tests(self, reason, limit=None, failed=None, proposal=None):
         """Send a rejected test proposal back to the test writer, a bounded number of times."""
         budget = self.cfg["verrun"]["max_correction_iterations"]
         budget = budget if limit is None else min(budget, limit)
         used = self.data.get("red_corrections", 0)
         require(used < budget, f"RED assertion was not demonstrated after {used} test correction(s). {reason}")
+        if failed is not None:
+            note = self.seen_before("red", self.candidate_hash(), failure_signature(failed),
+                                    f"the corrected tests are the same as before and the RED check fails the same way. {reason}")
+        else:
+            note = self.seen_before("tests", [self.candidate_hash(), proposal], reason,
+                                    f"the test writer sent the same refused edits again. {reason}")
         self.data["red_corrections"] = used + 1
         # The attempt number keeps a repeated rejection from replaying the saved, already rejected proposal.
         self.data["red_feedback"] = f"Correction {used + 1} of {budget}. {reason}"
@@ -1191,6 +1233,7 @@ class Workflow(Rules):
         dropped.update({path: self.diff_text([path]) for path in self.task["test_files"]
                         if path in self.data["edits"] and not self.new_test(path)})
         self.keep_new_tests()
+        self.data.setdefault("failures_seen", []).append(note)
         note = f"Test correction {used + 1}/{budget}: {reason[:160]}"
         if self.data["stage"] == "TEST_IMPLEMENTATION":
             self.state.save()
@@ -1394,6 +1437,7 @@ class Workflow(Rules):
         if history and history[-1]["round"] == self.data["corrections"]:
             history.pop()
         self.data["corrections"] -= 1
+        (self.data.get("failures_seen") or [None]).pop()  # the owner asked for the same check of the same candidate
         for key in ("correction_reason", "test_failures", "green_correction"):
             self.data.pop(key, None)
         self.state.move("GREEN_VERIFICATION", "Owner asked for the build checks again without a model call; "
@@ -1435,12 +1479,19 @@ class Workflow(Rules):
             return 0
         return self.data.get("review_corrections", 0)
 
-    def correction(self, reason, *, tests=False, failing=None, source=None, review=False):
+    def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None):
         budget = self.cfg["verrun"]["max_correction_iterations"]
         reviewed = self.review_corrections()
         # Two pots, each limited by the budget; data["corrections"] stays the total of both.
         used = reviewed if review else self.data["corrections"] - reviewed
         require(used < budget, "Correction limit reached; inspect the evidence")
+        note = None
+        if failed is not None:
+            note = self.seen_before("green", self.candidate_hash(), failure_signature(failed),
+                                    "the corrected candidate is one that was checked before and it fails the same "
+                                    f"way. {reason}")
+        if note:
+            self.data.setdefault("failures_seen", []).append(note)
         count = used + 1
         self.data["corrections"] += 1
         self.data["review_corrections"] = reviewed + (1 if review else 0)
@@ -1559,12 +1610,14 @@ class Workflow(Rules):
                 result = self.invoke("tests", "test_writer",
                                      self.task["test_files"], context, edited=bool(correcting or self.data["edits"]))
             except Rejected as error:
-                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}")
+                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
+                                 proposal=error.proposal)
                 return
             try:
                 self.apply(result, tests=True)
             except Blocked as error:
-                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}")
+                self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
+                                 proposal=result["changes"])
                 return
             if correcting and self.red_route():
                 self.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
@@ -1595,7 +1648,7 @@ class Workflow(Rules):
                              if red_file_new(self.task, self.data["baseline"]["manifest"]) else
                              "The RED file exists in the baseline, so at least one of its tests must pass."))
                 # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
-                self.retry_tests(reason, limit=1 if no_gap else None)
+                self.retry_tests(reason, limit=1 if no_gap else None, failed=records)
                 return
             self.data.pop("red_feedback", None)
             self.data.pop("dropped_tests", None)
@@ -1622,7 +1675,7 @@ class Workflow(Rules):
             # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
             # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
             attempts = 1 + self.cfg["verrun"]["max_correction_iterations"]
-            because = None
+            because, refused = None, []
             for attempt in range(1, attempts + 1):
                 try:
                     result = self.invoke("correct" if correcting else "implement", role,
@@ -1632,6 +1685,10 @@ class Workflow(Rules):
                     because = f"the controller refused the previous proposal: {str(error)[:160]}"
                     require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "
                                                 f"The last reason: {error}")
+                    require((error.proposal, str(error)) not in refused,
+                            self.no_progress("the implementation writer sent the same refused edits again. "
+                                             f"{error}.", True))
+                    refused.append((error.proposal, str(error)))
                     progress.say(f"[VERRUN] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
                                  f"writer: {str(error)[:200]}")
                     context = {**context,
@@ -1669,7 +1726,7 @@ class Workflow(Rules):
                 self.state.move("FINAL_REVIEW", "Whitespace and every required check passed")
             else:
                 self.stop_when_the_source_fails(records)
-                self.correction(self.green_evidence(records), failing=self.failed_tests(records))
+                self.correction(self.green_evidence(records), failing=self.failed_tests(records), failed=records)
                 # Kept so that the owner can have the same candidate built again without a model call.
                 self.data["green_correction"] = {"candidate": self.candidate_hash()}
                 self.state.save()

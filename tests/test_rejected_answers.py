@@ -26,6 +26,11 @@ def oversized(path):
     return [{"path": path, "before": "", "after": LARGE}]
 
 
+def each_oversized(path, count=20):
+    """Answers that are refused for the same reason and differ: the same edits twice would be no progress."""
+    return [[{"path": path, "before": f"{number}\n", "after": LARGE}] for number in range(10, 10 + count)]
+
+
 def too_many(path):
     return [{"path": path, "before": f"line {number}", "after": "x"} for number in range(MAX_EDIT_HUNKS + 1)]
 
@@ -111,7 +116,7 @@ class RejectedAnswerTest(Fixture):
                 self.assertIn(reason, told[0], f"{MARK} with the exact reason")
 
     def test_the_test_writers_corrections_are_bounded_and_a_resume_buys_no_more(self):
-        flow = self.approved("tests", [oversized(legacy.TEST_PATH)] * 20)
+        flow = self.approved("tests", each_oversized(legacy.TEST_PATH))
         for attempt in ("first run", "resume"):
             error = self.drive(flow)
             self.assertIsInstance(error, Blocked, f"{MARK} {attempt}: the corrections are used up")
@@ -122,7 +127,7 @@ class RejectedAnswerTest(Fixture):
             self.assertNotIn(legacy.TEST_PATH, flow.data["edits"], f"{MARK} {attempt}: nothing is applied")
 
     def test_the_developers_attempts_are_bounded_and_a_resume_buys_no_more(self):
-        flow = self.approved("implement", [oversized(legacy.PROD_PATH)] * 20)
+        flow = self.approved("implement", each_oversized(legacy.PROD_PATH))
         for attempt in ("first run", "resume"):
             error = self.drive(flow)
             self.assertIsInstance(error, Blocked, f"{MARK} {attempt}: the attempts are used up")
@@ -132,7 +137,7 @@ class RejectedAnswerTest(Fixture):
             self.assertNotIn(legacy.PROD_PATH, flow.data["edits"], f"{MARK} {attempt}: nothing is applied")
 
     def test_a_refused_answer_does_not_get_past_the_call_limit(self):
-        flow = self.approved("tests", [oversized(legacy.TEST_PATH)] * 20)
+        flow = self.approved("tests", each_oversized(legacy.TEST_PATH))
         flow.call_limit = flow.calls_made() + 1
         error = self.drive(flow)
         self.assertIsInstance(error, LimitReached, f"{MARK} the second attempt needs a call that is not there")

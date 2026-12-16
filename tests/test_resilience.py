@@ -26,6 +26,14 @@ SESSION_MODE = "".join(f'[pipelines.{name}]\nindependence="session"\n' for name 
 RED_FAILURE = {"passed": False, "exit_code": 1, "tests": 3, "failures": 1, "errors": 0,
                "failure_details": [{"test": "added", "type": "org.opentest4j.AssertionFailedError",
                                     "message": "expected: <0> but was: <1>"}]}
+
+
+def red_failures(count):
+    """Failures that differ: the same tests that fail in the same way twice would be no progress."""
+    return [{**RED_FAILURE, "failure_details": [{**RED_FAILURE["failure_details"][0], "test": f"added {number}"}]}
+            for number in range(count)]
+
+
 NO_GAP = {"passed": False, "exit_code": 0, "tests": 3, "failures": 0, "errors": 0, "failure_details": []}
 
 
@@ -284,7 +292,7 @@ class RedRecoveryTest(Fixture):
         self.assertIn("[F001 regression]", correction[0])
 
     def test_test_corrections_are_bounded_and_never_reach_implementation(self):
-        flow = self.approved([RED_FAILURE] * 10)
+        flow = self.approved(red_failures(10))
         with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "not demonstrated after 2 test correction"):
             flow.advance()
         self.assertEqual(flow.data["stage"], "RED_VERIFICATION")
@@ -320,7 +328,7 @@ class RedRecoveryTest(Fixture):
         self.assertEqual(self.providers.count("tests"), 1)
 
     def test_new_baseline_resets_the_correction_budget(self):
-        flow = self.approved([RED_FAILURE] * 3)
+        flow = self.approved(red_failures(3))
         with redirect_stdout(StringIO()), self.assertRaises(Blocked):
             flow.advance()
         self.assertEqual(flow.data["red_corrections"], 2)
@@ -640,8 +648,9 @@ class RejectedProposalTest(Fixture):
 
         def invoke(role, model, prompt, cwd, schema):
             result = original(role, model, prompt, cwd, schema)
-            if result.data["stage"] == "implement" and self.providers.count("implement") <= times:
-                result.data["changes"] = ([] if alone else result.data["changes"]) + [dict(change)]
+            if result.data["stage"] == "implement" and (count := self.providers.count("implement")) <= times:
+                sent = {**change, "after": change["after"].replace("{count}", str(count))}
+                result.data["changes"] = ([] if alone else result.data["changes"]) + [sent]
             return result
 
         self.providers.invoke = invoke
@@ -691,7 +700,7 @@ class RejectedProposalTest(Fixture):
         self.assertIn(f"Expected one exact anchor in {legacy.PROD_PATH}", retry[0])
 
     def test_refused_implementation_proposals_are_bounded_and_a_resume_buys_no_more(self):
-        self.developer_sends(self.NO_ANCHOR, times=10)
+        self.developer_sends({**self.NO_ANCHOR, "after": "implemented {count}\n"}, times=10)  # never the same twice
         flow = self.approved()
         with redirect_stdout(StringIO()), self.assertRaisesRegex(Blocked, "refused 3 implementation proposals"):
             flow.advance()
