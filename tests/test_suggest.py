@@ -294,6 +294,17 @@ class CheckedTest(Suggest):
         self.assertIn("suggestion 1: none of its evidence is a file in tests/ or a commit that touched it", output)
         self.assertIn("1. The one that holds", output)
 
+    def test_a_credential_at_the_cut_of_a_reason_leaves_no_part_of_itself(self):
+        token = "ghp_" + "a1B2" * 9
+        for fields in ({"files": ["x" * 185 + " " + token]},
+                       {"evidence": [{"file": "x" * 185 + " " + token, "quote": "x", "commit": ""}]},
+                       {"kind": "y" * 30 + " " + token},
+                       {"evidence": [{"file": "", "quote": "", "commit": "z" * 30 + " " + token}]}):
+            with self.subTest(next(iter(fields))):
+                code, output = self.suggest(self.answered(suggestion(**fields)))
+                self.assertIn("suggestion 1: ", output)
+                self.assertNotIn("ghp_", output)
+
     def test_evidence_that_is_not_there_drops_the_suggestion(self):
         head = self.git("rev-parse", "HEAD")
         for what, evidence, reason in (

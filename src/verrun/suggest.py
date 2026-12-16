@@ -127,12 +127,12 @@ def evidence(root, cfg, names, item, folder):
     if commit:
         require_dropped(COMMIT.fullmatch(commit) and subprocess.run(
             ["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True).returncode == 0,
-            f"the commit {commit[:40]!r} does not exist")
+            f"the commit {named(commit, 40)} does not exist")
         subject = git_text(root, "log", "-1", "--format=%h %s", commit, "--").strip()
         touched = git_text(root, *PLAIN_NAMES, "show", "--name-only", "--format=", commit, "--").splitlines()
         return {"shown": "commit " + clean(subject, "commit subject"), "code": True,
                 "inside": bool(folder) and any(name.startswith(folder + "/") for name in touched)}
-    require_dropped(file in names and selected(cfg, file), f"the file {file[:200]!r} is not in the workspace")
+    require_dropped(file in names and selected(cfg, file), f"the file {named(file, 200)} is not in the workspace")
     try:
         path = safe_path(root, file)
         require_dropped(path.stat().st_size <= EVIDENCE_FILE, f"the file {file!r} is too large to search for a quote")
@@ -156,6 +156,11 @@ EVIDENCE_FILE = 2 * 1024 * 1024  # bytes of a file that is searched for a quote
 FILES_ACCEPTED = 20  # files one suggestion may expect to change
 # What a model's answer can make the checks raise besides Dropped. It ends one suggestion, never the command.
 UNREADABLE = (TypeError, ValueError, KeyError, AttributeError, OSError, subprocess.SubprocessError, VerrunError)
+
+
+def named(text, limit):
+    """What a reason quotes of the model's text: redacted before it is cut, so no part of a credential is left."""
+    return repr(redact_saved(str(text))[:limit])
 
 
 def reason_text(text):
@@ -197,7 +202,7 @@ def examine(root, cfg, names, item, kind, folder):
     """One suggestion as it is shown, or Dropped with the reason."""
     require_dropped(isinstance(item, dict), "it is not an object")
     found = item.get("kind")
-    require_dropped(isinstance(found, str) and found in KINDS, f"its kind {str(found)[:40]!r} is not a task kind")
+    require_dropped(isinstance(found, str) and found in KINDS, f"its kind {named(found, 40)} is not a task kind")
     require_dropped(kind is None or found == kind, f"its kind is {found}, and {kind} was asked for")
     texts = {}
     for key in ("title", "benefit", "verification", "request"):
@@ -217,7 +222,7 @@ def examine(root, cfg, names, item, kind, folder):
             require_dropped(clean(name, "file name") == name, "is not plain")
             relative_path(name)
         except (Dropped, VerrunError):
-            raise Dropped(f"the file {name[:200]!r} it expects to change is not a plain repository path") from None
+            raise Dropped(f"the file {named(name, 200)} it expects to change is not a plain repository path") from None
         require_dropped(selected(cfg, name), f"the file {name!r} it expects to change is outside the workspace")
     if folder:
         for name in files:

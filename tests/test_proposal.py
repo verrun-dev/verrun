@@ -202,6 +202,19 @@ class ShapeTest(Folder):
                         "moves or renames a project"),
             "renamed-children": ({**base, "settings.gradle.kts": 'rootProject.children.forEach { it.name = "x" }\n'},
                                  "moves or renames a project"),
+            "condition-on-its-own-line": ({**base, **module, "settings.gradle.kts":
+                                           'if (System.getenv("CI") == null)\n    include("app")\n'},
+                                          "inside a block or after a condition"),
+            "else-on-its-own-line": ({**base, **module, "settings.gradle.kts":
+                                      'if (full) println("all")\nelse\n    include("app")\n'},
+                                     "inside a block or after a condition"),
+            "applied-script": ({**base, **module, "settings.gradle.kts":
+                                'include("app")\napply(from = "gradle/more.gradle.kts")\n'}, "applies another script"),
+            "applied-script-groovy": ({**base, **module, "settings.gradle.kts": None,
+                                       "settings.gradle": "include 'app'\napply from: 'gradle/more.gradle'\n"},
+                                      "applies another script"),
+            "renamed-by-find": ({**base, **module, "settings.gradle.kts":
+                                 'include("app")\nfindProject(":app")?.name = "web"\n'}, "moves or renames a project"),
             "in-a-block": ({**base, **module, "settings.gradle.kts":
                             'if (System.getenv("CI") == null) {\n    include("app")\n}\n'},
                            "inside a block or after a condition"),
@@ -284,6 +297,7 @@ class ShapeTest(Folder):
                 ("groovy-continued", "include 'a',\n        'b',\n        'c'\nrootProject.name = 'x'\n", ["a", "b", "c"]),
                 ("kotlin-trailing-comma", 'include(\n    "a",\n    "b",\n)\n', ["a", "b"]),
                 ("twice", 'include("a")\ninclude(":a", ":b")\n', ["a", "b"]),
+                ("after-a-call", 'println("x")\ninclude("a")\nif (full) { println("y") }\ninclude("b")\n', ["a", "b"]),
                 ("one-by-one", "include 'a'\n\ninclude 'b'\n", ["a", "b"]),
                 ("comment-with-a-pattern", '// all of libs/* are included\ninclude("a")\n/* old */\ninclude("b")\n', ["a", "b"]),
                 ("texts-with-patterns", 'val g = "src/*"\ninclude("a")\nval h = "**/x"\ninclude("b")\n', ["a", "b"]),
@@ -406,6 +420,18 @@ class InitTest(Folder):
         self.assertEqual((data["quality"]["checks"][0]["name"], data["quality"]["cache_env"]), ("GRADLE", "GRADLE_USER_HOME"))
         self.assertFalse((self.repo / "build").exists(), "init ran none of the commands it proposed")
         self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_a_gradle_script_that_init_may_not_read_is_named_and_not_taken_as_empty(self):
+        for name in ("settings.gradle.kts", "build.gradle.kts"):
+            with self.subTest(name):
+                self.repo = self.folder / f"secret-{name}"
+                shutil.copytree(GRADLE, self.repo)
+                script = self.repo / name
+                script.write_text(script.read_text() + "// token: ghp_" + "a1B2" * 9 + "\n")
+                subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+                code, out = self.verrun("init", "--accept-proposal")
+                self.assertIn(f"its {name} could not be read", out)
+                self.assertNotIn("Accepted with", out)
 
     def test_a_gradle_source_file_in_a_build_folder_is_seen_by_init_itself(self):
         self.repo = self.folder / "shop"

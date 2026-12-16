@@ -150,6 +150,7 @@ GRADLE_RUNS_ON = 17  # the oldest JDK a current Gradle itself starts on; an olde
 QUOTED = r"""(?:"[^"$\\\n]+"|'[^'$\\\n]+')"""
 STRING = r""""[^"\n]*"|'[^'\n]*'"""
 PROJECT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"  # a folder at the top that can also name a group of reports
+UNREADABLE = "its {name} could not be read: it is no plain text, or it holds text that looks like a credential"
 TOO_LONG = "its {name} is too long to be read whole, and a part of a build script is not a basis for the checks"
 CUT = re.compile(r"\n\[\.\.\. cut at \d+ bytes\]\Z")  # how init marks a file it did not read to its end
 
@@ -165,6 +166,22 @@ def blanked(text):
     return re.sub(STRING, lambda found: '"' + " " * (len(found.group(0)) - 2) + '"', text)
 
 
+def governed(before):
+    """Whether the statement that follows this text belongs to a condition or a loop without braces, also when that
+    stands on a line of its own."""
+    before = before.rstrip()
+    if re.search(r"(\b(else|do|return)|->|\?:|&&|\|\||=|\?)\Z", before):
+        return True
+    if not before.endswith(")"):
+        return False
+    depth = 0
+    for at in range(len(before) - 1, -1, -1):
+        depth += (before[at] == ")") - (before[at] == "(")
+        if depth == 0:
+            return re.search(r"\b(if|for|while|when|switch)\s*\Z", before[:at]) is not None
+    return True
+
+
 def gradle_modules(settings):
     """The projects a settings script includes, as the folders they are in, or the reason they cannot be read.
 
@@ -175,13 +192,15 @@ def gradle_modules(settings):
     bare = blanked(text)
     if re.search(r"\bincludeBuild\b", bare):
         return "it is a composite build (includeBuild), and so far Verrun verifies one Gradle build per repository"
-    if re.search(r"\bincludeFlat\b|\bproject\s*\(|\.children\b|\.projectDir\b", bare):
+    if re.search(r"\bincludeFlat\b|\b(?:project|findProject)\s*\(|\.children\b|\.projectDir\b", bare):
         return "its settings script moves or renames a project, so its folder cannot be read from its name"
+    if re.search(r"\bapply\b\s*\(?\s*from\b", bare):
+        return "its settings script applies another script, which can include projects that cannot be read here"
     modules = []
     statement = re.compile(r"include\b[ \t]*(\(([^()]*)\)|(?:[^\n(]*,\s*\n)*[^\n(]*)")
     for place in re.finditer(r"\binclude\b", bare):
         before = bare[:place.start()]
-        if before.count("{") > before.count("}") or before.rsplit("\n", 1)[-1].strip():
+        if before.count("{") > before.count("}") or before.rsplit("\n", 1)[-1].strip() or governed(before):
             return ("its settings script includes a project inside a block or after a condition, so whether it is "
                     "included cannot be read without running it")
         found = statement.match(text, place.start())
@@ -224,7 +243,9 @@ def gradle(root, names, read, project, tracked=None):
               and not name.startswith("buildSrc/") and "/src/" not in "/" + name]
     if nested:
         return f"it holds more than one Gradle build ({nested[0]}), and so far Verrun verifies one per repository"
-    script = read(settings[0]) or "" if settings else ""
+    script = read(settings[0]) if settings else ""
+    if script is None:
+        return UNREADABLE.format(name=settings[0])
     if CUT.search(script):
         return TOO_LONG.format(name=settings[0])
     modules = gradle_modules(script)
@@ -234,14 +255,17 @@ def gradle(root, names, read, project, tracked=None):
                (module + script for script in GRADLE_BUILDS) if name in names]
     if any(not any(f"{module}/{script}" in names for script in GRADLE_BUILDS) for module in modules):
         return "its Gradle projects are not folders at the top of the repository, each with a build script"
-    read_whole = {name: read(name) or "" for name in [*scripts, "gradle/libs.versions.toml"] if name in names}
+    read_whole = {name: read(name) for name in [*scripts, "gradle/libs.versions.toml"] if name in names}
+    unread = next((name for name, text in read_whole.items() if text is None), None)
+    if unread:
+        return UNREADABLE.format(name=unread)
     cut = next((name for name, text in read_whole.items() if CUT.search(text)), None)
     if cut:
         return TOO_LONG.format(name=cut)
     texts = "\n".join(without_comments(text) for text in read_whole.values())
     if re.search(r"multiplatform", texts, re.I) or any(re.search(r"(^|/)src/common(Main|Test)/", n) for n in names):
         return "it is a Kotlin Multiplatform project, which has other test tasks and source folders"
-    if re.search(r"com\.android\b|^\s*android\s*\{", texts, re.M) or any(
+    if re.search(r"com\.android\b|^[ \t]*android\s*\{", texts, re.M) or any(
             name.endswith("AndroidManifest.xml") for name in names):
         return "it is an Android project, which has other test tasks and source folders"
     bases = [module + "/" for module in modules] or [""]
