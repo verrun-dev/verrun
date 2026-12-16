@@ -139,6 +139,9 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
                 question, answer = pending.pop(0)
                 output += b"\x00"  # each question is answered once, even when the next one repeats its words
                 if answer is INTERRUPT:
+                    # Python's input() loses a SIGINT that comes after it wrote the question and before it waits for
+                    # the answer: about one in a hundred on a busy machine. No one presses Ctrl-C that fast.
+                    time.sleep(0.3)
                     process.send_signal(signal.SIGINT)
                 else:
                     os.write(leader, answer.encode() + b"\n")
