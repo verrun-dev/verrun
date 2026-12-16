@@ -762,6 +762,22 @@ def show(flow, screen, args, *, dry=False):
     return 0
 
 
+def report(flow, screen, args):
+    """Report the saved state and keep the report as REPORT.md. The task itself is never changed."""
+    attention = look(flow)
+    flow.collect_runs()
+    info = views.status(flow, attention)
+    text = views.report_markdown(flow, info, verbose=args.verbose)
+    saved = (flow.state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(flow.root).as_posix()
+    if args.json:
+        emit({**info, "technical": views.technical(flow), "benchmark": views.measurements(flow, info),
+              "runs": flow.data["runs"], "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
+    else:
+        screen.markdown(text)
+        print(f"\nSaved as {saved}")
+    return 0
+
+
 def diff(flow, screen, args):
     """Show the candidate's changes. Nothing is applied and the working tree is not touched."""
     attention = look(flow)
@@ -1155,26 +1171,14 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)
+        if command == "report":
+            return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
         flow.on_stage = lambda: mirror(flow, screen)
         flow.verbose, flow.session = verbose, session
         if auto:
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
             flow.call_limit = auto.limit
         try:
-            if command == "report":
-                # Reading only: no prepare(), so a changed source neither refuses the report nor moves the task.
-                flow.collect_runs()
-                info = views.status(flow)
-                text = views.report_markdown(flow, info, verbose=verbose)
-                saved = (state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(root).as_posix()
-                if args.json:
-                    emit({**info, "technical": views.technical(flow), "benchmark": views.measurements(flow, info),
-                          "runs": flow.data["runs"],
-                          "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
-                else:
-                    screen.markdown(text)
-                    print(f"\nSaved as {saved}")
-                return 0
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
                 # baseline first. A change in the source is still found when the task is taken up again.
@@ -1356,7 +1360,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 return STOPPED
             return 1
         finally:
-            if command != "report" and state.file.exists():  # report only reads: it never rewrites the state
+            if state.file.exists():
                 flow.collect_runs()
                 state.save()
 

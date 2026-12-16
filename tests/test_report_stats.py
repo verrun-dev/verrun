@@ -5,6 +5,7 @@ Every state.json here is synthetic and written by the test. No model, network or
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+from pathlib import Path
 import shutil
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ import test_resilience as resilience
 import test_verrun as legacy
 from verrun import main as app
 from verrun import metrics, views
+from verrun.core import Blocked, json_sha, sha
 from verrun.workflow import Workflow
 
 FIELDS = tuple(metrics.TOKEN_FIELDS)
@@ -145,6 +147,70 @@ class StatsTotalsTest(StatsFixture):
         self.assertIn("by hand", self.stats_text().lower())
 
 
+class StatsCostTest(StatsFixture):
+    def test_the_cost_per_completed_task_includes_the_tasks_that_delivered_nothing(self):
+        self.fresh()
+        used = {"output_tokens": 100}
+        self.write("C001", saved("COMPLETED", runs=[run("developer", "codex", used)] * 2, corrections=0, active=10.0))
+        self.write("C002", saved("COMPLETED", runs=[run("developer", "codex", used)], corrections=0, active=20.0))
+        self.write("C003", saved("CANCELLED", runs=[run("developer", "codex", used), run("developer", "codex")],
+                                 corrections=0, active=31.0))
+        self.assertEqual(self.stats()["per_completed"],
+                         {"calls": 2.5, "output_tokens": 200, "output_missing_calls": 1, "active_seconds": 30.5,
+                          "active_missing_tasks": 0})
+        self.assertIn("Per completed task, with the cost of every task counted: 2.5 calls · output tokens 200 "
+                      "(not recorded for 1 call) · active time 30.5 s", self.stats_text())
+
+    def test_without_a_completed_task_there_is_no_cost_per_completed_task(self):
+        self.fresh()
+        self.write("C001", saved("CANCELLED", runs=[run("developer", "codex", {"output_tokens": 1})], corrections=0,
+                                 active=1.0))
+        self.assertIsNone(self.stats()["per_completed"])
+        self.assertNotIn("Per completed task", self.stats_text())
+
+    def test_a_field_one_provider_never_reports_is_counted_as_missing_for_its_calls(self):
+        self.fresh()
+        self.write("C001", saved("COMPLETED", corrections=1, runs=[
+            run("developer", "codex", {"output_tokens": 5, "cached_input_tokens": 7}),
+            run("developer", "claude", {"output_tokens": 5, "cache_creation_input_tokens": 9}), run("tester", "claude")]))
+        found = self.stats()["tokens"]
+        self.assertPart(found["by_provider"]["codex"], {"cache_read": 7, "cache_write": None, "missing_calls": 0})
+        self.assertPart(found["by_provider"]["codex"]["missing"], {"output": 0, "cache_read": 0, "cache_write": 1})
+        self.assertPart(found["by_role"]["developer"]["missing"], {"output": 0, "cache_read": 1, "cache_write": 1})
+        self.assertEqual(found["total"]["missing"],
+                         {"input": 3, "output": 1, "thinking": 3, "cache_read": 2, "cache_write": 2})
+        self.assertIn("Not recorded, so not counted: input 3 calls · output 1 call · thinking 3 calls · "
+                      "cache read 2 calls · cache write 2 calls", self.stats_text())
+
+    def test_the_corrections_say_that_a_new_baseline_starts_their_count_again(self):
+        self.fresh()
+        self.write("C001", saved("COMPLETED", runs=[run("developer", "codex")], corrections=1))
+        self.assertIn("Since the latest baseline of each task: corrections 1 · test corrections 0", self.stats_text())
+        self.assertIn("baseline", self.stats()["calls"]["corrections_note"])
+
+    def test_each_kind_of_stop_counts_and_a_file_of_a_wrong_shape_is_named(self):
+        self.fresh()
+        for number, stop in enumerate(("BLOCKED", "PAUSED", "REFINED"), 1):
+            self.write(f"C00{number}", saved("COMPLETED", stops=[stop], corrections=0))
+        self.write("C004", saved("COMPLETED", runs=[{"role": "developer", "provider": ["codex"]}], corrections=0))
+        self.write("C005", saved("COMPLETED", corrections=0, active=float("nan")))
+        (self.local / "C006").mkdir()
+        (self.local / "C006/state.json").write_bytes(b"\xff\xfe{")
+        (self.local / "C007").mkdir()
+        (self.local / "C007/state.json").symlink_to(self.local / "C001/state.json")
+        result = self.stats()
+        self.assertPart(result["tasks"], {"total": 4, "completed": 4, "completed_without_stop": 2})
+        self.assertIsNone(result["time"]["active_seconds"])
+        self.assertEqual([Path(item["path"]).parent.name for item in result["unreadable"]], ["C004", "C006", "C007"])
+
+    def test_a_value_nobody_recorded_has_no_cost_per_completed_task(self):
+        self.fresh()
+        self.write("C001", saved("COMPLETED", runs=[run("developer", "codex")], corrections=0))
+        self.assertEqual(self.stats()["per_completed"],
+                         {"calls": 1.0, "output_tokens": None, "output_missing_calls": 1, "active_seconds": None,
+                          "active_missing_tasks": 1})
+
+
 class StatsUnknownTest(StatsFixture):
     def test_an_unknown_value_beside_a_known_one_is_the_known_sum_with_a_missing_count(self):
         # stats reads exactly data["runs"] of each saved state.json and no result.json. collect_runs rebuilds
@@ -166,8 +232,9 @@ class StatsUnknownTest(StatsFixture):
                                           "input": 15, "thinking": None})
         for level in (*tokens["by_provider"].values(), *tokens["by_role"].values(), tokens["total"]):
             self.assertEqual(level["missing_calls"], level["calls"] - level["calls_with_usage"])
+        # U002 has no counter of test corrections: the engine saves it from the first one on, so there were none.
         self.assertPart(result["calls"], {"total": 3, "corrections": 2, "corrections_missing_tasks": 1,
-                                          "test_corrections": 1, "test_corrections_missing_tasks": 1})
+                                          "test_corrections": 1, "test_corrections_missing_tasks": 0})
         self.assertEqual(result["time"], {**result["time"], "active_seconds": 12.0, "active_missing_tasks": 1})
         completed = {entry["task"]: entry for entry in result["completed"]}
         self.assertPart(completed["U001"], {"calls": 2, "output_tokens": 40, "output_missing_calls": 1,
@@ -317,6 +384,61 @@ class ReportReadsOnlyTest(StatsFixture):
         self.assertTrue(views.headline({"stage": "CANCELLED", "stale": True}).startswith("Cancelled"))
         self.assertEqual(views.headline({"stage": "PAUSED", "stale": True}), "Needs a new baseline approval")
         self.assertEqual(views.headline({"stage": "BLOCKED", "stale": True}), "Needs a new baseline approval")
+
+    def test_a_report_that_fails_or_is_interrupted_leaves_the_task_where_it_was(self):
+        self.cancelled_after_a_source_change()
+        state_file = self.local / "F001/state.json"
+        before = state_file.read_bytes()
+        with patch("verrun.main.views.report_markdown", side_effect=Blocked("Missing local artifact: candidate.diff")):
+            with self.assertRaises(Blocked):  # the installed command prints it and exits with 1
+                self.call("report", "F001")
+        self.assertEqual(state_file.read_bytes(), before, "an error in the report is not a stop of the task")
+        with patch("verrun.main.views.report_markdown", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("report", "F001")
+        self.assertEqual(state_file.read_bytes(), before, "and neither is a Ctrl-C")
+
+    def test_changes_that_were_not_verified_are_not_measured_against_a_changed_source(self):
+        self.run_until_codex_quota()
+        state_file = self.local / "F001/state.json"
+        data = self.state()
+        path = self.root / legacy.PROD_PATH
+        data["edits"] = {legacy.PROD_PATH: path.read_text() + "one line more\n"}
+        state_file.write_text(json.dumps(data))
+        row = f"| `{legacy.PROD_PATH}` | 1 | 0 |"
+        self.assertIn(row, self.call("report", "F001")[1])
+        self.assertIsNotNone(json.loads(self.call("report", "F001", "--json")[1])["benchmark"]["files"])
+        path.write_text("another text\n")
+        code, out, err = self.call("report", "F001")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(f"| `{legacy.PROD_PATH}` |", out, "the difference from today's file is not the candidate's")
+        self.assertEqual(out.count("not measured, the source of these files changed after the baseline"), 2)
+        self.assertIsNone(json.loads(self.call("report", "F001", "--json")[1])["benchmark"]["files"])
+
+    def test_a_verified_candidate_is_still_measured_after_a_source_change(self):
+        self.run_until_codex_quota()
+        data, path = self.state(), self.root / legacy.PROD_PATH
+        data["edits"] = {legacy.PROD_PATH: path.read_text() + "one line more\n"}
+        patch_text = f"--- a/{legacy.PROD_PATH}\n+++ b/{legacy.PROD_PATH}\n@@ -1 +1,2 @@\n a\n+one line more\n"
+        (self.local / "F001/candidate.diff").write_text(patch_text)
+        data["exported_diff"] = {"path": "candidate.diff", "sha256": sha(patch_text.encode())}
+        data["verified_candidate"] = json_sha({"baseline": data["baseline"]["fingerprint"],
+                                               "edits": data["edits"]})
+        (self.local / "F001/state.json").write_text(json.dumps(data))
+        path.write_text("another text\n")
+        code, out, err = self.call("report", "F001")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"| `{legacy.PROD_PATH}` | 1 | 0 |", out, "its diff was saved with the checks")
+        self.assertNotIn("the source of these files changed", out)
+
+    def test_a_paused_task_after_a_source_change_is_sent_to_a_new_baseline(self):
+        self.run_until_codex_quota()
+        self.assertEqual(self.call("pause", "F001")[0], 0)
+        (self.root / legacy.PROD_PATH).write_text("another text\n")
+        code, out, err = self.call("report", "F001")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Needs a new baseline approval", out)
+        self.assertIn("--baseline", out)
 
 
 if __name__ == "__main__":

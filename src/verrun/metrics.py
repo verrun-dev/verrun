@@ -6,6 +6,7 @@ active time is not rebuilt from timestamps or from the sum of model calls. Outsi
 from functools import cache
 import hashlib
 import json
+import math
 from pathlib import Path
 
 from .classification import CATEGORIES
@@ -168,7 +169,7 @@ def count_text(value):
     return "not measured" if value is None else f"{value:,}".replace(",", " ")
 
 
-def benchmark_lines(result):
+def benchmark_lines(result, unmeasured="no candidate yet"):
     """The measurements as Markdown lines for the report: the same values, with unknowns said in words."""
     code, time, calls = result["code"], result["time"], result["calls"]
     lines = [f"- Task base: {code['task_base'] or 'not measured'} · pipeline {result['pipeline']}",
@@ -197,7 +198,7 @@ def benchmark_lines(result):
         lines.append("Cache reads are counted per call, not as unique tokens.")
     found = result["files"]
     lines.append("")
-    lines.append("- Changed files: not measured, no candidate yet" if found is None else
+    lines.append(f"- Changed files: not measured, {unmeasured}" if found is None else
                  f"- Changed files{'' if found['verified'] else ' (not verified yet)'}: "
                  + ", ".join(f"{found[kind]} {kind}" for kind in FILE_KINDS))
     return lines
@@ -215,9 +216,42 @@ def known_sum(values):
     return sum(known) if known else None
 
 
-def output_of(record):
+CORRECTIONS_NOTE = ("Corrections are counted since the latest baseline of each task. A new baseline starts that "
+                    "count again, while calls, tokens and time go on.")
+
+
+def reported(record, name):
+    """One kind of tokens of a saved call; None when the provider did not report it."""
     usage = record.get("usage") or {}
-    return next((found for path in TOKEN_FIELDS["output"] if (found := token_value(usage, path)) is not None), None)
+    return next((found for path in TOKEN_FIELDS[name] if (found := token_value(usage, path)) is not None), None)
+
+
+def missing_by_field(runs):
+    return {name: sum(reported(record, name) is None for record in runs) for name in TOKEN_FIELDS}
+
+
+def saved_task(path):
+    """What stats reads from one state file. Raises for a file that is not a saved task."""
+    if path.is_symlink():
+        raise ValueError("the file is a symbolic link")
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("the file is not a JSON object")
+    runs, events, timing = data.get("runs", []), data.get("events", []), data.get("timing") or {}
+    if not (isinstance(runs, list) and isinstance(events, list) and isinstance(timing, dict)
+            and all(isinstance(item, dict) for item in [*runs, *events])
+            and all(isinstance(record.get(key) or "", str) for record in runs for key in ("role", "provider"))
+            and all(isinstance(record.get("usage") or {}, dict) for record in runs)):
+        raise ValueError("the file does not have the form of a saved task")
+    seconds = timing.get("active_seconds")
+    corrections = data.get("corrections") if type(data.get("corrections")) is int else None
+    # The engine saves this counter from the first test correction on, so beside the other counter none is 0.
+    tested = data.get("red_corrections", None if corrections is None else 0)
+    return {"id": str(data.get("task_id") or path.parent.name), "runs": runs,
+            "kind": STAGE_COUNTS.get(str(data.get("stage")), "other"),
+            "stopped": any(event.get("to") in STOPS for event in events),
+            "seconds": seconds if type(seconds) in (int, float) and math.isfinite(seconds) else None,
+            "corrections": corrections, "test_corrections": tested if type(tested) is int else None}
 
 
 def stats(local):
@@ -226,58 +260,52 @@ def stats(local):
     Read-only: no model, network, Git or lock. A value nobody recorded is None, with the number of calls or
     tasks it is missing for. An unreadable state file is listed in unreadable and skipped.
     """
-    tasks = {"total": 0, "completed": 0, "completed_without_stop": 0, "blocked": 0, "paused": 0, "cancelled": 0,
-             "other": 0}
-    every_run, completed, unreadable = [], [], []
-    corrections, test_corrections, active = [], [], []
+    found, unreadable = [], []
     for path in sorted(Path(local).glob("*/state.json")):
         try:
-            data = json.loads(path.read_text())
-            if not isinstance(data, dict):
-                raise ValueError("the file is not a JSON object")
-        except (OSError, ValueError) as error:
+            found.append(saved_task(path))
+        except (OSError, ValueError, RecursionError) as error:
             unreadable.append({"path": str(path), "error": str(error)})
-            continue
-        found = data.get("runs")
-        runs = [record for record in found if isinstance(record, dict)] if isinstance(found, list) else []
-        events = data.get("events")
-        stopped = isinstance(events, list) and any(
-            isinstance(event, dict) and event.get("to") in STOPS for event in events)
-        stage = data.get("stage")
-        kind = STAGE_COUNTS.get(stage, "other") if isinstance(stage, str) else "other"
-        timing = data.get("timing")
-        seconds = timing.get("active_seconds") if isinstance(timing, dict) else None
-        seconds = seconds if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
-        tasks["total"] += 1
-        tasks[kind] += 1
-        tasks["completed_without_stop"] += kind == "completed" and not stopped
-        every_run += runs
-        corrections.append(data.get("corrections") if type(data.get("corrections")) is int else None)
-        test_corrections.append(data.get("red_corrections") if type(data.get("red_corrections")) is int else None)
-        active.append(seconds)
-        if kind == "completed":
-            outputs = [output_of(record) for record in runs]
-            completed.append({"task": str(data.get("task_id") or path.parent.name), "calls": len(runs),
-                              "output_tokens": known_sum(outputs), "output_missing_calls": outputs.count(None),
-                              "active_seconds": seconds})
-    by_provider, by_role = tokens(every_run, "provider"), tokens(every_run, "role")
-    for group in (by_provider, by_role):
-        for item in group.values():
-            item["missing_calls"] = item["calls"] - item["calls_with_usage"]
-    total = {"calls": len(every_run), "calls_with_usage": sum(item["calls_with_usage"] for item in by_provider.values()),
-             **{name: known_sum(item[name] for item in by_provider.values()) for name in TOKEN_FIELDS}}
-    total["missing_calls"] = total["calls"] - total["calls_with_usage"]
-    known_active = known_sum(active)
+    counts = {"total": len(found), "completed": 0, "completed_without_stop": 0, "blocked": 0, "paused": 0,
+              "cancelled": 0, "other": 0}
+    for task in found:
+        counts[task["kind"]] += 1
+        counts["completed_without_stop"] += task["kind"] == "completed" and not task["stopped"]
+    runs = [record for task in found for record in task["runs"]]
+    groups = {}
+    for key in ("role", "provider"):
+        groups[key] = tokens(runs, key)
+        for name, item in groups[key].items():
+            own = [record for record in runs if (record.get(key) or "unknown") == name]
+            item.update(missing_calls=item["calls"] - item["calls_with_usage"], missing=missing_by_field(own))
+    with_usage = sum(item["calls_with_usage"] for item in groups["provider"].values())
+    total = {"calls": len(runs), "calls_with_usage": with_usage,
+             **{name: known_sum(item[name] for item in groups["provider"].values()) for name in TOKEN_FIELDS},
+             "missing_calls": len(runs) - with_usage, "missing": missing_by_field(runs)}
+    completed = [{"task": task["id"], "calls": len(task["runs"]),
+                  "output_tokens": known_sum(reported(record, "output") for record in task["runs"]),
+                  "output_missing_calls": missing_by_field(task["runs"])["output"],
+                  "active_seconds": task["seconds"]} for task in found if task["kind"] == "completed"]
+    column = {name: [task[name] for task in found] for name in ("seconds", "corrections", "test_corrections")}
+    active = known_sum(column["seconds"])
+    per_completed = {"calls": round(len(runs) / len(completed), 1),
+                     "output_tokens": None if total["output"] is None else round(total["output"] / len(completed)),
+                     "output_missing_calls": total["missing"]["output"],
+                     "active_seconds": None if active is None else round(active / len(completed), 3),
+                     "active_missing_tasks": column["seconds"].count(None)} if completed else None
     return {
-        "tasks": tasks,
-        "calls": {"total": len(every_run), "failed": sum("failure" in record for record in every_run),
-                  "corrections": known_sum(corrections), "corrections_missing_tasks": corrections.count(None),
-                  "test_corrections": known_sum(test_corrections),
-                  "test_corrections_missing_tasks": test_corrections.count(None)},
-        "tokens": {"by_role": by_role, "by_provider": by_provider, "total": total},
-        "time": {"active_seconds": None if known_active is None else round(known_active, 3),
-                 "active_missing_tasks": active.count(None)},
+        "tasks": counts,
+        "calls": {"total": len(runs), "failed": sum("failure" in record for record in runs),
+                  "corrections": known_sum(column["corrections"]),
+                  "corrections_missing_tasks": column["corrections"].count(None),
+                  "test_corrections": known_sum(column["test_corrections"]),
+                  "test_corrections_missing_tasks": column["test_corrections"].count(None),
+                  "corrections_note": CORRECTIONS_NOTE},
+        "tokens": {"by_role": groups["role"], "by_provider": groups["provider"], "total": total},
+        "time": {"active_seconds": None if active is None else round(active, 3),
+                 "active_missing_tasks": column["seconds"].count(None)},
         "completed": completed,
+        "per_completed": per_completed,
         "unreadable": unreadable,
         "note": STATS_NOTE,
     }
@@ -293,7 +321,8 @@ def stats_lines(result):
     lines = [f"Tasks: {tasks['total']} · completed {tasks['completed']} ({tasks['completed_without_stop']} "
              f"without a stop) · blocked {tasks['blocked']} · paused {tasks['paused']} · cancelled "
              f"{tasks['cancelled']} · other {tasks['other']}",
-             f"Model calls: {calls['total']}, {calls['failed']} failed · corrections "
+             f"Model calls: {calls['total']}, {calls['failed']} failed",
+             "Since the latest baseline of each task: corrections "
              f"{count_text(calls['corrections'])}{missing_text(calls['corrections_missing_tasks'], 'task')} · "
              f"test corrections {count_text(calls['test_corrections'])}"
              f"{missing_text(calls['test_corrections_missing_tasks'], 'task')}",
@@ -304,14 +333,19 @@ def stats_lines(result):
         lines += [f"| {name} | {item['calls_with_usage']} of {item['calls']} | "
                   + " | ".join(count_text(item[key]) for key in TOKEN_FIELDS) + " |"
                   for name, item in [*groups.items(), ("all", found["total"])]]
-    if found["total"]["missing_calls"]:
-        lines.append(f"Usage is not recorded for {found['total']['missing_calls']} of {found['total']['calls']} "
-                     "calls, so those tokens are not counted.")
+    if missing := [f"{name.replace('_', ' ')} {count} call{'' if count == 1 else 's'}"
+                   for name, count in found["total"]["missing"].items() if count]:
+        lines.append("Not recorded, so not counted: " + " · ".join(missing) + ".")
     lines.append("Cache reads are counted per call, not as unique tokens.")
     lines += ["", "Completed tasks:" if result["completed"] else "Completed tasks: none"]
     lines += [f"- {item['task']}: {item['calls']} calls · output tokens {count_text(item['output_tokens'])}"
               f"{missing_text(item['output_missing_calls'], 'call')} · active time "
               f"{seconds_text(item['active_seconds'])}" for item in result["completed"]]
+    if cost := result["per_completed"]:
+        lines += ["", f"Per completed task, with the cost of every task counted: {cost['calls']} calls · "
+                  f"output tokens {count_text(cost['output_tokens'])}"
+                  f"{missing_text(cost['output_missing_calls'], 'call')} · active time "
+                  f"{seconds_text(cost['active_seconds'])}{missing_text(cost['active_missing_tasks'], 'task')}"]
     if result["unreadable"]:
         lines += ["", "Skipped, unreadable state files:"]
         lines += [f"- {item['path']}: {item['error']}" for item in result["unreadable"]]

@@ -13,7 +13,7 @@ import time
 
 from . import commit
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha
+from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, sha
 from .display import effort_text
 from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
@@ -604,6 +604,23 @@ def candidate(flow):
     return None
 
 
+def source_moved(flow):
+    """Whether a file the candidate changes is no longer as in the approved baseline. The diff of a candidate that
+    is not verified is made against the source of today, so its line counts would then not be the candidate's."""
+    before = flow.data.get("baseline", {}).get("manifest", {})
+    missing = {"kind": "M", "sha256": sha(b"")}
+    return any(entry != before.get(name, missing)
+               for name, entry in read_manifest(flow.root, flow.data.get("edits") or {})[1].items())
+
+
+def measured_candidate(flow):
+    """The candidate for a report, and why there is none to measure."""
+    found = candidate(flow)
+    if found and not found["verified"] and source_moved(flow):
+        return None, "the source of these files changed after the baseline"
+    return found, "no candidate yet"
+
+
 def source_changes(before, after):
     """What differs between two source manifests, as (letter, path) in path order."""
     result = []
@@ -797,7 +814,7 @@ def approved_text(flow, kind):
 
 def measurements(flow, info):
     """The task's measurements for comparing Verrun versions, from the same state as the report."""
-    return benchmark(flow.data, info["timing"], candidate(flow), flow.cfg["file_rules"], changes)
+    return benchmark(flow.data, info["timing"], measured_candidate(flow)[0], flow.cfg["file_rules"], changes)
 
 
 def learning_text(text):
@@ -821,7 +838,9 @@ def report_markdown(flow, info, *, verbose=False):
     else:
         lines += [f"- Done: {', '.join(info['done']) or 'nothing yet'}", f"- Now: {info['now']}",
                   f"- Left: {', '.join(info['left']) or 'nothing'}"]
-    found = candidate(flow)
+    found, unmeasured = measured_candidate(flow)
+    if not found and data.get("edits"):
+        lines += ["", "## Candidate changes (not verified yet)", "", f"Line counts: not measured, {unmeasured}."]
     if found:
         lines += ["", "## Candidate changes" + ("" if found["verified"] else " (not verified yet)"), "",
                   "| File | Added | Removed |", "| --- | ---: | ---: |"]
@@ -841,7 +860,7 @@ def report_markdown(flow, info, *, verbose=False):
         lines += [f"| {r['stage']} | {r['role']} | {r['provider']} / {r.get('model') or r['requested_model']} | "
                   f"{r.get('seconds') or 0:.0f} | {r.get('failure_kind') or r.get('failure') or r.get('verdict', '')} |"
                   for r in data["runs"]]
-    lines += ["", "## Measurements", "", *benchmark_lines(measurements(flow, info))]
+    lines += ["", "## Measurements", "", *benchmark_lines(measurements(flow, info), unmeasured)]
     lines += ["", "## Build checks", ""]
     if data.get("gates"):
         lines += ["| Check | Result | Tests | Evidence |", "| --- | --- | ---: | --- |"]
