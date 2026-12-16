@@ -19,7 +19,7 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, check, commit, initialize, metrics, progress, suggest, views, worktree
+from . import __version__, check, commit, initialize, metrics, progress, scope_mentions, suggest, views, worktree
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, profile, require,
                    safe_path)
@@ -196,6 +196,10 @@ class Auto:
             return f"the task's risk is {risk}, which a person approves"
         if label == "baseline" and flow.test_updates() and not asked:
             return "the specification changes existing test lines, which a person approves"
+        if label == "baseline" and not asked and (outside := scope_mentions.outside_scope(flow)):
+            many = len(outside) > 1
+            return (f"{scope_mentions.listed(outside)} {'are' if many else 'is'} named by the specification but "
+                    f"not in the scope, so a person decides whether a task changes {'them' if many else 'it'}")
         if calls is not None and not self.within(flow, planned=calls):
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
                     "this command allows (--max-calls)")

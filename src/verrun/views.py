@@ -17,6 +17,7 @@ from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
 from .display import effort_text
 from .intake import with_test_updates
+from . import scope_mentions
 from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
@@ -746,6 +747,20 @@ def test_update_lines(root, updates):
     return lines
 
 
+def mention_lines(flow):
+    """Files the specification names outside the approved scope, for the scope approval. Nothing when there are none."""
+    files = scope_mentions.outside_scope(flow)
+    if not files:
+        return []
+    lines = [f"{scope_mentions.shown(path)} is named by the specification but not in the scope; "
+             f"{scope_mentions.writable_answer(flow.cfg, path)}" for path in files[:scope_mentions.LIMIT]]
+    if len(files) > scope_mentions.LIMIT:
+        lines.append(f"and {len(files) - scope_mentions.LIMIT} more")
+    lines.append(f"To go on: edit the task text and refine again ({command(flow, 'refine', live=True)}) so the scope "
+                 "includes it, or approve if the file is only mentioned and stays unchanged.")
+    return lines
+
+
 def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
@@ -802,6 +817,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                         f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
                         + ("reviews by separate providers" if binding["review_independence"] == "provider"
                            else "reviews in separate sessions, not separate providers")]
+        subject += mention_lines(flow)
         title = data.get("refinement", {}).get("title")
         if title:
             subject.append(f"Commit title: {title}")
