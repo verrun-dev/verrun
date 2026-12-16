@@ -1,4 +1,5 @@
-"""init proposes a runnable verrun.toml for a Maven project and for a Python project tested with unittest.
+"""init proposes a runnable verrun.toml for a Maven project, a Gradle project with the wrapper and a Python
+project tested with unittest.
 
 A proposal is text and evidence. It becomes the project's settings only after a yes at a terminal, and nothing
 in it is run by init. Providers are the fake codex from init_support: no test signs in or calls a model.
@@ -23,6 +24,10 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
 SHARED = ".verrun/verrun.toml"
 STOP = ("Continue to setup now?", "n")
 POM = ("<project><properties><java.version>21</java.version></properties>{modules}</project>\n")
+GRADLE = Path(__file__).resolve().parent / "fixtures/gradle-project"
+WRAPPER = {"gradlew": "#!/bin/sh\n", "gradle/wrapper/gradle-wrapper.properties": "distributionUrl=x\n",
+           "gradle/wrapper/gradle-wrapper.jar": ""}
+JAVA_TEST = "package demo;\nclass CoreTest {}\n"
 TEST_CLASS = "package demo\nimport kotlin.test.Test\nclass OrderTest {{ @Test fun works() {{}} }}\n"
 
 
@@ -31,13 +36,19 @@ def tree(root, files):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+        if name == "gradlew":
+            path.chmod(0o755)
     return root
 
 
-def proposal(root):
-    names = sorted(str(path.relative_to(root)) for path in root.rglob("*")
-                   if path.is_file() and ".git" not in path.parts and ".verrun" not in path.parts)
-    return propose(root, names, lambda name: (root / name).read_text())
+def proposal(root, ignored=()):
+    """What init would propose. It reads no binary file and nothing in a folder named build, and knows every file
+    Git tracks or would track; `ignored` are files on disk that Git ignores."""
+    tracked = sorted(str(path.relative_to(root)) for path in root.rglob("*")
+                     if path.is_file() and ".git" not in path.parts and ".verrun" not in path.parts
+                     and str(path.relative_to(root)) not in ignored)
+    names = [name for name in tracked if not name.endswith(".jar") and "build" not in name.split("/")[:-1]]
+    return propose(root, names, lambda name: (root / name).read_text(), tracked)
 
 
 def sections(text):
@@ -103,11 +114,232 @@ class ShapeTest(Folder):
         self.assertEqual(data["workspace"]["prefixes"], ["api/", "core/"])
         self.assertEqual(data["classification"]["test_directories"], ["*/src/test"])
 
+    def test_the_gradle_fixture_gets_the_wrapper_as_its_checks(self):
+        root = self.folder / "shop"
+        shutil.copytree(GRADLE, root)
+        found = proposal(root)
+        self.assertEqual(found["shape"], "a Gradle project")
+        data = self.loads(found["text"])
+        quality = data["quality"]
+        wrapper = ["./gradlew", "--no-daemon", "--console=plain"]
+        self.assertEqual(quality["red"]["argv"], [*wrapper, "test", "--tests", "{suite}"])
+        self.assertEqual(quality["red"]["reports"], "build/test-results/test/TEST-*.xml")
+        self.assertEqual(quality["checks"][0]["argv"], [*wrapper, "clean", "build"])
+        self.assertEqual(quality["checks"][0]["reports"], {"tests": "build/test-results/test/TEST-*.xml"})
+        self.assertEqual((quality["red"]["java"], quality["checks"][0]["java"]), (21, 21))
+        self.assertEqual((quality["build_directories"], quality["cache_env"]), (["build", ".gradle"], "GRADLE_USER_HOME"))
+        for rule in (quality["red"], quality["checks"][0]):
+            self.assertNotIn("uses", rule, "the wrapper is a script of the repository: no program is required on PATH")
+            self.assertNotIn("output", rule, "Gradle says BUILD FAILED on standard error, where no check reads")
+        self.assertNotIn("modules", quality)
+        self.assertEqual(data["workspace"], {"files": ["settings.gradle.kts", "build.gradle.kts", "gradlew", "README.md",
+                                                       "AGENTS.md", ".gitignore"], "prefixes": ["gradle/", "src/"]})
+        self.assertEqual(data["classification"]["source_extensions"], [".java"])
+        self.assertEqual((data["classification"]["production_directories"], data["classification"]["test_directories"]),
+                         (["src/main"], ["src/test"]))
+        self.assertEqual(found["commands"], ["./gradlew --no-daemon --console=plain clean build"])
+        self.assertTrue(any("a Java 21 toolchain in build.gradle.kts" in line for line in found["evidence"]))
+
+    def test_a_gradle_project_with_projects_names_them_and_reads_reports_where_tests_are(self):
+        root = tree(self.folder / "multi", {
+            **WRAPPER, "settings.gradle": "rootProject.name = 'multi'\ninclude 'api', ':core' // two\n",
+            "gradle.properties": "org.gradle.caching=true\n", "buildSrc/build.gradle.kts": "plugins { `kotlin-dsl` }\n",
+            "api/build.gradle": "plugins { id 'java-library' }\n",
+            "core/build.gradle.kts": "kotlin { jvmToolchain(17) }\n",
+            "api/src/main/java/demo/Api.java": "package demo;\nclass Api {}\n",
+            "core/src/main/kotlin/demo/Core.kt": "package demo\nclass Core\n",
+            "core/src/test/kotlin/demo/CoreTest.kt": TEST_CLASS.format()})
+        found = proposal(root)
+        data = self.loads(found["text"])
+        quality = data["quality"]
+        self.assertEqual(quality["modules"], ["api", "core"])
+        self.assertEqual(quality["red"]["argv"][3:], [":{module}:test", "--tests", "{suite}"])
+        self.assertEqual(quality["red"]["reports"], "{module}/build/test-results/test/TEST-*.xml")
+        self.assertEqual(quality["checks"][0]["reports"], {"core": "core/build/test-results/test/TEST-*.xml"},
+                         "a project without tests has no reports, and a group of reports must have run a test")
+        self.assertEqual(quality["build_directories"], ["build", ".gradle", ".kotlin"], "the Kotlin plugin writes .kotlin")
+        self.assertEqual(quality["red"]["java"], 17)
+        self.assertEqual(data["workspace"], {"files": ["settings.gradle", "gradle.properties", "gradlew"],
+                                             "prefixes": ["gradle/", "buildSrc/", "api/", "core/"]})
+        self.assertEqual(data["classification"]["source_extensions"], [".java", ".kt"])
+        self.assertEqual(data["classification"]["test_directories"], ["*/src/test"])
+        self.assertIn("a kotlin.test or JUnit assertion", quality["red"]["assertion"])
+
+    def test_the_jdk_of_the_checks_is_named_only_when_gradle_itself_starts_on_it(self):
+        build = {**WRAPPER, "settings.gradle.kts": "", "src/test/java/demo/CoreTest.java": JAVA_TEST}
+        for name, script, java, said in (
+                ("none", "plugins { java }\n", None, "no Java toolchain written as a number in the build scripts"),
+                ("by-name", "java { toolchain { languageVersion = JavaLanguageVersion.of(libs.versions.java.get()) } }\n",
+                 None, "no Java toolchain written as a number"),
+                ("old", "java { toolchain { languageVersion = JavaLanguageVersion.of(11) } }\n", None,
+                 "a Java 11 toolchain in the build scripts: the checks run on the JDK your shell uses"),
+                ("two", "kotlin { jvmToolchain(17) }\njava.toolchain.languageVersion = JavaLanguageVersion.of(21)\n",
+                 None, "several Java toolchains"),
+                ("commented", "// jvmToolchain(17)\n/* JavaLanguageVersion.of(21) */\nkotlin { jvmToolchain( 25 ) }\n", 25,
+                 "a Java 25 toolchain in build.gradle.kts")):
+            with self.subTest(name):
+                found = proposal(tree(self.folder / name, {**build, "build.gradle.kts": script}))
+                data = self.loads(found["text"])
+                self.assertEqual(data["quality"]["red"].get("java"), java)
+                self.assertEqual(data["quality"]["checks"][0].get("java"), java)
+                self.assertTrue(any(said in line for line in found["evidence"]), found["evidence"])
+
+    def test_a_gradle_project_that_cannot_be_verified_is_told_why(self):
+        base = {**WRAPPER, "settings.gradle.kts": "", "build.gradle.kts": "plugins { java }\n",
+                "src/test/java/demo/CoreTest.java": JAVA_TEST}
+        module = {"app/build.gradle.kts": "", "app/src/test/java/demo/CoreTest.java": JAVA_TEST}
+        cases = {
+            "no-wrapper": ({k: v for k, v in base.items() if k != "gradlew"},
+                           "without the Gradle wrapper (gradlew is missing or ignored by Git)"),
+            "no-jar": ({k: v for k, v in base.items() if not k.endswith(".jar")},
+                       "without the Gradle wrapper (gradle/wrapper/gradle-wrapper.jar is missing or ignored by Git)"),
+            "no-properties": ({k: v for k, v in base.items() if not k.endswith(".properties")},
+                              "without the Gradle wrapper (gradle/wrapper/gradle-wrapper.properties is missing"),
+            "nested-folder": ({**base, "settings.gradle.kts": 'include("libs/core")\n'},
+                              "nested Gradle projects (libs/core)"),
+            "flat": ({**base, "settings.gradle.kts": 'includeFlat("sibling")\n'}, "moves or renames a project"),
+            "renamed": ({**base, **module, "settings.gradle.kts": 'include("app")\nproject(":app").name = "web"\n'},
+                        "moves or renames a project"),
+            "renamed-children": ({**base, "settings.gradle.kts": 'rootProject.children.forEach { it.name = "x" }\n'},
+                                 "moves or renames a project"),
+            "in-a-block": ({**base, **module, "settings.gradle.kts":
+                            'if (System.getenv("CI") == null) {\n    include("app")\n}\n'},
+                           "inside a block or after a condition"),
+            "after-a-condition": ({**base, **module, "settings.gradle.kts": None, "settings.gradle": "if (full) include 'app'\n"},
+                                  "inside a block or after a condition"),
+            "dangling-comma": ({**base, **module, "settings.gradle.kts": None, "settings.gradle": "include 'app',\n"},
+                               "computes the projects"),
+            "odd-name": ({**base, "settings.gradle.kts": 'include("_shared")\n'},
+                         "its Gradle project '_shared' has a name Verrun cannot use"),
+            "two-settings": ({**base, "settings.gradle": ""}, "both settings.gradle.kts and settings.gradle"),
+            "two-builds": ({**base, "build.gradle": ""}, "both build.gradle.kts and build.gradle"),
+            "second-groovy-build": ({**base, "tools/settings.gradle": ""}, "more than one Gradle build (tools/settings.gradle)"),
+            "android-block": ({**base, "build.gradle": "android {\n    compileSdk 35\n}\n"} | {"build.gradle.kts": None},
+                              "Android project"),
+            "multiplatform-casing": ({**base, "build.gradle.kts": "apply<KotlinMultiplatformPluginWrapper>()\n"},
+                                     "Kotlin Multiplatform"),
+            "source-in-gradle-folder": ({**base, "src/main/java/demo/.gradle/Tool.java": ""},
+                                        "in a folder named .gradle"),
+            "kotlin-source-in-kotlin-folder": ({**base, "src/main/kotlin/A.kt": "", "src/main/kotlin/.kotlin/B.kt": ""},
+                                               "in a folder named .kotlin"),
+            "cut-settings": ({**base, "settings.gradle.kts": 'include("a")\n[... cut at 16384 bytes]'},
+                             "its settings.gradle.kts is too long to be read whole"),
+            "cut-build": ({**base, "build.gradle.kts": "plugins { java }\n[... cut at 16384 bytes]"},
+                          "its build.gradle.kts is too long to be read whole"),
+            "maven-refuses": ({**base, "pom.xml": POM.format(modules="<modules><module>a/b</module></modules>")},
+                              "a Gradle build beside its pom.xml"),
+            "build-only-no-wrapper": ({"build.gradle": "", "src/test/java/demo/CoreTest.java": JAVA_TEST},
+                                      "without the Gradle wrapper"),
+            "nested-project": ({**base, "settings.gradle.kts": 'include(":libs:core")\n'},
+                               "nested Gradle projects (libs:core)"),
+            "computed-include": ({**base, "settings.gradle.kts": 'val name = "a"\ninclude(name)\n'},
+                                 "computes the projects it includes (include name)"),
+            "include-in-a-loop": ({**base, "settings.gradle.kts": 'listOf("a", "b").forEach { include(it) }\n'},
+                                  "inside a block or after a condition"),
+            "interpolated-include": ({**base, "settings.gradle.kts": 'include("$prefix-app")\n'},
+                                     "computes the projects it includes"),
+            "composite": ({**base, "settings.gradle.kts": 'includeBuild("build-logic")\n'}, "composite build"),
+            "moved-project": ({**base, **module, "settings.gradle.kts":
+                               'include("app")\nproject(":app").projectDir = file("x")\n'},
+                              "moves or renames a project"),
+            "second-build": ({**base, "tools/settings.gradle.kts": ""}, "more than one Gradle build (tools/settings.gradle.kts)"),
+            "missing-project": ({**base, "settings.gradle.kts": 'include("app")\n'},
+                                "not folders at the top of the repository, each with a build script"),
+            "multiplatform": ({**base, "build.gradle.kts": 'plugins { kotlin("multiplatform") }\n'},
+                              "Kotlin Multiplatform"),
+            "multiplatform-catalog": ({**base, "gradle/libs.versions.toml":
+                                       '[plugins]\nkmp = { id = "org.jetbrains.kotlin.multiplatform" }\n'},
+                                      "Kotlin Multiplatform"),
+            "common-main": ({**base, "src/commonMain/kotlin/A.kt": ""}, "Kotlin Multiplatform"),
+            "android": ({**base, "build.gradle.kts": 'plugins { id("com.android.application") }\n'}, "Android project"),
+            "android-manifest": ({**base, "src/main/AndroidManifest.xml": "<manifest/>"}, "Android project"),
+            "source-in-build": ({**base, "src/main/java/demo/build/Tool.java": ""},
+                                "keeps src/main/java/demo/build/Tool.java in a folder named build"),
+            "root-source": ({**base, **module, "settings.gradle.kts": 'include("app")\n'},
+                            "root project has source of its own"),
+            "groovy-tests-only": ({k: v for k, v in base.items() if not k.endswith(".java")}
+                                  | {"src/test/groovy/ASpec.groovy": ""}, "no Kotlin or Java tests under src/test"),
+        }
+        for name, (files, reason) in cases.items():
+            with self.subTest(name=name):
+                found = proposal(tree(self.folder / name, {k: v for k, v in files.items() if v is not None}))
+                self.assertIsInstance(found, str)
+                self.assertIn(reason, found)
+
+    def test_a_wrapper_the_checks_could_not_start_is_no_wrapper(self):
+        files = {**WRAPPER, "settings.gradle.kts": "", "build.gradle.kts": "plugins { java }\n",
+                 "src/test/java/demo/CoreTest.java": JAVA_TEST}
+        root = tree(self.folder / "plain", files)
+        (root / "gradlew").chmod(0o644)
+        self.assertIn("its gradlew is not executable", proposal(root))
+        root = tree(self.folder / "ignored", files)
+        self.assertIn("gradle/wrapper/gradle-wrapper.jar is missing or ignored by Git",
+                      proposal(root, ignored=("gradle/wrapper/gradle-wrapper.jar",)))
+        self.assertIsInstance(proposal(root), dict)
+
+    def test_the_projects_of_a_settings_script_as_people_write_them(self):
+        module = lambda name: {f"{name}/build.gradle": "", f"{name}/src/test/java/demo/CoreTest.java": JAVA_TEST}
+        folders = {**WRAPPER, **module("a"), **module("b"), **module("c")}
+        for name, settings, modules in (
+                ("groovy-continued", "include 'a',\n        'b',\n        'c'\nrootProject.name = 'x'\n", ["a", "b", "c"]),
+                ("kotlin-trailing-comma", 'include(\n    "a",\n    "b",\n)\n', ["a", "b"]),
+                ("twice", 'include("a")\ninclude(":a", ":b")\n', ["a", "b"]),
+                ("one-by-one", "include 'a'\n\ninclude 'b'\n", ["a", "b"]),
+                ("comment-with-a-pattern", '// all of libs/* are included\ninclude("a")\n/* old */\ninclude("b")\n', ["a", "b"]),
+                ("texts-with-patterns", 'val g = "src/*"\ninclude("a")\nval h = "**/x"\ninclude("b")\n', ["a", "b"]),
+                ("the-word-in-a-name", 'rootProject.name = "include-demo"\ninclude("c")\n', ["c"]),
+                ("other-includes", 'dependencyResolutionManagement { repositories { mavenCentral { content { '
+                                   'includeGroup("x") } } } }\ninclude("b")\n', ["b"])):
+            with self.subTest(name):
+                found = proposal(tree(self.folder / name, {**folders, "settings.gradle": settings}))
+                self.assertIsInstance(found, dict, found)
+                data = self.loads(found["text"])
+                self.assertEqual(data["quality"]["modules"], modules)
+                self.assertEqual(sorted(data["quality"]["checks"][0]["reports"]), modules)
+                self.assertEqual(data["workspace"]["prefixes"], ["gradle/", *(m + "/" for m in modules)])
+
+    def test_a_build_script_alone_is_a_project_and_its_own_settings_in_buildsrc_are_no_second_build(self):
+        root = tree(self.folder / "one", {**WRAPPER, "build.gradle": "plugins { id 'java' }\n",
+                                          "buildSrc/settings.gradle.kts": "", "buildSrc/build.gradle.kts": "",
+                                          "src/test/resources/settings.gradle": "",
+                                          "src/test/java/demo/CoreTest.java": JAVA_TEST})
+        found = proposal(root)
+        data = self.loads(found["text"])
+        self.assertEqual(data["workspace"], {"files": ["build.gradle", "gradlew"],
+                                             "prefixes": ["gradle/", "buildSrc/", "src/"]})
+        self.assertTrue(found["evidence"][0].startswith("build.gradle and the Gradle wrapper"))
+        self.assertEqual(data["quality"]["red"]["failure_types"],
+                         ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"])
+
+    def test_a_toolchain_between_patterns_is_read_and_one_in_a_text_or_comment_is_not(self):
+        script = ('tasks.test { exclude("**/*IT.class") }\nkotlin { jvmToolchain(21) }\n'
+                  'tasks.jar { exclude("**/generated/**") }\nval note = "jvmToolchain(17)" // jvmToolchain(25)\n')
+        root = tree(self.folder / "patterns", {**WRAPPER, "settings.gradle.kts": "", "build.gradle.kts": script,
+                                               "src/test/java/demo/CoreTest.java": JAVA_TEST})
+        self.assertEqual(self.loads(proposal(root)["text"])["quality"]["red"]["java"], 21)
+
+    def test_a_commented_out_include_and_a_url_are_read_as_what_they_are(self):
+        root = tree(self.folder / "one", {
+            **WRAPPER, "settings.gradle.kts": '// include("old")\n/* include("older") */\n'
+                                              'pluginManagement { repositories { maven("https://example.invalid/m2") } }\n',
+            "build.gradle.kts": "plugins { java }\n", "src/test/java/demo/CoreTest.java": JAVA_TEST})
+        data = self.loads(proposal(root)["text"])
+        self.assertNotIn("modules", data["quality"])
+        self.assertEqual(data["workspace"]["prefixes"], ["gradle/", "src/"])
+
+    def test_a_repository_that_got_a_maven_or_python_proposal_still_gets_it_beside_a_gradle_build(self):
+        build = {**WRAPPER, "settings.gradle.kts": "", "build.gradle.kts": "", "src/test/java/demo/CoreTest.java": JAVA_TEST}
+        root = tree(self.folder / "both", {**build, "pom.xml": POM.format(modules="")})
+        self.assertEqual(proposal(root)["shape"], "a Maven project")
+        root = tree(self.folder / "python", {**build, "tools/gen/__init__.py": "", "tests/test_gen.py": "import unittest\n"})
+        self.assertEqual(proposal(root)["shape"], "a Python project tested with unittest")
+
     def test_what_is_not_verified_end_to_end_gets_no_proposal_and_a_reason(self):
         cases = {
             "pytest": ({"src/a/__init__.py": "", "tests/test_a.py": "import pytest\n"}, "its tests use pytest"),
             "top": ({"a.py": "", "tests/test_a.py": "import unittest\n"}, "modules at the top of the repository"),
-            "node": ({"package.json": "{}", "index.js": ""}, "neither a Maven project nor a Python project"),
+            "node": ({"package.json": "{}", "index.js": ""},
+                     "neither a Maven project, a Gradle project with the wrapper, nor a Python project"),
             "maven-no-tests": ({"pom.xml": POM.format(modules=""), "src/main/java/A.java": ""}, "no Kotlin or Java tests"),
         }
         for name, (files, reason) in cases.items():
@@ -157,6 +389,35 @@ class InitTest(Folder):
         self.assertEqual((code, (self.repo / SHARED).read_text()), (0, before), "settings that exist are kept")
         self.assertNotIn("Accepted with", out)
         self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_a_gradle_repository_gets_its_settings_and_none_of_its_commands_run(self):
+        self.repo = self.folder / "shop"
+        shutil.copytree(GRADLE, self.repo)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        code, out = self.verrun("init", "--accept-proposal")
+        self.assertEqual(code, 0, out)
+        self.assertIn("this looks like a Gradle project", out)
+        self.assertIn("because: settings.gradle.kts and the Gradle wrapper at the top of the repository", out)
+        self.assertIn("Verrun would run these commands in a copy of the repository: "
+                      "./gradlew --no-daemon --console=plain clean build", out)
+        self.assertNotIn("Git does not ignore", out, "the fixture ignores build/ and .gradle/")
+        self.assertIn("Verrun can run complete tasks in this repository", out)
+        data = load_config(self.repo / SHARED, include_local=False)
+        self.assertEqual((data["quality"]["checks"][0]["name"], data["quality"]["cache_env"]), ("GRADLE", "GRADLE_USER_HOME"))
+        self.assertFalse((self.repo / "build").exists(), "init ran none of the commands it proposed")
+        self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_a_gradle_source_file_in_a_build_folder_is_seen_by_init_itself(self):
+        self.repo = self.folder / "shop"
+        shutil.copytree(GRADLE, self.repo)
+        (self.repo / "src/main/java/demo/build").mkdir()
+        (self.repo / "src/main/java/demo/build/Tool.java").write_text("package demo.build;\nclass Tool {}\n")
+        (self.repo / ".gitignore").write_text(".gradle/\n/build/\n")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        code, out = self.verrun("init", "--accept-proposal")
+        self.assertIn("No build and test checks are proposed for this repository: it keeps "
+                      "src/main/java/demo/build/Tool.java in a folder named build", out)
+        self.assertNotIn("Accepted with", out)
 
     def test_anything_but_yes_keeps_the_settings_for_reading_only_and_asks_again_next_time(self):
         for answer in ("", "n"):

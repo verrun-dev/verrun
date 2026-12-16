@@ -58,7 +58,7 @@ To follow `main`, link the cloned repository's `verrun` script into a directory 
 
 ## Quick start
 
-Start in a Git project you can build locally with Maven or Python `unittest`; `init` proposes checks for those two. For other projects, [configure the build checks manually](docs/guide.md#the-build-checks-are-configuration). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
+Start in a Git project you can build locally with Maven, the Gradle wrapper or Python `unittest`; `init` proposes checks for those three. For other projects, [configure the build checks manually](docs/guide.md#the-build-checks-are-configuration). Install a supported provider CLI from the table above. The example uses Codex; choose `claude` or `gemini` instead if that is your subscription.
 
 ```sh
 cd ~/git/my-project
@@ -67,7 +67,7 @@ verrun doctor
 verrun new bug "Describe a small bug and how to reproduce it"
 ```
 
-- `init` proposes checks for Maven and Python `unittest` and shows the commands before asking to save them. At `[y/N]`, type `y` to save the checks. Pressing Enter declines them.
+- `init` proposes checks for Maven, for a Java or Kotlin project with the Gradle wrapper and for Python `unittest`, and shows the commands before asking to save them. At `[y/N]`, type `y` to save the checks. Pressing Enter declines them.
 - If README.md or AGENTS.md is missing or empty, `init` in a terminal offers to draft it with one model call that you see before anything is written, or you write it yourself and run `init` again. Without a terminal, `init` makes no model call and does not create the missing or empty document; it says what is missing.
 - If you decline the checks, `init` writes a minimal shared `.verrun/verrun.toml` that says build verification is not set up, plus the local settings file and the ignore rules. Run `verrun init` again and accept the checks, or configure them manually before starting a task.
 - When `init` finishes cleanly in a terminal, it asks `Continue to setup now? [Y/n]`; Enter continues, so you choose the provider and sign in there. If you answered no, run `verrun setup --provider codex` yourself (or `claude`, `gemini`). With no accepted checks, `setup --provider` is unavailable: plain `verrun setup` only saves your personal provider choice and consents.
@@ -156,7 +156,7 @@ No local model inference, no API-key mode, no automatic merge or push, no server
 
 Verrun is not a sandbox. The build and test commands you approve run as ordinary local processes: your project's code, with the generated change in it, on your machine and as you. Do not point it at a repository you would not build yourself. What Verrun controls is which files a model may change, which commands run, and what an approval covers.
 
-Build checks are proposed for Maven and Python `unittest` only; other projects write the roughly 25 lines of settings themselves, and Gradle, npm and pytest have no tested example.
+Build checks are proposed for Maven, Gradle with the wrapper and Python `unittest` only; other projects write the roughly 25 lines of settings themselves, and npm and pytest have no tested example. The Gradle proposal is tried on one Java project with one Gradle project in it; Kotlin and builds with several projects are proposed from the same rules and not yet tried on a real build, and Kotlin Multiplatform, Android, composite builds and nested projects get no proposal.
 
 ## More
 

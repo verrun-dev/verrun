@@ -283,7 +283,7 @@ def offer_checks(root, ask, out, accept=False):
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
-    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]))
+    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]), tracked(root))
     if isinstance(found, str):
         out(f"No build and test checks are proposed for this repository: {found}.\n")
         return False
@@ -327,11 +327,15 @@ def readable(name):
                        for part in parts))
 
 
-def candidates(root):
-    """Files Git tracks or would track: a repository before its first commit counts, ignored files never do."""
+def tracked(root):
+    """Every file Git tracks or would track: a repository before its first commit counts, ignored files never do."""
     listed = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout.split(b"\0")
-    names = sorted({os.fsdecode(item) for item in listed if item})
-    return [name for name in names if readable(name)][:LIMITS["names"]]
+    return sorted({os.fsdecode(item) for item in listed if item})
+
+
+def candidates(root):
+    """The files among them that init may read: no secret, no binary, nothing in a folder of build output."""
+    return [name for name in tracked(root) if readable(name)][:LIMITS["names"]]
 
 
 def text_of(root, name, limit):
@@ -622,7 +626,7 @@ def include_documents(root, written, out):
     shared = safe_path(root, SHARED)
     if not written or not shared.is_file() or context_only(root):
         return
-    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]))
+    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]), tracked(root))
     current = shared.read_text()
     if isinstance(found, str) or found["text"] == current:
         return

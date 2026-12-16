@@ -1,9 +1,10 @@
 """A proposed verrun.toml for a repository init reads: its checks, workspace and classification.
 
 Nothing here runs a command. A proposal is text with the evidence for each part, shown to the owner, and it
-becomes the project's settings only when the owner says yes at a terminal. Two shapes are recognised, the two
-that are verified end to end: a Maven project and a Python project tested with unittest. Anything else gets no
-proposal, and init keeps the settings that only let Verrun read the repository.
+becomes the project's settings only when the owner says yes at a terminal. Three shapes are recognised: a Maven
+project, a Gradle project of Java or Kotlin on the JVM that has the Gradle wrapper, and a Python project tested
+with unittest. Anything else gets no proposal, and init keeps the settings that only let Verrun read the
+repository.
 """
 import json
 from pathlib import Path
@@ -140,15 +141,179 @@ def maven(root, names, read, project):
             "commands": [" ".join(verify)]}
 
 
-def propose(root, names, read):
-    """names: the files Git tracks or would track. read: name -> text or None, never a secret.
+GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
+GRADLE_BUILDS = ("build.gradle.kts", "build.gradle")
+GRADLE_WRAPPER = ("gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar")
+GRADLE_FOLDERS = ["build", ".gradle"]  # where Gradle writes in a project folder; the Kotlin plugin adds .kotlin
+GRADLE_REPORTS = "build/test-results/test/TEST-*.xml"
+GRADLE_RUNS_ON = 17  # the oldest JDK a current Gradle itself starts on; an older toolchain is found by Gradle
+QUOTED = r"""(?:"[^"$\\\n]+"|'[^'$\\\n]+')"""
+STRING = r""""[^"\n]*"|'[^'\n]*'"""
+PROJECT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"  # a folder at the top that can also name a group of reports
+TOO_LONG = "its {name} is too long to be read whole, and a part of a build script is not a basis for the checks"
+CUT = re.compile(r"\n\[\.\.\. cut at \d+ bytes\]\Z")  # how init marks a file it did not read to its end
+
+
+def without_comments(text):
+    """A build script without its comments. What is inside a quoted text stays: a URL has a //, a pattern a /*."""
+    return re.sub(rf"({STRING})|//[^\n]*|/\*.*?\*/", lambda found: found.group(1) or "", text, flags=re.S)
+
+
+def blanked(text):
+    """A script with what is inside every quoted text replaced by spaces: where a statement stands, and what is
+    code, can then be read without reading into a name or a pattern."""
+    return re.sub(STRING, lambda found: '"' + " " * (len(found.group(0)) - 2) + '"', text)
+
+
+def gradle_modules(settings):
+    """The projects a settings script includes, as the folders they are in, or the reason they cannot be read.
+
+    Only an include of quoted names that stands alone is read: include("app", "core") and include 'app', 'core'.
+    One inside a block or after a condition may not happen, and anything computed when the build starts is not
+    guessed at."""
+    text = without_comments(settings)
+    bare = blanked(text)
+    if re.search(r"\bincludeBuild\b", bare):
+        return "it is a composite build (includeBuild), and so far Verrun verifies one Gradle build per repository"
+    if re.search(r"\bincludeFlat\b|\bproject\s*\(|\.children\b|\.projectDir\b", bare):
+        return "its settings script moves or renames a project, so its folder cannot be read from its name"
+    modules = []
+    statement = re.compile(r"include\b[ \t]*(\(([^()]*)\)|(?:[^\n(]*,\s*\n)*[^\n(]*)")
+    for place in re.finditer(r"\binclude\b", bare):
+        before = bare[:place.start()]
+        if before.count("{") > before.count("}") or before.rsplit("\n", 1)[-1].strip():
+            return ("its settings script includes a project inside a block or after a condition, so whether it is "
+                    "included cannot be read without running it")
+        found = statement.match(text, place.start())
+        arguments = found.group(2) if found.group(2) is not None else found.group(1)
+        # a comma after the last name is Kotlin's, inside the parentheses; without them it would continue the line
+        form = rf"\s*{QUOTED}(\s*,\s*{QUOTED})*\s*" + (r"(,\s*)?" if found.group(2) is not None else "")
+        if not re.fullmatch(form, arguments):
+            return ("its settings script computes the projects it includes (include "
+                    + " ".join(arguments.split())[:60] + "), so they cannot be read without running it")
+        modules += [name[1:-1].removeprefix(":") for name in re.findall(QUOTED, arguments)]
+    nested = next((module for module in modules if ":" in module or "/" in module), None)
+    if nested:
+        return (f"it has nested Gradle projects ({nested}), and so far Verrun verifies projects that are folders "
+                "at the top of the repository")
+    odd = next((module for module in modules if not re.fullmatch(PROJECT_NAME, module)), None)
+    if odd is not None:
+        return f"its Gradle project {odd!r} has a name Verrun cannot use for a folder and a group of reports"
+    return list(dict.fromkeys(modules))
+
+
+def gradle(root, names, read, project, tracked=None):
+    """tracked: every file Git tracks or would track, when the caller knows more than the names it may read."""
+    settings = [name for name in GRADLE_SETTINGS if name in names]
+    builds = [name for name in GRADLE_BUILDS if name in names]
+    if not settings and not builds:
+        return None
+    if "pom.xml" in names:
+        return "it has a Gradle build beside its pom.xml, and which of them builds the project cannot be read"
+    if len(settings) > 1 or len(builds) > 1:
+        return f"it has both {' and '.join(settings if len(settings) > 1 else builds)} at the top of the repository"
+    known = names if tracked is None else tracked
+    missing = [name for name in GRADLE_WRAPPER if not (root / name).is_file()
+               or (tracked is not None and name not in tracked)]
+    if missing:
+        return (f"it is a Gradle project without the Gradle wrapper ({missing[0]} is missing or ignored by Git): "
+                "Verrun runs ./gradlew, so that every run uses the Gradle version the project names")
+    if not (root / "gradlew").stat().st_mode & 0o111:
+        return "its gradlew is not executable, and the checks start it as ./gradlew (chmod +x gradlew)"
+    nested = [name for name in names if "/" in name and name.rsplit("/", 1)[1] in GRADLE_SETTINGS
+              and not name.startswith("buildSrc/") and "/src/" not in "/" + name]
+    if nested:
+        return f"it holds more than one Gradle build ({nested[0]}), and so far Verrun verifies one per repository"
+    script = read(settings[0]) or "" if settings else ""
+    if CUT.search(script):
+        return TOO_LONG.format(name=settings[0])
+    modules = gradle_modules(script)
+    if isinstance(modules, str):
+        return modules
+    scripts = [name for module in ["", *(module + "/" for module in modules)] for name in
+               (module + script for script in GRADLE_BUILDS) if name in names]
+    if any(not any(f"{module}/{script}" in names for script in GRADLE_BUILDS) for module in modules):
+        return "its Gradle projects are not folders at the top of the repository, each with a build script"
+    read_whole = {name: read(name) or "" for name in [*scripts, "gradle/libs.versions.toml"] if name in names}
+    cut = next((name for name, text in read_whole.items() if CUT.search(text)), None)
+    if cut:
+        return TOO_LONG.format(name=cut)
+    texts = "\n".join(without_comments(text) for text in read_whole.values())
+    if re.search(r"multiplatform", texts, re.I) or any(re.search(r"(^|/)src/common(Main|Test)/", n) for n in names):
+        return "it is a Kotlin Multiplatform project, which has other test tasks and source folders"
+    if re.search(r"com\.android\b|^\s*android\s*\{", texts, re.M) or any(
+            name.endswith("AndroidManifest.xml") for name in names):
+        return "it is an Android project, which has other test tasks and source folders"
+    bases = [module + "/" for module in modules] or [""]
+    extensions = sorted({Path(name).suffix for name in names if Path(name).suffix in JVM
+                         and any(name.startswith(base + "src/") for base in bases)})
+    folders = [*GRADLE_FOLDERS, *([".kotlin"] if ".kt" in extensions else [])]
+    prefixes = ["gradle/", *(["buildSrc/"] if any(name.startswith("buildSrc/") for name in names) else []),
+                *(bases if modules else ["src/"])]
+    # Looked for among all files Git knows: init does not read inside a folder named build, and would not see it.
+    built = [name for name in known if name.startswith(tuple(prefixes)) and set(name.split("/")[:-1]) & set(folders)]
+    if built:
+        return (f"it keeps {built[0]} in a folder named {next(p for p in built[0].split('/') if p in folders)}, "
+                "where Gradle writes what it builds and the checks leave files out of a copy")
+    if modules and any(name.startswith("src/") and Path(name).suffix in JVM for name in names):
+        return "its root project has source of its own beside its Gradle projects"
+    tests = [name for name in names if any(name.startswith(base + "src/test/") for base in bases)
+             and Path(name).suffix in JVM]
+    if not tests:
+        return "it has a Gradle build and no Kotlin or Java tests under src/test"
+    tested = [module for module in modules if any(name.startswith(module + "/src/test/") for name in tests)]
+    versions = sorted({int(number) for number in
+                       re.findall(r"\b(?:jvmToolchain|JavaLanguageVersion\.of)\(\s*(\d+)\s*\)", blanked(texts))})
+    version = versions[0] if len(versions) == 1 and versions[0] >= GRADLE_RUNS_ON else None
+    java = [f"java = {version}"] if version else []
+    assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
+    wrapper = ["./gradlew", "--no-daemon", "--console=plain"]
+    red = [*wrapper, ":{module}:test" if modules else "test", "--tests", "{suite}"]
+    verify = [*wrapper, "clean", "build"]
+    groups = ", ".join(f"{json.dumps(module)} = {json.dumps(f'{module}/{GRADLE_REPORTS}')}" for module in tested)
+    top = existing(root, (*settings, *builds, "gradle.properties", "gradlew", *ROOT_FILES))
+    lines = header(project) + [
+        "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
+        f"build_directories = {array(folders)}", 'cache_env = "GRADLE_USER_HOME"', "",
+        "[quality.red]", f"argv = {array(red)}",
+        f"reports = {json.dumps(('{module}/' if modules else '') + GRADLE_REPORTS)}", *java,
+        'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',
+        'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
+        f"example = '{example}'", "",
+        "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
+        "reports = { " + (groups or f"tests = {json.dumps(GRADLE_REPORTS)}") + " }", "",
+        "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
+        *classification(root, extensions, ["*/src/main"] if modules else ["src/main"],
+                        ["*/src/test"] if modules else ["src/test"])]
+    declared = ("several Java toolchains" if len(versions) > 1 else f"a Java {versions[0]} toolchain" if versions
+                else "no Java toolchain written as a number")
+    evidence = [f"{(settings or builds)[0]} and the Gradle wrapper at the top of the repository: a Gradle project"
+                + (f" with the projects {', '.join(modules)}" if modules else " with one project"),
+                f"{len(tests)} {' and '.join(JVM[extension] for extension in extensions)} test "
+                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}",
+                (f"a Java {version} toolchain in {', '.join(scripts)}: the checks run on JDK {version}" if version
+                 else f"{declared} in the build scripts: the checks run on the JDK your shell uses"),
+                "Gradle writes one JUnit XML report per test class to build/test-results/test/, which Git must ignore",
+                "the checks get a Gradle home of their own (GRADLE_USER_HOME), so your personal gradle.properties and "
+                "init scripts stay out; the first run downloads Gradle and the dependencies again",
+                "the checks run in a copy that holds the files of [workspace] only: a file the build reads from "
+                "another place, such as config/, must be added there"]
+    return {"shape": "a Gradle project", "text": "\n".join(lines) + "\n", "evidence": evidence,
+            "commands": [" ".join(verify)]}
+
+
+def propose(root, names, read, tracked=None):
+    """names: the files Git tracks or would track that init may read. read: name -> text or None, never a secret.
+    tracked: all the files Git tracks or would track, also those whose content is never read, or None.
     Returns a proposal, or the reason there is none as a sentence that completes "No proposal: ..."."""
     project = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(root).name).strip("-") or "project"
     reasons = []
-    for shape in (maven, python_unittest):
+    # Gradle last: a repository that got a Maven or Python proposal before Gradle was read still gets it.
+    for shape in (maven, python_unittest, lambda *given: gradle(*given, tracked=tracked)):
         found = shape(Path(root), names, read, project)
         if isinstance(found, dict):
             return found
         if found:
             reasons.append(found)
-    return "; ".join(reasons) or "it is neither a Maven project nor a Python project tested with unittest"
+    return "; ".join(reasons) or ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python "
+                                  "project tested with unittest")

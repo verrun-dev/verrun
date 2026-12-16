@@ -32,7 +32,10 @@ were already in v0.1.0.
    that only needs rewriting within the scope costs a new baseline where a reviewer could have asked for the
    rewrite. Sending the check's finding to the plan's revision instead is the next step.
 3. **Use from a phone.** With the remote tools that exist and the commands as they are; no app and no server.
-4. **Gradle.** A proposal from `init` and a tested example, as for Maven.
+4. **Gradle.** A proposal from `init` and a tested example, as for Maven. Delivered for a Java project with one
+   Gradle project: init proposes the wrapper as the checks, and `verrun check` and the RED run are tried on a
+   real build. Still open: a Kotlin project and a build with several projects tried the same way, a whole task
+   in CI's fake-provider tests, and recognising a failed download as a blocked build environment.
 5. **v0.2.0**, below.
 
 Known limits that are not on that list: `main.py` and `workflow.py` are large and are split only when a change
