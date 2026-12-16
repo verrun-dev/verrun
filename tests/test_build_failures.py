@@ -4,13 +4,16 @@ The case behind it (F008): a broken local Maven cache stopped every WireMock tes
 Surefire reported errors, not failures, and Verrun offered a model call to correct a candidate that
 was right. Fake agents and gates throughout, except where Quality's own decisions are under test.
 """
+import json
 from pathlib import Path
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
 import test_verrun as legacy
 import test_fast_flow as fast
+from verrun import main as app
 from verrun.providers import ProcessResult
 from verrun.quality import Quality, expected_red, junit
 
@@ -162,6 +165,213 @@ class SourceFailsTest(fast.FastFlow):
         before = self.task_files()
         code, _ = self.cli("resume", "F001", "--recheck")
         self.assertEqual((code, self.task_files()), (1, before))
+
+
+MARK = "[F037 regression]"
+REBUILD = "building the same candidate again once, without a model call"
+EMPTY = "The writer proposed no file changes"
+
+
+class AutoRecheckTest(fast.FastFlow):
+    """--auto builds the same candidate once more after an empty correction, and says so wherever it is read.
+
+    The fake writer answers the nth correction with no file changes where n is in self.empties.
+    """
+    builds = SourceFailsTest.builds
+
+    def setUp(self):
+        super().setUp()
+        self.empties, self.corrected = {1}, 0
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "correct":
+                self.corrected += 1
+                if self.corrected in self.empties:
+                    result.data["changes"] = []
+            return result
+
+        self.providers.invoke = invoke
+
+    def auto(self, *argv):
+        code, output = self.cli(*argv)
+        return code, output + self.err.getvalue()
+
+    def local(self, name):
+        path = self.root / ".verrun/local/F001" / name
+        return path.read_text() if path.is_file() else ""
+
+    def reviews(self):
+        return [prompt for prompt in self.providers.inputs if '"stage": "final-review"' in prompt]
+
+    def status(self):
+        code, output = self.cli("status", "F001", "--json")
+        self.assertEqual(code, 0, output)
+        return json.loads(output)["tasks"][0]
+
+    def test_auto_run_builds_the_same_candidate_again_and_completes(self):
+        self.registered()
+        builds = self.builds(failed_build(source_passes=True))
+        code, text = self.auto("run", "F001", "--auto")
+        state = self.state()
+        self.assertEqual((code, state["stage"]), (0, "COMPLETED"), f"{MARK} the second build passed: {text}")
+        self.assertEqual(self.stages(), ["tests", "implement", "correct", "final-review"],
+                         f"{MARK} one correction call and no second one")
+        self.assertEqual(len(builds), 2, f"{MARK} the same candidate was built once more")
+        self.assertIn("proposed no file changes after failed build checks", text, f"{MARK} the terminal says why")
+        self.assertIn(REBUILD, text, f"{MARK} the terminal says what happens")
+        self.assertEqual((state.get("auto_recheck") or {}).get("outcome"), "passed", f"{MARK} the marker is saved")
+        self.assertGreaterEqual(self.status()["model_calls"]["total"], len(self.stages()),
+                                f"{MARK} the correction call stays counted")
+
+    def test_the_note_reaches_the_final_review_the_report_and_status(self):
+        self.registered()
+        self.builds(failed_build(source_passes=True))
+        self.auto("run", "F001", "--auto")
+        state = self.state()
+        prompts = self.reviews()
+        self.assertEqual(len(prompts), 1, f"{MARK} the final review ran once, in the fast pipeline")
+        prompt = prompts[0] if prompts else ""
+        note = (state.get("auto_recheck") or {}).get("note", "")
+        self.cli("report", "F001")
+        report = self.local("REPORT.md").replace("\\", "")
+        info = self.status()
+        _, shown = self.cli("status", "F001")
+        for where, found in (("the final review prompt", prompt), ("the saved note", note), ("REPORT.md", report),
+                             ("status text", shown.replace("\\", "")),
+                             ("status JSON", json.dumps(info.get("recheck")))):
+            for fragment in ("MAVEN-JAVA-21", "pkg.Other", "passed when built again"):
+                self.assertIn(fragment, found, f"{MARK} {fragment} is in {where}")
+        self.assertIn("First build failed", note, f"{MARK} the note says the first build failed")
+
+    def test_a_second_failure_stops_with_todays_message_and_no_second_rebuild(self):
+        self.registered()
+        self.empties = {1, 2}  # a replayed or a fresh answer after the stop is empty too
+        builds = self.builds(failed_build(source_passes=True), failed_build(source_passes=True))
+        code, text = self.auto("run", "F001", "--auto")
+        state = self.state()
+        self.assertEqual(code, app.STOPPED, text)
+        self.assertIn(EMPTY, text, f"{MARK} the existing message")
+        self.assertNotIn("Correction limit reached", text)
+        self.assertEqual(len(builds), 2, f"{MARK} the same candidate was built once more, and not twice")
+        self.assertEqual((state["stage"], state["resume_stage"]), ("BLOCKED", "IMPLEMENTATION"))
+        self.assertEqual((state.get("auto_recheck") or {}).get("outcome"), "failed", f"{MARK} the rebuild failed")
+        self.assertTrue(state.get("correction_reason") and state.get("green_correction"),
+                        f"{MARK} the state is the one of today's stop")
+        self.assertIn("[CHECK] MAVEN-JAVA-21 · failed", text, "the first failure stays visible")
+        code, text = self.auto("resume", "F001", "--auto")
+        self.assertEqual(code, app.STOPPED, text)
+        self.assertIn(EMPTY, text, f"{MARK} the message repeats")
+        self.assertEqual(len(builds), 2, f"{MARK} no second automatic rebuild")
+
+    def test_without_auto_an_empty_correction_still_stops(self):
+        # Guards behavior that stays: this may pass before the change.
+        self.registered()
+        builds = self.builds(failed_build(source_passes=True))
+        code, output = self.cli("run", "F001")
+        text, state = output + self.err.getvalue(), self.state()
+        self.assertEqual((code, state["stage"]), (1, "BLOCKED"), text)
+        self.assertEqual(len(builds), 1, "exactly one build")
+        self.assertIn(EMPTY, text)
+        self.assertIn("--recheck", text)
+        self.assertNotIn("building the same candidate again", text)
+        self.assertNotIn("auto_recheck", state)
+
+    def test_the_automatic_recheck_is_used_once_per_task_even_after_a_review_correction(self):
+        self.registered()
+        self.empties = {1, 3}  # the correction the review asks for (the second) has a change
+        self.providers.forced_verdicts["final-review"] = "CHANGES_REQUIRED"
+        builds = self.builds(failed_build(source_passes=True), True, failed_build(source_passes=True))
+        # A typed limit lets the run take the review's correction too; without one it stops there for a person.
+        code, text = self.auto("run", "F001", "--auto", "--max-calls", "13")
+        self.assertEqual(code, app.STOPPED, text)
+        self.assertIn(EMPTY, text, f"{MARK} today's message")
+        self.assertEqual(len(builds), 3, f"{MARK} one automatic rebuild in the task, no second one")
+        self.assertEqual(self.stages().count("correct"), 3, f"{MARK} no further correction call")
+
+    def test_a_failure_message_shaped_like_a_token_is_redacted_in_the_note(self):
+        self.registered()
+        records = failed_build(source_passes=True)
+        records[0]["failure_details"][0]["message"] = "token " + legacy.FAKE_KEY
+        self.builds(records)
+        self.auto("run", "F001", "--auto")
+        self.cli("report", "F001")
+        shown = [line for line in self.local("REPORT.md").splitlines() if "built again" in line]
+        note = json.dumps(self.state().get("auto_recheck"))
+        prompts = self.reviews()
+        self.assertTrue(shown and prompts and "pkg.Other" in note,
+                        f"{MARK} the note is saved, in the prompt and in the report")
+        for where, found in (("the saved note", note), ("the prompt", "".join(prompts)), ("REPORT.md", "".join(shown)),
+                             ("status", json.dumps(self.status().get("recheck")))):
+            for secret in (legacy.FAKE_KEY, legacy.FAKE_KEY[:12]):
+                self.assertNotIn(secret, found, f"{MARK} no token or prefix of one in {where}")
+
+    def test_a_token_broken_over_two_lines_is_redacted_in_the_note(self):
+        self.registered()
+        records = failed_build(source_passes=True)
+        records[0]["failure_details"][0]["message"] = "token " + legacy.FAKE_KEY[:14] + "\n" + legacy.FAKE_KEY[14:]
+        self.builds(records)
+        self.auto("run", "F001", "--auto")
+        self.cli("report", "F001")
+        note = json.dumps(self.state().get("auto_recheck"))
+        self.assertIn("pkg.Other", note, f"{MARK} the note is saved")
+        for where, found in (("the saved note", note), ("the prompt", "".join(self.reviews())),
+                             ("REPORT.md", "".join(line for line in self.local("REPORT.md").splitlines()
+                                                   if "built again" in line)),
+                             ("status", json.dumps(self.status().get("recheck")))):
+            for part in (legacy.FAKE_KEY[:14], legacy.FAKE_KEY[14:]):
+                self.assertNotIn(part, found, f"{MARK} no half of a token broken over two lines in {where}")
+
+    def test_a_control_character_in_the_failure_message_does_not_reach_the_note(self):
+        self.registered()
+        records = failed_build(source_passes=True)
+        records[0]["failure_details"][0]["message"] = "boom\x1b[2Jgone\x07"
+        self.builds(records)
+        self.auto("run", "F001", "--auto")
+        note = (self.state().get("auto_recheck") or {}).get("note", "")
+        self.assertIn("pkg.Other", note, f"{MARK} the note is saved")
+        self.assertTrue(note.isprintable(), f"{MARK} nothing a terminal would act on is in the note: {note!r}")
+
+    def test_the_correction_call_is_not_handed_back_to_the_approved_calls(self):
+        self.registered()
+        self.builds(failed_build(source_passes=True))
+        self.auto("run", "F001", "--auto")
+        allowance = self.state()["model_calls"]
+        self.assertEqual((allowance["started"].get("correct"), allowance["extra"]), (1, 1),
+                         f"{MARK} the correction call that was made stays counted against the approved calls")
+
+    def test_a_failure_in_the_tasks_own_tests_is_never_rebuilt_automatically(self):
+        # Guards behavior that stays: an empty answer to a failure in the task's own tests goes to the test writer.
+        from verrun.workflow import Workflow
+        waiting = {"green_correction": {"candidate": "c"}}
+        flow = types.SimpleNamespace(auto=True, data=dict(waiting), recheck_refusal=lambda: None)
+        self.assertTrue(Workflow.auto_recheck_due(flow), "a failure outside the task's tests is rebuilt once")
+        flow.data["test_failures"] = [{"test": "T.redaction"}]
+        self.assertFalse(Workflow.auto_recheck_due(flow),
+                         f"{MARK} a failure in the task's own tests is for the test writer, not for a rebuild")
+
+    def test_a_state_without_a_note_or_with_a_stale_one_shows_no_recheck(self):
+        # Guards behavior that stays: the first part may pass before the change.
+        self.registered()
+        self.ok("run", "F001")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        stale = {"candidate": "0" * 64, "gate": "MAVEN-JAVA-21", "first_failure": "pkg.Other", "outcome": "passed",
+                 "note": "First build failed: STALE-NOTE; the unchanged candidate passed when built again."}
+        for name, change in (("without the key", None), ("with a note for another candidate", stale)):
+            with self.subTest(name):
+                path = self.root / ".verrun/local/F001/state.json"
+                data = json.loads(path.read_text())
+                data.pop("auto_recheck", None)
+                if change:
+                    data["auto_recheck"] = change
+                path.write_text(json.dumps(data, indent=2))
+                self.assertNotIn("recheck", self.status(), f"{MARK} status JSON has no recheck key")
+                _, shown = self.cli("status", "F001")
+                self.assertNotRegex(shown, r"(?m)^\s*Recheck\b", f"{MARK} no Recheck row")
+                self.cli("report", "F001")
+                self.assertNotIn("STALE-NOTE", self.local("REPORT.md"), f"{MARK} no stale note in REPORT.md")
+                self.assertNotIn("built again", self.local("REPORT.md"), f"{MARK} no note line in REPORT.md")
 
 
 if __name__ == "__main__":

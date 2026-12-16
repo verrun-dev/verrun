@@ -1218,6 +1218,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if auto:
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
             flow.call_limit = auto.limit
+            flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new

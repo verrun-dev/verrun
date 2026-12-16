@@ -399,6 +399,7 @@ def status(flow, attention=None):
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": approval or timing["approval"],
         "next": following,
+        **({"recheck": note} if (note := flow.recheck_note()) else {}),
     }
 
 
@@ -496,6 +497,8 @@ def status_text(info, detail=None, *, full=False):
         if usage["reused_checks"]:
             text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
         pairs.append(("Model use", text))
+    if info.get("recheck"):
+        pairs.append(("Recheck", info["recheck"]))
     if info.get("quota"):
         pairs.append(("Quota", [quota_text(name, item) for name, item in sorted(info["quota"].items())]))
     if info["approvals"]:
@@ -894,6 +897,8 @@ def report_markdown(flow, info, *, verbose=False):
                   for g in data["gates"]]
     else:
         lines.append("None run yet.")
+    if info.get("recheck"):
+        lines += ["", f"- **Build checked again:** {learning_text(info['recheck'])}"]
     lines += ["", "## Approvals", ""]
     if data["approvals"]:
         lines += [f"- {APPROVAL_NAMES.get(kind, kind)} · {when(item['at'])} · {item.get('actor', '')}"
