@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.3 (preview), 2026-12-16
+
+In short: the same engine as 0.1.2 with a new README. Nothing in the rules, the prompts or the commands changed, so an open task needs no new baseline approval.
+
+- The README is rewritten around a new user's first task: install, `verrun init`, `verrun check`, one small task, and what each approval means.
+- Links in the guide that led nowhere are corrected.
+
 ## 0.1.2 (preview), 2026-12-16
 
 In short: `verrun check` runs your build checks with no model call, `verrun suggest` proposes small tasks with one, and `verrun report --stats` adds up what every task cost. `init` proposes checks for Gradle projects with the wrapper. Runs stop less often for something a writer can correct, and earlier when a correction gets nowhere. Saved logs and evidence hold fewer ways for a credential to slip through.

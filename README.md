@@ -12,7 +12,7 @@ Verrun (Verified Run) is a command-line tool that puts the AI coding CLI you alr
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** It uses the `codex`, `claude` or `agy` command you are signed in to. No API keys, no server, no account with Verrun.
 
-> **Preview, 0.1.2.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
+> **Preview, 0.1.3.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
 
 ## Get started
 
@@ -30,7 +30,7 @@ You need macOS or Linux, Python 3.11+, Git, and one AI subscription with its CLI
 brew install verrun-dev/tap/verrun
 ```
 
-Or with pipx: `pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.2`
+Or with pipx: `pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.3`
 
 **2. Set up your project.** Stand in a Git repository that builds with Maven, the Gradle wrapper or Python `unittest`.
 
