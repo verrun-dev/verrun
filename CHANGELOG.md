@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When the refiner leaves out a required section of the specification, it is asked once more with the reason, within the call limit. A refused answer is no longer saved for reuse, so `verrun resume` asks again instead of meeting the same refusal.
+
 ## 0.1.3 (preview), 2026-12-16
 
 In short: the same engine as 0.1.2 with a new README. Nothing in the rules, the prompts or the commands changed, so an open task needs no new baseline approval.

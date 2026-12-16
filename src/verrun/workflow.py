@@ -41,6 +41,9 @@ engine_identity()  # computed now, so it names the code this process loaded, not
 TEST_LINES_RULE = ("The test writer only adds lines to existing test files and keeps every existing test line "
                    "unchanged, so it cannot carry out this plan.")
 
+# The refusal of a refined specification that lacks required sections, as validate_refinement words it.
+MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
+
 
 class Rejected(Blocked):
     """The edit contract refused a writer's proposal. Nothing was applied, so the writer can be told why."""
@@ -487,6 +490,7 @@ class Workflow(Rules):
         self.on_stage = None  # presentation only: called between stages, after the source check
         self.more_calls = None  # asks the owner about model calls beyond the approved number; None answers no
         self.call_limit = None  # --max-calls typed on this command: no call starts past it, approved or not
+        self.last_deliverable = None  # where the latest invoke saves or found its deliverable
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.auto = False  # --auto was typed on this command; never saved
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
@@ -678,10 +682,35 @@ class Workflow(Rules):
             self.state.move("REFINING", "Checking targeted repository evidence")
         context = {"Targeted discovery": evidence, "Suggested context paths": "\n".join(suggestions)}
         self.owner_pipeline = pipeline
-        item = self.invoke("refine", "refiner", context=context, provider=provider)
-        require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
-        content = self.read_artifact(item["artifact"])
-        detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
+        refused = []
+        while True:
+            try:
+                # invoke judges the specification too (check_delivery), so its refusal is caught here as well.
+                item = self.invoke("refine", "refiner", context=context, provider=provider)
+                require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
+                content = self.read_artifact(item["artifact"])
+                detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
+            except Blocked as error:
+                found = MISSING_SECTIONS.fullmatch(str(error))
+                if not found:
+                    raise
+                # A refused answer is never reused: a resume must ask the refiner again.
+                if self.last_deliverable is not None:
+                    self.last_deliverable.unlink(missing_ok=True)
+                refused.append(str(error))
+                if len(refused) == 2:
+                    self.data["refine_refusals"] = refused
+                    self.state.save()
+                    raise Blocked(f"The refiner was asked twice and both specifications were refused. "
+                                  f"First: {refused[0]}. Second: {refused[1]}. "
+                                  f"{cli()} resume {self.task['id']} asks the refiner again") from None
+                progress.say(f"[VERRUN] REFINING · specification refused, asked again: {error}")
+                context = {**context, "Previous specification refused":
+                           f"{error}. Missing sections: {found.group(1)}. Write the whole specification again, "
+                           "with each missing section as its own ## heading."}
+                continue
+            break
+        self.data.pop("refine_refusals", None)
         pending = {"artifact": item["artifact"], "detail": detail}
         self.data["pending_refinement"] = pending
         self.state.save()
@@ -958,6 +987,7 @@ class Workflow(Rules):
             require(any(p["provider"] == provider for p in alternatives), "No profile configured for that refinement provider")
             model = next(p for p in alternatives if p["provider"] == provider)
         prompt, schema_definition, cached, reuse = self.saved_call(stage, role, model, binding, allowed, context)
+        self.last_deliverable = cached
         if reuse:
             saved = json.loads(cached.read_text())
             require(saved["digest"] == json_sha(saved["result"]), "Cached deliverable digest differs")
