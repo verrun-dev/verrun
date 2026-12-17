@@ -1523,6 +1523,9 @@ def run():
     except KeyboardInterrupt:
         print("\n[VERRUN] Interrupted.", file=sys.stderr)
         sys.exit(130)
+    except EOFError:  # Ctrl-D at a question: no answer was given, so nothing was agreed to
+        print("\n[VERRUN] No answer was given, so the command stopped.", file=sys.stderr)
+        sys.exit(130)
     except BrokenPipeError:  # the reader went away, as in ./verrun backlog | head
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(0)
