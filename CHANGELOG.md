@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun suggest` marks a suggestion that only adds tests and says what a passing test means. It mentions uncommitted changes only when they touch the files it searched.
+- `verrun init` proposes the resource extensions it finds under `src/main/resources`, so a task can change those files.
 - `verrun init` and `verrun setup` show a small wordmark in a terminal.
 - A commit of test files only gets the prefix `test`, and the list of files before a commit names only files that differ from the baseline. `verrun status` says who allowed extra model calls, and a cancelled or completed task is no longer said to be resumable.
 - `verrun init` and `verrun setup`: an answer to `[d/W]` that is not understood is asked once more, the next step follows the state of the repository, and the draft of README.md and AGENTS.md gets the checks you accepted.
