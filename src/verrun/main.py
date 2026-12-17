@@ -740,6 +740,33 @@ def duplicate_text(cfg, local, key, text):
     return f"[VERRUN] {key} · duplicate of existing task ({part}), status {stage}.{note}"
 
 
+def same_request(task, text, kind, dependencies):
+    """Whether a typed request is the saved request of this task: same intake hash, kind and dependencies."""
+    return (task.get("intake_hash") == sha(text.strip().encode()) and task.get("kind") == kind
+            and list(task.get("dependencies", [])) == list(dict.fromkeys(dependencies)))
+
+
+def first_line(text):
+    """The first line of a typed request as register saves it as the title (the rule of intake.py:88)."""
+    text = text.strip()
+    return next((line.lstrip("# ").strip() for line in text.splitlines() if line.strip("# ")), "")[:140]
+
+
+def other_request_lines(flow, task, text, kind, dependencies, auto):
+    """What to say when a typed request has the first line of a saved task but is not that task's request."""
+    key = task["id"]
+    detail = []
+    if task.get("intake_hash") == sha(text.strip().encode()):
+        detail = ["  The kind differs." if task.get("kind") != kind else "  The dependencies differ."]
+    flags = auto.flags() if auto else ["--auto"]
+    return [f"[VERRUN] {key} has the same first line but another text. Nothing was started and no model was called.",
+            *detail,
+            f"  Saved: {task['title']}",
+            f"  Typed: {first_line(text)}",
+            f"  To start {key} as it is saved: {views.command(flow, 'refine')}, then {views.command(flow, 'run', *flags)}",
+            "  Or type a new request with a different first line."]
+
+
 def look(flow):
     """Check a task against the current source without changing anything. Returns what needs attention."""
     try:
@@ -1221,6 +1248,12 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
+        differs = (command == "new" and not created and flow.data["stage"] == "BACKLOG"
+                   and not same_request(task, text, args.kind, args.depends_on))
+        if differs:
+            progress.say("\n".join(other_request_lines(flow, task, text, args.kind, args.depends_on, auto)))
+            if auto:
+                return STOPPED
         if auto and not flow.providers.subscription:
             setup_required(SUBSCRIPTION_REASON, typed)
             return STOPPED
@@ -1232,7 +1265,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
                          f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED
-        if command == "new" and flow.data["stage"] == "BACKLOG" and flow.providers.subscription and (
+        if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
                 auto or (cfg["verrun"].get("interactive", True) and at_terminal())):
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
