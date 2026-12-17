@@ -142,7 +142,9 @@ def accepted_checks(root):
         if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
             continue
         name = entry.get("name")
-        lines.append(f"  {name if isinstance(name, str) and name else 'check'}: {' '.join(argv)}")
+        line = f"  {name if isinstance(name, str) and name else 'check'}: {' '.join(argv)}"
+        if redact(line) == line:  # as for the files: what looks like a credential is never sent
+            lines.append(line)
     return lines
 
 

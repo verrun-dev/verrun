@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `verrun init` and `verrun setup`: an answer to `[d/W]` that is not understood is asked once more, the next step follows the state of the repository, and the draft of README.md and AGENTS.md gets the checks you accepted.
 - `verrun close ID --delivered-by-hand [--commit SHA]` records a task a person finished. `verrun report --stats` shows the autonomous share: completed tasks the engine committed without a raised limit, a takeover or a correction by a person, of all closed tasks that record this. The calls of `verrun suggest` have a line of their own.
 - When one independent reviewer fails, the others finish and their reviews are saved. `verrun resume` calls only the reviewer that failed.
 - The scope approval names the files that the specification mentions but the scope leaves out. `--auto` stops there when the specification asks for a change of a file that no task may change under `[classification]`.

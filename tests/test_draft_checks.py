@@ -116,6 +116,15 @@ class DraftChecks(unittest.TestCase):
         printed = self.offer()
         self.assertNotIn(MARKER, printed, "[F048 regression] nothing from verrun.local.toml is shown as sent")
 
+    def test_a_command_that_looks_like_it_holds_a_credential_is_left_out(self):
+        token = "ghp_" + "a" * 36
+        self.write(".verrun/verrun.toml", SHARED_WITH_CHECKS + "\n".join([
+            "", "[[quality.checks]]", 'name = "PRIVATE"', f'argv = ["mvn", "verify", "-Dtoken={token}"]', ""]))
+        prompt = self.prompt()
+        self.assertNotIn(token, prompt)
+        self.assertNotIn("PRIVATE", prompt)
+        self.assertIn("python -m unittest discover -s tests", prompt, "the other check is still sent")
+
     def test_without_verrun_toml_prompt_is_unchanged(self):
         self.assertFalse((self.root / initialize.SHARED).exists(), "[F048 regression] no shared file here")
         found = initialize.discover(self.root)
