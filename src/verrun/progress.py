@@ -157,17 +157,24 @@ def _paint_line(head):
     return painted + after
 
 
-def shorten(command):
-    """The typed command for the terminal echo: an argument over 60 characters is cut to 59 and an ellipsis.
-    Unchanged off an interactive terminal, without style(True), or when the command cannot be split."""
-    if not _styled or not interactive(sys.stdout):
-        return command
+def cut_command(command):
+    """A typed command made short, always: an argument over 60 characters becomes the first 59 characters of its
+    first line and an ellipsis. A command that cannot be split is cut as a whole to 120 characters and an ellipsis.
+    A command with nothing to cut comes back unchanged."""
     try:
         parts = shlex.split(command)
     except ValueError:
-        return command
-    cut = [part if len(part) <= 60 else part[:59] + "…" for part in parts]
+        return command if len(command) <= 120 else command[:120] + "…"
+    cut = [part if len(part) <= 60 else part.splitlines()[0][:59] + "…" for part in parts]
     return shlex.join(cut) if cut != parts else command
+
+
+def shorten(command):
+    """The typed command for the terminal echo: cut_command on an interactive terminal with style(True),
+    otherwise unchanged."""
+    if not _styled or not interactive(sys.stdout):
+        return command
+    return cut_command(command)
 
 
 def say(text):

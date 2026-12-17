@@ -17,6 +17,7 @@ from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
 from .display import effort_text
 from .intake import with_test_updates
+from .progress import cut_command
 from . import scope_mentions
 from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
@@ -57,6 +58,16 @@ WORKING = {
 INTERRUPTION = {"BLOCKED": "Blocked", "FAILED": "Failed", "PAUSED": "Paused", "CANCELLED": "Cancelled"}
 DELIVERED = "Delivered by hand"
 APPROVAL_NAMES = {"baseline": "scope", "plan": "plan", "final": "final"}
+ACTOR_AUTOMATIC = "automatic · "
+
+
+def approval_actor(actor):
+    """The actor of an approval for the report text: the typed command of an automatic run is shortened."""
+    if isinstance(actor, str) and actor.startswith(ACTOR_AUTOMATIC):
+        return ACTOR_AUTOMATIC + cut_command(actor.removeprefix(ACTOR_AUTOMATIC))
+    return actor
+
+
 DRIFT = "The source, the specification or the Verrun rules changed after your approval"
 
 
@@ -1000,7 +1011,7 @@ def report_markdown(flow, info, *, verbose=False):
         lines += ["", f"- **Build checked again:** {learning_text(info['recheck'])}"]
     lines += ["", "## Approvals", ""]
     if data["approvals"]:
-        lines += [f"- {APPROVAL_NAMES.get(kind, kind)} · {when(item['at'])} · {item.get('actor', '')}"
+        lines += [f"- {APPROVAL_NAMES.get(kind, kind)} · {when(item['at'])} · {approval_actor(item.get('actor', ''))}"
                   for kind, item in data["approvals"].items()]
     else:
         lines.append("None yet.")

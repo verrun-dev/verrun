@@ -376,8 +376,8 @@ class RunOutputTest(Switch, auto_run.AutoRun):
         self.assertEqual(set(actors.values()), {f"automatic · {LONG_COMMAND}"},
                          "F019-ACTOR the stored actor keeps the full command")
         message = self.git("log", "-1", "--format=%B", "verrun/F001")
-        self.assertIn(f"Final approval by an automatic run ({LONG_COMMAND}): ", " ".join(message.split()),
-                      "F019-ACTOR the commit message keeps the full command")
+        self.assertIn(f"Final approval by an automatic run ({SHORT_COMMAND}): ", " ".join(message.split()),
+                      "F056 the commit message shows the shortened command")
         self.assertFalse(self.switch_style(False), "F019-ACTOR main turns colour and air off when the run ends")
 
     def test_the_runs_check_line_clears_the_live_line_while_a_call_is_tracked(self):

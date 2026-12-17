@@ -15,6 +15,7 @@ import textwrap
 from pathlib import Path
 
 from .core import Blocked, now, require, selected
+from .progress import cut_command
 from .rules import OWNER
 
 
@@ -220,7 +221,7 @@ def plan(flow, first=None):
         summary += f": {title}"
     approval = data["approvals"]["final"]
     actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
-    by = "the owner" if actor == OWNER else f"an automatic run ({actor.removeprefix('automatic · ')})"
+    by = "the owner" if actor == OWNER else f"an automatic run ({cut_command(actor.removeprefix('automatic · '))})"
     message = "\n".join([
         first.strip() if first else header(flow.task.get("kind"), files, title, project=flow.cfg.get("project") or "",
                                            rules=flow.cfg["file_rules"]), "",
