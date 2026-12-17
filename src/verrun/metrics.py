@@ -67,6 +67,22 @@ def reported_quota(stdout):
             "overage": found.get("overageStatus") if isinstance(found.get("overageStatus"), str) else None}
 
 
+def plain_lines(stdout):
+    """The lines of a call's stdout that are not JSON objects, joined by newlines and otherwise unchanged.
+
+    The JSON objects are the provider's events: they carry what the model wrote and read, so their words say
+    nothing about why a call failed. A line that parses to a string, number or list is plain text."""
+    kept = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            event = None
+        if not isinstance(event, dict):
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def latest_quota(runs):
     """For each provider, the quota reported with its most recent call that reported one."""
     latest = {}

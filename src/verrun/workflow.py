@@ -18,7 +18,7 @@ from . import progress
 from . import prompts
 from .cli import cli
 from .display import effort_text
-from .metrics import AUTONOMY_KINDS, engine_identity, exhausted, latest_quota, reported_quota
+from .metrics import AUTONOMY_KINDS, engine_identity, exhausted, latest_quota, plain_lines, reported_quota
 from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
@@ -486,7 +486,7 @@ def recorded_call(run_dir, record, work, model, timer, shown):
         if isinstance(error, ProcessFailure):
             record["failure_kind"] = error.kind
             error.provider = model["provider"]
-            lifts = (record.get("quota") or {}).get("resets_at")
+            lifts = exhausted(record.get("quota"), int(time.time()))
             if error.kind == "quota" and lifts:
                 error.resets_at = lifts
         raise
@@ -522,8 +522,11 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
                   seconds=result.process.duration, model=result.model,
                   usage=result.usage, session=result.session)
     if result.error or result.process.code:
-        fault = failure_kind(f"{result.error or ''}\n{result.process.stderr}\n"
-                             + (result.process.stdout if result.process.code else ""))
+        if (quota or {}).get("status") == "rejected":
+            fault = "quota"  # the provider said it refuses calls, whatever the words say
+        else:  # the JSON events of stdout are not searched: they hold what the model wrote and read
+            fault = failure_kind(f"{result.error or ''}\n{result.process.stderr}\n"
+                                 + plain_lines(result.process.stdout))
         raise ProcessFailure(fault, role, result.process)
     require(not result.model or result.model == model["model"],
             "Provider returned a different model from the requested identifier")
