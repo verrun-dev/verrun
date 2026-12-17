@@ -1,0 +1,50 @@
+"""The proposal for a Python project tested with unittest. Nothing here runs a command or writes a file."""
+import re
+
+from .proposal_common import ROOT_FILES, array, classification, existing, header
+
+__all__ = ["recognise"]
+
+PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt")
+
+
+def recognise(root, names, read, project, tracked):
+    tests = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
+    if not tests:
+        return None
+    folders = sorted({name.split("/")[0] for name in tests if "/" in name})
+    if len(folders) != 1 or any("/" not in name for name in tests):
+        return "its Python tests are not in one folder at the top of the repository"
+    folder = folders[0]
+    texts = [read(name) or "" for name in tests[:20]]
+    if any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts):
+        return "its tests use pytest, and so far Verrun verifies Python projects tested with unittest"
+    if not any(re.search(r"^\s*(import|from)\s+unittest\b", text, re.M) for text in texts):
+        return "its Python tests do not import unittest"
+    sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")
+               and name not in PYTHON_BUILD_FILES]
+    if any("/" not in name for name in sources):
+        return "it has Python modules at the top of the repository, outside any folder"
+    if any(name.startswith("build/") for name in names):
+        return "it keeps files in build/, where the test reports would be written"
+    tops = sorted({name.split("/")[0] for name in sources})
+    if not tops:
+        return "it has Python tests and no Python source folder"
+    path, production = ("src", ["src"]) if "src" in tops else (".", tops)
+    runner = ["python3", "-B", "{engine_unittest_junit}", "--path", path, "--output"]
+    lines = header(project) + [
+        "[quality]", 'diff = ["git", "diff", "--check"]', 'build_directories = ["build", "__pycache__"]', "",
+        "[quality.red]", f"argv = {array([*runner, 'build/red.xml', '{test_file}'])}", 'reports = "build/red.xml"',
+        'failure_types = ["AssertionError"]', 'suite = "the name of the test file without .py"',
+        'assertion = "a unittest assert method"', "example = 'self.assertEqual(0, count, \"{marker} reason\")'", "",
+        "[[quality.checks]]", 'name = "UNITTEST"',
+        f"argv = {array([*runner, 'build/tests.xml', '--discover', folder])}",
+        'reports = { tests = "build/tests.xml" }', "",
+        "[workspace]", f"files = {array(existing(root, (*ROOT_FILES[:1], *PYTHON_BUILD_FILES, *ROOT_FILES[1:])))}",
+        f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
+        *classification(root, [".py"], production, [folder])]
+    evidence = [f"{len(tests)} test file{'s' * (len(tests) > 1)} in {folder}/ that import unittest, such as {tests[0]}",
+                f"Python source in {', '.join(top + '/' for top in production)}: imported with --path {path}",
+                "the engine's own unittest runner writes the JUnit XML reports to build/, which Git must ignore"]
+    return {"shape": "a Python project tested with unittest", "text": "\n".join(lines) + "\n", "evidence": evidence,
+            "commands": [" ".join([*runner, "build/tests.xml", "--discover", folder])]}
