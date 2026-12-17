@@ -63,6 +63,37 @@ class LimitReached(Unauthorized):
         self.made, self.limit = made, limit
 
 
+# What a mixed final review leaves for the implementation writer once the test writer has corrected the tests.
+PENDING_IMPLEMENTATION = "pending_implementation"
+# The calls of a mixed round that --max-calls left no room for, and the candidate it was for.
+REFUSED_BATCH = "refused_batch"
+
+
+def implementation_findings(task, found):
+    """The blocking findings that are not about tests alone, for the implementation writer; nothing is dropped.
+
+    A finding is about tests alone when its text names an approved test file and no approved implementation file.
+    A file is named by its path, by its file name or by the end of its path from a folder on, with or without a
+    line number. Another path that only holds the file name is another file: T.kt is not named by T.kt/README.md
+    or by other/T.kt. A finding that names no file, or a file name shared by a test file and a production file,
+    goes to the implementation writer."""
+    tests = list(task.get("test_files") or [])
+    production = list(task.get("implementation_files") or [])
+
+    def names(text, files):
+        for name in files:
+            # The whole path as it is written, folders included, so that it can be held against the approved one.
+            written = rf"(?<![\w./-])((?:[\w.-]+/)*{re.escape(Path(name).name)})(?::\d+)?(?![\w/-])(?!\.\w)"
+            for found in re.finditer(written, text):
+                path = found.group(1).removeprefix("./")
+                if path == name or name.endswith("/" + path):
+                    return True
+        return False
+
+    return [item for item in found
+            if not (names(item["text"], tests) and not names(item["text"], production))]
+
+
 # What each kind of model call is for, as the owner is told before it runs.
 PURPOSE = {"refine": "turns your description into a specification and proposes the scope",
            "plan": "drafts the implementation plan", "review": "reviews the plan independently",
@@ -735,6 +766,10 @@ class Workflow(Rules):
                 extra.append(call)
         if extra:
             approved = sum(planned.values()) - allowance["extra"]
+            if (self.data.get(PENDING_IMPLEMENTATION) and any(call["stage"] == "tests" for call in extra)
+                    and planned.get("correct", 0) - started.get("correct", 0) <= 0):
+                # A mixed final review: the implementation writer follows the test writer in the same question.
+                extra.append(self.call("correct", self.implementation_role()))
             if any(call["stage"] in {"correct", "tests", "implement"} for call in extra):
                 reviews = [call for call in self.planned_calls() if call["stage"] == "final-review"]
                 left = planned.get("final-review", 0) - started.get("final-review", 0)
@@ -765,6 +800,14 @@ class Workflow(Rules):
                                        f"the {approved} approved with the scope", save=False)
         allowance["started"] = started
         self.state.save()
+
+    def approve(self, *args, **kwargs):
+        approved = super().approve(*args, **kwargs)
+        if approved and PENDING_IMPLEMENTATION in self.data and (args[0] if args else kwargs.get("kind")) == "baseline":
+            # A new baseline replaces what the implementation step was waiting for; Rules.approve resets a fixed list.
+            self.data.pop(PENDING_IMPLEMENTATION)
+            self.state.save()
+        return approved
 
     def refine(self, provider=None, pipeline=None):
         with self.timer.work():
@@ -1283,6 +1326,7 @@ class Workflow(Rules):
             # An implementation writer may answer a failed check in the task's own tests without a change.
             hand_over = (stage == "correct" and self.data.get("test_failures") and not payload["changes"]
                          or stage == "correct" and not payload["changes"] and self.auto_recheck_due()
+                         or stage == "correct" and not payload["changes"] and bool(self.data.get(PENDING_IMPLEMENTATION))
                          or stage == "tests" and self.updates_may_suffice())
             require(payload["changes"] or hand_over, self.empty_correction_stop(artifact["path"], stage))
             allowed = allowed if payload["changes"] else ()
@@ -1408,13 +1452,16 @@ class Workflow(Rules):
             review["returned_verdict"], review["verdict"] = review["verdict"], verdict
         return review
 
-    def correction_reason(self, review, *, notes=False):
+    def correction_reason(self, review, *, notes=False, only=None):
         """The report of a review, followed by its blocking findings, which an approving report may not mention.
 
-        notes: with its notes as well, for the revision of a plan."""
+        notes: with its notes as well, for the revision of a plan.
+        only: these blocking findings instead of all of them."""
         reason = self.read_artifact(review["artifact"])
         for severity, heading in (("blocking", "Blocking findings"), *((("note", "Notes"),) if notes else ())):
             found = [item for item in review.get("findings") or [] if item["severity"] == severity]
+            if severity == "blocking" and only is not None:
+                found = list(only)
             if found:
                 reason += f"\n\n{heading}:\n" + "\n".join(f"- {item['text']}" for item in found)
         return reason
@@ -2060,12 +2107,26 @@ class Workflow(Rules):
         return (f". If an approved change of existing test lines is wrong, correct {self.spec_path.relative_to(self.root).as_posix()} and run "
                 f"{cli()} approve {self.task['id']} --baseline" if self.test_updates() else "")
 
-    def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None):
+    def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None):
         budget = self.cfg["verrun"]["max_correction_iterations"]
         reviewed = self.review_corrections()
         # Two pots, each limited by the budget; data["corrections"] stays the total of both.
         used = reviewed if review else self.data["corrections"] - reviewed
         require(used < budget, "Correction limit reached; inspect the evidence")
+        left = (implementation_findings(self.task, blocking_findings(item))
+                if tests and self.test_route() and item else [])
+        if left:
+            # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
+            batch = 2 + (2 if self.security_review() else 1)
+            try:
+                self.keep_limit(batch)
+            except LimitReached:
+                # The stop and the status say how many calls the round needs. They cannot count it themselves when
+                # the security review asked for it: that review is only saved once it approves.
+                self.data[REFUSED_BATCH] = {"calls": batch, "candidate": self.candidate_hash()}
+                self.state.save()
+                raise
+        self.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
         note = None
         if failed is not None:
             note = self.seen_before("green", self.candidate_hash(), failure_signature(failed),
@@ -2082,7 +2143,12 @@ class Workflow(Rules):
         del history[:-3]
         self.data.pop("test_failures", None)
         self.data.pop("green_correction", None)
+        self.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
         if tests and self.test_route():
+            if left:
+                # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.
+                text = self.correction_reason(item, only=left)
+                self.data[PENDING_IMPLEMENTATION] = {"reason": f"{source}\n\n{text}" if source else text}
             self.tests_back("The final review requires test changes.\n\n" + reason,
                             f"Test correction {count}/{budget}: final review requires test changes")
             return
@@ -2118,6 +2184,10 @@ class Workflow(Rules):
                 return
             if stage in INTERRUPTED:
                 return
+            if stage in {"BACKLOG", "REFINED", "PLANNING"} and PENDING_IMPLEMENTATION in self.data:
+                # A new plan or baseline replaces what the step was waiting for; kept even if a require below stops.
+                self.data.pop(PENDING_IMPLEMENTATION)
+                self.state.save()
             if stage in {"BACKLOG", "REFINED"}:
                 require(stage == "REFINED", "Run refine before planning")
                 require(self.has_approval("baseline"), "Approve the baseline with approve --baseline before planning")
@@ -2203,6 +2273,13 @@ class Workflow(Rules):
                 context["Your earlier version of these new test files is in the snapshot. Correct it with small edits "
                         "that name the text to replace, and leave the rest; one edit with an empty before text "
                         "replaces the whole file"] = ", ".join(kept)
+            if self.data.get(PENDING_IMPLEMENTATION):
+                # Counts only the calls not yet made: this also runs on a retry of the test writer, when the
+                # implementation writer and the reviews are still to come. Nothing starts when they do not all fit.
+                binding = {**self.binding(diff=bool(correcting or self.data["edits"])), "stage": "tests"}
+                saved = self.saved_call("tests", "test_writer", self.model_for("test_writer"), binding,
+                                        self.task["test_files"], context)[3]
+                self.keep_limit((0 if saved else 1) + 1 + (2 if self.security_review() else 1))
             try:
                 result = self.invoke("tests", "test_writer",
                                      self.task["test_files"], context, edited=bool(correcting or self.data["edits"]))
@@ -2224,6 +2301,11 @@ class Workflow(Rules):
             if correcting:
                 self.data.pop("correction_reason", None)
                 self.data["tests_first_stale"] = True
+                if pending := self.data.get(PENDING_IMPLEMENTATION):
+                    self.data["correction_reason"] = pending["reason"]
+                    self.state.move("IMPLEMENTATION", "Tests corrected by the test writer; the implementation "
+                                                      "writer corrects the other findings")
+                    return
                 self.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
                 return
             red = self.task.get("verification", "red") == "red"
@@ -2264,6 +2346,11 @@ class Workflow(Rules):
                 # Tests corrected after a final review: the implementation is not written again.
                 self.data["edits"].update(self.data.pop("set_aside"))
                 self.data.pop("correction_reason", None)
+                if pending := self.data.get(PENDING_IMPLEMENTATION):
+                    self.data["correction_reason"] = pending["reason"]
+                    self.state.move("IMPLEMENTATION", "Corrected tests failed before the fix as expected; "
+                                                      "the implementation writer corrects the other findings")
+                    return
                 self.state.move("GREEN_VERIFICATION", "Corrected tests failed before the fix as expected; "
                                                       "production changes returned unchanged")
                 return
@@ -2276,6 +2363,11 @@ class Workflow(Rules):
                        **self.plan_notes()}
             if fact := self.tests_first_fact():
                 context["New tests on the approved source before implementation (engine fact)"] = fact
+            if correcting and self.data.get(PENDING_IMPLEMENTATION):
+                context["The test writer has already corrected the tests in this candidate"] = (
+                    "The diff above holds the corrected tests: change production or documentation files only. "
+                    "If nothing needs to change, return no changes and say why in the report: the checks and the "
+                    "final review then decide.")
             failing = self.data.get("test_failures") if correcting else None
             if failing:
                 context["A failing test may itself be wrong"] = (
@@ -2332,8 +2424,17 @@ class Workflow(Rules):
                                 f"the implementation writer points at a test defect ({names}); "
                                 "the tests return to the test writer")
                 return
-            self.apply(result, tests=False)
-            for key in ("correction_reason", "test_failures", "green_correction"):
+            if not result["changes"] and self.data.get(PENDING_IMPLEMENTATION):
+                # Nothing to apply, and apply would refuse it. The keys are the ones Rules.apply pops: the candidate
+                # is no longer the one that was checked and reviewed. The reviewer decides after one GREEN.
+                for key in ("verified_candidate", "final_review", "security_final_review"):
+                    self.data.pop(key, None)
+                self.data["approvals"].pop("final", None)
+                progress.say("[VERRUN] correct · proposed no file changes for the other findings; its reasons are in "
+                             f"{self.shown(result['artifact']['path'])}. The checks and the final review decide")
+            else:
+                self.apply(result, tests=False)
+            for key in ("correction_reason", "test_failures", "green_correction", PENDING_IMPLEMENTATION):
                 self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
@@ -2386,7 +2487,8 @@ class Workflow(Rules):
                     self.show_findings(security)
                     if security["verdict"] == "CHANGES_REQUIRED":
                         self.correction(self.correction_reason(security), tests=security.get("test_changes"),
-                                        source="The final security review requires changes.", review=True)
+                                        source="The final security review requires changes.", review=True,
+                                        item=security)
                         return
                     require(security["verdict"] == "APPROVED",
                             "Final security review requires more evidence" + self.wrong_update_way())
@@ -2407,6 +2509,6 @@ class Workflow(Rules):
                 self.state.move("FINAL_APPROVAL_REQUIRED", "Final independent review matches the verified diff")
             elif result["verdict"] == "CHANGES_REQUIRED":
                 self.correction(self.correction_reason(result), tests=result.get("test_changes"),
-                                source="The final review requires changes.", review=True)
+                                source="The final review requires changes.", review=True, item=result)
             else:
                 raise Blocked("Final review requires more evidence" + self.wrong_update_way())

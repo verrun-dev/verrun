@@ -20,10 +20,10 @@ from .intake import with_test_updates
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
 from . import scope_mentions
 from .providers import effort_of, redact
-from .rules import any_cut, findings_record, shown_finding
+from .rules import any_cut, blocking_findings, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
-from .workflow import TESTS_FIRST
+from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -213,7 +213,8 @@ def roles_for(flow, stage):
     if stage == "CHANGES_REQUIRED":
         return ["orchestrator"]
     if stage == "TEST_IMPLEMENTATION":
-        return ["test_writer"]
+        # A mixed final review: the implementation writer follows the test writer.
+        return ["test_writer", "developer"] if flow.data.get("pending_implementation") else ["test_writer"]
     if stage == "IMPLEMENTATION":
         return ["developer"]
     if stage == "FINAL_REVIEW":
@@ -634,8 +635,19 @@ def calls_needed(flow):
         needed, allowance = len(roles), data.get("model_calls")
         if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
             needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
+        elif (stage == "FINAL_REVIEW" and (batch := data.get(REFUSED_BATCH))
+              and batch.get("candidate") == flow.candidate_hash()):
+            # The mixed round the limit refused for this candidate, whichever final review asked for it.
+            needed = batch["calls"]
+        elif (stage == "FINAL_REVIEW" and (review := data.get("final_review"))
+              and review.get("verdict") == "CHANGES_REQUIRED" and review.get("test_changes") and flow.test_route()
+              and implementation_findings(flow.task, blocking_findings(review))):
+            # A mixed final review that the limit stopped: both writers and the reviews that follow them are to come.
+            needed += 2 + (1 if flow.security_review() else 0)
         elif stage == "FINAL_REVIEW" and flow.security_review() and not data.get("security_final_review"):
             needed += 1  # the security review is still to come, and the code review after it
+        elif stage == "TEST_IMPLEMENTATION" and data.get("pending_implementation"):
+            needed += 2 if flow.security_review() else 1  # the final reviews that follow both writers
         elif stage == "IMPLEMENTATION" and (data.get("corrections", 0) > 0 or flow.review_corrections()):
             needed += 2 if flow.security_review() else 1  # the final reviews that follow a correction
         return needed if needed > 0 else None
