@@ -5,6 +5,7 @@ workspace and answers once. Every suggestion must point at a file with a quote t
 a commit that exists; what cannot be found is dropped and counted. Nothing in the repository is changed, no task
 is registered, read for writing or started: the search writes its own record and logs under the local directory.
 """
+import json
 from pathlib import Path
 import re
 import shlex
@@ -40,6 +41,29 @@ SCHEMA = {
                        "evidence": {"type": "array", "items": EVIDENCE}, "benefit": TEXT, "verification": TEXT,
                        "files": {"type": "array", "items": TEXT}, "request": TEXT}}}}}
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def saved_calls(local):
+    """The calls verrun suggest made, read from the result.json files in its folder: how many, how many failed,
+    and the files that could not be read. A link is skipped, and a missing folder gives no calls."""
+    found = {"calls": 0, "failed": 0, "unreadable": []}
+    home = Path(local) / FOLDER
+    if home.is_symlink() or not home.is_dir():
+        return found
+    for folder in sorted(home.iterdir()):
+        path = folder / "result.json"
+        if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict):
+                raise ValueError("the file is not a JSON object")
+        except (OSError, ValueError, RecursionError):
+            found["unreadable"].append(str(path))
+            continue
+        found["calls"] += 1
+        found["failed"] += "failure" in record
+    return found
 
 
 class Dropped(Exception):

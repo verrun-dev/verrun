@@ -14,7 +14,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from .core import Blocked, require, selected
+from .core import Blocked, now, require, selected
 from .rules import OWNER
 
 
@@ -42,6 +42,21 @@ def text(root, *args, **options):
 
 def branch(task_id):
     return f"verrun/{task_id}"
+
+
+def exists(root, sha):
+    """Whether this commit is in the repository. A read-only lookup; the caller has checked that sha is hexadecimal,
+    and it goes to Git as one argument. A Git that cannot answer is a no."""
+    try:
+        return git(root, "cat-file", "-e", sha + "^{commit}", check=False).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def record(flow, made):
+    """Note in the task state that the engine made this commit."""
+    flow.data["engine_commit"] = {"sha": made, "at": now()}
+    flow.state.save()
 
 
 def fingerprint(manifest):

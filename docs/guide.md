@@ -159,6 +159,7 @@ brew install glow git-delta bat
 | `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
 | `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |
 | `pause ID`, `cancel ID` | Mark an idle task checkpoint. |
+| `close ID --delivered-by-hand` | End a blocked, paused or waiting task that you finished yourself. `--commit SHA` notes your commit. The task counts as cancelled, keeps its evidence and is shown as delivered by hand. |
 | `backlog` | The historical findings R1–R12 and the task list. `show R1`–`show R12` print one finding. |
 
 `verrun` in the repository root forwards to `scripts/verrun`, and `python3 verrun/src/verrun/main.py` is equivalent.

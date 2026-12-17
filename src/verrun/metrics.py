@@ -204,8 +204,8 @@ def benchmark_lines(result, unmeasured="no candidate yet"):
     return lines
 
 
-STATS_NOTE = ("A task delivered by hand is not recorded in the state, so a cancelled task is never counted "
-              "as delivered.")
+STATS_NOTE = "A task delivered by hand is counted as cancelled and shown on its own line."
+AUTONOMY_KINDS = ("raised_call_limit", "takeover", "person_correction")  # what a task state records a person did
 STOPS = ("BLOCKED", "PAUSED")
 STAGE_COUNTS = {"COMPLETED": "completed", "BLOCKED": "blocked", "PAUSED": "paused", "CANCELLED": "cancelled"}
 
@@ -251,7 +251,47 @@ def saved_task(path):
             "kind": STAGE_COUNTS.get(str(data.get("stage")), "other"),
             "stopped": any(event.get("to") in STOPS for event in events),
             "seconds": seconds if type(seconds) in (int, float) and math.isfinite(seconds) else None,
-            "corrections": corrections, "test_corrections": tested if type(tested) is int else None}
+            "corrections": corrections, "test_corrections": tested if type(tested) is int else None,
+            **autonomy_of(data)}
+
+
+def autonomy_of(data):
+    """What stats reads of the autonomy record of one state. A field of the wrong type counts as not recorded."""
+    stage, record = data.get("stage"), data.get("autonomy")
+    by_hand = stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict)
+    clean = isinstance(record, dict) and all(
+        isinstance(record.get(kind, []), list) and not record.get(kind) for kind in AUTONOMY_KINDS)
+    return {"recorded": isinstance(record, dict) or by_hand, "by_hand": by_hand,
+            "autonomous": stage == "COMPLETED" and clean and isinstance(data.get("engine_commit"), dict)}
+
+
+def share(found):
+    """The autonomous share: clean engine deliveries over every closed task whose state records this. Closed tasks
+    from before the record are counted apart, and are not in the share."""
+    closed = [task for task in found if task["kind"] in ("completed", "cancelled")]
+    seen = [task for task in closed if task["recorded"]]
+    autonomous = sum(bool(task["autonomous"]) for task in seen)
+    return {"autonomous": autonomous, "closed": len(seen),
+            "percent": round(100 * autonomous / len(seen)) if seen else None,
+            "not_recorded": len(closed) - len(seen), "delivered_by_hand": sum(bool(task["by_hand"]) for task in found)}
+
+
+def suggest_calls(local):
+    """The calls of verrun suggest, from its own result files. Never mixed with the calls of tasks."""
+    from . import suggest  # suggest imports this module
+    return suggest.saved_calls(local)
+
+
+def share_lines(result):
+    """The new lines of the text: the autonomous share, the tasks closed by hand and the suggest calls."""
+    shown, calls = result["autonomy"], result["suggest"]
+    percent = "-" if shown["percent"] is None else f"{shown['percent']}%"
+    unreadable = len(calls["unreadable"])
+    return [f"Autonomous: {shown['autonomous']} of {shown['closed']} closed tasks ({percent}) · "
+            f"not recorded {shown['not_recorded']}",
+            f"Delivered by hand: {shown['delivered_by_hand']} (counted as cancelled)",
+            f"Suggest calls: {calls['calls']}, {calls['failed']} failed (not counted in the model calls above)"
+            + (f" · {unreadable} unreadable" if unreadable else "")]
 
 
 def stats(local):
@@ -307,6 +347,8 @@ def stats(local):
         "completed": completed,
         "per_completed": per_completed,
         "unreadable": unreadable,
+        "autonomy": share(found),
+        "suggest": suggest_calls(local),
         "note": STATS_NOTE,
     }
 
@@ -326,7 +368,8 @@ def stats_lines(result):
              f"{count_text(calls['corrections'])}{missing_text(calls['corrections_missing_tasks'], 'task')} · "
              f"test corrections {count_text(calls['test_corrections'])}"
              f"{missing_text(calls['test_corrections_missing_tasks'], 'task')}",
-             f"Active time: {seconds_text(time['active_seconds'])}{missing_text(time['active_missing_tasks'], 'task')}"]
+             f"Active time: {seconds_text(time['active_seconds'])}{missing_text(time['active_missing_tasks'], 'task')}",
+             *share_lines(result)]
     for label, groups in (("Provider", found["by_provider"]), ("Role", found["by_role"])):
         lines += ["", f"| {label} | Calls with usage | Input | Output | of which thinking | Cache read | Cache write |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]

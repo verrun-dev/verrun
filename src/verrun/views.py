@@ -55,6 +55,7 @@ WORKING = {
     "COMPLETED": "Completed, the candidate diff is ready for you to apply",
 }
 INTERRUPTION = {"BLOCKED": "Blocked", "FAILED": "Failed", "PAUSED": "Paused", "CANCELLED": "Cancelled"}
+DELIVERED = "Delivered by hand"
 APPROVAL_NAMES = {"baseline": "scope", "plan": "plan", "final": "final"}
 DRIFT = "The source, the specification or the Verrun rules changed after your approval"
 
@@ -135,6 +136,9 @@ def committed_headline(data, root, task_id):
 def headline(data, attention=None, planned=True, root=None, task_id=None):
     """One sentence saying where the task is."""
     if data["stage"] == "CANCELLED":
+        hand = data.get("delivered_by_hand")
+        if isinstance(hand, dict):
+            return DELIVERED + (f", commit {hand['commit']}" if hand.get("commit") else "")
         return f"{INTERRUPTION['CANCELLED']} at: {current_step(data, planned) or 'the start'}"
     if data.get("stale") or attention:
         return "Needs a new baseline approval" if is_drift(data, attention) else "Needs attention"
@@ -293,6 +297,8 @@ def next_step(flow, attention=None):
 def following(flow, attention):
     data = flow.data
     stage = data["stage"]
+    if stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict):
+        return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
     if is_drift(data, attention):
         return {"text": "See what changed and approve the new baseline. No model is called.",
                 "commands": [command(flow, "approve", "--baseline")]}
@@ -418,6 +424,8 @@ def status(flow, attention=None):
         "stage": data["stage"],
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
         "status": headline(data, attention, flow.planned(), flow.root, flow.task["id"]),
+        "delivered_by_hand": (data["delivered_by_hand"] if data["stage"] == "CANCELLED"
+                              and isinstance(data.get("delivered_by_hand"), dict) else None),
         "pipeline": flow.pipeline,
         "review_independence": pipeline.get("independence", "provider"),
         "models": [] if data["stage"] == "COMPLETED" else models(flow, roles_for(flow, stage)),

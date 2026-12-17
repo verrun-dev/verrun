@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `verrun close ID --delivered-by-hand [--commit SHA]` records a task a person finished. `verrun report --stats` shows the autonomous share: completed tasks the engine committed without a raised limit, a takeover or a correction by a person, of all closed tasks that record this. The calls of `verrun suggest` have a line of their own.
 - When one independent reviewer fails, the others finish and their reviews are saved. `verrun resume` calls only the reviewer that failed.
 - The scope approval names the files that the specification mentions but the scope leaves out. `--auto` stops there when the specification asks for a change of a file that no task may change under `[classification]`.
 - On the route without RED, the new tests run once on the unchanged production code before the implementation writer is called. The writer and the final reviewer are told the result, and `verrun status` and `verrun report` show it. It is not RED evidence and never stops a task. Two prompt texts change, so an open task needs `verrun approve ID --baseline` once.

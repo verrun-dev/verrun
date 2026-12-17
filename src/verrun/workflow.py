@@ -18,7 +18,7 @@ from . import progress
 from . import prompts
 from .cli import cli
 from .display import effort_text
-from .metrics import engine_identity, exhausted, latest_quota, reported_quota
+from .metrics import AUTONOMY_KINDS, engine_identity, exhausted, latest_quota, reported_quota
 from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
@@ -551,6 +551,10 @@ class Workflow(Rules):
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
         self.counting = threading.Lock()
         self.timer = TaskTimer(state)
+        if self.data["stage"] == "BACKLOG" and not self.data.get("events"):
+            # A task made after this change records what a person did to it. In memory only: looking at a task
+            # (status, new) never writes its state. An older task never gets the record and counts as not recorded.
+            self.data.setdefault("autonomy", {kind: [] for kind in AUTONOMY_KINDS})
 
     def model_for(self, role):
         """The role's configured profile, moved to the provider chosen for this task when one is set.
@@ -677,6 +681,32 @@ class Workflow(Rules):
         self.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
         self.state.save()
 
+    def note_intervention(self, kind, note, save=True):
+        """Record that a person stepped in (or more calls were granted). Only a task that has the autonomy record."""
+        record = self.data.get("autonomy")
+        if not isinstance(record, dict):
+            return
+        record.setdefault(kind, []).append({"at": now(), "note": str(note)[:200]})
+        if save:
+            self.state.save()
+
+    def note_limit(self):
+        """Record the --max-calls of an automatic run. A higher one than before is a person raising it, and so is a
+        first one after the scope was approved: until then the run had the default."""
+        record, limit = self.data.get("autonomy"), self.call_limit
+        if not isinstance(record, dict) or limit is None:
+            return
+        before = record.get("limit")
+        if limit > before if before else self.data["approvals"]:
+            self.note_intervention("raised_call_limit", f"--max-calls {limit}, before: {before or 'the default'}",
+                                   save=False)
+        record["limit"] = limit
+
+    def close_by_hand(self, sha=None):
+        """End the task as cancelled does, and record that the owner delivered it by hand. Evidence stays."""
+        self.data["delivered_by_hand"] = {"at": now(), "commit": sha}
+        self.state.move("CANCELLED", "Delivered by hand" + (f", commit {sha}" if sha else ""))
+
     def spend(self, calls, because=None):
         """Count model calls about to start against the ones the owner said yes to, stage by stage.
 
@@ -715,6 +745,11 @@ class Workflow(Rules):
             for call in extra:
                 planned[call["stage"]] = planned.get(call["stage"], 0) + 1
             allowance["extra"] += len(extra)
+            # The round an --auto run allows itself within the limit it was given is the engine's own; a higher limit
+            # is recorded by note_limit, and a yes typed to more calls is a person's.
+            if not self.auto:
+                self.note_intervention("raised_call_limit", f"{len(extra)} model call{'s' * (len(extra) > 1)} beyond "
+                                       f"the {approved} approved with the scope", save=False)
         allowance["started"] = started
         self.state.save()
 

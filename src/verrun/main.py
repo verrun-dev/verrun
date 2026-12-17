@@ -68,7 +68,7 @@ More:
   report ID             the result, its checks, approvals and measurements
   worktree ID           the candidate as a folder for your IDE
   run-all               run the open tasks in order
-  pause ID   cancel ID
+  pause ID   cancel ID   close ID --delivered-by-hand
 
 Every command takes --help. Model calls need your yes; the build checks, Git and reports never call a model.
 """
@@ -499,7 +499,44 @@ def commit_command(flow, first=None, *, approved=False):
         if approved:
             print(f"The approval stands. When that is solved: {views.command(flow, 'commit')}", file=sys.stderr)
         return 1
+    try:
+        commit.record(flow, made)  # outside the try above: a state that cannot be saved is not "Not committed"
+    except (VerrunError, OSError):
+        progress.say("[VERRUN] The commit exists, but it could not be noted in the task state.")
     retire_worktree(flow)
+    return 0
+
+
+CLOSABLE = {"BLOCKED", "PAUSED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
+HEX_COMMIT = re.compile(r"[0-9a-f]{4,40}")
+
+
+def close_command(flow, args):
+    """Close a task the owner finished by hand: it ends as cancelled does, keeps its evidence and says so.
+
+    Allowed for a blocked or paused task and one waiting for the owner (an approval stage, or a refined task whose
+    scope is not approved yet). A completed task and a task that runs are refused, the state unchanged.
+    """
+    key, stage, data = flow.task["id"], flow.data["stage"], flow.data
+    waits = stage == "REFINED" and "baseline" not in data["approvals"]
+    if stage == "COMPLETED" or not (waits or stage in CLOSABLE):
+        reason = ("Task already completed" if stage == "COMPLETED" else
+                  f"{key} is at {stage.lower().replace('_', ' ')}. close takes a task that is blocked, paused or "
+                  "waiting for your approval.")
+        print(f"[VERRUN] {reason}", file=sys.stderr)
+        return 1
+    sha = None
+    if args.commit is not None:
+        sha = args.commit.strip().lower()
+        if not HEX_COMMIT.fullmatch(sha):  # before any Git call
+            print("[VERRUN] --commit takes a hexadecimal commit SHA of 4 to 40 characters. Nothing was closed.",
+                  file=sys.stderr)
+            return 1
+        if not commit.exists(flow.root, sha):
+            print(f"[VERRUN] Commit {sha} is not in this repository. Nothing was closed.", file=sys.stderr)
+            return 1
+    flow.close_by_hand(sha)
+    describe(flow)
     return 0
 
 
@@ -711,7 +748,7 @@ def build_parser():
             sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
-                 "run-all", "report", "pause", "cancel"):
+                 "run-all", "report", "pause", "cancel", "close"):
         sub = commands.add_parser(name)
         if name != "run-all":
             sub.add_argument("task", nargs="?" if name == "report" else None)
@@ -739,6 +776,10 @@ def build_parser():
                              help="remove the worktree, unless it holds changes Verrun did not write")
         if name == "commit":
             sub.add_argument("--message", help="the first line of the commit message instead of the generated one")
+        if name == "close":
+            sub.add_argument("--delivered-by-hand", action="store_true",
+                             help="record that you finished this task yourself; it ends as cancelled does")
+            sub.add_argument("--commit", metavar="SHA", help="the commit you made by hand; it must be in this repository")
         if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--subscription-only", action="store_true",
@@ -1248,7 +1289,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if code is not None:
             return code
         state = State(directory, task, args.pipeline)
-    state.command = command
+    if command == "close" and not args.delivered_by_hand:
+        print(f"[VERRUN] Pass --delivered-by-hand to record a task you finished yourself, or use {cli()} cancel.",
+              file=sys.stderr)
+        return 1
+    state.command = "cancel" if command == "close" else command  # the lock record names the cancel it ends as
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
         flow = flow_for(root, cfg, task, state, args)
@@ -1259,7 +1304,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if auto:
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
             flow.call_limit = auto.limit
+            flow.note_limit()
             flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
+        if command == "close":
+            return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
@@ -1276,8 +1324,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                     except Blocked:
                         if not flow.data.get("stale"):
                             raise
+                stale = bool(flow.data.get("stale"))  # read before the approval clears it
                 if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
                     return 1
+                if stale and not auto:
+                    flow.note_intervention("person_correction", "A new baseline was approved for a changed source")
                 describe(flow)
                 return 0
             if command == "refine" and not flow.data["approvals"]:
@@ -1321,9 +1372,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 require(prior and State(safe_path(local, prior["id"]), prior).data["stage"] == "COMPLETED",
                         f"Dependency {dependency} is not complete")
             if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
+                was = flow.data["stage"]
                 state.move(flow.data["resume_stage"], "Explicit resume")
+                # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
+                if not auto:
+                    flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
             if getattr(args, "recheck", False):
                 flow.recheck()
+                if not auto:  # the engine's own auto_recheck never comes through here
+                    flow.note_intervention("person_correction", "--recheck asked for the build checks again")
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
                 if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says
