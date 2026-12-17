@@ -200,6 +200,12 @@ class Auto:
             many = len(outside) > 1
             return (f"{scope_mentions.listed(outside)} {'are' if many else 'is'} named by the specification but "
                     f"not in the scope, and no task may change {'them' if many else 'it'} under [classification]")
+        if label == "baseline" and not asked:
+            refined = flow.data.get("refinement") or {}
+            rules = flow.cfg["file_rules"]
+            if not refined.get("test_files") and any(
+                    rules.category(path) == "production" for path in refined.get("implementation_files") or []):
+                return "the task changes production code and names no test file, so no test would show the change"
         if calls is not None and not self.within(flow, planned=calls):
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
                     "this command allows (--max-calls)")

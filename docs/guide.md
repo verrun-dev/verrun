@@ -115,6 +115,7 @@ It stops and leaves the task for you when:
 - the refinement is not `ready`;
 - the task's risk is `deep`, which `--auto` never approves. Risk `security` is approved automatically; its independent security review of the plan and of the candidate still runs and has to end in `APPROVED`. At a terminal, with interactive use on, each approval of a `deep` task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `verrun approve`;
 - the specification [changes existing test lines](#changing-existing-tests): you approve the exact lines yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there;
+- the task changes production code and names no test file, and `--auto` would approve the scope itself: you approve the scope yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there. Where you answer that approval at a terminal, you are asked right there and the run goes on;
 - the source, the specification or the Verrun rules changed after an approval;
 - the build is blocked, or fails without the change;
 - a review needs more evidence, or the correction limit is reached;
