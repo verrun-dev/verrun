@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `verrun init` and `verrun setup` show a small wordmark in a terminal.
 - A commit of test files only gets the prefix `test`, and the list of files before a commit names only files that differ from the baseline. `verrun status` says who allowed extra model calls, and a cancelled or completed task is no longer said to be resumable.
 - `verrun init` and `verrun setup`: an answer to `[d/W]` that is not understood is asked once more, the next step follows the state of the repository, and the draft of README.md and AGENTS.md gets the checks you accepted.
 - `verrun close ID --delivered-by-hand [--commit SHA]` records a task a person finished. `verrun report --stats` shows the autonomous share: completed tasks the engine committed without a raised limit, a takeover or a correction by a person, of all closed tasks that record this. The calls of `verrun suggest` have a line of their own.

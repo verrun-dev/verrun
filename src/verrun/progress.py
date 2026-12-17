@@ -89,6 +89,20 @@ _TAG = re.compile(r"\[[^\]\n]+\]")
 _WORD = re.compile(r"\w+")
 
 
+WORDMARK = r"""
+__     __        ____
+\ \   / /__ _ __|  _ \ _   _ _ __
+ \ \ / / _ \ '__| |_) | | | | '_ \
+  \ V /  __/ |  |  _ <| |_| | | | |
+   \_/ \___|_|  |_| \_\\__,_|_| |_|
+""".strip("\n")  # plain ASCII, five lines
+
+
+def banner(stream):
+    """The wordmark and a blank line, in the accent colour only where interactive(stream) says colour is on."""
+    return (TAG + WORDMARK + RESET if interactive(stream) else WORDMARK) + "\n\n"
+
+
 def style(on):
     """Turn colour and air on or off for a run. Returns the previous setting so that a caller can restore it."""
     global _styled, _state_last

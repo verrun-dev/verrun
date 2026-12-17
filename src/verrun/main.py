@@ -1104,6 +1104,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.command in {"init", "setup"} and sys.stdout.isatty():  # once per typed command: init going on to setup is this same call
+        print(progress.banner(sys.stdout), end="")
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
         require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
