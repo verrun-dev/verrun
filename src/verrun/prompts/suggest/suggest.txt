@@ -14,7 +14,7 @@ Every suggestion has these fields:
 - title: one line, at most 100 characters.
 - evidence: one to four items. Each item is either a file with a quote, or a commit. For a file: "file" is its path in the copy, "quote" is a short passage copied exactly from that file that occurs exactly once in it, and "commit" is the empty string. For a commit: "commit" is its hash from the history below, and "file" and "quote" are empty strings. At least one item must be code, a test or a commit: documentation alone is not enough. The controller checks every item and drops a suggestion whose evidence it cannot find.
 - benefit: what gets better, and for whom, in one or two sentences.
-- verification: how a finished change is shown to work, as a test or a check that can be run.
+- verification: how a finished change is shown to work, as a test or a check that can be run. If the suggestion only adds or changes tests, say so here, and say that a new test which passes at once confirms that the behaviour works and that no production change is needed.
 - files: the files the change is expected to touch, as paths in the copy. A new file is named by the path it would get.
 - request: the complete text a person would give to start the task, written so that it stands on its own: what is wrong or missing, what should be true afterwards, and what is out of scope. Its first line is the title.
 

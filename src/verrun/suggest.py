@@ -178,6 +178,9 @@ def evidence(root, cfg, names, item, folder):
 REQUEST_ACCEPTED = 8000  # characters of a request text; register itself takes more
 EVIDENCE_FILE = 2 * 1024 * 1024  # bytes of a file that is searched for a quote
 FILES_ACCEPTED = 20  # files one suggestion may expect to change
+# The line the engine adds, with no model call, to a suggestion whose files are all test files.
+TEST_ONLY_LINE = ("This change only adds tests: a new test that passes at once confirms the behaviour, "
+                  "and no production change is needed.")
 # What a model's answer can make the checks raise besides Dropped. It ends one suggestion, never the command.
 UNREADABLE = (TypeError, ValueError, KeyError, AttributeError, OSError, subprocess.SubprocessError, VerrunError)
 
@@ -253,7 +256,9 @@ def examine(root, cfg, names, item, kind, folder):
             require_dropped(name.startswith(folder + "/"), f"it expects to change {name!r}, outside {folder}/")
         require_dropped(any(entry["inside"] for entry in checked),
                         f"none of its evidence is a file in {folder}/ or a commit that touched it")
-    return {"kind": found, **texts, "evidence": [entry["shown"] for entry in checked], "files": list(files)}
+    test_only = all(cfg["file_rules"].category(name) == "test" for name in files)
+    return {"kind": found, **texts, "evidence": [entry["shown"] for entry in checked], "files": list(files),
+            "test_only": test_only}
 
 
 def known_match(cfg, entries, title, request):
@@ -366,8 +371,10 @@ def text(found):
         if item["known"]:
             lines.append(f"   Already a task: {item['known']['id']}, {item['known']['status']}")
         lines += [f"   Evidence      {entry}" for entry in item["evidence"]]
-        lines += [f"   Benefit       {item['benefit']}", f"   Verification  {item['verification']}",
-                  f"   Files         {', '.join(item['files'])}", f"   Start it      {command_line(item)}"]
+        lines += [f"   Benefit       {item['benefit']}", f"   Verification  {item['verification']}"]
+        if item.get("test_only"):
+            lines.append(f"   Test only     {TEST_ONLY_LINE}")
+        lines += [f"   Files         {', '.join(item['files'])}", f"   Start it      {command_line(item)}"]
     more = len(found["suggestions"]) - len(shown)
     if more > 0:
         lines += ["", f"{more} more held and {'is' if more == 1 else 'are'} not shown: at most {SHOWN} are."]
