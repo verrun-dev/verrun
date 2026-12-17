@@ -1,1 +1,1 @@
-Echo these exact JSON identity fields: ${binding}
+The engine records which task, stage and source this answer belongs to: return only the fields of the JSON schema.

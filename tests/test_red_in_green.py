@@ -467,7 +467,7 @@ class WorkflowTest(fast.FastFlow):
         self.red_with([IDENTITY])
         self.green_with(accepted=1)
         self.ok("run", "F001")
-        prompt = next((text for text in self.providers.inputs if '"stage": "final-review"' in text), "")
+        prompt = next((text for text in self.providers.inputs if " · final-review · " in text.splitlines()[0]), "")
         self.assertIn("RED tests that passed in this GREEN: 1", prompt,
                       f"{MARK} quality_summary has one line with the number")
 

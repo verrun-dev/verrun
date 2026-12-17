@@ -907,7 +907,7 @@ class Workflow(Rules):
         parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
                  project_document(self.root, instructions)[1].read_text(),
                  *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
-                 self.wording("identity", binding=json.dumps(binding)),
+                 self.wording("identity"),
                  self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts(stage)))),
                  self.wording("specification", specification=self.spec_path.read_text())]
         if stage == "refine":
@@ -1120,6 +1120,10 @@ class Workflow(Rules):
                            lambda path: self.shown(path.relative_to(self.state.directory))):
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
                                              signature)
+            require(identity(self.root, self.cfg) == self.data["baseline"], "Source changed during execution")
+            # The engine knows which call this answer came from. A value the model gave itself is kept, so that a
+            # different one is refused below.
+            payload = {**binding, **payload}
             artifact = self.artifact(f"{label}/report.md", report)
             payload["report"] = report
             self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
@@ -1165,7 +1169,7 @@ class Workflow(Rules):
 
     def cache_deliverable(self, cached, payload, artifact, binding, schema_definition, allowed):
         # Cache only scan-clean data for this scope. Redaction stays in the logs.
-        required = set(schema_definition["required"])
+        required = {*schema_definition["required"], *binding}
         # a missing learning list means the reviewer proposed nothing; a missing plan_files means no declaration;
         # a missing findings list means no findings
         optional = {"learning_candidates", "plan_files", "findings"} & required

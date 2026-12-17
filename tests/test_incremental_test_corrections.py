@@ -114,7 +114,7 @@ class IncrementalTestCorrectionTest(Fixture):
         return self.snapshots[call] if call < len(self.snapshots) else None
 
     def prompt_of_tests(self, call):
-        prompts = [prompt for prompt in self.providers.inputs if '"stage": "tests"' in prompt]
+        prompts = [prompt for prompt in self.providers.inputs if " · tests · " in prompt.splitlines()[0]]
         return prompts[call] if call < len(prompts) else ""
 
     def first_red_failed(self, flow):

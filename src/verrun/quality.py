@@ -238,6 +238,33 @@ def maven_could_not_fetch(stdout, stderr):
     return bool(MAVEN_RESOLUTION.search(COLOR.sub("", stdout + "\n" + stderr)))
 
 
+# Gradle says what stopped the build in blocks of its own, each from a line "* What went wrong:" to the next line
+# that starts with "* ". Output of a test is never in one. A block is a failed download when Gradle could not
+# resolve something because a request for it failed. A dependency that is not in a repository that answers has no
+# failed request, only "Could not find". A plugin that cannot be fetched reads word for word like a plugin that does
+# not exist ("was not found in any of the following sources"), so that stays a failure.
+GRADLE_BLOCK = re.compile(r"^\* What went wrong:\n(.*?)(?=^\* |\Z)", re.M | re.S)
+GRADLE_UNRESOLVED = re.compile(r"^(?:\s*> )?Could not resolve \S", re.M)
+GRADLE_REQUEST = re.compile(r"^\s+> Could not (?:GET|HEAD) '", re.M)
+# The wrapper fetches Gradle itself before any build starts: the JVM reports an exception thrown by its download.
+GRADLE_WRAPPER = re.compile(r"^Exception in thread \"main\" \S.*\n(?:[ \t]+at .*\n)*?[ \t]+at org\.gradle\.wrapper\.Download\.", re.M)
+
+
+def gradle_could_not_fetch(stdout, stderr):
+    for text in (COLOR.sub("", stream).replace("\r\n", "\n") for stream in (stdout, stderr)):
+        if GRADLE_WRAPPER.search(text) or any(GRADLE_UNRESOLVED.search(block) and GRADLE_REQUEST.search(block)
+                                              for block in GRADLE_BLOCK.findall(text)):
+            return True
+    return False
+
+
+def note_gradle_download(record, argv, result):
+    """Mark a Gradle command that failed on a download before any test ran as a failure of the environment."""
+    if (Path(argv[0]).name in {"gradle", "gradlew"} and result.code and not record["tests"]
+            and gradle_could_not_fetch(result.stdout, result.stderr)):
+        record["environment_failure"] = True
+
+
 def identity_text(item):
     """A test accepted in RED as a person reads it: shop com.example.CalcTest.adds. The suite is named when it is
     not the class, such as the file of a Python test."""
@@ -349,6 +376,7 @@ class Quality:
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
+        note_gradle_download(record, argv, result)
         if record["passed"]:
             accepted = []
             for item, status in self.cases.get("red-xml", []):
@@ -379,6 +407,7 @@ class Quality:
         # Which tests failed and why: a correction needs more than the counts.
         record.update(totals, reports=groups, failure_details=[details(f) for f in failures[:10]],
                       passed=printed and all(passed(result, counts) for counts in groups.values()))
+        note_gradle_download(record, check["argv"], result)
         if check.get("output"):
             record["expected_output"] = printed
         if not record["passed"] and "maven" in uses and (hint := build_hint(result.stdout)):

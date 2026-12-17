@@ -15,7 +15,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, n
                    require_sources_outside_build_folders, safe_path, sha)
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
-from .providers import CREDENTIAL_VALUE, SCHEMA, redact
+from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from . import progress
 
 
@@ -174,7 +174,8 @@ def marker_in_message(line, marker):
 
 
 def validate_result(data, binding, stage, allowed):
-    require(isinstance(data, dict) and set(data) == set(SCHEMA["required"]), "Missing or invalid agent deliverable")
+    require(isinstance(data, dict) and set(data) == {*SCHEMA["required"], *BINDING_FIELDS},
+            "Missing or invalid agent deliverable")
     require(all(data.get(k) == v for k, v in binding.items()), "Agent deliverable identifies stale inputs")
     require(isinstance(data["report"], str) and data["report"].strip() and len(data["report"]) < 150_000,
             "Deliverable requires a bounded report")

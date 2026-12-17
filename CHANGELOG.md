@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Upgrading:** guarded modules and a prompt changed, so every open task needs `verrun approve ID --baseline` once.
+
+- The engine records which task, stage, source, plan and diff an answer belongs to. Models no longer repeat these values, so a
+  typing error in one of them cannot cost a paid answer. An answer is also refused when the source changed while the model worked.
+- A Gradle build that could not download a dependency or Gradle itself pauses the task as a failure of the environment, as
+  for Maven. A plugin that cannot be fetched stays an ordinary failure: Gradle prints the same words when it does not exist.
 - `verrun suggest` marks a suggestion that only adds tests and says what a passing test means. It mentions uncommitted changes only when they touch the files it searched.
 - `verrun init` proposes the resource extensions it finds under `src/main/resources`, so a task can change those files.
 - `verrun init` and `verrun setup` show a small wordmark in a terminal.

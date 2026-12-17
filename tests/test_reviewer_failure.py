@@ -37,7 +37,7 @@ class CancelAwareProviders(base.FakeProviders):
         self.cancelled = []
 
     def invoke(self, role, model, prompt, cwd, schema):
-        binding = json.loads(re.search(r"Echo these exact JSON identity fields: (.+)", prompt).group(1))
+        binding = dict(zip(("task_id", "stage"), re.match(r"Task (\S+) · (\S+) · ", prompt).groups()))
         stage = binding["stage"]
         if stage != "review":
             return super().invoke(role, model, prompt, cwd, schema)

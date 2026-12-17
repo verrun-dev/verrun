@@ -60,7 +60,7 @@ class FakeProviders:
         self.observed_model = None
 
     def invoke(self, role, model, prompt, cwd, schema):
-        binding = json.loads(re.search(r"Echo these exact JSON identity fields: (.+)", prompt).group(1))
+        binding = dict(zip(("task_id", "stage"), re.match(r"Task (\S+) · (\S+) · ", prompt).groups()))
         stage = binding["stage"]
         task_id = binding["task_id"]
         self.calls.append((stage, role, cwd))

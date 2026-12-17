@@ -203,7 +203,7 @@ class AutoRecheckTest(fast.FastFlow):
         return path.read_text() if path.is_file() else ""
 
     def reviews(self):
-        return [prompt for prompt in self.providers.inputs if '"stage": "final-review"' in prompt]
+        return [prompt for prompt in self.providers.inputs if " · final-review · " in prompt.splitlines()[0]]
 
     def status(self):
         code, output = self.cli("status", "F001", "--json")

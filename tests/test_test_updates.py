@@ -141,13 +141,13 @@ class Providers(test_verrun.FakeProviders):
 
     def answer(self, role, model, prompt, cwd, schema):
         original = test_verrun.OLD_TEST, test_verrun.expected_test
-        stage = json.loads(prompt.split("identity fields: ", 1)[1].splitlines()[0])["stage"]
+        stage = prompt.split(" · ", 2)[1]
         self.prompts.append((stage, role, prompt, (cwd / PATH).read_text()))
         # The shared fake asserts its own fixture text; here the snapshot is recorded instead.
         test_verrun.OLD_TEST, test_verrun.expected_test = (cwd / PATH).read_text(), lambda _: (cwd / PATH).read_text()
         try:
             if stage == "tests":
-                result = super().invoke(role, model, prompt.replace('"stage": "tests"', '"stage": "plan"'), cwd, schema)
+                result = super().invoke(role, model, prompt.replace(" · tests · ", " · plan · ", 1), cwd, schema)
                 result.data["stage"] = "tests"
                 self.calls[-1] = (stage, role, cwd)
                 result.data["changes"] = [ADDITION]

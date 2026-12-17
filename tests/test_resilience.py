@@ -47,7 +47,7 @@ class SwitchableStages(phase3.FakeStages):
         self.after_tests = None
 
     def invoke(self, role, model, prompt, cwd, schema):
-        stage = json.loads(re.search(r"Echo these exact JSON identity fields: (.+)", prompt).group(1))["stage"]
+        stage = dict(zip(("task_id", "stage"), re.match(r"Task (\S+) · (\S+) · ", prompt).groups()))["stage"]
         self.seen.append((stage, model["provider"], model["model"]))
         for index, (failed_stage, provider, kind) in enumerate(self.failures):
             if (failed_stage, provider) == (stage, model["provider"]):
@@ -346,7 +346,7 @@ class GreenOnlyTestsTest(Fixture):
         self.providers.detail.update(detail)
         with redirect_stdout(StringIO()):
             self.base.approved_flow().advance()
-        prompts = [prompt for prompt in self.providers.inputs if '"stage": "tests"' in prompt]
+        prompts = [prompt for prompt in self.providers.inputs if " · tests · " in prompt.splitlines()[0]]
         self.assertEqual(len(prompts), 1)
         return prompts[0]
 
@@ -478,7 +478,7 @@ class TestCorrectionRouteTest(Fixture):
         self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented and corrected\n")
 
     def final_review_prompt(self):
-        return next(p for p in self.providers.inputs if '"stage": "final-review"' in p)
+        return next(p for p in self.providers.inputs if " · final-review · " in p.splitlines()[0])
 
     def test_the_final_reviewer_is_asked_whenever_the_task_has_tests(self):
         self.green_only()
@@ -629,13 +629,13 @@ class TestCorrectionRouteTest(Fixture):
         scripted = self.providers.invoke
 
         def slow_architect(role, model, prompt, cwd, schema):
-            if role == "architect" and '"stage": "review"' in prompt:
+            if role == "architect" and " · review · " in prompt.splitlines()[0]:
                 time.sleep(0.3)
             return scripted(role, model, prompt, cwd, schema)
 
         self.providers.invoke = slow_architect
         self.approved()
-        prompt = next(p for p in self.providers.inputs if '"stage": "consolidate"' in p)
+        prompt = next(p for p in self.providers.inputs if " · consolidate · " in p.splitlines()[0])
         self.assertLess(prompt.index("Independent report architect:"), prompt.index("Independent report tester:"))
 
 
@@ -698,7 +698,7 @@ class RejectedProposalTest(Fixture):
         self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented\n")
         self.assertEqual(flow.data["corrections"], 0, "a refused proposal is not a review or gate correction")
         retry = [prompt for prompt in self.providers.inputs
-                 if '"stage": "implement"' in prompt and "controller refused your previous proposal" in prompt]
+                 if " · implement · " in prompt.splitlines()[0] and "controller refused your previous proposal" in prompt]
         self.assertEqual(len(retry), 1)
         self.assertIn(f"Expected one exact anchor in {legacy.PROD_PATH}", retry[0])
 
@@ -778,7 +778,7 @@ class GreenFailureRouteTest(Fixture):
         return [self.providers.count(stage) for stage in ("tests", "implement", "correct", "final-review")]
 
     def prompts(self, stage):
-        return [prompt for prompt in self.providers.inputs if f'"stage": "{stage}"' in prompt]
+        return [prompt for prompt in self.providers.inputs if f" · {stage} · " in prompt.splitlines()[0]]
 
     def moves(self, flow):
         return [(event["from"], event["to"]) for event in flow.data["events"]]
@@ -908,7 +908,7 @@ class FinalReviewEvidenceTest(Fixture):
         return flow
 
     def summary(self):
-        prompt, = [p for p in self.providers.inputs if '"stage": "final-review"' in p]
+        prompt, = [p for p in self.providers.inputs if " · final-review · " in p.splitlines()[0]]
         return prompt.split("Quality results:\n", 1)[1]
 
     def test_the_summary_is_of_the_latest_passed_green_of_the_verified_candidate(self):

@@ -277,13 +277,13 @@ class AgentResult:
     error: str | None = None
 
 
+# What a saved answer is bound to. The engine adds these fields from the call it made; no model is asked for them.
+BINDING_FIELDS = ("task_id", "stage", "baseline_commit", "source_fingerprint", "plan_hash", "diff_hash")
+
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        **{k: {"type": "string"} for k in
-           ("task_id", "stage", "baseline_commit", "source_fingerprint", "report")},
-        "plan_hash": {"type": ["string", "null"]},
-        "diff_hash": {"type": ["string", "null"]},
+        "report": {"type": "string"},
         "verdict": {"type": "string", "enum": ["DELIVERED", "APPROVED", "CHANGES_REQUIRED", "BLOCKED", "UNVERIFIED"]},
         "changes": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                      "properties": {k: {"type": "string"} for k in ("path", "before", "after")},
