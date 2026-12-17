@@ -6,7 +6,11 @@ Documents to write: $documents
 $existing
 README.md, when requested, is for the developer: what the project is for, how the repository is organised, how to build and test it when the evidence shows how, and what a contributor needs to know first.
 
-AGENTS.md, when requested, is for the coding agent: the folders that matter and what belongs where, the exact build and test commands the evidence supports, conventions visible in the code and tests, and what an agent must not do here, such as committing secrets, editing generated files or making changes outside its task.
+AGENTS.md, when requested, is for the coding agent: where things belong, the exact build and test commands the evidence supports, the conventions that apply when working here, and what an agent must not do here, such as committing secrets, editing generated files or making changes outside its task.
+
+Describe where things belong and which conventions apply, not an inventory of today's files. Do not list the files that exist today, and do not use words such as "currently" or "only" about what a folder holds: that stops being true after the next commit.
+
+Keep two things apart. A rule is something the repository states in a document or a configuration file: write it as a rule. Something that is only observed in the code, such as indentation or the style of a test, is an observation: say that it is observed, and do not present it as a rule.
 
 Return JSON with the fields readme and agents. Set a requested document's field to its complete Markdown text, and set the field of a document that was not requested to null. Write nothing outside the JSON.
 

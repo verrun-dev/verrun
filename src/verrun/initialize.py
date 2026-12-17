@@ -47,6 +47,7 @@ IGNORE_FILE = ".verrun/.gitignore"
 IGNORED = ("/verrun.local.toml", "/local/")
 DRAFT = ".verrun/local/init/draft.json"
 DOCUMENTS = {"README.md": "readme", "AGENTS.md": "agents"}
+FEW_SOURCE_FILES = 10  # below this many source and test files, the draft prompt says that style is seen in few files
 CONTEXT_ONLY = "unsupported"  # build_verification in a shared file init wrote: no complete task can run yet
 
 SCHEMA = {"type": "object", "additionalProperties": False,
@@ -542,6 +543,10 @@ def evidence(found, checks=()):
     """The text a model gets: the overview and the files it rests on. Nothing else from the repository.
     checks: the lines of accepted_checks, given as configured and not run."""
     parts = [overview_text(found).replace(str(found["root"]), found["root"].name)]
+    counted = len(found["groups"]["sources"]) + len(found["groups"]["tests"])
+    if counted < FEW_SOURCE_FILES:
+        parts.append(f"\nThis repository has few source files ({counted}). Write any style you see in the code as "
+                     "observed in few files, not as a rule.")
     for name, text in found["texts"].items():
         parts.append(f"\n===== {name} =====\n{text}")
     if checks:
