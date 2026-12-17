@@ -128,13 +128,23 @@ def recorded(root, candidate):
     return found, [line.split()[0] for line in listed.splitlines() if len(line.split()) == 1]
 
 
-def header(kind, names, title, room=72, project=""):
+def differing(edits, manifest):
+    """The sorted names of the edited files whose content is not the baseline's: missing from its manifest, or
+    with another sha256."""
+    return sorted(name for name, content in edits.items()
+                  if name not in manifest or hashlib.sha256(content.encode()).hexdigest() != manifest[name]["sha256"])
+
+
+def header(kind, names, title, room=72, project="", *, rules=None):
     """type(scope): title, from the kind of task and the one top-level folder its files are in, if it is one.
     A folder named after the project, as shop-dsl in the project shop, gives the scope dsl. A project with its
-    code straight under src has no module to name, so it gets no scope."""
+    code straight under src has no module to name, so it gets no scope. When the project file rules are given and
+    every file is a test file, the type is test, whatever the kind."""
     areas = {name.split("/", 1)[0] for name in names if "/" in name}
     scope = areas.pop().removeprefix(project + "-") if len(areas) == 1 else ""
-    start = TYPES.get(kind, "chore") + (f"({scope})" if scope and scope != "src" else "") + ": "
+    only_tests = rules is not None and bool(names) and all(rules.category(name) == "test" for name in names)
+    start = ("test" if only_tests else TYPES.get(kind, "chore")) + (
+        f"({scope})" if scope and scope != "src" else "") + ": "
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
     return start + title
@@ -203,6 +213,7 @@ def plan(flow, first=None):
     title = data.get("refinement", {}).get("title")
     require(title or first, "This task has no saved refinement title. Pass --message to set the commit subject")
     name, existing = branch(key), available(flow)
+    files = differing(data["edits"], base["manifest"])
     summary = f"Verrun task {key} ({flow.pipeline})"
     if title:
         summary += f": {title}"
@@ -210,14 +221,15 @@ def plan(flow, first=None):
     actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
     by = "the owner" if actor == OWNER else f"an automatic run ({actor.removeprefix('automatic · ')})"
     message = "\n".join([
-        first.strip() if first else header(flow.task.get("kind"), data["edits"], title, project=flow.cfg.get("project") or ""), "",
+        first.strip() if first else header(flow.task.get("kind"), files, title, project=flow.cfg.get("project") or "",
+                                           rules=flow.cfg["file_rules"]), "",
         textwrap.fill(summary, 72), "",
         textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
                       f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
                       break_on_hyphens=False), "",
         f"Verrun-Task: {key}", trailer(candidate), ""])
-    return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "message": message,
-            "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
+    return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
+            "message": message, "existing":existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
 
 
 def create(root, planned):

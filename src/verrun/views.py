@@ -436,6 +436,7 @@ def status(flow, attention=None):
         "timing": timing,
         "model_calls": {"total": len(data.get("runs", [])), "by_stage": calls,
                         "this_run": len(getattr(flow, "session", [])), "approved": data.get("model_calls"),
+                        "allowed_by": data.get("extra_calls_by"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "quota": latest_quota(data.get("runs", [])),
@@ -536,7 +537,17 @@ def status_text(info, detail=None, *, full=False):
         if (usage.get("approved") or {}).get("extra"):
             approved = usage["approved"]
             text += (f" · {approved['extra']} beyond the {sum(approved['planned'].values()) - approved['extra']} "
-                     "approved with the scope, each with your yes")
+                     "approved with the scope")
+            by = usage.get("allowed_by")
+            if isinstance(by, dict):
+                owner, automatic = by.get("owner", 0), by.get("automatic", 0)
+                if owner + automatic == approved["extra"]:
+                    if not automatic:
+                        text += ", each with your yes"
+                    elif not owner:
+                        text += ", taken by the automatic run"
+                    else:
+                        text += f", {owner} with your yes and {automatic} taken by the automatic run"
         if usage["reused_results"]:
             text += f" · {usage['reused_results']} avoided by reusing saved results"
         if usage["reused_checks"]:

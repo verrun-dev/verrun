@@ -484,7 +484,7 @@ def commit_command(flow, first=None, *, approved=False):
         else:
             print("\n".join([f"{key} · the approved candidate as one local commit",
                              f"  Branch    {planned['branch']}, new, from the approved baseline {planned['base'][:10]}",
-                             f"  Files     {', '.join(sorted(planned['edits']))}",
+                             f"  Files     {', '.join(planned['files'])}",
                              f"  Message   {planned['message'].splitlines()[0]}"]), flush=True)
             if not approved and not affirmative(terminal_answer(
                     "\nYour working tree, your index and the branch you are on are not touched.\n"
@@ -508,6 +508,7 @@ def commit_command(flow, first=None, *, approved=False):
 
 
 CLOSABLE = {"BLOCKED", "PAUSED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
+CLOSED = {"CANCELLED", "COMPLETED"}  # a task in one of these stages cannot be resumed
 HEX_COMMIT = re.compile(r"[0-9a-f]{4,40}")
 
 
@@ -664,7 +665,7 @@ def duplicate_text(cfg, local, key, text):
         except (VerrunError, OSError, ValueError, KeyError):
             pass
     part = duplicate_part(task, text) if task else "same first line"
-    note = " A new task needs a different first line." if stage in {"CANCELLED", "COMPLETED"} else ""
+    note = " A new task needs a different first line." if stage in CLOSED else ""
     return f"[VERRUN] {key} · duplicate of existing task ({part}), status {stage}.{note}"
 
 
@@ -1150,6 +1151,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             setup_required(SUBSCRIPTION_REASON, typed)
             return STOPPED
         if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
+            if flow.data["stage"] in CLOSED:
+                progress.say(f"[VERRUN] Automatic run not started: {key} is {flow.data['stage'].lower()}. "
+                             "A new task needs a different first line.")
+                return STOPPED
             progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
                          f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED

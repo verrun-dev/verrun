@@ -679,6 +679,7 @@ class Workflow(Rules):
         for call in calls:
             planned[call["stage"]] = planned.get(call["stage"], 0) + 1
         self.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
+        self.data.pop("extra_calls_by", None)
         self.state.save()
 
     def note_intervention(self, kind, note, save=True):
@@ -745,6 +746,9 @@ class Workflow(Rules):
             for call in extra:
                 planned[call["stage"]] = planned.get(call["stage"], 0) + 1
             allowance["extra"] += len(extra)
+            by = self.data.setdefault("extra_calls_by", {"owner": 0, "automatic": 0})
+            who = "automatic" if self.auto else "owner"
+            by[who] = by.get(who, 0) + len(extra)
             # The round an --auto run allows itself within the limit it was given is the engine's own; a higher limit
             # is recorded by note_limit, and a yes typed to more calls is a person's.
             if not self.auto:
