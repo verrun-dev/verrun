@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 
-from . import commit
+from . import chosen, commit
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
 from .display import effort_text
@@ -889,6 +889,9 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                                   f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
                  ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
                  ("Then", f"The task is completed. Apply {path} yourself when you want it.")]
+        picked = chosen_for_you(flow)
+        if picked:
+            pairs.insert(2, ("Chosen for you", picked))
         heading = "Final approval"
     if calls is not None and kind in {"baseline", "new source baseline"}:
         count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
@@ -924,6 +927,23 @@ def learning_text(text):
     return re.sub(r"([\\`*_{}\[\]()<>#+!|~&:=-])", r"\\\1", redact(text))
 
 
+def chosen_for_you(flow):
+    """The choices the refiner made for the person, from the Uncertainties section of the specification.
+
+    Read each time they are shown. Redacted and made printable before the cut, so a cut cannot leave half a secret.
+    At most chosen.LIMIT entries; when there are more, a last line counts the rest and names the show command."""
+    try:
+        spec = flow.spec_path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    found = chosen.entries(spec)
+    picked = ["".join(c if c.isprintable() else "?" for c in redact(entry))[:chosen.WIDTH]
+              for entry in found[:chosen.LIMIT]]
+    if len(found) > chosen.LIMIT:
+        picked.append(f"and {len(found) - chosen.LIMIT} more: {command(flow, 'show')}")
+    return picked
+
+
 def report_markdown(flow, info, *, verbose=False):
     data = flow.data
     lines = [f"# {info['id']} · {info['title']}".rstrip(" ·"), "",
@@ -954,6 +974,9 @@ def report_markdown(flow, info, *, verbose=False):
                   "These suggestions await your decision. Verrun has not changed AGENTS.md.", ""]
         for item in pending:
             lines.append(f"- **{learning_text(item['title'])}** — {learning_text(item['rule'])}")
+    picked = chosen_for_you(flow)
+    if picked:
+        lines += ["", "## Chosen for you", "", *(f"- {learning_text(item)}" for item in picked)]
     usage = info["model_calls"]
     lines += ["", "## Model calls", "",
               f"{usage['total']} made, {usage['reused_results']} avoided by reusing saved results.", ""]
