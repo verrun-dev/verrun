@@ -768,8 +768,18 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             f"  d  draft {'it' if len(wanted) == 1 else 'both'} now with one model call, shown to you before anything "
             "is written\n"
             f"  w  write {'it' if len(wanted) == 1 else 'them'} yourself, then run init again")
-        if ask("Draft now or write yourself? [d/W] ").strip().lower() not in {"d", "draft"}:
-            return False
+        for attempt in (1, 2):
+            answer = ask("Draft now or write yourself? [d/W] ").strip().lower()
+            if answer in {"d", "draft"}:
+                break
+            if answer in {"w", "write", ""}:
+                return False
+            if attempt == 1:
+                out("Please answer d (draft now) or w (write yourself).")
+            else:
+                out(f"Not understood; counted as w: write {'it' if len(wanted) == 1 else 'them'} yourself, "
+                    "then run init again.")
+                return False
         then = command(root, engine) + " init"
         model, keep = choose(root, cfg, ask, run, out, then)
         if model is None:
