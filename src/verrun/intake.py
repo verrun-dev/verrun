@@ -167,13 +167,14 @@ def clean_title(title):
 
 
 def task_risk(task, detail):
-    """The refinement's rating, or security when the owner registered the task as that. Words in the
-    description decide nothing: quoting a line of code that names a header is not a security task."""
-    return "security" if task["kind"] == "security" else detail["risk"]
+    """The refinement's rating, or security when the owner registered the task as that. Kind security can only
+    add duties: a rating of deep stays deep, so a person still approves it. Words in the description decide
+    nothing: quoting a line of code that names a header is not a security task."""
+    return "security" if task["kind"] == "security" and detail["risk"] != "deep" else detail["risk"]
 
 
 def risk_source(task, detail):
-    return ("this task was registered as kind security" if task_risk(task, detail) != detail["risk"]
+    return ("this task was registered as kind security" if task["kind"] == "security" and detail["risk"] != "deep"
             else f"the refinement rated this task {detail['risk']}")
 
 
@@ -243,7 +244,8 @@ def validate_refinement(root, cfg, task, detail, spec):
     validate_scope(root, cfg, detail)
     prod = detail["implementation_files"]
     require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
-    require(detail["outcome"] != "ready" or risk != "security" or task["kind"] == "docs" or detail["test_files"],
+    require(detail["outcome"] != "ready" or (risk != "security" and task["kind"] != "security")
+            or task["kind"] == "docs" or detail["test_files"],
             "Security work requires independent adversarial tests")
     require(len(spec.encode()) <= 32768 and redact(spec) == spec and task["id"] in spec,
             "Invalid or oversized refined specification")

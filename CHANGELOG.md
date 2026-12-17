@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading:** guarded modules changed, so every open task needs `verrun approve ID --baseline` once. That approval keeps
+the risk the task got when it was refined: a task of kind `security` that was refined with an earlier version keeps risk
+`security`, also where the refiner would rate it `deep` today. For a fresh rating, run `verrun refine ID` before you approve.
+
+- A task registered as kind `security` that the refinement rates `deep` keeps risk `deep`. `--auto` no longer approves its scope, plan or candidate, and it keeps every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests.
+
 ## 0.1.4 (preview), 2026-12-17
 
 In short: `verrun status` shows what is open first, the final approval says what was chosen for you and whether the change is

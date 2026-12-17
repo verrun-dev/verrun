@@ -1110,7 +1110,8 @@ class Workflow(Rules):
         return self.wording("test-updates", updates=listed, task=self.wording(f"test-updates-{role}", **own))
 
     def tests_wording(self, detail):
-        parts = [self.wording("tests-security")] if detail["risk"] == "security" else []
+        security = detail["risk"] == "security" or self.task.get("kind") == "security"
+        parts = [self.wording("tests-security")] if security else []
         if self.task.get("verification", "red") == "red":
             red, marker = self.cfg["quality"]["red"], self.task.get("red_marker")
             return parts + [self.wording(
