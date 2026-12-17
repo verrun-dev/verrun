@@ -84,6 +84,8 @@ def task_title(root, task, data=None):
     refined = ((data or {}).get("refinement") or {}).get("title")
     if refined:
         return refined
+    if (data or {}).get("kept_title"):
+        return data["kept_title"]  # the name a task had before it was sent back to be refined again
     if task.get("title"):
         return task["title"]
     spec = root / task["directory"] / task.get("spec", "SPEC.md")
@@ -281,6 +283,39 @@ def command(flow, verb, *extra, live=False):
     return " ".join([cli(), verb, flow.task["id"], *extra, *(more() if more else [])])
 
 
+KEEP = object()  # baseline_outlook: the saved refinement can be kept
+REFINE = object()  # baseline_outlook: a file of the scope or the specification changed
+
+
+def delivered(data):
+    """The record of a task the owner delivered by hand, or None. The same test as the headline and the next step."""
+    hand = data.get("delivered_by_hand")
+    return hand if data.get("stage") == "CANCELLED" and isinstance(hand, dict) else None
+
+
+def delivered_text(task_id, hand):
+    """What a command that would change a task delivered by hand answers instead. Built from the saved record only."""
+    made = f" (commit {hand['commit']})" if hand.get("commit") else ""
+    return (f"[VERRUN] {task_id} was delivered by hand on {(hand.get('at') or '')[:10]}{made}. "
+            f"It is final: nothing was reopened or changed.\n\nNext:\n  {cli()} report {task_id}")
+
+
+def baseline_outlook(flow):
+    """What approving a new baseline would do, from the two questions Rules.approve asks. Changes nothing.
+
+    KEEP: the saved refinement can be kept. REFINE: a file it relied on or the specification changed.
+    Otherwise the text of the scope problem: today's rules close a file the refinement planned to change.
+    """
+    try:
+        replacement = identity(flow.root, flow.cfg)
+        task_hash = sha(flow.spec_path.read_bytes())
+        if not flow.refinement_current(replacement, task_hash):
+            return REFINE
+        return flow.scope_problem() or KEEP
+    except (VerrunError, OSError, KeyError, AttributeError, subprocess.SubprocessError):
+        return KEEP  # status never fails on Git or a missing file: the text then stays as it was
+
+
 def stopped_reason(data, attention=None):
     if attention:
         return DRIFT if is_drift(data, attention) else attention
@@ -311,6 +346,11 @@ def following(flow, attention):
     if stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict):
         return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
     if is_drift(data, attention):
+        if baseline_outlook(flow) is not KEEP:
+            return {"text": "The files of this task, its specification or the rules changed, so the scope must be "
+                            "refined again (one model call). Approving a new baseline with "
+                            f"{command(flow, 'approve', '--baseline')} would only send the task back to refine.",
+                    "commands": [command(flow, "refine", live=True)]}
         return {"text": "See what changed and approve the new baseline. No model is called.",
                 "commands": [command(flow, "approve", "--baseline")]}
     if attention:

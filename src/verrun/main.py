@@ -21,8 +21,8 @@ import tomllib
 
 from . import __version__, check, commit, initialize, metrics, progress, scope_mentions, suggest, views, worktree
 from .cli import INSTALLED, cli, started_as, use
-from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, load_config, profile, require,
-                   safe_path)
+from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
+                   safe_path, sha)
 from .display import Display, VIEWERS
 from .intake import KINDS, PRIORITIES, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
@@ -534,6 +534,49 @@ def commit_command(flow, first=None, *, approved=False):
 
 CLOSABLE = {"BLOCKED", "PAUSED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
 CLOSED = {"CANCELLED", "COMPLETED"}  # a task in one of these stages cannot be resumed
+# The commands that change a task. A task delivered by hand is final, so each answers that and changes nothing.
+REFUSED_WHEN_DELIVERED = {"approve", "refine", "plan", "review-plan", "run", "resume", "pause", "cancel", "commit", "close"}
+
+
+def refuse_delivered(state, task):
+    """Exit code 1, after saying so, when the task was delivered by hand; otherwise None. Reads only."""
+    hand = views.delivered(state.data)
+    if hand is None:
+        return None
+    print(views.delivered_text(task["id"], hand), file=sys.stderr)
+    return 1
+
+
+def keep_title(flow):
+    """Before require_refinement removes the refinement: keep its title. require_refinement saves the state."""
+    if title := (flow.data.get("refinement") or {}).get("title"):
+        flow.data["kept_title"] = title
+
+
+def restart_refinement(flow):
+    """Send a task back to be refined again, with its title and without a checkpoint of the old baseline."""
+    keep_title(flow)
+    flow.require_refinement()
+    flow.data.pop("pending_refinement", None)  # saved with the new baseline; a stop before that is caught by refine
+
+
+def drifted(flow):
+    """Whether the source, the specification or the policy really differs from what the task was approved on. A stop of
+    prepare() alone does not say so: a damaged saved plan stops it too, and that never restarts a refinement."""
+    if "baseline" not in flow.data or not flow.spec_path.is_file():
+        return False
+    return (identity(flow.root, flow.cfg) != flow.data["baseline"] or flow.policy_hash() != flow.data["policy_hash"]
+            or sha(flow.spec_path.read_bytes()) != flow.data["task_hash"])
+
+
+def sent_back(flow):
+    """A new baseline approval ended in BACKLOG: say what to run. Rules.approve already prints that when it sent the
+    task back for a reason (its note says so), so it is not said twice."""
+    note = (flow.data.get("events") or [{}])[-1].get("note") or ""
+    if "no longer matches the project rules" not in note:
+        print(f"A new refinement is required.\n\nNext:\n  {views.command(flow, 'refine', live=True)}")
+
+
 HEX_COMMIT = re.compile(r"[0-9a-f]{4,40}")
 
 
@@ -1326,6 +1369,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         state.command = command
         with state.lock():  # both write or remove the worktree, so never beside a run of the same task
             state = State(directory, task, args.pipeline)
+            if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
+                return code
             flow = flow_for(root, cfg, task, state, args)
             return commit_command(flow, args.message) if command == "commit" else worktree_command(flow, screen, args)
     if command in {"show", "diff"} or dry:
@@ -1339,13 +1384,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if code is not None:
             return code
         state = State(directory, task, args.pipeline)
-    if command == "close" and not args.delivered_by_hand:
+    if command == "close" and not args.delivered_by_hand and views.delivered(state.data) is None:
         print(f"[VERRUN] Pass --delivered-by-hand to record a task you finished yourself, or use {cli()} cancel.",
               file=sys.stderr)
         return 1
     state.command = "cancel" if command == "close" else command  # the lock record names the cancel it ends as
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
+        if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
+            return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         flow = flow_for(root, cfg, task, state, args)
         if command == "report":
             return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
@@ -1375,12 +1422,24 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                         if not flow.data.get("stale"):
                             raise
                 stale = bool(flow.data.get("stale"))  # read before the approval clears it
+                if stale:
+                    keep_title(flow)  # before the approval can send the task back, so both are saved in one write
                 if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
+                    if stale and flow.data["stage"] == "BACKLOG":
+                        sent_back(flow)
                     return 1
                 if stale and not auto:
                     flow.note_intervention("person_correction", "A new baseline was approved for a changed source")
                 describe(flow)
                 return 0
+            if command == "refine" and "baseline" not in flow.data:
+                # Sent back after a checkpoint was saved: it belongs to the baseline that is gone.
+                flow.data.pop("pending_refinement", None)
+            if (command == "refine" and flow.data["approvals"] and flow.data["stage"] != "COMPLETED"
+                    and not flow.data.get("stale") and drifted(flow)):
+                # Drift that nothing has recorded yet, for instance one that only status has seen: the refinement
+                # starts again, as it does for recorded drift below. Any other stop is left to prepare().
+                restart_refinement(flow)
             if command == "refine" and not flow.data["approvals"]:
                 # Nothing approved yet, so drift only means: start the refinement again.
                 try:
@@ -1388,7 +1447,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 except Blocked:
                     if not flow.data.get("stale"):
                         raise
-                    flow.require_refinement()
+                    restart_refinement(flow)
             flow.prepare()
             if getattr(args, "recheck", False) and (refusal := flow.recheck_refusal()):
                 # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
