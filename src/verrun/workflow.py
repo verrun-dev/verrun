@@ -311,6 +311,20 @@ def clean_native_log(path):
         return True
 
 
+NO_CORRECTION, NO_CALL = "no correction is left", "no model call is left"
+WRITERS = {"developer": "the developer", "documentation": "the documentation writer"}
+
+
+def findings_summary(found, step):
+    """One line that counts the findings of a review and says what happens to them."""
+    blocking = sum(1 for item in found if item["severity"] == "blocking")
+    notes = len(found) - blocking
+    counted = f"{blocking} blocking finding{'s' * (blocking != 1)}"
+    if notes:
+        counted += f", {notes} note{'s' * (notes != 1)}"
+    return f"[VERRUN] {counted} · {step}"
+
+
 def findings(text, shown):
     """The printed copy of a review report: cleaned first, then redacted, then cut to the limits.
 
@@ -588,6 +602,7 @@ class Workflow(Rules):
         self.last_deliverable = None  # where the latest invoke saves or found its deliverable
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.auto = False  # --auto was typed on this command; never saved
+        self.extra_allowed = None  # set by an automatic run: whether it says yes to n calls beyond the approved
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
         self.counting = threading.Lock()
         self.timer = TaskTimer(state)
@@ -748,25 +763,20 @@ class Workflow(Rules):
         self.data["delivered_by_hand"] = {"at": now(), "commit": sha}
         self.state.move("CANCELLED", "Delivered by hand" + (f", commit {sha}" if sha else ""))
 
-    def spend(self, calls, because=None):
-        """Count model calls about to start against the ones the owner said yes to, stage by stage.
-
-        A call that was not among them is put to the owner first, with the reason, and without a yes it
-        does not start: a failed build, a refused proposal or a review that wants changes never buys a
-        model call by itself. A correction changes the candidate, so the final review it will need again
-        is asked about in the same question; a consolidation changes the plan, so its new reviews are too.
-        """
-        allowance = self.data.get("model_calls")
-        if allowance is None:  # the scope was approved before model calls were counted
-            return
+    def beyond_approved(self, calls, mixed=None):
+        """The calls among `calls` that the owner has not said yes to, with the calls they bring with them, and the
+        count of started calls per stage with `calls` in it. Nothing is changed or asked. mixed: whether the
+        implementation writer follows the test writer; None reads it from the task."""
+        allowance = self.data["model_calls"]
         planned, started, extra = allowance["planned"], dict(allowance["started"]), []
         for call in calls:
             started[call["stage"]] = started.get(call["stage"], 0) + 1
             if started[call["stage"]] > planned.get(call["stage"], 0):
                 extra.append(call)
         if extra:
-            approved = sum(planned.values()) - allowance["extra"]
-            if (self.data.get(PENDING_IMPLEMENTATION) and any(call["stage"] == "tests" for call in extra)
+            if mixed is None:
+                mixed = bool(self.data.get(PENDING_IMPLEMENTATION))
+            if (mixed and any(call["stage"] == "tests" for call in extra)
                     and planned.get("correct", 0) - started.get("correct", 0) <= 0):
                 # A mixed final review: the implementation writer follows the test writer in the same question.
                 extra.append(self.call("correct", self.implementation_role()))
@@ -778,6 +788,50 @@ class Workflow(Rules):
                 reviews = [self.call("rereview", role) for role in self.review_roles()]
                 left = planned.get("rereview", 0) - started.get("rereview", 0)
                 extra += reviews[:max(0, len(reviews) - left)]
+        return started, extra
+
+    def next_call(self, stage, role, mixed=False):
+        """What stands between the task and its next model call, read and never asked: "limit" when the typed
+        --max-calls leaves no room for it, "owner" when it is beyond the approved calls and a person must say yes,
+        and None when it starts by itself."""
+        if self.call_limit is not None and self.calls_made() + 1 > self.call_limit:
+            return "limit"
+        if self.data.get("model_calls") is None:
+            return None
+        extra = self.beyond_approved([self.call(stage, role)], mixed)[1]
+        if not extra:
+            return None
+        if self.auto and self.extra_allowed:
+            # An automatic run that stops here stops on its limit when it has one, and for a person when it has none.
+            return None if self.extra_allowed(len(extra)) else "limit" if self.call_limit is not None else "owner"
+        return "owner"
+
+    def say_findings(self, found, step, stage=None, role=None, mixed=False):
+        """The line below a review that asks for changes: how many findings it has and what happens to them. Said when
+        the engine has decided that. step: what the next role does, as "the developer corrects {them}"."""
+        blocking = sum(1 for item in found if item["severity"] == "blocking")
+        step = step.format(them="them" if blocking > 1 else "it" if blocking else "what the report asks for")
+        if stage:
+            state = self.next_call(stage, role, mixed)
+            step = (NO_CALL if state == "limit" else f"{step} · your yes to more model calls comes first"
+                    if state == "owner" else f"{step} now · nothing is needed from you")
+        progress.say(findings_summary(found, step))
+
+    def spend(self, calls, because=None):
+        """Count model calls about to start against the ones the owner said yes to, stage by stage.
+
+        A call that was not among them is put to the owner first, with the reason, and without a yes it
+        does not start: a failed build, a refused proposal or a review that wants changes never buys a
+        model call by itself. A correction changes the candidate, so the final review it will need again
+        is asked about in the same question; a consolidation changes the plan, so its new reviews are too.
+        """
+        allowance = self.data.get("model_calls")
+        if allowance is None:  # the scope was approved before model calls were counted
+            return
+        planned = allowance["planned"]
+        started, extra = self.beyond_approved(calls)
+        if extra:
+            approved = sum(planned.values()) - allowance["extra"]
             reason = because or next(
                 (text.splitlines()[0][:200] for text in (self.data.get("red_feedback") if calls[0]["stage"] == "tests"
                                                          else None, self.data.get("correction_reason")) if text),
@@ -1211,7 +1265,8 @@ class Workflow(Rules):
             if self.verbose:
                 numeric = {k: v for k, v in result.usage.items() if type(v) is int and "token" in k}
                 facts.append(str(numeric or "usage unreported"))
-            progress.say(f"[MODEL] {stage} · {' · '.join(facts)} · {self.shown(artifact['path'])}")
+            with progress.emphasis("verdict"):
+                progress.say(f"[MODEL] {stage} · {' · '.join(facts)} · {self.shown(artifact['path'])}")
             return item
 
     def calls_made(self):
@@ -1414,7 +1469,8 @@ class Workflow(Rules):
                 self.data["reviews"][stage] = reviews
                 self.state.save()
         for role, review in reviews.items():
-            progress.say(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}")
+            with progress.emphasis("verdict"):
+                progress.say(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}")
             self.show_findings(review)
         stalled = [role for role, review in reviews.items() if review["verdict"] in {"BLOCKED", "UNVERIFIED"}]
         if stalled:
@@ -1438,7 +1494,8 @@ class Workflow(Rules):
             lines = [f"- {item['severity']}{' (security)' if item.get('security') else ''}: {shown_finding(item)}"
                      for item in sorted(notes, key=lambda item: item["severity"] != "blocking")]
             record = self.shown(findings_record(review))
-            progress.say(findings("Review findings:\n" + "\n".join(lines), record))
+            with progress.emphasis("findings"):
+                progress.say(findings("Review findings:\n" + "\n".join(lines), record))
             if any_cut(notes):
                 progress.say(f"  [cut findings are whole in {record}]")
         if review.get("returned_verdict"):
@@ -2112,6 +2169,10 @@ class Workflow(Rules):
         reviewed = self.review_corrections()
         # Two pots, each limited by the budget; data["corrections"] stays the total of both.
         used = reviewed if review else self.data["corrections"] - reviewed
+        # The findings of the final review that asks for this correction: their line is said once the route is known.
+        found = (item.get("findings") or []) if review and item is not None else None
+        if found is not None and used >= budget:
+            self.say_findings(found, NO_CORRECTION)
         require(used < budget, "Correction limit reached; inspect the evidence")
         left = (implementation_findings(self.task, blocking_findings(item))
                 if tests and self.test_route() and item else [])
@@ -2125,6 +2186,8 @@ class Workflow(Rules):
                 # the security review asked for it: that review is only saved once it approves.
                 self.data[REFUSED_BATCH] = {"calls": batch, "candidate": self.candidate_hash()}
                 self.state.save()
+                if found is not None:
+                    self.say_findings(found, NO_CALL)
                 raise
         self.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
         note = None
@@ -2149,6 +2212,10 @@ class Workflow(Rules):
                 # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.
                 text = self.correction_reason(item, only=left)
                 self.data[PENDING_IMPLEMENTATION] = {"reason": f"{source}\n\n{text}" if source else text}
+            if found is not None:
+                both = f"the test writer and {WRITERS[self.implementation_role()]} correct {{them}}"
+                self.say_findings(found, both if left else "the test writer corrects {them}", "tests", "test_writer",
+                                  mixed=bool(left))
             self.tests_back("The final review requires test changes.\n\n" + reason,
                             f"Test correction {count}/{budget}: final review requires test changes")
             return
@@ -2163,6 +2230,9 @@ class Workflow(Rules):
         # The first line says where the correction comes from: the writer reads it, and so does the owner
         # when the correction needs a model call beyond the approved number.
         self.data["correction_reason"] = f"{source}\n\n{reason}" if source else reason
+        if found is not None:
+            role = self.implementation_role()
+            self.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
         self.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")
 
     def advance(self, stop=None):
@@ -2214,6 +2284,11 @@ class Workflow(Rules):
                     self.state.move("PLAN_APPROVAL_REQUIRED", f"{count} independent reviews approve the current plan")
                 else:
                     self.data["consolidation_from"] = round_name
+                    found = [item for review in reviews.values() for item in review.get("findings") or []]
+                    if self.data["plan_revisions"] >= 1 + self.cfg["verrun"]["max_correction_iterations"]:
+                        self.say_findings(found, NO_CORRECTION)
+                    else:
+                        self.say_findings(found, "the orchestrator revises the plan", "consolidate", "orchestrator")
                     self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
             elif stage == "CHANGES_REQUIRED":
                 require(self.data["plan_revisions"] < 1 + self.cfg["verrun"]["max_correction_iterations"],

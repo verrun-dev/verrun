@@ -213,6 +213,12 @@ class Auto:
             return "no local commit can be made of the candidate, so a person decides what happens to it"
         return None
 
+    def allows(self, flow, calls):
+        """Whether `calls` model calls beyond the approved ones get this run's yes. Nothing is said or changed."""
+        if self.limit is not None:
+            return self.within(flow, extra=calls)
+        return not flow.data["model_calls"]["extra"]
+
     def more(self, flow):
         """The answer to model calls beyond the approved ones.
 
@@ -220,11 +226,10 @@ class Auto:
         one question, a plan revision or a correction together with the reviews it needs. A task that has had
         extra calls before, from this run or from the owner's own yes, waits for a person."""
         def answer(calls, reason, approved):
+            allowed = self.allows(flow, len(calls))
             if self.limit is not None:
-                allowed = self.within(flow, extra=len(calls))
                 rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.limit}"
             else:
-                allowed = not flow.data["model_calls"]["extra"]
                 rule = ("allowed as the one round an automatic run takes by itself" if allowed
                         else "not allowed: the task has had its one round, and another waits for you")
             progress.say(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
@@ -1599,6 +1604,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                     progress.say(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
+                flow.extra_allowed = lambda calls: auto.allows(flow, calls)
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):

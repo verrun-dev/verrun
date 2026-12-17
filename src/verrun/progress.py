@@ -106,6 +106,13 @@ _STATE = re.compile(r"\[VERRUN\] ([A-Z][A-Z_]+) · ")
 _EXIT = re.compile(r" Exit (-?\d+) · ")
 _TAG = re.compile(r"\[[^\]\n]+\]")
 _WORD = re.compile(r"\w+")
+# What emphasis() adds on a terminal with colour. Each pattern is matched on a line the engine wrote itself.
+_BLOCKING = re.compile(r"^(  - )(blocking)((?: \(security\))?: )(.*)$", re.M)
+_REJECTED = "CHANGES_REQUIRED|BLOCKED|UNVERIFIED"
+_RESULT = re.compile(rf"^({re.escape(TAG)}\[[^\]\n]+\]{re.escape(RESET)} [^\x1b\n]*? · )\x1b\[3[13]m({_REJECTED}){re.escape(RESET)}")
+_ROLE_VERDICT = re.compile(rf"^({re.escape(TAG)}\[[^\]\n]+\]{re.escape(RESET)} )({_REJECTED})(?= · )")
+_COUNTED = re.compile(rf"^({re.escape(TAG)}\[VERRUN\]{re.escape(RESET)} )([1-9]\d*)(?= blocking findings?\b)")
+_local = threading.local()  # the kind of line the thread is writing, set by emphasis(): reviews print from several
 
 
 WORDMARK = r"""
@@ -130,6 +137,35 @@ def style(on):
         _styled = bool(on)
         _state_last = False
         return previous
+
+
+@contextmanager
+def emphasis(kind):
+    """Lines said inside are a review's verdict ("verdict") or its list of findings ("findings"): on a terminal with
+    colour a verdict that is not an approval, and each blocking finding, is written bold. Nothing is decided from what
+    a line says alone, so a model's report that looks like the list is never marked. The words stay as they are."""
+    previous = getattr(_local, "kind", None)
+    _local.kind = kind
+    try:
+        yield
+    finally:
+        _local.kind = previous
+
+
+def _bold(word):
+    return (BOLD_YELLOW if word == "CHANGES_REQUIRED" else BOLD_RED) + word + RESET
+
+
+def _emphasise(text, kind):
+    """Painted text with what must not be missed in bold. Every bold part ends on the line where it begins."""
+    if kind == "findings":
+        return _BLOCKING.sub(lambda found: found.group(1) + BOLD_YELLOW + found.group(2) + RESET + found.group(3)
+                             + (BOLD + found.group(4) + RESET if found.group(4) else ""), text)
+    if kind == "verdict":
+        text = _RESULT.sub(lambda found: found.group(1) + _bold(found.group(2)), text, count=1)
+        return _ROLE_VERDICT.sub(lambda found: found.group(1) + _bold(found.group(2)), text, count=1)
+    # The line that counts a review's findings: the number of blocking ones, when there are any.
+    return _COUNTED.sub(lambda found: found.group(1) + BOLD_YELLOW + found.group(2) + RESET, text, count=1)
 
 
 def paint(text):
@@ -214,6 +250,8 @@ def say(text):
             # The last physical line decides: a state line followed by indented detail brings the air back.
             _state_last = _STATE.match(text.rpartition("\n")[2]) is not None
             text = paint(text)
+            if coloured(stream):
+                text = _emphasise(text, getattr(_local, "kind", None))
         _write(stream, CLEAR + air + text + "\n")
         _drawn = None
         if _active:
