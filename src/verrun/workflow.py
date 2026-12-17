@@ -26,7 +26,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .check import tree_changes
 from .core import require_sources_outside_build_folders
-from .quality import Quality, red_file, red_file_new, required
+from .quality import Quality, belongs, own_test, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .rules import any_cut, effective_verdict, findings_record, findings_schema, shown_finding, validate_findings
@@ -2150,8 +2150,7 @@ class Workflow(Rules):
         def existed(test, path):
             # unittest reports Class.method (subtest), and Surefire a Kotlin method with a suffix such as $shop_dsl().
             name = re.sub(r"\$\w+$", "", re.split(r"[(\[]", test["test"])[0].strip()).rsplit(".", 1)[-1]
-            suite = (test.get("suite") or "").rsplit(".", 1)[-1]
-            if not name or Path(path).stem != suite:
+            if not name or not belongs(test.get("suite"), path, test.get("module")):
                 return False
             whole = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
             before = safe_path(self.root, path).read_bytes().decode()
@@ -2220,10 +2219,9 @@ class Workflow(Rules):
             self.tests_back("The final review requires test changes.\n\n" + reason,
                             f"Test correction {count}/{budget}: final review requires test changes")
             return
-        own = {Path(name).stem for name in self.task.get("test_files") or []}
         # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
         if (self.test_route() and not self.red_route() and failing
-                and all((test.get("suite") or "").rsplit(".", 1)[-1] in own for test in failing)):
+                and all(own_test(self.task, test) for test in failing)):
             # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
             self.data["test_failures"] = failing
         elif self.in_updated_tests(failing):

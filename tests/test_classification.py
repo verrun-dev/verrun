@@ -411,7 +411,7 @@ class MavenScopeTest(unittest.TestCase):
             self.validate(red)
 
     def test_red_binds_a_suite_to_its_test_file_in_any_language(self):
-        # Python names a suite after the test file, Kotlin after the class in it: the file's name is a part of both.
+        # Python names a suite after the test file, Kotlin after the class in it: the file's name is the last part of both.
         rules = file_rules({"source_extensions": [".py"], "production_directories": ["src"],
                             "test_directories": ["tests"], "documentation_extensions": [".md"],
                             "documentation_files": ["README.md"], "documentation_directories": []})
@@ -419,12 +419,16 @@ class MavenScopeTest(unittest.TestCase):
                "workspace": {"files": ["README.md"], "prefixes": ["src/", "tests/"]}}
         red = scope(["tests/test_calc.py", "tests/test_other.py"], ["src/calc.py"], verification="red",
                     red_suite="test_calc")
-        for suite in ("test_calc", "unit.test_calc", "tests.test_calc.CalcTest"):
+        for suite in ("test_calc", "unit.test_calc"):
             validate_scope(self.root, cfg, {**red, "paths": [], "red_suite": suite})
             self.assertEqual(red_command({**red, "red_suite": suite, "red_marker": "m"},
                                          {"argv": ["python3", "{test_file}", "{class}"], "reports": "build/red.xml"})[0],
                              ["python3", "tests/test_calc.py", "test_calc"])
-        for suite in ("calc", "test_calcs", "tests", "tests/test_calc.py", "test_calc.test_other"):
+        # A part before the last one names no file: test_calc.test_other is the suite of test_other.py alone.
+        self.assertEqual(red_command({**red, "red_suite": "test_calc.test_other", "red_marker": "m"},
+                                     {"argv": ["python3", "{test_file}"], "reports": "build/red.xml"})[0],
+                         ["python3", "tests/test_other.py"])
+        for suite in ("calc", "test_calcs", "tests", "tests/test_calc.py", "tests.test_calc.CalcTest"):
             with self.subTest(suite=suite), self.assertRaisesRegex(Blocked, "RED"):
                 validate_scope(self.root, cfg, {**red, "paths": [], "red_suite": suite})
 

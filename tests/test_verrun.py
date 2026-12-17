@@ -530,7 +530,8 @@ class VerificationTest(unittest.TestCase):
         self.assertFalse(maven["passed"])
         self.assertEqual(maven["failure_details"], [{"suite": "pkg.T", "test": "redaction", "kind": "failure",
                                                      "type": "org.opentest4j.AssertionFailedError",
-                                                     "message": "expected: <a> but was: <b>"}])
+                                                     "message": "expected: <a> but was: <b>",
+                                                     "module": "shop-dsl"}])
 
     def test_real_git_whitespace_check_is_read_only(self):
         with tempfile.TemporaryDirectory() as folder:

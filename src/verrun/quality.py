@@ -51,40 +51,65 @@ def junit(paths):
     counts = dict(tests=0, failures=0, errors=0, skipped=0)
     failures = []
     for path in sorted(paths):
-        root = ET.parse(path).getroot()
-        require(root.tag in {"testsuite", "testsuites"}, "Unexpected JUnit XML root")
-        suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-        for suite in suites:
-            # A suite inside a suite would be counted twice by one writer and once by another.
-            require(suite.find("testsuite") is None, "Unexpected JUnit XML: a test suite inside a test suite")
-            for key in ("tests", "failures", "errors"):
-                counts[key] += int(suite.attrib[key])
-            # Some writers leave the attribute out and only mark the tests.
-            counts["skipped"] += int(suite.attrib.get("skipped", len(suite.findall("testcase/skipped"))))
-            for case in suite.findall("testcase"):
-                for kind in ("failure", "error"):
-                    if (found := case.find(kind)) is not None:
-                        failures.append({"suite": suite.attrib["name"],
-                                         "test": case.attrib.get("name") or case.attrib.get("classname")
-                                         or suite.attrib["name"],
-                                         "type": found.attrib.get("type", ""), "kind": kind,
-                                         "message": found.attrib.get("message", "")})
+        read_report(path, counts, failures)
     return counts, failures
 
 
+def read_report(path, counts, failures, module=None):
+    """Add one report file to the counts and the failures. module: where a check found the report, when it knows;
+    each failure of the file then carries it."""
+    root = ET.parse(path).getroot()
+    require(root.tag in {"testsuite", "testsuites"}, "Unexpected JUnit XML root")
+    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+    for suite in suites:
+        # A suite inside a suite would be counted twice by one writer and once by another.
+        require(suite.find("testsuite") is None, "Unexpected JUnit XML: a test suite inside a test suite")
+        for key in ("tests", "failures", "errors"):
+            counts[key] += int(suite.attrib[key])
+        # Some writers leave the attribute out and only mark the tests.
+        counts["skipped"] += int(suite.attrib.get("skipped", len(suite.findall("testcase/skipped"))))
+        for case in suite.findall("testcase"):
+            for kind in ("failure", "error"):
+                if (found := case.find(kind)) is not None:
+                    failures.append({"suite": suite.attrib["name"],
+                                     "test": case.attrib.get("name") or case.attrib.get("classname")
+                                     or suite.attrib["name"],
+                                     "type": found.attrib.get("type", ""), "kind": kind,
+                                     "message": found.attrib.get("message", ""),
+                                     **({"module": module} if module else {})})
+
+
 def details(failure):
-    """One failed test as the evidence keeps it: its class, name, kind, type and a short redacted message."""
+    """One failed test as the evidence keeps it: its class, name, kind, type and a short redacted message, and
+    the module of its report when that is known and not the root. A resumed task then decides as the first run did."""
     return {"suite": failure.get("suite"), "test": failure["test"], "kind": failure.get("kind", "failure"),
-            "type": failure["type"], "message": redact(failure["message"])[:300]}
+            "type": failure["type"], "message": redact(failure["message"])[:300],
+            **({"module": failure["module"]} if failure.get("module") else {})}
+
+
+def belongs(suite, path, module=None):
+    """Whether a reported suite belongs to an approved test file. The one rule for it, for every build tool.
+
+    The last part of the suite's dotted name, without what follows the first $, is the file's name without its
+    extension: DslTest.kt holds com.example.shop.dsl.DslTest and its nested DslTest$Inner, test_calc.py holds
+    tests.test_calc, and demo.kt does not hold no.verrun.demo.OrderTest. When the module of the report is known
+    and not empty, the file must also lie in that module's folder: shop/src/test/kotlin/a/CalcTest.kt lies in
+    shop, and not in billing or in sho. Unknown or empty, as for a failure saved by an earlier version and for a
+    report at the root of the repository, the name alone decides."""
+    name = str(suite or "").split("$", 1)[0].rsplit(".", 1)[-1]
+    if not name or name != Path(path).stem:
+        return False
+    return not module or path.startswith(module.rstrip("/") + "/")
+
+
+def own_test(task, failure):
+    """Whether a failed test is in a suite of one of the task's approved test files."""
+    return any(belongs(failure.get("suite"), path, failure.get("module")) for path in task.get("test_files") or [])
 
 
 def outside(task, failures):
-    """The failed tests in a suite the task does not write: its change cannot be what they test.
-
-    A suite belongs to a test file when the file's name without its extension is one of the parts of the
-    suite's dotted name: DslTest.kt holds com.example.shop.dsl.DslTest, test_calc.py holds tests.test_calc."""
-    own = {Path(name).stem for name in task.get("test_files") or []}
-    return [item for item in failures if not own & set((item.get("suite") or "").split("."))]
+    """The failed tests in a suite the task does not write: its change cannot be what they test."""
+    return [item for item in failures if not own_test(task, item)]
 
 
 def build_hint(output):
@@ -127,19 +152,18 @@ def only_skipped(record):
 
 
 def red_file(test_files, suite):
-    """The one approved test file that holds the RED suite: its name without extension is a part of the suite's
-    dotted name. RED runs that file and nothing else, whatever language it is written in."""
-    held = [path for path in test_files if Path(path).stem in str(suite).split(".")]
+    """The one approved test file that holds the RED suite: its name without extension is the last part of the
+    suite's dotted name (belongs). RED runs that file and nothing else, whatever language it is written in."""
+    held = [path for path in test_files if belongs(suite, path)]
     require(len(held) == 1, "RED needs exactly one approved test file that holds the suite "
-                            f"{suite}: its name without extension is a part of that name")
+                            f"{suite}: its name without extension is the last part of that name")
     return held[0]
 
 
 def red_file_new(task, manifest):
     """Whether every approved test file that holds the RED suite is new: it has no entry in the baseline manifest,
     or its entry says the file was missing there. False when there is no such file."""
-    parts = str(task.get("red_suite") or "").split(".")
-    held = [path for path in task.get("test_files") or [] if Path(path).stem in parts]
+    held = [path for path in task.get("test_files") or [] if belongs(task.get("red_suite"), path)]
     return bool(held) and all((manifest.get(path) or {}).get("kind", "M") == "M" for path in held)
 
 
@@ -354,9 +378,13 @@ class Quality:
             used.add(target)
             atomic_write(evidence / name / target, redact(source.read_text()).encode())
         try:
-            result = junit(paths)
-            self.cases[name] = testcases(found, self.cfg["quality"]["build_directories"])
-            return result
+            # As junit reads them, and each failure with the module of the report it is in.
+            folders = self.cfg["quality"]["build_directories"]
+            counts, failures = dict(tests=0, failures=0, errors=0, skipped=0), []
+            for shown, source in sorted(found, key=lambda item: item[1]):
+                read_report(source, counts, failures, module_of(shown, folders))
+            self.cases[name] = testcases(found, folders)
+            return counts, failures
         except (ET.ParseError, KeyError, ValueError) as error:
             raise Blocked(f"{name}: invalid JUnit XML evidence") from error
 

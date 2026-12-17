@@ -81,7 +81,10 @@ class Checks(unittest.TestCase):
 
     def green(self, quality):
         # The failing test is the task's own, so the source without the change is not built: BaselineTest.
-        return quality.green({"production_changed": True, "test_files": [legacy.TEST_PATH]}, self.work / "candidate",
+        # Every module reports it, so the task writes that class in every module.
+        own = [f"{module}/src/test/kotlin/T.kt" for module in self.cfg["quality"]["modules"]]
+        self.assertIn(legacy.TEST_PATH, own)
+        return quality.green({"production_changed": True, "test_files": own}, self.work / "candidate",
                              self.work / "evidence",
                              self.work / "before", {legacy.PROD_PATH: "edited"})
 
