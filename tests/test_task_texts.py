@@ -161,5 +161,14 @@ class ClosedDuplicateTest(auto_run.Consenting):
         self.assertNotIn(ADVICE, output, "F050 guard: a refined task needs no new first line")
 
 
+class DifferingTest(unittest.TestCase):
+    def test_a_new_file_counts_also_when_it_is_empty(self):
+        same = commit.hashlib.sha256(b"a\n").hexdigest()
+        empty = commit.hashlib.sha256(b"").hexdigest()
+        manifest = {"same.py": {"kind": "F", "sha256": same}, "new.py": {"kind": "M", "sha256": empty}}
+        edits = {"same.py": "a\n", "new.py": "", "unknown.py": "b\n"}
+        self.assertEqual(commit.differing(edits, manifest), ["new.py", "unknown.py"])
+
+
 if __name__ == "__main__":
     unittest.main()

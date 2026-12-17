@@ -132,7 +132,8 @@ def differing(edits, manifest):
     """The sorted names of the edited files whose content is not the baseline's: missing from its manifest, or
     with another sha256."""
     return sorted(name for name, content in edits.items()
-                  if name not in manifest or hashlib.sha256(content.encode()).hexdigest() != manifest[name]["sha256"])
+                  if manifest.get(name, {}).get("kind", "M") == "M"  # not there in the baseline
+                  or hashlib.sha256(content.encode()).hexdigest() != manifest[name]["sha256"])
 
 
 def header(kind, names, title, room=72, project="", *, rules=None):
@@ -229,7 +230,7 @@ def plan(flow, first=None):
                       break_on_hyphens=False), "",
         f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
-            "message": message, "existing":existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
+            "message": message, "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
 
 
 def create(root, planned):
