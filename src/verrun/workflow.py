@@ -1120,13 +1120,14 @@ class Workflow(Rules):
                            lambda path: self.shown(path.relative_to(self.state.directory))):
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
                                              signature)
-            require(identity(self.root, self.cfg) == self.data["baseline"], "Source changed during execution")
             # The engine knows which call this answer came from. A value the model gave itself is kept, so that a
             # different one is refused below.
             payload = {**binding, **payload}
             artifact = self.artifact(f"{label}/report.md", report)
             payload["report"] = report
             self.cache_deliverable(cached, payload, artifact, binding, schema_definition, allowed)
+            # Saved first: the answer is right for the snapshot it was made from, so it is there when that source is back.
+            require(identity(self.root, self.cfg) == self.data["baseline"], "Source changed during execution")
             item = self.check_delivery(payload, report, binding, stage, allowed, artifact, role=role)
             record.update(verdict=item["verdict"], artifact=artifact)
             if item.get("findings"):

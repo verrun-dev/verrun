@@ -52,6 +52,8 @@ NOT_FETCHED = {
         "\n               > Connect to 127.0.0.1:9 [/127.0.0.1] failed: Connection refused"),
     "a dependency from a host that answers 503": unresolved(
         " Received status code 503 from server: Service Unavailable"),
+    "a dependency from a host that is asked too often": unresolved(
+        " Received status code 429 from server: Too Many Requests"),
     "a plugin's own artifact": unresolved(UNKNOWN_HOST, "Could not resolve all artifacts for configuration 'classpath'."),
     "Gradle itself, from an unknown host": WRAPPER.format("java.net.UnknownHostException: services.example.invalid"),
     "Gradle itself, not at its address": WRAPPER.format(
@@ -68,6 +70,7 @@ FOR_A_WRITER = {
          root project 'x'"""),
     # Gradle prints the same words for a plugin that does not exist and for one whose host is down.
     "a plugin that was not found": PLUGIN,
+    "a repository that answers 403": unresolved(" Received status code 403 from server: Forbidden"),
     "a host a test could not look up": (
         "ClientTest > fetches() FAILED\n    java.net.UnknownHostException: api.example.test\n"
         "        at java.base/java.net.InetAddress.getAllByName(InetAddress.java:1385)\n"

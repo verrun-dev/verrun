@@ -3,6 +3,7 @@
 ## Unreleased
 
 **Upgrading:** guarded modules and a prompt changed, so every open task needs `verrun approve ID --baseline` once.
+An answer saved for a stage that was not finished is asked for again.
 
 - The engine records which task, stage, source, plan and diff an answer belongs to. Models no longer repeat these values, so a
   typing error in one of them cannot cost a paid answer. An answer is also refused when the source changed while the model worked.

@@ -68,12 +68,14 @@ class EngineBindingTest(Fixture):
                 self.assertEqual(self.new(before), [])
 
     def test_a_source_changed_while_the_model_worked_makes_the_answer_stale(self):
-        before = self.saved()
         target = self.root / legacy.PROD_PATH
-        self.change = lambda data: target.write_text(target.read_text() + "// edited meanwhile\n")
+        original = target.read_text()
+        self.change = lambda data: target.write_text(original + "// edited meanwhile\n")
         with self.assertRaisesRegex(Blocked, "Source changed during execution"):
             self.plan()
-        self.assertEqual(self.new(before), [])
+        target.write_text(original)
+        self.plan()
+        self.assertEqual(self.started, 1, "the paid answer is used once its source is back")
 
     def test_a_saved_answer_is_reused_for_the_same_plan_only(self):
         self.plan()

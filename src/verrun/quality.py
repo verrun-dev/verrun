@@ -242,10 +242,11 @@ def maven_could_not_fetch(stdout, stderr):
 # that starts with "* ". Output of a test is never in one. A block is a failed download when Gradle could not
 # resolve something because a request for it failed. A dependency that is not in a repository that answers has no
 # failed request, only "Could not find". A plugin that cannot be fetched reads word for word like a plugin that does
-# not exist ("was not found in any of the following sources"), so that stays a failure.
+# not exist ("was not found in any of the following sources"), so that stays a failure. So does a request that was
+# refused, such as 401 or 403: some repositories answer so for what they do not have.
 GRADLE_BLOCK = re.compile(r"^\* What went wrong:\n(.*?)(?=^\* |\Z)", re.M | re.S)
 GRADLE_UNRESOLVED = re.compile(r"^(?:\s*> )?Could not resolve \S", re.M)
-GRADLE_REQUEST = re.compile(r"^\s+> Could not (?:GET|HEAD) '", re.M)
+GRADLE_REQUEST = re.compile(r"^\s+> Could not (?:GET|HEAD) '[^'\n]*'\.(?! Received status code 4(?!08|29))", re.M)
 # The wrapper fetches Gradle itself before any build starts: the JVM reports an exception thrown by its download.
 GRADLE_WRAPPER = re.compile(r"^Exception in thread \"main\" \S.*\n(?:[ \t]+at .*\n)*?[ \t]+at org\.gradle\.wrapper\.Download\.", re.M)
 
