@@ -30,6 +30,7 @@ from .quality import Quality, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .rules import any_cut, effective_verdict, findings_record, findings_schema, shown_finding, validate_findings
+from .rules import blocking_findings
 from .timing import TaskTimer
 
 PLAN_STAGES = {"plan", "consolidate"}
@@ -77,6 +78,11 @@ NOTES_GIVEN = ("Notes from the plan reviews, which the writers were told to foll
                "differently. The specification decides: a note excuses no defect, and a note that was not followed is "
                "blocking only if the result is wrong")
 REVISED = "the plan was revised, so it is reviewed again"
+REREVIEW_EARLIER = "rereview_earlier"  # optional state key: the plan and each role's blocking findings before the revision
+EARLIER_INSTRUCTION = "Rereview of your earlier findings"
+EARLIER_PLAN = "Plan before the latest revision"
+EARLIER_FINDINGS = "Your blocking findings in the round before the revision"
+NO_EARLIER_FINDINGS = "- None: you gave no blocking findings in that round."
 FINDING_LINES = 40  # lines of a non-approving review report that are printed; fixed, not a setting
 FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line breaks included
 LOG_DEPTH = 4  # levels of escaped JSON inside a saved log that are checked; fixed, not a setting
@@ -1051,7 +1057,9 @@ class Workflow(Rules):
 
         Reuse is checked again when the result is read (digest, artifact, delivery); --retry-agent asks for a new one.
         """
-        prompt = self.compact_prompt(stage, role, binding, allowed, context or {})
+        # A rereview prompt always carries the earlier parts of its role, whoever builds the context.
+        context = {**(context or {}), **self.earlier_context(stage, role)}
+        prompt = self.compact_prompt(stage, role, binding, allowed, context)
         schema_definition = self.schema_for(stage, allowed, role=role)
         cached = self.deliverable(binding, model, prompt, schema_definition, allowed)
         reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
@@ -1068,6 +1076,22 @@ class Workflow(Rules):
         if not self.red_route():
             return {"Verification": self.wording("route-green")}
         return {"Verification": self.wording("route-red", suite=self.task["red_suite"])}
+
+    def review_context(self, stage, role):
+        """The context of one plan review. A rereview also gets the earlier plan and this role's own blocking findings.
+
+        A state without the saved data (an earlier version) and the first review get the route alone."""
+        return {**self.route_context(), **self.earlier_context(stage, role)}
+
+    def earlier_context(self, stage, role):
+        """The earlier plan and this role's own blocking findings of a rereview; empty for any other stage or state."""
+        earlier = self.data.get(REREVIEW_EARLIER)
+        if stage != "rereview" or not earlier or not earlier.get("plan"):
+            return {}
+        found = (earlier.get("findings") or {}).get(role) or []
+        return {EARLIER_INSTRUCTION: self.wording("rereview-earlier"),
+                EARLIER_PLAN: self.read_artifact(earlier["plan"]),
+                EARLIER_FINDINGS: "\n".join(f"- {text}" for text in found) or NO_EARLIER_FINDINGS}
 
     def consolidation_context(self, reports):
         """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
@@ -1291,19 +1315,22 @@ class Workflow(Rules):
     def reviews(self, stage):
         reviews = self.current_reviews(stage)
         pending = [role for role in self.review_roles() if role not in reviews]
-        context = self.route_context()  # the same for the question whether a result is saved and for the call
+        # One context per role, the same for the question whether a result is saved and for the call. Built before any
+        # call is counted, so a changed earlier plan stops the task first. Built for every role, not only the pending
+        # ones: when all answers are saved, the earlier plan is still checked before the round is accepted.
+        contexts = {role: self.review_context(stage, role) for role in self.review_roles()}
         if self.cfg["verrun"]["parallel_reviews"] and pending:
             # Counted, and asked about if need be, here: a question is never put from two threads at once.
             # A saved result of the same call is reused without a model call, so only the others are counted.
             binding = {**self.binding(), "stage": stage}
             calls = [role for role in pending
-                     if not self.saved_call(stage, role, self.model_for(role), binding, context=context)[3]]
+                     if not self.saved_call(stage, role, self.model_for(role), binding, context=contexts[role])[3]]
             for role in calls:
                 self.ready(self.model_for(role))
             self.keep_limit(len(calls))
             self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None)
             pool = ThreadPoolExecutor(max_workers=len(pending))
-            futures = {pool.submit(self.invoke, stage, role, context=context, reserved=role in calls): role
+            futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
                        for role in pending}
             failed = {}  # role -> error, in completion order; a failure does not cancel the other reviewers
             try:
@@ -1335,7 +1362,7 @@ class Workflow(Rules):
                 raise next(iter(failed.values()))
         else:
             for role in pending:
-                reviews[role] = self.judged(self.invoke(stage, role, context=context,
+                reviews[role] = self.judged(self.invoke(stage, role, context=contexts[role],
                                                         because=REVISED if stage == "rereview" else None))
                 self.data["reviews"][stage] = reviews
                 self.state.save()
@@ -1475,6 +1502,7 @@ class Workflow(Rules):
         self.data["approvals"].pop("final", None)
         self.data["reviews"].pop("rereview", None)
         self.data.pop("plan_review_round", None)
+        self.data.pop(REREVIEW_EARLIER, None)
 
     def checked_quality_records(self, checkpoint):
         for path, digest in checkpoint["evidence"].items():
@@ -2122,11 +2150,17 @@ class Workflow(Rules):
                 context = self.consolidation_context({role: self.correction_reason(reviews[role], notes=True)
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
+                # The plan before this revision and each reviewer's own blocking findings (never the notes) of the
+                # round that led to it. A resumed consolidation computes the same, as the plan is not replaced yet.
+                earlier = {"plan": dict(self.data["plan"]),
+                           "findings": {role: [item["text"] for item in blocking_findings(reviews[role])]
+                                        for role in self.review_roles()}}
                 self.set_plan(self.invoke("consolidate", "orchestrator", context={
                     **context, **self.route_context(), **self.plan_files_context()}, because=(
                     f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
                     "reviewed again")))
                 self.data["plan_revisions"] += 1
+                self.data[REREVIEW_EARLIER] = earlier
                 self.data["review_round"] = "rereview"
                 self.state.move("PLAN_READY", "Revised plan requires new independent reviews")
             elif stage in {"TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
