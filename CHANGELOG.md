@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (preview), 2026-12-17
+
+In short: `verrun status` shows what is open first, the final approval says what was chosen for you and whether the change is
+committed, and `verrun init` proposes checks that fit more Maven and Gradle projects. Fewer runs stop over a detail in an answer.
 
 **Upgrading:** guarded modules and a prompt changed, so every open task needs `verrun approve ID --baseline` once.
 An answer saved for a stage that was not finished is asked for again.
 
+- `verrun status` without an ID shows only open tasks, those that wait for you first, and counts the finished ones. `status ID`, `status --json` and `list` still hold every task. A cancelled task no longer says that it waits for an approval.
+- The final approval and `verrun report` show **Chosen for you**: what the refiner decided where the request left a choice open.
+- After a final approval without a commit, the last line says so and names `verrun commit ID`. `verrun status` says it too, and so does a declined or interrupted `verrun commit`. The commit message and the report shorten the command you typed.
+- Ctrl-D at a question stops the command with one line instead of a traceback. No answer counts as no.
+- `verrun init` asks for test reports only from the Maven modules that have tests. A module without tests made `verrun check` fail although Maven succeeded.
 - The engine records which task, stage, source, plan and diff an answer belongs to. Models no longer repeat these values, so a
   typing error in one of them cannot cost a paid answer. An answer is also refused when the source changed while the model worked.
 - A Gradle build that could not download a dependency or Gradle itself pauses the task as a failure of the environment, as
