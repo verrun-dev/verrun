@@ -251,7 +251,11 @@ class PlanReviewLineTest(Shown):
         at = lines.index(self.one_summary(output))
         self.assertEqual(lines[at], "[VERRUN] 2 blocking findings, 1 note · the orchestrator revises the plan now · "
                                     f"{UNNEEDED}", MARK)
-        self.assertEqual(lines[at - 1], f"  - note: {NOTE['text']}", f"{MARK} after the last reviewer's findings")
+        # The reviewers answer in parallel, so either can be printed last: the line follows both of them.
+        self.assertIn(lines[at - 1], (f"  - note: {NOTE['text']}", f"  - blocking: {SECOND['text']}"),
+                      f"{MARK} directly after the last reviewer's findings")
+        last = max(index for index, line in enumerate(lines) if line.startswith(("[TESTER]", "[ARCHITECT]")))
+        self.assertLess(last, at, f"{MARK} after the findings of every reviewer")
         self.assertEqual(lines[at + 1], "[VERRUN] CHANGES_REQUIRED · Reconcile independent findings into the revised plan",
                          f"{MARK} directly before the task moves")
 
