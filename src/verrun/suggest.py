@@ -268,6 +268,14 @@ def known_match(cfg, entries, title, request):
     return None
 
 
+def uncommitted(root, base, folder):
+    """True when a tracked file differs from HEAD, or an untracked file of the workspace exists. With a folder, only
+    paths under it count. A rename is listed as two paths, so it counts when either one is inside the folder."""
+    changed = git_read(root, "diff", "HEAD", "--name-only", "--no-renames", "-z").split(b"\0")
+    names = [name.decode("utf-8", "surrogateescape") for name in changed if name] + list(base["untracked"])
+    return any(not folder or name.startswith(folder + "/") for name in names)
+
+
 def search(root, cfg, local, providers, kind, scope):
     """Check consent and quota, make the one call, and check what came back. Returns what is shown.
 
@@ -283,7 +291,7 @@ def search(root, cfg, local, providers, kind, scope):
         raise Blocked(f"{NAMES.get(model['provider'], model['provider'])} has said that it refuses calls until "
                       f"{until}. No model call was started.") from None
     base = identity(root, cfg)
-    dirty = bool(git_read(root, "status", "--porcelain").strip())
+    dirty = uncommitted(root, base, folder)
     prompt = prompt_for(root, cfg, local, kind, folder)
     home = safe_path(local, FOLDER)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
