@@ -119,6 +119,33 @@ def context_only(root):
         return tomllib.load(source).get("build_verification") == CONTEXT_ONLY
 
 
+def accepted_checks(root):
+    """The checks of [quality] in the shared .verrun/verrun.toml, one line per check, as configured (not run).
+    Only the shared file is read, never verrun.local.toml. [] when there is nothing to give a model: no file,
+    an unreadable one, the context-only settings, or no usable [[quality.checks]] entry."""
+    try:
+        with (root / SHARED).open("rb") as source:
+            shared = tomllib.load(source)
+    except (OSError, ValueError):
+        return []
+    if shared.get("build_verification") == CONTEXT_ONLY:
+        return []
+    quality = shared.get("quality")
+    entries = quality.get("checks") if isinstance(quality, dict) else None
+    if not isinstance(entries, list):
+        return []
+    lines = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        argv = entry.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
+            continue
+        name = entry.get("name")
+        lines.append(f"  {name if isinstance(name, str) and name else 'check'}: {' '.join(argv)}")
+    return lines
+
+
 def shared_text(root):
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-") or "project"
     return "\n".join([
@@ -509,11 +536,15 @@ def overview_text(found):
     return "\n".join(lines)
 
 
-def evidence(found):
-    """The text a model gets: the overview and the files it rests on. Nothing else from the repository."""
+def evidence(found, checks=()):
+    """The text a model gets: the overview and the files it rests on. Nothing else from the repository.
+    checks: the lines of accepted_checks, given as configured and not run."""
     parts = [overview_text(found).replace(str(found["root"]), found["root"].name)]
     for name, text in found["texts"].items():
         parts.append(f"\n===== {name} =====\n{text}")
+    if checks:
+        parts.append(f"\n===== {SHARED} [quality] =====\nChecks in {SHARED}, accepted by a person as the checks "
+                     "of this project (configured, not run):\n" + "\n".join(checks))
     return "\n".join(parts)
 
 
@@ -657,13 +688,19 @@ def wanted_documents(found):
     return [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
 
 
-def prompt_for(engine, found, wanted):
+def prompt_for(engine, found, wanted, checks=None):
+    if checks is None:
+        checks = accepted_checks(found["root"])
     kept = [name for name in DOCUMENTS if name not in wanted and name in found["texts"]]
     existing = ("" if not kept else
                 f"\n{' and '.join(kept)} already exists and stays as it is. It is part of the evidence; keep the new "
                 "document consistent with it.\n")
+    instruction = (f" The checks listed under {SHARED} in the evidence were accepted by a person as the checks of "
+                   "this project: give their commands as the build and test commands, and do not mark them as not "
+                   "yet verified. They are configured, not run: do not claim that the build or the tests pass."
+                   if checks else "")
     return prompts.fill("init/documents", documents=" and ".join(wanted), existing=existing,
-                        evidence=evidence(found))
+                        evidence=evidence(found, checks), checks=instruction)
 
 
 def plain(text):
@@ -756,7 +793,8 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         if found["documents"][name] == "empty":
             out(f"{name} exists but is empty. Verrun replaces an empty file only with your yes below, "
                 "and only while it is still empty.")
-    prompt = prompt_for(engine, found, wanted)
+    checks = accepted_checks(root)
+    prompt = prompt_for(engine, found, wanted, checks)
     digest = hashlib.sha256(prompt.encode()).hexdigest()
     earlier = saved_draft(root, digest, wanted)
     drafts = None
@@ -784,7 +822,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         model, keep = choose(root, cfg, ask, run, out, then)
         if model is None:
             return False
-        sent = list(found["texts"])
+        sent = list(found["texts"]) + ([SHARED] if checks else [])
         claude = model["provider"] == "claude"
         out("\n".join([
             "", f"One model call drafts {' and '.join(wanted)}.",
