@@ -469,6 +469,17 @@ def commit_offer(flow):
     return None
 
 
+def not_committed(flow):
+    """The last line of a command in which the final approval was given without a commit."""
+    if getattr(flow, "uncommitted", False):
+        progress.say(f"[VERRUN] {flow.task['id']} is approved but not committed. "
+                     f"Commit it with: {views.command(flow, 'commit')}")
+
+
+def nothing_committed(flow):
+    return f"[VERRUN] Nothing was committed. Commit it with: {views.command(flow, 'commit')}"
+
+
 def commit_command(flow, first=None, *, approved=False):
     """Put the approved candidate on a branch of its own as one commit. Nothing is merged, pushed or applied.
 
@@ -486,10 +497,18 @@ def commit_command(flow, first=None, *, approved=False):
                              f"  Branch    {planned['branch']}, new, from the approved baseline {planned['base'][:10]}",
                              f"  Files     {', '.join(planned['files'])}",
                              f"  Message   {planned['message'].splitlines()[0]}"]), flush=True)
-            if not approved and not affirmative(terminal_answer(
-                    "\nYour working tree, your index and the branch you are on are not touched.\n"
-                    "Create this branch and commit? y or yes creates it, Enter or n declines: ")):
+            confirmed = approved
+            if not approved:
+                try:
+                    confirmed = affirmative(terminal_answer(
+                        "\nYour working tree, your index and the branch you are on are not touched.\n"
+                        "Create this branch and commit? y or yes creates it, Enter or n declines: "))
+                except KeyboardInterrupt:
+                    progress.say("\n" + nothing_committed(flow))
+                    return 130
+            if not confirmed:
                 print(f"Nothing was created. {planned['position']}")
+                progress.say(nothing_committed(flow))
                 return 1
             made = commit.create(flow.root, planned)
             print(f"Committed {made[:10]} on {planned['branch']}. Nothing was merged or pushed.")
@@ -569,12 +588,13 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     stored; the answer comes from Auto.refusal instead of the terminal.
     """
     def approve(name):
-        asked, wanted, planned, refused = [], [], [], []
+        asked, wanted, planned, refused, offered = [], [], [], [], []
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
 
         def confirm(label, binding):
             asked.append(label)
             offer = commit_offer(flow) if label == "final" else None
+            offered[:] = [bool(offer)]
             planned[:] = []
             calls = None
             try:
@@ -620,6 +640,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             if wanted == [True]:
                 print(flush=True)
                 commit_command(flow, approved=True)
+            elif asked and asked[-1] == "final" and offered == [True]:
+                flow.uncommitted = True  # approved without a commit: the command says so as its last line
         elif refused:
             progress.say(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
                          f"A person decides from here: {views.command(flow, 'approve')}")
@@ -1357,6 +1379,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                                          screen=screen):
                     return 1
                 describe(flow)
+                not_committed(flow)
                 return 0
             if not flow.providers.subscription:
                 setup_required(SUBSCRIPTION_REASON, typed)
@@ -1464,7 +1487,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             if flow.data["stage"] == "COMPLETED" and worktree.exists(root, state.directory, task["id"]):
                 print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
             if auto:
-                return auto_result(flow)
+                code = auto_result(flow)
+                not_committed(flow)
+                return code
+            not_committed(flow)
             return 0
         except KeyboardInterrupt:
             flow.providers.cancel.set()

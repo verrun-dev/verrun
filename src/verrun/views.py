@@ -355,14 +355,17 @@ def following(flow, attention):
                 "commands": [command(flow, "diff"), command(flow, "approve")]}
     if stage == "COMPLETED":
         path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+        known = True
         try:
             made = commit.recorded(flow.root, flow.candidate_hash())
         except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
             made = None  # status never fails on Git: it then names the command, which checks again
+            known = False  # Git was not read, so it is not known that nothing is committed
         if made:
             return {"text": f"Committed as {made[0][:10]}" + (f", in {', '.join(made[1])}" if made[1] else "")
                             + ". Nothing is merged or pushed for you.", "commands": [command(flow, "diff")]}
-        return {"text": "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
+        return {"text": ("Not committed yet. " if known else "")
+                        + "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
                         "or pushed for you.",
                 "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
     return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
