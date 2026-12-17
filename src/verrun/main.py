@@ -1272,18 +1272,32 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if args.task and not find(args.task):
             raise Blocked(f"Unknown task: {args.task}. See {cli()} list.")
         blocks = []
+        kinds = []
         order = {entry["id"]: index for index, entry in enumerate(views.task_list(root, cfg, local))}
         for task in ([find(args.task)] if args.task
                      else sorted(cfg["tasks"].values(), key=lambda item: order[item["id"]])):
             flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
             flow.collect_runs()  # count every finished call, also while a live command waits for an answer
-            info = views.status(flow, look(flow))
+            info = views.status(flow, look(flow), settled=True)
             detail = views.technical(flow) if args.verbose or args.json else None
             blocks.append({**info, "technical": detail} if args.json else views.status_text(info, detail))
+            if not args.json and not args.task:
+                kinds.append(views.openness(flow, info))
         if args.json:
             emit({"tasks": blocks})
         else:
-            print("\n\n".join(blocks) if blocks else views.list_text([]))
+            if args.task:
+                print("\n\n".join(blocks))
+            else:
+                shown = [text for kind in ("waiting", "open") for text, own in zip(blocks, kinds) if own == kind]
+                if shown:
+                    print("\n\n".join(shown))
+                elif blocks:
+                    print("No open tasks.")
+                else:
+                    print(views.list_text([]))
+                if finished := kinds.count("finished"):
+                    print(("\n" if shown else "") + views.finished_line(finished))
             section = views.quota_section(local) if not args.task else ""
             if section:
                 print("\n" + section)

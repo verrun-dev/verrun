@@ -355,12 +355,7 @@ def following(flow, attention):
                 "commands": [command(flow, "diff"), command(flow, "approve")]}
     if stage == "COMPLETED":
         path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-        known = True
-        try:
-            made = commit.recorded(flow.root, flow.candidate_hash())
-        except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
-            made = None  # status never fails on Git: it then names the command, which checks again
-            known = False  # Git was not read, so it is not known that nothing is committed
+        made, known = commit_lookup(flow)
         if made:
             return {"text": f"Committed as {made[0][:10]}" + (f", in {', '.join(made[1])}" if made[1] else "")
                             + ". Nothing is merged or pushed for you.", "commands": [command(flow, "diff")]}
@@ -415,8 +410,19 @@ def tests_first_text(shown):
     return text + (" (before the test correction)" if shown.get("stale") else "")
 
 
-def status(flow, attention=None):
-    """Everything the status view says, as data. The text view and --json both come from this."""
+def commit_lookup(flow):
+    """Git's answer for the candidate as (commit, known). status never fails on Git: when Git cannot be read,
+    the commit is None and known is False, so it is not known that nothing is committed."""
+    try:
+        return commit.recorded(flow.root, flow.candidate_hash()), True
+    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
+        return None, False
+
+
+def status(flow, attention=None, *, settled=False):
+    """Everything the status view says, as data. The text view and --json both come from this.
+    Only the status command passes settled: a cancelled task then waits for no approval and is not working.
+    show, describe and report still show a drifted cancelled task as waiting, by design and out of scope."""
     data = flow.data
     done, current, left = progress(data, flow.planned())
     calls = {}
@@ -425,11 +431,14 @@ def status(flow, attention=None):
     reused = data.get("reused", [])
     pipeline = flow.cfg["pipelines"][flow.pipeline]
     stage = effective_stage(data)
-    approval = pending_approval(data, attention)
+    cancelled = settled and data["stage"] == "CANCELLED"
+    approval = None if cancelled else pending_approval(data, attention)
     timing = read_timing(data, approval)
     following = ({"text": "Verrun is working. Refresh this view to follow the running task.",
                   "commands": [command(flow, "status")]}
                  if timing["activity"] == "working" and not attention else next_step(flow, attention))
+    if cancelled and timing["activity"] == "working":
+        timing = {**timing, "activity": "cancelled"}
     return {
         "id": flow.task["id"],
         "title": task_title(flow.root, flow.task, data),
@@ -461,6 +470,25 @@ def status(flow, attention=None):
         "tests_before_implementation": tests_first_status(data),
         **({"recheck": note} if (note := flow.recheck_note()) else {}),
     }
+
+
+def openness(flow, info):
+    """finished, waiting or open for a task, from the info of status(..., settled=True)."""
+    if info["stage"] == "CANCELLED":
+        return "finished"
+    if info["stage"] == "COMPLETED":
+        made, known = commit_lookup(flow)
+        if made:
+            return "finished"
+        if known:
+            return "waiting"
+    return "waiting" if info["needs_approval"] else "open"
+
+
+def finished_line(count):
+    if count == 1:
+        return f"1 finished task is not shown. See it with: {cli()} list"
+    return f"{count} finished tasks are not shown. See them with: {cli()} list"
 
 
 def technical(flow):
