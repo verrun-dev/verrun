@@ -110,7 +110,7 @@ class ShapeTest(Folder):
         data = self.loads(proposal(root)["text"])
         self.assertEqual(data["quality"]["modules"], ["api", "core"])
         self.assertIn("{module}", data["quality"]["red"]["argv"])
-        self.assertEqual(sorted(data["quality"]["checks"][0]["reports"]), ["api", "core"])
+        self.assertEqual(sorted(data["quality"]["checks"][0]["reports"]), ["core"])  # api has no tests
         self.assertEqual(data["workspace"]["prefixes"], ["api/", "core/"])
         self.assertEqual(data["classification"]["test_directories"], ["*/src/test"])
 

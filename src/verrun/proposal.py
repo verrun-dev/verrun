@@ -129,7 +129,9 @@ def maven(root, names, read, project):
     reports = "target/surefire-reports/TEST-*.xml"
     red = ["mvn", "-B", "-ntp", *(["-pl", "{module}"] if modules else []), "clean", "test", "-Dtest={class}"]
     verify = ["mvn", "-B", "-ntp", "clean", "verify"]
-    groups = ", ".join(f"{json.dumps(module)} = {json.dumps(f'{module}/{reports}')}" for module in modules)
+    tested = [module for module in modules if any(name.startswith(module + "/src/test/") for name in tests)]
+    untested = [module for module in modules if module not in tested]
+    groups = ", ".join(f"{json.dumps(module)} = {json.dumps(f'{module}/{reports}')}" for module in tested)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         'build_directories = ["target"]', "",
@@ -152,6 +154,9 @@ def maven(root, names, read, project):
                 (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
+    if untested:
+        evidence.append(f"no test files under src/test in {', '.join(untested)}: they write no report, so reports "
+                        "names none of them; a module needs a line under reports once it gets its first test")
     if said:
         evidence.append(said)
     return {"shape": "a Maven project", "text": "\n".join(lines) + "\n", "evidence": evidence,
