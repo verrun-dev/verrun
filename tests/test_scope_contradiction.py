@@ -184,12 +184,12 @@ class AutomaticRunTest(ScopeMentionRun):
 
     def test_a_file_named_under_requirements_stops_the_run_before_the_first_writing_call(self):
         self.add(PROPERTIES)
-        self.sections = {"Requirements": f"1. Read the port from `{PROPERTIES}`, then encode the path."}
+        self.sections = {"Requirements": f"1. Set the port in `{PROPERTIES}`, then encode the path."}
         self.stopped_for_the_file(PROPERTIES)
 
     def test_a_bare_name_that_one_file_has_stops_the_run(self):
         self.add(PROPERTIES)
-        self.sections = {"Requirements": "1. Read the port from application.properties."}
+        self.sections = {"Requirements": "1. Set the port in application.properties."}
         self.stopped_for_the_file(PROPERTIES)
 
     def test_a_file_named_only_under_out_of_scope_does_not_stop_it(self):
@@ -211,6 +211,11 @@ class AutomaticRunTest(ScopeMentionRun):
     def test_a_file_the_specification_says_stays_as_it_is_does_not_stop_it(self):
         self.add(PROPERTIES)
         self.sections = {"Scope": f"Change {legacy.PROD_PATH}.", "Requirements": f"1. Make no change to {PROPERTIES}."}
+        self.shown_and_not_stopped(PROPERTIES)
+
+    def test_a_file_the_specification_only_reads_does_not_stop_it(self):
+        self.add(PROPERTIES)
+        self.sections = {"Requirements": f"1. Read the port from {PROPERTIES}."}
         self.shown_and_not_stopped(PROPERTIES)
 
     def test_a_file_a_task_may_change_is_shown_and_does_not_stop_it(self):
@@ -235,7 +240,7 @@ class ScopeApprovalTest(ScopeMentionRun):
         self.assertIsNone(app.Auto(typed=auto.TYPED).refusal(flow, "baseline", None, None), MARK)
 
     def test_the_automatic_refusal_names_the_file_at_the_scope_approval_only(self):
-        flow = self.refined({"Requirements": f"1. Read the port from {PROPERTIES}."}, PROPERTIES)
+        flow = self.refined({"Requirements": f"1. Set the port in {PROPERTIES}."}, PROPERTIES)
         run = app.Auto(typed=auto.TYPED)
         reason = run.refusal(flow, "baseline", None, None)
         self.assertIsNotNone(reason, MARK)

@@ -13,6 +13,8 @@ REPORTED = ("Scope", "Requirements", "Acceptance criteria")
 assert set(REPORTED) <= set(HEADINGS)
 LIMIT = 10  # paths named in one message; the rest are counted
 KEPT = re.compile(r"\b(not|no|never|unchanged|untouched|without)\b|n't\b", re.IGNORECASE)
+ASKED = re.compile(r"\b(add|append|chang|creat|delet|edit|extend|insert|modif|put|remov|renam|replac|rewrit|set|updat|writ)",
+                   re.IGNORECASE)
 SPLIT = re.compile(r"[\s`'\"()\[\]{}<>,;:*|]+")
 
 
@@ -37,7 +39,8 @@ def named_outside(spec, files, scope, *, changed=False):
     """Workspace files named in the reported sections that are not in scope, in order of first mention.
 
     A token counts when it is the full path of a file, or a name with a dot that exactly one file has.
-    With changed, a sentence that says what is not done, such as "make no change to pom.xml", names nothing."""
+    With changed, only a sentence that asks for a change counts: not one that reads the file, and not one that says
+    what is not done, such as "make no change to pom.xml"."""
     files = list(files)
     known = set(files)
     names = Counter(posixpath.basename(path) for path in files)
@@ -46,7 +49,7 @@ def named_outside(spec, files, scope, *, changed=False):
     found = {}
     text = section_text(spec)
     if changed:
-        text = "\n".join(part for part in re.split(r"(?<=[.;])\s+|\n", text) if not KEPT.search(part))
+        text = "\n".join(part for part in re.split(r"(?<=[.;])\s+|\n", text) if ASKED.search(part) and not KEPT.search(part))
     for token in SPLIT.split(text):
         token = token[2:] if token.startswith("./") else token
         token = token.rstrip(".")
