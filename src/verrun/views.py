@@ -17,7 +17,7 @@ from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
 from .display import effort_text
 from .intake import with_test_updates
-from .progress import cut_command
+from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
 from . import scope_mentions
 from .providers import effort_of, redact
 from .rules import any_cut, findings_record, shown_finding
@@ -371,6 +371,8 @@ def following(flow, attention):
             # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
             return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
                     "commands": [command(flow, "refine", live=True)]}
+        if limit_stop(data):
+            return limit_next(flow)
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
                 else "Fix what stopped it, then continue from the saved checkpoint.")
         return {"text": text, "commands": [command(flow, "resume", live=True)]}
@@ -481,7 +483,7 @@ def status(flow, attention=None, *, settled=False):
         timing = {**timing, "activity": "cancelled"}
     return {
         "id": flow.task["id"],
-        "title": task_title(flow.root, flow.task, data),
+        "title": printable(task_title(flow.root, flow.task, data)),
         "kind": flow.task.get("kind"),
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
@@ -503,7 +505,7 @@ def status(flow, attention=None, *, settled=False):
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "quota": latest_quota(data.get("runs", [])),
-        "stopped": stopped_reason(data, attention),
+        "stopped": printable(stopped_reason(data, attention)),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": approval or timing["approval"],
         "next": following,
@@ -550,13 +552,17 @@ def technical(flow):
     }
 
 
-def rows(pairs, minimum=0):
-    """Label and value lines with the values aligned; continuation values go under the first."""
+def rows(pairs, minimum=0, tints=None):
+    """Label and value lines with the values aligned; continuation values go under the first.
+    tints: a colour for the labels it names, put round the label before the padding."""
     width = max(minimum, *(len(label) for label, _ in pairs))
     lines = []
     for label, value in pairs:
         first, *rest = value if isinstance(value, list) else [value]
-        lines.append(f"  {label.ljust(width)}  {first}")
+        shown = label.ljust(width)
+        if tints and label in tints:
+            shown = tints[label] + label + RESET + " " * (width - len(label))
+        lines.append(f"  {shown}  {first}")
         lines += [f"  {' ' * width}  {item}" for item in rest]
     return lines
 
@@ -585,8 +591,129 @@ def timing_rows(timing):
     return [("Activity", activity), ("Time", f"{recorded} · {models}")]
 
 
-def status_text(info, detail=None, *, full=False):
-    """The status block. `full` adds the approved scope, `detail` the identities behind --verbose."""
+# The reasons after which a resume and a higher --max-calls give no new correction: the correction limit
+# (workflow.py:2068), the RED retry limit (workflow.py:1714) and the plan revision limit (workflow.py:2150).
+LIMIT_STOPS = ("Correction limit reached", "RED assertion was not demonstrated after", "Plan revision limit reached")
+CALL_LIMIT = re.compile(r"Model call limit reached: (\d+) of (\d+) used")  # LimitReached, workflow.py:62
+EXTRA_CALLS = re.compile(r"Waiting for your yes to (\d+) model call")  # Workflow.spend, workflow.py
+BY_OWNER = "Interrupted by owner"  # the note of a Ctrl-C (main.py): the block says it in its own words
+NO_NEW_CORRECTION = "Going on from the checkpoint or a higher --max-calls gives no new correction."
+
+
+def one_line(text):
+    """Text from a model or a file on one printable line: no newline, no escape sequence."""
+    return " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
+
+
+def limit_stop(data):
+    """A task blocked at a limit that no resume and no higher --max-calls moves on."""
+    return data.get("stage") == "BLOCKED" and (stopped_reason(data) or "").startswith(LIMIT_STOPS)
+
+
+def limit_next(flow):
+    """Look at it, then finish it by hand or give it up: the commands that can succeed after a limit stop."""
+    data = flow.data
+    if data.get("edits") or data.get("exported_diff"):
+        look, what = command(flow, "diff"), "the findings and the candidate"
+    elif data.get("plan"):
+        look, what = command(flow, "show", "--plan"), "the plan"
+    else:
+        look, what = command(flow, "show"), "the task"
+    return {"text": f"Read {what}, then finish it yourself or give it up. {NO_NEW_CORRECTION}",
+            "commands": [look, command(flow, "close", "--delivered-by-hand"), command(flow, "cancel")]}
+
+
+def calls_needed(flow):
+    """The model calls the task waits for, the final review after a correction included; None when not known."""
+    data = flow.data
+    try:
+        stage = effective_stage(data)
+        roles = roles_for(flow, stage)
+        if not roles:
+            return None
+        needed, allowance = len(roles), data.get("model_calls")
+        if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
+            needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
+        elif stage == "FINAL_REVIEW" and flow.security_review() and not data.get("security_final_review"):
+            needed += 1  # the security review is still to come, and the code review after it
+        elif stage == "IMPLEMENTATION" and (data.get("corrections", 0) > 0 or flow.review_corrections()):
+            needed += 2 if flow.security_review() else 1  # the final reviews that follow a correction
+        return needed if needed > 0 else None
+    except (Blocked, KeyError, AttributeError, TypeError):
+        return None
+
+
+def over_limit(flow, reason, total):
+    """(calls used, calls needed or None) when the task stopped because --max-calls leaves no room, else None.
+
+    Two stops say so: the limit itself, and an automatic run that may not take the extra calls a correction needs."""
+    if match := CALL_LIMIT.search(reason):
+        return int(match.group(1)), calls_needed(flow)
+    match, limit = EXTRA_CALLS.match(reason), (flow.data.get("autonomy") or {}).get("limit")
+    if not match or limit is None:
+        return None
+    needed = max(int(match.group(1)), calls_needed(flow) or 0)
+    return (total, needed) if total + needed > limit else None
+
+
+def safe_text(flow):
+    """What is safe, from the saved state only: a candidate, its last checks and a commit."""
+    data = flow.data
+    saved = bool(data.get("edits") or data.get("exported_diff"))
+    parts = ["The candidate and the evidence are saved." if saved else "No candidate is saved yet."]
+    try:
+        if saved and data.get("verified_candidate") == flow.candidate_hash():
+            parts.append("Its last checks passed.")
+    except (KeyError, TypeError, AttributeError):
+        pass
+    made, known = commit_lookup(flow)
+    if made:
+        parts.append(f"Committed as {made[0][:10]}.")
+    elif known:
+        parts.append("Nothing was committed.")
+    return " ".join(parts)
+
+
+def stop_block(flow, info, setup=None):
+    """The last block of a stop: rows of (label, sentences, commands, tone). None unless the task is blocked,
+    failed, paused or waits for the owner. The next step is the one of the status, except for a used-up --max-calls."""
+    stage, waiting = info["stage"], None if setup else info.get("needs_approval")
+    if stage in {"COMPLETED", "CANCELLED"} or not (setup or stage in {"BLOCKED", "FAILED", "PAUSED"} or waiting):
+        return None
+    reason = setup[0] if setup else info["stopped"]  # setup: (reason, command) of a run that stopped for a consent
+    shown = one_line(reason) if reason else f"Waiting for your approval of the {waiting}"
+    if shown.startswith(BY_OWNER):
+        shown = "You interrupted the run; the checkpoint is saved"
+    following = ({"text": "Give this project your consent, then continue.",
+                  "commands": [f"{cli()} setup", one_line(setup[1])]} if setup else info["next"])
+    text, commands = following["text"], list(following["commands"])
+    if stage == "PAUSED" and not setup and (spent := over_limit(flow, reason or "", info["model_calls"]["total"])):
+        used, needed = spent
+        text = (f"N is the most calls the task may use in all. It has used {used}."
+                + (f" It needs {needed} more." if needed else "") + " Raising the limit is your decision.")
+        # Not a command to copy as it is: the limit in force is used up, and the engine never proposes a higher one.
+        commands = ["Type " + command(flow, "resume", "--auto", "--max-calls", "N")]
+    first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
+    return [(first[0], [f"{info['id']} · {shown}"], [], first[1]),
+            ("SAFE", [safe_text(flow)], [], BOLD),
+            ("NEXT", [text], commands, BOLD_CYAN)]
+
+
+def stop_block_text(block, colour=False):
+    """The block as lines. With colour the labels have their tone and the commands are bold; nothing else is."""
+    width = len(block[0][0]) + 2
+    lines = []
+    for label, sentences, commands, tone in block:
+        items = [(text, False) for text in sentences] + [(text, True) for text in commands]
+        for index, (text, is_command) in enumerate(items):
+            head = (" " * width if index else (tone + label + RESET if colour else label) + " " * (width - len(label)))
+            lines.append(head + (BOLD + text + RESET if colour and is_command else text))
+    return "\n".join(lines)
+
+
+def status_text(info, detail=None, *, full=False, colour=False):
+    """The status block. `full` adds the approved scope, `detail` the identities behind --verbose.
+    colour: the labels Stopped and Next in the colour of STOPPED and NEXT of the stop block."""
     pairs = [("Status", info["status"]), *timing_rows(info["timing"])]
     facts = [info["pipeline"],
              *(value for value in (info["kind"], info["priority"]) if value),
@@ -647,7 +774,8 @@ def status_text(info, detail=None, *, full=False):
         pairs.append(("Stopped", info["stopped"]))
     if info["needs_approval"]:
         pairs.append(("Approve", f"the {info['needs_approval']}"
-                      + ("" if info["needs_approval"] == "new baseline" else " is waiting for you")))
+                      + ("" if info["needs_approval"] == "new baseline" else " are waiting for you"
+                         if info["needs_approval"] == "extra model calls" else " is waiting for you")))
     pairs.append(("Next", [info["next"]["text"], *info["next"]["commands"]]))
     if detail:
         pairs.append(("Stage", info["stage"] + (f" (resumes {info['resume_stage']})" if info["resume_stage"] else "")))
@@ -660,7 +788,9 @@ def status_text(info, detail=None, *, full=False):
         if detail["seconds_by_stage"]:
             pairs.append(("Seconds", ", ".join(f"{k} {v}" for k, v in detail["seconds_by_stage"].items())))
     title = f"{info['id']} · {info['title']}" if info["title"] else info["id"]
-    return "\n".join([title, *rows(pairs, 10)])  # one width for every task, so a list of them lines up
+    tints = ({"Stopped": BOLD_YELLOW if info["stage"] == "PAUSED" else BOLD_RED, "Next": BOLD_CYAN}
+             if colour else None)
+    return "\n".join([title, *rows(pairs, 10, tints)])  # one width for every task, so a list of them lines up
 
 
 def task_list(root, cfg, local):

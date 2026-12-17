@@ -34,6 +34,24 @@ def interactive(stream):
     return "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
 
 
+CI_VARIABLES = ("CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL",
+                "TEAMCITY_VERSION")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # every control character but the tab and the newline
+
+
+def coloured(stream):
+    """Whether the stop block and the status labels get colour: an interactive terminal, and not in CI."""
+    return interactive(stream) and not any(os.environ.get(name) for name in CI_VARIABLES)
+
+
+def printable(text):
+    """Text from a model or a file made safe to print. Text with no control character is returned as it is, so an
+    engine message keeps its lines; any other is put on one line with the control characters as spaces."""
+    if not text or not _CONTROL.search(str(text)):
+        return text
+    return " ".join(_CONTROL.sub(" ", str(text)).split())
+
+
 def _width():
     columns = shutil.get_terminal_size().columns
     return columns if columns > 0 else 80
@@ -79,6 +97,7 @@ VERDICT = {"APPROVED": "\x1b[32m", "DELIVERED": "\x1b[32m", "passed": "\x1b[32m"
 BOLD = "\x1b[1m"
 GREEN_BOLD = "\x1b[1;32m"
 GREEN, YELLOW, RED = "\x1b[32m", "\x1b[33m", "\x1b[31m"
+BOLD_RED, BOLD_YELLOW, BOLD_CYAN = BOLD + RED, BOLD + YELLOW, TAG  # the stop block: STOPPED, PAUSED and YOUR DECISION, NEXT
 RED_ENDING = " · the new tests must fail here"  # the RED check's exit line says why it fails, on every output
 STAGE = {"BLOCKED": RED, "FAILED": RED, "CANCELLED": RED, "COMPLETED": GREEN, "PAUSED": YELLOW,
          "CHANGES_REQUIRED": YELLOW, "PLAN_APPROVAL_REQUIRED": YELLOW, "FINAL_APPROVAL_REQUIRED": YELLOW}
@@ -180,6 +199,7 @@ def shorten(command):
 def say(text):
     """Print a permanent line whole; a live line is cleared first and drawn again if something still runs."""
     global _drawn, _state_last
+    text = printable(text)
     with _lock:
         stream = sys.stdout
         _release(stream)

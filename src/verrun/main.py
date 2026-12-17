@@ -247,6 +247,7 @@ def ask_for_more(flow):
 
 def setup_required(reason, then):
     """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
+    _setup[:] = [(reason, then)]  # the stop block of this command says the same
     progress.say("\n".join(["", "[VERRUN] Verrun setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
                             "Then:", f"  {then}", "", "No model call was started."]))
 
@@ -779,7 +780,8 @@ def look(flow):
 def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
     """Print where the task is, why it stopped if it did, and the exact command that comes next."""
     info = views.status(flow, attention)
-    print("\n" * gap + views.status_text(info, views.technical(flow) if verbose else None, full=full), flush=True)
+    print("\n" * gap + views.status_text(info, views.technical(flow) if verbose else None, full=full,
+                                         colour=progress.coloured(sys.stdout)), flush=True)
     return info
 
 
@@ -1157,14 +1159,48 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
     return None
 
 
+_depth = 0  # how many commands are running inside each other: only the outermost one ends with the stop block
+_subject = []  # (root, cfg, task, args) of the task the outermost command works on
+_setup = []  # (reason, command) when the outermost command stopped for a consent that is missing
+
+
+def print_stop_block():
+    """The last block of a stopped task, from the state as it is saved now. Never hides or changes what the command did."""
+    if not _subject:
+        return
+    root, cfg, task, args = _subject[0]
+    try:
+        local = safe_path(root, cfg["verrun"]["local_directory"])
+        flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
+        flow.collect_runs()
+        if getattr(args, "auto", False):  # the commands it prints continue the run as the run's own Next row does
+            limit = getattr(args, "max_calls", None)
+            flow.auto_flags = lambda: ["--auto", *(["--max-calls", str(limit)] if limit is not None else [])]
+        block = views.stop_block(flow, views.status(flow, look(flow), settled=True), _setup[0] if _setup else None)
+        if block:
+            print("\n" + views.stop_block_text(block, progress.coloured(sys.stdout)), flush=True)
+    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
+        pass
+
+
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
     """Run one command with colour and air on for its duration (they apply on an interactive terminal only).
     The setting of the caller is restored when the command ends, so a chained command nests correctly."""
+    global _depth
+    outermost = _depth == 0
+    if outermost:
+        _subject.clear()
+        _setup.clear()
     previous = progress.style(True)
+    _depth += 1
     try:
-        return _main(argv, root, session=session, chained=chained, typed=typed, carried=carried)
+        code = _main(argv, root, session=session, chained=chained, typed=typed, carried=carried)
     finally:
+        _depth -= 1
         progress.style(previous)
+    if outermost:  # only after a normal return: an error that reaches run() is printed after this, and stays last
+        print_stop_block()
+    return code
 
 
 def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
@@ -1267,6 +1303,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
                 auto or (cfg["verrun"].get("interactive", True) and at_terminal())):
+            _subject[:] = [(root, cfg, task, args)]
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
         print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
@@ -1353,6 +1390,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "status":
         if args.task and not find(args.task):
             raise Blocked(f"Unknown task: {args.task}. See {cli()} list.")
+        if args.task and not args.json:
+            _subject[:] = [(root, cfg, find(args.task), args)]
         blocks = []
         kinds = []
         order = {entry["id"]: index for index, entry in enumerate(views.task_list(root, cfg, local))}
@@ -1362,7 +1401,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             flow.collect_runs()  # count every finished call, also while a live command waits for an answer
             info = views.status(flow, look(flow), settled=True)
             detail = views.technical(flow) if args.verbose or args.json else None
-            blocks.append({**info, "technical": detail} if args.json else views.status_text(info, detail))
+            blocks.append({**info, "technical": detail} if args.json
+                          else views.status_text(info, detail, colour=progress.coloured(sys.stdout)))
             if not args.json and not args.task:
                 kinds.append(views.openness(flow, info))
         if args.json:
@@ -1397,6 +1437,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         raise Blocked(f"Unknown pipeline: {args.pipeline}")
     directory = safe_path(local, task["id"])
     state = State(directory, task, None if command == "refine" else args.pipeline)
+    if command in {"run", "resume"}:
+        _subject[:] = [(root, cfg, task, args)]
     dry = getattr(args, "dry_run", False)
     if command in {"worktree", "commit"}:
         state.command = command
