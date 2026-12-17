@@ -19,7 +19,7 @@ from .core import (STAGE_ROLES, Blocked, VerrunError, assigned_role, atomic_writ
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
-from .core import build_folder_problem, check_programs, enumerate_source
+from .core import build_folder_problem, check_programs, enumerate_source, git_read
 from .quality import java_runtimes
 from . import progress
 
@@ -144,6 +144,31 @@ def source_problem(root, cfg):
     return build_folder_problem(names, cfg["quality"].get("build_directories", []))
 
 
+def repository_state(root):
+    """Where this checkout stands, for the next step: whether HEAD resolves and whether a task is registered.
+
+    commit is True or False, or None when it is unknown (no .git here, or Git could not say). tasks follows the
+    files load_tasks reads, listed without parsing them. A read-only Git query with fixed arguments and a file
+    listing: no model call, no build, no check.
+    """
+    commit = None
+    if (root / ".git").exists():
+        try:
+            git_read(root, "rev-parse", "--verify", "--quiet", "HEAD")
+            commit = True
+        except subprocess.CalledProcessError as error:
+            commit = False if error.returncode == 1 else None
+        except (subprocess.SubprocessError, OSError):
+            commit = None
+    try:
+        tasks = any(not directory.is_symlink() and directory.is_dir() and re.fullmatch(r"F\d{3,}", directory.name)
+                    and (directory / "intake.json").is_file()
+                    for directory in (root / ".verrun" / "local" / "tasks").glob("F[0-9]*"))
+    except OSError:
+        tasks = False
+    return {"commit": commit, "tasks": tasks}
+
+
 def survey(root, cfg, which=shutil.which, *, auth=False):
     """What this machine has, as data: doctor prints it, setup acts on it, --json returns it.
 
@@ -172,6 +197,8 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
                   "java": {str(v): (runtimes[v][1] if v in runtimes else None) for v in required}},
         # A source file where the checks may write: no task could be verified, so it is said before one starts.
         "source_problem": source_problem(root, cfg),
+        # Whether a commit exists and a task is registered: the next step follows the repository.
+        "repository": repository_state(root),
         "recommended": {**{name: find_tool(name, which) for name in TOOLS}, "rg": which("rg")},
         "install_hint": install_hint([name for name in TOOLS if not find_tool(name, which)], which),
         "local_configuration": (root / LOCAL_FILE).is_file(),
@@ -239,7 +266,8 @@ def ready(found):
 
 
 def next_steps(found):
-    """The one recommendation, as commands: install, check again, sign in to agy, run setup, or start a task."""
+    """The one recommendation, as commands: install, check again, sign in to agy, run setup, or follow the
+    repository: commit the files first, then check, then start a task."""
     states = {found["providers"][name].get("sign_in", {}).get("state") for name in found.get("used", [])}
     gemini = found["providers"].get("gemini", {}).get("sign_in", {}).get("state")
     if not healthy(found) or any(problem.startswith("java") for problem in setup_problems(found)):
@@ -252,7 +280,13 @@ def next_steps(found):
         return ["agy", f"{cli()} setup"]
     if setup_problems(found) or not found["subscription_confirmed"]:
         return [f"{cli()} setup"]
-    return [f'{cli()} new "Describe your change" --auto']
+    new = f'{cli()} new "Describe your change" --auto'
+    repository = found.get("repository") or {}
+    if repository.get("commit") is False:
+        return ["git add -A", 'git commit -m "Initial commit"', f"{cli()} check"]
+    if repository.get("commit") is True and not repository.get("tasks"):
+        return [f"{cli()} check", new]
+    return [new]
 
 
 def doctor_text(root, found, next_step=True):
