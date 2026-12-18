@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.5 (preview), 2026-12-18
+
+In short: an automatic run stops less often for reasons a person cannot act on, and says more when it does stop. A stop ends with why, what is safe and a next step that works; review findings are counted and shown; a build that fails although no test failed is explained and compared with the unchanged source.
+
 **Upgrading:** guarded modules changed, so every open task needs `verrun approve ID --baseline` once. That approval keeps
 the risk the task got when it was refined: a task of kind `security` that was refined with an earlier version keeps risk
 `security`, also where the refiner would rate it `deep` today. For a fresh rating, run `verrun refine ID` before you approve.
@@ -9,6 +13,15 @@ the risk the task got when it was refined: a task of kind `security` that was re
 - A task registered as kind `security` that the refinement rates `deep` keeps risk `deep`. `--auto` no longer approves its scope, plan or candidate, and it keeps every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests.
 - A test writer can no longer switch off an existing Python test by adding lines: a proposal that defines a name a second time in the same class or module, or that assigns, imports or deletes the name of an existing test, is refused before RED and goes back to the test writer.
 - A build check that fails while no test failed (for example Maven exit code 1 with all tests passing, or a group of reports with no test) is now also built on the approved source. If that fails too, the task stops before any model is asked. The stop and the writer's correction prompt show what the build itself said, as untrusted build output.
+- `--auto` stops and asks when a task changes production code and has no test file for it, instead of delivering untested code.
+- In a later plan round, each plan reviewer gets the earlier plan and its own earlier findings, so it can say what was fixed.
+- A model call that failed for another reason is no longer reported as "out of quota".
+- A task closed with `verrun close ID --delivered-by-hand` stays closed, and the Next line after it names a command that works.
+- `verrun new ... --auto` runs the request that was typed. It could start an older saved request with the same beginning.
+- A stop ends with three things: why it stopped, what is safe to do, and a next step that can succeed.
+- Final-review findings of different kinds (tests, code, documentation) are corrected in one correction instead of one per kind.
+- A review's findings are counted in one line, and the blocking ones are shown in bold.
+- One rule decides which approved test file a reported test belongs to. Two places could disagree, which refused valid test changes.
 
 ## 0.1.4 (preview), 2026-12-17
 
