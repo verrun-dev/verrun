@@ -131,7 +131,8 @@ def outside_scope(task, found):
 
 def edits_route(task, item, updated=frozenset()):
     """None when the edits of a finding leave no file for a writer, else the writer: implementation when any file
-    is an implementation file (also one that is a test file too), otherwise tests."""
+    is an implementation file (also one that is a test file too), otherwise tests. A test file among the edits of an
+    implementation finding also sends the test writer first (see edits_test_writer)."""
     paths = routed_edits(task, item, updated)
     if not paths:
         return None
@@ -139,12 +140,20 @@ def edits_route(task, item, updated=frozenset()):
     return "implementation" if any(path in production for path in paths) else "tests"
 
 
+def edits_test_writer(task, item, updated=frozenset()):
+    """Whether the edits of a finding name an approved test file for the test writer. A file listed as both a test
+    file and an implementation file is not one: it keeps the implementation route."""
+    production = set(task.get("implementation_files") or [])
+    return any(path not in production for path in routed_edits(task, item, updated))
+
+
 def test_writer_first(task, found, flagged, updated=frozenset()):
-    """Whether the test writer corrects first: a finding's edits send it to the tests, or the reviewer flagged test
-    changes and a finding has no edits to decide it (or there is no finding to decide)."""
-    routes = [edits_route(task, item, updated) for item in found]
-    if "tests" in routes:
+    """Whether the test writer corrects first: a finding's edits name a test file (also next to an implementation
+    file: both writers then correct it), or the reviewer flagged test changes and a finding has no edits to decide
+    it (or there is no finding to decide)."""
+    if any(edits_test_writer(task, item, updated) for item in found):
         return True
+    routes = [edits_route(task, item, updated) for item in found]
     return bool(flagged and (not found or None in routes))
 
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A blocking finding of the final review or final security review whose `edits` name both an approved test file and an approved implementation file that a writer may still change now goes to both writers in one correction, test writer first, instead of only to the implementation writer. A test file with an approved test update does not count.
 - `verrun new` and `verrun refine` check the project before the first model call by default at a terminal (standard input and output both a terminal); `--no-check` skips it, and pipes, scripts and CI are unchanged.
 - Verrun's own settings let a task update `CHANGELOG.md`, as documentation, when the approved scope names it.
 - An approved change of an existing test can now be the test that fails first. When its new lines carry the task's RED marker in an assertion message, Verrun makes the change before RED and runs it against the unchanged production code, so no second test has to repeat it. The scope approval says which changes are made before RED. The RED proof is bound to the exact test text that ran: GREEN and the final approval refuse any other text, and tests that change must fail before the fix again. Guarded modules and prompts changed, so every open task needs `verrun approve ID --baseline` once.

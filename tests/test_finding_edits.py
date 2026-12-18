@@ -165,11 +165,12 @@ class EditsRouteTest(EditsFixture):
 
     def test_an_implementation_file_in_edits_goes_to_the_implementation_writer(self):
         flow, after = self.routed([finding(TEST_ONLY, [TEST, PROD])])
-        self.assertEqual(after, ["correct", "final-review"], f"{MARK} the implementation writer corrects it")
+        self.assertEqual(after, ["tests", "correct", "final-review"], "[F089 regression] both writers correct it")
         correct = self.prompts("correct")
         self.assertEqual(len(correct), 1, f"{MARK} the implementation writer is called once")
         self.assertIn(TEST_ONLY, correct[0], f"{MARK} it is told the finding")
-        self.assertNotIn(("FINAL_REVIEW", "TEST_IMPLEMENTATION"), self.moves(flow), f"{MARK} the tests do not go back")
+        self.assertIn(TEST_ONLY, self.prompts("tests")[-1], "[F089 regression] the test writer is told the finding")
+        self.assertIn(("FINAL_REVIEW", "TEST_IMPLEMENTATION"), self.moves(flow), "[F089 regression] the tests go back")
 
     def test_a_finding_without_edits_about_tests_takes_todays_route(self):
         for edits in (ABSENT, None):
