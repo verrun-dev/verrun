@@ -297,6 +297,10 @@ def validate_scope(root, cfg, detail):
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
+    # Only a check with reports counts tests. Where none has, tests a task wrote would never be seen to run.
+    checks = cfg["quality"].get("checks") or []
+    require(not tests or not checks or any("reports" in check for check in checks),
+            "Test files need a check that reports tests: no check in [[quality.checks]] has reports")
     require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
             "Test files must belong to a configured module")
     try:

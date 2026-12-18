@@ -342,7 +342,7 @@ A module appears under `reports` only when it has tests: init asks for reports f
 | Setting | Meaning |
 | --- | --- |
 | `argv` | A program and its arguments as a list. Never a shell line. A program with a `/` is a script of the repository, named from its root: `scripts/test.sh`, or `./gradlew` for a script in the root itself. It is started as written, in the copy the check runs in, and is never looked for on PATH. |
-| `reports` | Where the command leaves JUnit XML, one entry per group. Every group must have run at least one test, with none failed, in error or skipped. A `testsuite` root and a `testsuites` root are both read. |
+| `reports` | Where the command leaves JUnit XML, one entry per group. Every group must have run at least one test, with none failed, in error or skipped. A `testsuite` root and a `testsuites` root are both read. A check may leave `reports` out: then its exit code decides, 0 passes, and nothing is counted. |
 | `java` | The JDK the command runs on. Doctor looks for every JDK a check names; `[quality.jdk_homes]` in `verrun.local.toml` says where one is when it is not found. |
 | `uses = ["maven"]` | The command runs Maven: its version is recorded and it gets empty user settings, so local repository credentials are not read. |
 | `output` | Texts the command must print. Its exit code alone is then not enough. |
@@ -354,6 +354,16 @@ A module appears under `reports` only when it has tests: init asks for reports f
 | `suite`, `assertion`, `example` | In `[quality.red]`, optional: one line each that tells the models how this project's test report names a suite, what counts as an assertion, and what an assertion with the marker looks like (`{marker}` stands for it). |
 
 RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed (or, when the RED test file did not exist in the approved baseline, every test in it failed), every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. Each test that failed there must pass in GREEN: the same module (the folder above the build folder of its report), suite, class and name, in any check. When one was not run or was skipped, the task stops for you with a failed `RED-IN-GREEN` check that names it, and no writer is asked for a correction. So RED and the checks must report a test under the same names, which they do when both use the same build tool or test runner. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; A Maven project typically uses both.
+
+A check without `reports` is for a command that judges the source and runs no tests: a linter, a type check, a formatter in its check mode, a validation of configuration files.
+
+```toml
+[[quality.checks]]                  # passes on exit code 0
+name = "LINT"
+argv = ["ruff", "check", "src", "tests"]
+```
+
+It is held to everything else a check is held to: it may write only in `build_directories`, a text named in `output` must be printed, and a task cannot skip it. The summary of a GREEN, which the final reviewers and you read, says `exit code 0, no test report asked for` for it, never a number of tests. Tests are only seen to run by a check that has reports, so a task may name test files only in a project where at least one check has them, and a test that failed in RED must pass in such a check.
 
 A Python project tested with `unittest` needs no Maven and no Java. `tests/fixtures/python-project/` in the Verrun repository is a complete, small example, and `test_python_project.py` takes it from a sentence to a local commit with real test runs. Its whole `.verrun/` is a `.gitignore` and a `verrun.toml` with `schema_version`, `project`, `[quality]`, `[workspace]` and `[classification]`; this is the whole file:
 

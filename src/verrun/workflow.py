@@ -2201,7 +2201,14 @@ class Workflow(Rules):
             facts.append(record["maven"].split(" (")[0])
         check = next((check for check in self.cfg["quality"]["checks"] if check["name"] == gate), None) if real else None
         groups = record.get("reports")
-        if check or groups is not None or type(record.get("tests")) is int:
+        if groups == {} and "tests" not in record:
+            # A check that asks for no test report: its exit code decided, and the text it had to print.
+            require(record.get("exit_code") == 0 and not any(record.get(key) for key in ("failures", "errors", "skipped"))
+                    and (not check or ("reports" not in check
+                                       and (not check.get("output") or record.get("expected_output") is True))),
+                    f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
+            facts.append("exit code 0, no test report asked for")
+        elif check or groups is not None or type(record.get("tests")) is int:
             counts = {key: record.get(key, 0) for key in ("tests", "failures", "errors", "skipped")}
             # A passed check ran tests in every group of reports the project asked for, and printed what it had to.
             require(type(counts["tests"]) is int and counts["tests"] > 0
@@ -2209,7 +2216,7 @@ class Workflow(Rules):
                     and all(type(group.get("tests")) is int and group["tests"] > 0
                             and not any(group.get(key, 0) for key in ("failures", "errors", "skipped"))
                             for group in (groups or {}).values())
-                    and (not check or (set(groups or {}) == set(check["reports"])
+                    and (not check or (set(groups or {}) == set(check.get("reports", {}))
                                        and (not check.get("output") or record.get("expected_output") is True))),
                     f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
             facts.append(f"{counts['tests']} tests, 0 failed")

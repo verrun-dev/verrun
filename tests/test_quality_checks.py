@@ -114,7 +114,7 @@ class ContractTest(unittest.TestCase):
 
     def test_unknown_options_and_tools_are_refused(self):
         self.refused(r"Unsupported \[quality\] options: shell", lambda q: q.update(shell=True))
-        self.refused("A check has name, argv and reports", lambda q: q["checks"][0].update(shell=True))
+        self.refused("A check has name and argv", lambda q: q["checks"][0].update(shell=True))
         self.refused("uses can name maven", lambda q: q["checks"][0].update(uses=["gradle"]))
         self.refused("when can only be", lambda q: q["checks"][1].update(when="never"))
         self.refused("Configure at least one check", lambda q: q.update(checks=[]))

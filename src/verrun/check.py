@@ -187,6 +187,8 @@ def check_lines(item):
         lines.append(f"    {fetcher(item)} could not fetch an artifact: a task would stop here for you, not for a writer")
     if item["printed_expected_output"] is False:
         lines.append("    the command did not print the text its output setting requires")
+    if not item["groups"]:
+        lines.append("    no test report asked for: the exit code decides")
     for found in item["groups"]:
         counted = (f"{found['tests']} tests · {found['failures'] + found['errors']} failed · {found['skipped']} skipped"
                    f" · {len(found['files'])} report file{'' if len(found['files']) == 1 else 's'}")

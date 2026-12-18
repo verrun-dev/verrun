@@ -286,7 +286,7 @@ def gradle_could_not_fetch(stdout, stderr):
 
 def note_gradle_download(record, argv, result):
     """Mark a Gradle command that failed on a download before any test ran as a failure of the environment."""
-    if (Path(argv[0]).name in {"gradle", "gradlew"} and result.code and not record["tests"]
+    if (Path(argv[0]).name in {"gradle", "gradlew"} and result.code and not record.get("tests")
             and gradle_could_not_fetch(result.stdout, result.stderr)):
         record["environment_failure"] = True
 
@@ -470,15 +470,19 @@ class Quality:
         return [record]
 
     def check(self, check, directory, evidence, runtime, name=None):
-        """One configured check, and what its test reports say. Every group of reports must have run a test."""
+        """One configured check, and what its test reports say. Every group of reports must have run a test.
+
+        A check that asks for no reports passes on its exit code, and on the texts it must print. Its record
+        holds no count of tests: nothing was counted, which is not the same as no test."""
         name = name or check["name"]
         uses = check.get("uses", ())
-        self.clear(directory, check["reports"].values())
+        reports = check.get("reports", {})
+        self.clear(directory, reports.values())
         result, record = self.process(check["argv"], directory, evidence, name, runtime, uses)
         totals = dict(tests=0, failures=0, errors=0, skipped=0)
         groups, failures, seen = {}, [], set()
         ran = self.ran[name] = []
-        for label, pattern in check["reports"].items():
+        for label, pattern in reports.items():
             group = f"{name}-" + label.replace("/", "-")
             counts, failed = self.collect(directory, pattern, evidence, group, seen)
             ran += self.cases.get(group, [])
@@ -489,7 +493,10 @@ class Quality:
         printed = all(text in result.stdout for text in check.get("output", []))
         # Which tests failed and why: a correction needs more than the counts.
         record.update(totals, reports=groups, failure_details=[details(f) for f in failures[:10]],
-                      passed=printed and all(passed(result, counts) for counts in groups.values()))
+                      passed=printed and (all(passed(result, counts) for counts in groups.values()) if reports
+                                          else result.code == 0))
+        if not reports:
+            del record["tests"]
         note_gradle_download(record, check["argv"], result)
         if check.get("output"):
             record["expected_output"] = printed

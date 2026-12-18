@@ -152,8 +152,10 @@ def report_files(name, value, folders, placeholders=False):
 def quality_checks(quality):
     """The commands RED and GREEN run, as the project wrote them in [quality], held to a form the controller runs.
 
-    A check is a program with its arguments and the JUnit XML it must leave. What the program is, is the
-    project's decision, made in a file the policy hash covers; a task cannot add, change or skip a check.
+    A check is a program with its arguments and, when it runs tests, the JUnit XML it must leave. A check
+    without reports, such as a linter or a validation of the configuration, passes on its exit code. What the
+    program is, is the project's decision, made in a file the policy hash covers; a task cannot add, change or
+    skip a check.
     java: the JDK the command runs on. needs: an earlier check whose build output this one uses; it starts when
     that one passed, in the same folder. when = "production": only for a task that changes production code.
     """
@@ -171,19 +173,23 @@ def quality_checks(quality):
     require(isinstance(checks, list) and checks, "Configure at least one check in [[quality.checks]]")
     seen = {}
     for check in checks:
-        require(isinstance(check, dict) and {"name", "argv", "reports"} <= set(check) <= CHECK_KEYS,
-                "A check has name, argv and reports, and may have " + ", ".join(sorted(CHECK_KEYS - {"name", "argv", "reports"})))
-        name, reports = check["name"], check["reports"]
+        require(isinstance(check, dict) and {"name", "argv"} <= set(check) <= CHECK_KEYS,
+                "A check has name and argv, and may have " + ", ".join(sorted(CHECK_KEYS - {"name", "argv"})))
+        name = check["name"]
         require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*", name) and name not in seen
                 and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE")),
                 f"Invalid or repeated check name: {name!r}")
         check_command(name, check)
-        require(isinstance(reports, dict) and reports
-                and all(isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label)
-                        for label in reports), f"{name}: reports names each group of test reports and where it is written")
-        for path in reports.values():
-            report_files(name, path, folders)
-        require(len(set(reports.values())) == len(reports), f"{name}: two groups of reports name the same files")
+        # Without reports the exit code decides. An empty table is refused: leaving the setting out is how to say it.
+        if "reports" in check:
+            reports = check["reports"]
+            require(isinstance(reports, dict) and reports
+                    and all(isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label)
+                            for label in reports),
+                    f"{name}: reports names each group of test reports and where it is written")
+            for path in reports.values():
+                report_files(name, path, folders)
+            require(len(set(reports.values())) == len(reports), f"{name}: two groups of reports name the same files")
         require(check.get("when", "production") == "production", f'{name}: when can only be "production"')
         if "needs" in check:
             needed = seen.get(check["needs"])
