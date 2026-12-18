@@ -19,7 +19,8 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, check, commit, initialize, metrics, progress, readiness, scope_mentions, suggest, views, worktree
+from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, scope_mentions, suggest,
+               views, worktree)
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -853,6 +854,8 @@ def build_parser():
                              help="for this command only: authorize this Claude account (setup saves it for the project)")
             sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
+            sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
+            sub.add_argument("--check", action="store_true", help=CHECK_HELP)
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
                  "run-all", "report", "pause", "cancel", "close"):
         sub = commands.add_parser(name)
@@ -901,6 +904,8 @@ def build_parser():
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
         if name == "refine":
             sub.add_argument("--provider", choices=sorted(ADAPTERS))
+            sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
+            sub.add_argument("--check", action="store_true", help=CHECK_HELP)
         if name in {"run", "resume"}:
             sub.add_argument("--provider", choices=sorted(ADAPTERS),
                              help="run the remaining model stages of this task on this signed-in provider; "
@@ -928,6 +933,11 @@ def flow_for(root, cfg, task, state, args):
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
     return Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
+
+
+CHECK_HELP = "run the project's checks before the first model call, and stop without a model call when they fail"
+NO_CHECK_HELP = ("do not run the project's checks before the first model call; remembered for the task. "
+                 "Use it to work on a failing build itself")
 
 
 def check_cache(root, cfg):
@@ -1097,6 +1107,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     step = views.next_step(flow)
     stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
     flags = ["--" + name for name in ("subscription-only", "authorize-claude") if getattr(args, name.replace("-", "_"))]
+    checking = ["--" + name for name in ("no-check", "check") if getattr(args, name.replace("-", "_"), False)]
     # The pipeline is chosen by the refinement, so this is the default pipeline's answer. The run checks
     # the chosen one again before the scope is approved.
     likely = []
@@ -1124,7 +1135,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     if claude:
         flow.providers.claude = True
         flags.append("--authorize-claude")
-    code = main(["refine", key, *flags], root, session=session, chained=True, typed=typed, carried=carried)
+    code = main(["refine", key, *flags, *checking], root, session=session, chained=True, typed=typed, carried=carried)
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
@@ -1137,6 +1148,21 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     if auto:
         flags += ["--auto", *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else [])]
     return main(["run", key, *flags], root, session=session, typed=typed)
+
+
+def before_first_call(flow, root, cfg, local, args):
+    """Before the refiner is called: say what a dirty tree means, and stop when the project's own checks fail."""
+    say = lambda text: print(text, flush=True)
+    if note := precheck.uncommitted_note(root, cfg):
+        say(note)
+    if getattr(args, "no_check", False):
+        flow.data["no_check"] = True
+        flow.state.save()
+        say("[CHECK] Skipped: --no-check")
+        return True
+    if flow.data.get("no_check") or not getattr(args, "check", False):
+        return True  # only where --check asks: see docs/guide.md for why a terminal alone does not start it
+    return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say)
 
 
 def refine_first(root, cfg, task, state, args, session, typed, auto):
@@ -1571,6 +1597,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.recheck()
                 if not auto:  # the engine's own auto_recheck never comes through here
                     flow.note_intervention("person_correction", "--recheck asked for the build checks again")
+            if command == "refine" and "refinement" not in flow.data and not before_first_call(
+                    flow, root, cfg, local, args):
+                return STOPPED if auto else 1
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
                 if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says

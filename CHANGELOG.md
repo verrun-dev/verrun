@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `verrun new --check` and `verrun refine --check` run the project's checks before the first model call, and stop with no model call, the task still unrefined, when they fail; a record `verrun check` left that still holds and passed is trusted instead. `--no-check` skips it and is remembered for the task. A note names tracked source files that are not committed. The check runs only with `--check`, not by default at a terminal.
 - `verrun check` leaves a small record, `.verrun/local/check/readiness.json`, of what it found: the source, the settings that decide how the checks run, and each check's result. `verrun check --json` names it in `readiness`, and `verrun doctor` prints one `Checks` line from it. No task reads it yet, and no check is skipped because of it.
 - For a check that does not start Maven, `verrun check` says "The build could not fetch an artifact" instead of naming Maven.
 
