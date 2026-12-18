@@ -186,7 +186,7 @@ At the final approval, `c` or `commit` approves and makes the local commit descr
 
 ### Changing existing tests
 
-A test writer only adds lines to an existing test file, so a failing test can never be made to pass by editing it. When a request changes behavior that a current test checks, the refinement lists the test lines that have to change: the exact old lines, the exact new lines and the requirement behind them. At most five places, each at most 40 lines.
+A test writer only adds lines to an existing test file, so a failing test can never be made to pass by editing it. In a Python test file an added line can still take a test away, so Verrun also refuses a proposal that defines a name a second time in the same class or module, or that assigns, imports or deletes the name of an existing test: Python would stop running the earlier test without a message. When a request changes behavior that a current test checks, the refinement lists the test lines that have to change: the exact old lines, the exact new lines and the requirement behind them. At most five places, each at most 40 lines.
 
 - **You approve the lines.** The scope approval shows each change as a diff with its reason, whole, and so do a new baseline approval and `verrun show ID`. `--auto` never approves them. Such a task always gets a pipeline with a reviewed plan.
 - **The engine makes the change**, exactly as approved, after the new tests have run without the change (RED) and before the build checks (GREEN). No model gets write access to an existing test line, and before GREEN and at the final approval Verrun checks that every other existing line of the test files is still there.

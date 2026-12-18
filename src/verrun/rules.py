@@ -4,11 +4,13 @@ This module is part of the policy hash together with core.py, providers.py, qual
 intake.py: a change here invalidates approvals. Stage sequencing and prompts live in workflow.py,
 which is deliberately outside the hash so that fixing the controller does not restart every task.
 """
+import ast
 import difflib
 import json
 from pathlib import Path
 import re
 import unicodedata
+import warnings
 
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
@@ -205,6 +207,117 @@ CONTROLLER = Path(__file__).resolve().parent
 def guarded_sources(directory=None):
     directory = directory or CONTROLLER
     return {name: sha((directory / name).read_bytes()) for name in GUARDED}
+
+
+def python_scopes(text):
+    """What a Python file defines and takes away, per module and class, or None when it cannot be parsed.
+
+    A scope is the module ("") or a class by its dotted name. For each one: how often a name is defined by def, async
+    def or class directly in its body and inside a compound statement of that body (an if, a try with its handlers, a
+    loop, a with, a match), and how often a name is bound by an assignment or an import, or deleted. The body of a
+    function is not a scope and is not read: a local name removes nothing. Only the text is parsed, with the standard
+    library; nothing of the project is imported or run."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # a doubtful escape in the file is the project's own business
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    scopes = {}
+
+    def targets(node):
+        if isinstance(node, ast.Name):
+            yield (), node.id
+        elif isinstance(node, ast.Attribute):
+            path, value = [node.attr], node.value
+            while isinstance(value, ast.Attribute):
+                path.append(value.attr)
+                value = value.value
+            if isinstance(value, ast.Name):  # CalcTest.test_double: the name test_double of the class CalcTest
+                yield tuple([value.id, *reversed(path[1:])]), path[0]
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for item in node.elts:
+                yield from targets(item)
+        elif isinstance(node, ast.Starred):
+            yield from targets(node.value)
+
+    def take(scope, label, node, how):
+        for path, name in targets(node):
+            # A dotted target is counted in the class it names, as seen from this scope.
+            owner = scope if not path else scopes.setdefault(".".join([*filter(None, [label]), *path]),
+                                                             {"defined": {}, "taken": {}})
+            owner["taken"][name, how] = owner["taken"].get((name, how), 0) + 1
+
+    def read(body, label, direct):
+        scope = scopes.setdefault(label, {"defined": {}, "taken": {}})
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                own = any(isinstance(d, ast.Attribute) and isinstance(d.value, ast.Name) and d.value.id == node.name
+                          and d.attr in {"setter", "getter", "deleter"} for d in node.decorator_list)
+                if not (own and not names_a_test(node.name)):  # a property's setter repeats its name by design
+                    counts = scope["defined"].setdefault(node.name, [0, 0])
+                    counts[0 if direct else 1] += 1
+                if isinstance(node, ast.ClassDef):
+                    read(node.body, f"{label}.{node.name}" if label else node.name, True)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    take(scope, label, target, "an assignment")
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if getattr(node, "value", None) is not None:  # test_x: int alone binds nothing
+                    take(scope, label, node.target, "an assignment")
+            elif isinstance(node, ast.Delete):
+                for target in node.targets:
+                    take(scope, label, target, "a deletion")
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    scope["taken"][bound, "an import"] = scope["taken"].get((bound, "an import"), 0) + 1
+            else:
+                # Every statement that holds statements: its body, its else and finally, its handlers and its cases.
+                for _, value in ast.iter_fields(node):
+                    for item in value if isinstance(value, list) else []:
+                        if isinstance(item, ast.stmt):
+                            read([item], label, False)
+                        elif isinstance(getattr(item, "body", None), list):
+                            read(item.body, label, False)
+
+    read(tree.body, "", True)
+    return scopes
+
+
+def names_a_test(name):
+    return name.startswith(("test", "Test"))
+
+
+def replaced_test(path, before, after):
+    """Why a proposal for a Python test file would stop a definition of the approved source from running, or None.
+
+    A test writer may only add lines, and in Python an added line can still take a test away: a second definition of
+    a name in the same class or module replaces the first without a message, and so does an assignment, an import or
+    a del of that name. before is the file in the approved source, after is the proposal. A proposal that cannot be
+    parsed is not judged here: the RED check shows it. Definitions that only stand in the branches of an if or a try
+    are alternatives, not a repeat. What the approved source already repeated or took away is not refused again."""
+    new = python_scopes(after)
+    if new is None:
+        return None
+    old = python_scopes(before) or {}
+    nothing = {"defined": {}, "taken": {}}
+    for label, scope in new.items():
+        approved = old.get(label, nothing)
+        where = f"{label or 'the module'} of {path}"
+        for name, (direct, branched) in scope["defined"].items():
+            total, earlier = direct + branched, sum(approved["defined"].get(name, (0, 0)))
+            if direct and total > 1 and (total > earlier if names_a_test(name) else earlier < 2):
+                return (f"Test proposal defines {name} again in {where}: the earlier definition would no longer run. "
+                        "Give the new definition its own name.")
+        for (name, how), count in scope["taken"].items():
+            holds_tests = any(names_a_test(inner) for inner in old.get(f"{label}.{name}" if label else name,
+                                                                    nothing)["defined"])
+            if (name in approved["defined"] and (names_a_test(name) or holds_tests)
+                    and count > approved["taken"].get((name, how), 0)):
+                return (f"Test proposal removes {name} by {how} in {where}: a test of the approved source would no "
+                        "longer run. Leave the name as it is.")
+    return None
 
 
 class Rules:
@@ -551,6 +664,10 @@ class Rules:
                     matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
                     require(all(op in {"insert", "equal"} for op, *_ in matcher.get_opcodes()),
                             "Test-first proposals may only add lines to existing test files")
+                if name.endswith(".py"):
+                    # Every line can be kept and a test still be gone: Python lets a later definition take its name.
+                    problem = replaced_test(name, before, contents)
+                    require(problem is None, problem)
                 if before:
                     self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
             matcher = difflib.SequenceMatcher(None, before.splitlines(), contents.splitlines(), autojunk=False)

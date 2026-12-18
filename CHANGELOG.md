@@ -7,6 +7,7 @@ the risk the task got when it was refined: a task of kind `security` that was re
 `security`, also where the refiner would rate it `deep` today. For a fresh rating, run `verrun refine ID` before you approve.
 
 - A task registered as kind `security` that the refinement rates `deep` keeps risk `deep`. `--auto` no longer approves its scope, plan or candidate, and it keeps every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests.
+- A test writer can no longer switch off an existing Python test by adding lines: a proposal that defines a name a second time in the same class or module, or that assigns, imports or deletes the name of an existing test, is refused before RED and goes back to the test writer.
 
 ## 0.1.4 (preview), 2026-12-17
 
