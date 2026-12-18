@@ -23,7 +23,7 @@ from .providers import effort_of, redact
 from .rules import any_cut, blocking_findings, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
-from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings
+from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings, test_writer_first
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -624,6 +624,14 @@ def limit_next(flow):
             "commands": [look, command(flow, "close", "--delivered-by-hand"), command(flow, "cancel")]}
 
 
+def mixed_round(flow, review):
+    """Whether a final review that asks for changes sends both writers: the same routing as Workflow.correction."""
+    blocking = blocking_findings(review)
+    flagged, updated = bool(review.get("test_changes")), flow.updated_paths()
+    return bool(blocking and flow.test_route() and test_writer_first(flow.task, blocking, flagged, updated)
+                and implementation_findings(flow.task, blocking, guess=flagged, updated=updated))
+
+
 def calls_needed(flow):
     """The model calls the task waits for, the final review after a correction included; None when not known."""
     data = flow.data
@@ -640,8 +648,7 @@ def calls_needed(flow):
         if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
             needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
         elif (stage == "FINAL_REVIEW" and (review := data.get("final_review"))
-              and review.get("verdict") == "CHANGES_REQUIRED" and review.get("test_changes") and flow.test_route()
-              and implementation_findings(flow.task, blocking_findings(review))):
+              and review.get("verdict") == "CHANGES_REQUIRED" and mixed_round(flow, review)):
             # A mixed final review that the limit stopped: both writers and the reviews that follow them are to come.
             needed += 2 + (1 if flow.security_review() else 0)
         elif stage == "FINAL_REVIEW" and flow.security_review() and not data.get("security_final_review"):

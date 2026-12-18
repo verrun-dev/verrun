@@ -14,7 +14,7 @@ import warnings
 
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
-                   require_sources_outside_build_folders, safe_path, sha)
+                   require_sources_outside_build_folders, relative_path, safe_path, sha)
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
@@ -67,11 +67,13 @@ def validate_learning(value):
 FINDINGS_MAX, FINDING_MAX = 10, 300  # what a reviewer is asked for, and how much of one text is shown
 FINDINGS_ACCEPTED, FINDING_ACCEPTED = 50, 2000  # what is accepted, kept and counted in the verdict; more is refused
 SEVERITIES = {"blocking", "note"}
+EDITS_MAX = 8  # the repository paths a finding may name as the files that must change
 
 
 def findings_schema(security):
     """The findings list of a plan or final review. Only the security reviewer may flag a finding as a security defect."""
     properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
+    properties["edits"] = {"type": ["array", "null"], "maxItems": EDITS_MAX, "items": {"type": "string"}}
     if security:
         properties["security"] = {"type": "boolean"}
     return {"type": "array", "maxItems": FINDINGS_MAX,
@@ -102,6 +104,27 @@ def redact_broken(text):
                    for place, character in enumerate(text))
 
 
+def validate_edits(value):
+    """The repository paths a finding says must change: untrusted model output. None and [] mean no edits.
+
+    Each is a plain path from the repository root, validated like a scope path, with no control character and no
+    white space but the ordinary space. A duplicate is dropped. Anything else that is wrong stops the review."""
+    if value is None:
+        return []
+    refused = f"Invalid review finding: edits must be at most {EDITS_MAX} plain repository paths from the root"
+    require(isinstance(value, list) and len(value) <= EDITS_MAX, refused)
+    kept = []
+    for path in value:
+        require(isinstance(path, str) and path != "." and path.isprintable() and redact(path) == path, refused)
+        try:
+            relative_path(path)
+        except Blocked:
+            raise Blocked(refused) from None
+        if path not in kept:
+            kept.append(path)
+    return kept
+
+
 def validate_findings(value, security=False):
     """Findings of a plan or final review: untrusted model output, each a text and a severity, as they are kept.
 
@@ -112,7 +135,7 @@ def validate_findings(value, security=False):
         return []
     require(isinstance(value, list) and len(value) <= FINDINGS_ACCEPTED,
             f"Review findings must be a list of at most {FINDINGS_ACCEPTED}")
-    allowed = {"text", "severity"} | ({"security"} if security else set())
+    allowed = {"text", "severity", "edits"} | ({"security"} if security else set())
     kept = []
     for item in value:
         require(isinstance(item, dict) and {"text", "severity"} <= set(item) <= allowed, "Invalid review finding")
@@ -133,7 +156,10 @@ def validate_findings(value, security=False):
         require(isinstance(severity, str) and severity in SEVERITIES, "Review finding severity must be blocking or note")
         flag = item.get("security", False)
         require(isinstance(flag, bool), "Review finding security flag must be true or false")
+        edits = validate_edits(item.get("edits"))
         entry = {"text": text, "severity": "blocking" if flag else severity}
+        if edits:
+            entry["edits"] = edits
         if flag:
             entry["security"] = True
         kept.append(entry)
@@ -150,7 +176,9 @@ def effective_verdict(verdict, findings):
 def shown_finding(item):
     """The text of a finding as a terminal shows it. The whole text is kept with the review."""
     text = item["text"]
-    return text if len(text) <= FINDING_MAX else text[:FINDING_MAX] + " [cut]"
+    shown = text if len(text) <= FINDING_MAX else text[:FINDING_MAX] + " [cut]"
+    edits = item.get("edits")
+    return f"{shown} · edits: {', '.join(edits)}" if edits else shown
 
 
 def findings_record(review):

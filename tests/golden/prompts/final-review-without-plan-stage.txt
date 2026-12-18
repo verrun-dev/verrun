@@ -25,6 +25,6 @@ Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only 
 
 This pipeline has no plan stage. Where your instructions refer to an approved plan, follow the canonical specification: its requirements, acceptance criteria and scope.
 
-Review only this stage. Return verdict and actionable, concise findings without edits. This stage changes no files: return changes as an empty list.
+Review only this stage. Return verdict and actionable, concise findings. This stage changes no files: return changes as an empty list. If your findings have an edits field, list in it, for each blocking finding, the repository paths that must change to resolve it: plain paths from the repository root, at most 8, no absolute path and no "..". Cite any other file, which you only name as evidence, in the text alone. Leave out of edits a test file whose existing lines only the engine may change (an approved test update). Use null for a note or when no file must change.
 
 Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer, the production changes are kept, and the checks and the final review run again. Set it to false in every other case.

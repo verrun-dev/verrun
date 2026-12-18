@@ -30,7 +30,7 @@ Current plan:
 2. Fix the encoder.
 
 
-Review only this stage. Return verdict and actionable, concise findings without edits. This stage changes no files: return changes as an empty list.
+Review only this stage. Return verdict and actionable, concise findings. This stage changes no files: return changes as an empty list. If your findings have an edits field, list in it, for each blocking finding, the repository paths that must change to resolve it: plain paths from the repository root, at most 8, no absolute path and no "..". Cite any other file, which you only name as evidence, in the text alone. Leave out of edits a test file whose existing lines only the engine may change (an approved test update). Use null for a note or when no file must change.
 
 Candidate diff:
 --- a/x

@@ -60,7 +60,7 @@ flowchart TD
 
 ### Standard
 
-Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either has a blocking finding, Verrun revises the plan and submits it for review again. Smaller points are notes: they cost no new round and go to the writers with the plan. Security-sensitive work can add a security reviewer at both plan and final review.
+Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either has a blocking finding, Verrun revises the plan and submits it for review again. Smaller points are notes: they cost no new round and go to the writers with the plan. A finding may name in `edits` the files that must change. A blocking finding that names only files outside the approved scope stops the task before any correction, plan revision or model call: add the files to the scope and run `verrun approve ID --baseline`, or cancel. The named files also decide whether the test writer or the implementation writer corrects it. Security-sensitive work can add a security reviewer at both plan and final review.
 
 ```mermaid
 flowchart TD

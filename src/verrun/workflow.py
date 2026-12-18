@@ -109,8 +109,50 @@ PENDING_IMPLEMENTATION = "pending_implementation"
 REFUSED_BATCH = "refused_batch"
 
 
-def implementation_findings(task, found):
+def scope_of(task):
+    """The files the writers can edit: the approved test files and implementation files."""
+    return {*(task.get("test_files") or []), *(task.get("implementation_files") or [])}
+
+
+def routed_edits(task, item, updated=frozenset()):
+    """The files a finding names in its edits that a writer may change: in scope, and not a file whose existing
+    test lines only the engine changes (an approved test update)."""
+    scope = scope_of(task)
+    return [path for path in item.get("edits") or [] if path in scope and path not in updated]
+
+
+def outside_scope(task, found):
+    """The blocking findings whose edits name files and none of them is in scope: no writer can resolve them."""
+    scope = scope_of(task)
+    return [item for item in found if item.get("severity") == "blocking" and item.get("edits")
+            and not any(path in scope for path in item["edits"])]
+
+
+def edits_route(task, item, updated=frozenset()):
+    """None when the edits of a finding leave no file for a writer, else the writer: implementation when any file
+    is an implementation file (also one that is a test file too), otherwise tests."""
+    paths = routed_edits(task, item, updated)
+    if not paths:
+        return None
+    production = set(task.get("implementation_files") or [])
+    return "implementation" if any(path in production for path in paths) else "tests"
+
+
+def test_writer_first(task, found, flagged, updated=frozenset()):
+    """Whether the test writer corrects first: a finding's edits send it to the tests, or the reviewer flagged test
+    changes and a finding has no edits to decide it (or there is no finding to decide)."""
+    routes = [edits_route(task, item, updated) for item in found]
+    if "tests" in routes:
+        return True
+    return bool(flagged and (not found or None in routes))
+
+
+def implementation_findings(task, found, guess=True, updated=frozenset()):
     """The blocking findings that are not about tests alone, for the implementation writer; nothing is dropped.
+
+    A finding whose edits name approved files goes by them: to the implementation writer unless every such file is a
+    test file. For the others the text decides when guess is true; with guess false they all go to the implementation
+    writer. The rest of this describes that guess.
 
     A finding is about tests alone when its text names an approved test file and no approved implementation file.
     A file is named by its path, by its file name or by the end of its path from a folder on, with or without a
@@ -130,8 +172,15 @@ def implementation_findings(task, found):
                     return True
         return False
 
-    return [item for item in found
-            if not (names(item["text"], tests) and not names(item["text"], production))]
+    def guessed(item):
+        return not (names(item["text"], tests) and not names(item["text"], production))
+
+    kept = []
+    for item in found:
+        route = edits_route(task, item, updated)
+        if route == "implementation" or (route is None and (not guess or guessed(item))):
+            kept.append(item)
+    return kept
 
 
 # What each kind of model call is for, as the owner is told before it runs.
@@ -1644,6 +1693,24 @@ class Workflow(Rules):
                  for item in reviews[role].get("findings") or []]
         return {heading: "\n".join(notes)} if notes else {}
 
+    def updated_paths(self):
+        """The files of the approved changes of existing test lines: only the engine changes those lines."""
+        return frozenset(item["path"] for item in self.test_updates())
+
+    def stop_outside_scope(self, found, what):
+        """Stops the task for the owner when a blocking finding needs files outside the approved scope. Nothing is
+        started, counted or called: no writer may change those files."""
+        stopped = outside_scope(self.task, found)
+        if not stopped:
+            return
+        key, approved = self.task["id"], sorted(scope_of(self.task))
+        listing = "; ".join(f"[{shown_finding(item)}]" for item in stopped)
+        raise Blocked(f"The {what} has blocking finding(s) that need files outside the approved scope: {listing}. "
+                      f"The approved files are {', '.join(approved) or 'none'}. No correction or plan revision was "
+                      f"started or counted and no model call was made.\n"
+                      f"Next: add the files to the scope in the specification and run {cli()} approve {key} "
+                      f"--baseline, or {cli()} cancel {key}.")
+
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
         existing test lines, before any reviewer is called."""
@@ -2296,6 +2363,12 @@ class Workflow(Rules):
                 f"{cli()} approve {self.task['id']} --baseline" if self.test_updates() else "")
 
     def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None):
+        updated, flagged = self.updated_paths(), bool(tests)
+        if review and item is not None:
+            blocking = blocking_findings(item)
+            # First of all, also before the budget: nothing is said, counted or called for a finding no writer may fix.
+            self.stop_outside_scope(blocking, "final security review" if "security" in str(source) else "final review")
+            tests = test_writer_first(self.task, blocking, flagged, updated)
         budget = self.cfg["verrun"]["max_correction_iterations"]
         reviewed = self.review_corrections()
         # Two pots, each limited by the budget; data["corrections"] stays the total of both.
@@ -2305,7 +2378,7 @@ class Workflow(Rules):
         if found is not None and used >= budget:
             self.say_findings(found, NO_CORRECTION)
         require(used < budget, "Correction limit reached; inspect the evidence")
-        left = (implementation_findings(self.task, blocking_findings(item))
+        left = (implementation_findings(self.task, blocking_findings(item), guess=flagged, updated=updated)
                 if tests and self.test_route() and item else [])
         if left:
             # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
@@ -2432,6 +2505,8 @@ class Workflow(Rules):
                     count = "Both" if len(reviews) == 2 else f"All {len(reviews)}"
                     self.state.move("PLAN_APPROVAL_REQUIRED", f"{count} independent reviews approve the current plan")
                 else:
+                    self.stop_outside_scope([item for review in reviews.values() for item in blocking_findings(review)],
+                                            "plan review")
                     self.data["consolidation_from"] = round_name
                     found = [item for review in reviews.values() for item in review.get("findings") or []]
                     if self.data["plan_revisions"] >= 1 + self.cfg["verrun"]["max_correction_iterations"]:
@@ -2440,6 +2515,9 @@ class Workflow(Rules):
                         self.say_findings(found, "the orchestrator revises the plan", "consolidate", "orchestrator")
                     self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
             elif stage == "CHANGES_REQUIRED":
+                # Before the revision limit: a finding no writer may fix is the owner's to settle, not a limit stop.
+                self.stop_outside_scope([item for review in self.current_reviews(self.data["consolidation_from"]).values()
+                                         for item in blocking_findings(review)], "plan review")
                 require(self.data["plan_revisions"] < 1 + self.cfg["verrun"]["max_correction_iterations"],
                         "Plan revision limit reached")
                 reviews = self.current_reviews(self.data["consolidation_from"])
