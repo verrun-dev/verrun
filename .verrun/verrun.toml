@@ -30,6 +30,11 @@ name = "VERRUN-TESTS"
 argv = ["python3", "-B", "{engine_unittest_junit}", "--output", "build/tests.xml", "--jobs", "0", "--discover", "tests"]
 reports = { tests = "build/tests.xml" }
 
+[[quality.derived]]
+name = "GOLDEN-PROMPTS"
+argv = ["python3", "-B", "tests/write_golden_prompts.py"]
+paths = ["tests/golden/prompts/"]
+
 # The tests read the whole repository: its fixtures, documents, packaging and these settings. Personal settings
 # and task evidence under .verrun/ are ignored by Git and are never part of a candidate.
 [workspace]
