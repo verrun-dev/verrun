@@ -44,6 +44,46 @@ TEST_LINES_RULE = ("The test writer only adds lines to existing test files and k
 
 # The refusal of a refined specification that lacks required sections, as validate_refinement words it.
 MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
+# The refusal of a refined title, as intake.clean_title words it. A missing title ("a title is required") is another kind.
+TITLE_REFUSED = re.compile(re.escape("Invalid refinement title: at most 60 characters on one line"))
+
+
+def refused_title_length(item, saved):
+    """The length of the title that was refused, as clean_title judged it (without surrounding space and a final
+    period). It is read from the raw answer: the answer in hand, or else the deliverable saved before it was judged."""
+    title = None
+    if isinstance(item, dict) and isinstance(item.get("refinement"), dict):
+        title = item["refinement"].get("title")
+    if not isinstance(title, str) and saved is not None:
+        try:
+            title = json.loads(saved.read_text())["result"]["refinement"]["title"]
+        except (OSError, ValueError, KeyError, TypeError):
+            title = None
+    if not isinstance(title, str):
+        return None
+    return len(title.strip().rstrip(".").rstrip())
+
+
+def refused_specification(item, content, saved):
+    """The refused answer as text for the next attempt: its refinement fields and its specification. It is read from
+    the answer in hand, or else from the deliverable saved before it was judged."""
+    refinement = item.get("refinement") if isinstance(item, dict) else None
+    if saved is not None and (content is None or refinement is None):
+        try:
+            result = json.loads(saved.read_text())["result"]
+        except (OSError, ValueError, KeyError, TypeError):
+            result = None
+        if isinstance(result, dict):
+            if content is None:
+                content = result.get("report")
+            if refinement is None:
+                refinement = result.get("refinement")
+    parts = []
+    if isinstance(refinement, dict):
+        parts.append("Refinement fields (JSON):\n" + json.dumps(refinement, indent=2, ensure_ascii=False))
+    if isinstance(content, str):
+        parts.append("Specification text:\n" + content)
+    return "\n\n".join(parts) or None
 
 
 class Rejected(Blocked):
@@ -909,6 +949,7 @@ class Workflow(Rules):
         self.owner_pipeline = pipeline
         refused = []
         while True:
+            item = content = None
             try:
                 # invoke judges the specification too (check_delivery), so its refusal is caught here as well.
                 item = self.invoke("refine", "refiner", context=context, provider=provider)
@@ -917,8 +958,12 @@ class Workflow(Rules):
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
             except Blocked as error:
                 found = MISSING_SECTIONS.fullmatch(str(error))
-                if not found:
+                titled = TITLE_REFUSED.fullmatch(str(error))
+                if not (found or titled):
                     raise
+                length = refused_title_length(item, self.last_deliverable) if titled else None
+                # Read before the refused deliverable is deleted: the new call must see the draft it keeps.
+                draft = refused_specification(item, content, self.last_deliverable) if titled else None
                 # A refused answer is never reused: a resume must ask the refiner again.
                 if self.last_deliverable is not None:
                     self.last_deliverable.unlink(missing_ok=True)
@@ -930,9 +975,18 @@ class Workflow(Rules):
                                   f"First: {refused[0]}. Second: {refused[1]}. "
                                   f"{cli()} resume {self.task['id']} asks the refiner again") from None
                 progress.say(f"[VERRUN] REFINING · specification refused, asked again: {error}")
-                context = {**context, "Previous specification refused":
-                           f"{error}. Missing sections: {found.group(1)}. Write the whole specification again, "
-                           "with each missing section as its own ## heading."}
+                if found:
+                    note = (f"{error}. Missing sections: {found.group(1)}. Write the whole specification again, "
+                            "with each missing section as its own ## heading.")
+                else:
+                    note = (f"{error}. "
+                            + (f"The refused title was {length} characters long. " if length is not None else "")
+                            + "A title is at most 60 characters on one line, with no final period. "
+                            "Write the whole specification again: everything else of it must stay as it is, "
+                            "only the title changes.")
+                context = {**context, "Previous specification refused": note}
+                if draft:
+                    context["Refused specification"] = draft
                 continue
             break
         self.data.pop("refine_refusals", None)
