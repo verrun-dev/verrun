@@ -21,6 +21,10 @@ python3 -B -m unittest discover -s tests
 A change keeps that suite passing with no failure, error or skip, and `git diff --check` clean. A fixed bug
 gets a test that fails without the fix. No new dependency, no network call from the engine or its tests.
 
+`tests/golden/prompts/` pins the wording of every model prompt byte for byte. When a change of that wording is
+meant, `python3 -B tests/write_golden_prompts.py` writes the files again from the code. Nobody types them, and the
+diff of those files is read like any other change.
+
 ## Security
 
 Verrun runs your project's build and test commands as ordinary local processes; the README says what that
