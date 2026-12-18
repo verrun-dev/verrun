@@ -290,6 +290,8 @@ verrun status                                                              # whe
 
 `--accept-proposal` writes only the settings init proposes for a Maven, Gradle or Python `unittest` project and runs none of the commands in them. `--subscription-only` and `--authorize-claude` are your consents for that one command; `setup` in a terminal saves them for the project instead. Drafting README.md or AGENTS.md with a model still needs a terminal, and a task runs without them.
 
+`verrun init --review-checks` shows how the accepted checks in `.verrun/verrun.toml` differ from what init would propose for the repository today, for a project that accepted an older proposal. It runs today's proposal exactly as init does, runs no command of the project and calls no model, and compares only the keys of each `[[quality.checks]]` entry (matched by name), `[quality.red]`, `[workspace]` and `[classification]`. Each difference is shown with `-` for your value and `+` for today's, and a sentence of why where the proposal carries evidence, for example `m2 has no test`. A check that only your file has is listed as `yours, kept` and is never proposed for removal. At a terminal it then asks once, `Change these lines in .verrun/verrun.toml? [y/N]`; on yes it replaces each differing value in the text of the file, where the value stands on one line as `key = value`, and every other line, comment and blank line stays as it was. A difference it cannot change that way is listed under `Change by hand:` with the line to write. The file is checked to be a regular file that still holds what was compared, written through a temporary file, loaded by Verrun's own loader, and put back if it does not load. Afterwards it names the open tasks, which need `verrun approve ID --baseline` once. It approves nothing. Without a terminal, or on no, nothing is written and the exit code is 0; `--json` prints the differences as one document and never asks. `verrun check` points to it when a group of reports matched no file or held no test.
+
 ## Personal settings
 
 ### One provider for every role
@@ -328,6 +330,8 @@ argv = ["mvn", "-B", "-ntp", "clean", "verify"]
 java = 21
 reports = { shop-dsl = "shop-dsl/target/surefire-reports/TEST-*.xml" }
 ```
+
+A module appears under `reports` only when it has tests: init asks for reports from modules that have tests, and `verrun init --review-checks` shows where an older accepted file asks for more.
 
 | Setting | Meaning |
 | --- | --- |

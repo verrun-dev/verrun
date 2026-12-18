@@ -1,0 +1,351 @@
+"""verrun init --review-checks: the accepted checks against what init proposes today.
+
+Small Maven and Python repositories are built in a temporary folder and read by the real proposal code. No command of
+the project is run and no model is called. What is proved: what is shown, what is written only with a yes and how,
+what is refused, and that every other line of the file stays byte for byte.
+"""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import sys
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS / "src"))
+
+from verrun import check, initialize, review_checks
+from verrun import main as app
+from verrun.cli import cli
+from verrun.core import ENGINE
+
+POM = "<project><modelVersion>4.0.0</modelVersion>{modules}</project>\n"
+SHARED = ".verrun/verrun.toml"
+YES = lambda prompt: "y"
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=root,
+                          check=True, capture_output=True, text=True).stdout
+
+
+class Repository(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve() / "shop"
+        self.root.mkdir()
+        git(self.root, "init", "-q", "-b", "main")
+
+    def put(self, name, text=""):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def maven(self, tested=("m1",), modules=("m1", "m2", "m3")):
+        self.put("pom.xml", POM.format(modules="<modules>" + "".join(f"<module>{m}</module>" for m in modules)
+                                       + "</modules>"))
+        for module in modules:
+            self.put(f"{module}/pom.xml", POM.format(modules=""))
+            self.put(f"{module}/src/main/java/A.java", "class A {}\n")
+            if module in tested:
+                self.put(f"{module}/src/test/java/T.java", "class T {}\n")
+        self.put("README.md", "# shop\n")
+        self.commit()
+
+    def python(self):
+        self.put("src/calc.py", "def add(a, b):\n    return a + b\n")
+        self.put("tests/test_calc.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    pass\n")
+        self.put("README.md", "# calc\n")
+        self.commit()
+
+    def commit(self):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "files")
+
+    def today(self):
+        found = review_checks.today_of(self.root)
+        self.assertIsInstance(found, dict, found)
+        return found["text"]
+
+    def accept(self, text=None, change=None):
+        """The shared file as an owner has it: today's proposal, or the proposal after a change to its text."""
+        text = text if text is not None else self.today()
+        if change:
+            old, new = change
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.put(SHARED, text)
+        return text
+
+    def review(self, ask=None, as_json=False):
+        lines = []
+        code = review_checks.run(self.root, ENGINE, ask=ask, as_json=as_json, out=lines.append)
+        return code, "\n".join(lines)
+
+    def shared(self):
+        return (self.root / SHARED).read_bytes()
+
+
+class ReportsTest(Repository):
+    THREE = ('reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml" }',
+             'reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", "m2" = "m2/target/surefire-reports/TEST-*.xml", '
+             '"m3" = "m3/target/surefire-reports/TEST-*.xml" }')
+
+    def setUp(self):
+        super().setUp()
+        self.maven()
+
+    def test_three_groups_accepted_and_one_module_with_tests_is_one_difference_and_yes_fixes_it(self):
+        text = self.today()
+        self.assertIn(self.THREE[0], text)
+        old = text.replace(*self.THREE).replace("[[quality.checks]]", "# the checks of the shop, kept by hand\n"
+                                                                     "[[quality.checks]]")
+        self.accept(old)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count("differs from today's proposal"), 1, output)
+        self.assertIn("  - reports = { \"m1\"", output)
+        self.assertIn("  + reports = { \"m1\" = \"m1/target/surefire-reports/TEST-*.xml\" }", output)
+        self.assertIn("m2 has no test", output)
+        self.assertIn("m3 has no test", output)
+        self.assertNotIn(" old", output.lower())
+        self.assertNotIn("wrong", output.lower())
+        written = self.shared().decode()
+        self.assertEqual(written, old.replace(self.THREE[1], self.THREE[0]), "only that value changed")
+        self.assertIn("# the checks of the shop, kept by hand\n[[quality.checks]]", written)
+        self.assertIn("Written: 1 line of .verrun/verrun.toml", output)
+
+    def test_no_leaves_the_file_byte_for_byte(self):
+        self.accept(change=self.THREE)
+        before = self.shared()
+        code, output = self.review(ask=lambda prompt: "n")
+        self.assertEqual((code, self.shared()), (0, before))
+        self.assertIn("differs from today's proposal", output)
+        self.assertIn("Nothing was written.", output)
+
+    def test_the_question_is_asked_once_and_without_a_terminal_nothing_is_written(self):
+        self.accept(change=self.THREE)
+        before, asked = self.shared(), []
+        code, output = self.review(ask=lambda prompt: asked.append(prompt) or "no")
+        self.assertEqual(asked, ["\nChange these lines in .verrun/verrun.toml? [y/N] "])
+        code, output = self.review(ask=None)
+        self.assertEqual((code, self.shared()), (0, before))
+        self.assertIn("Nothing was written: nobody can answer here", output)
+
+    def test_a_module_that_got_its_first_test_is_proposed_as_an_added_group(self):
+        self.accept()
+        self.put("m2/src/test/java/T.java", "class T {}\n")
+        self.commit()
+        code, output = self.review(ask=None)
+        self.assertEqual(code, 0)
+        self.assertIn("m2 has a test now, so a report group for it is proposed", output)
+        self.assertIn('+ reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", '
+                      '"m2" = "m2/target/surefire-reports/TEST-*.xml" }', output)
+
+    def test_equal_settings_print_the_one_line(self):
+        self.accept()
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, output), (0, "The accepted checks are what init proposes today."))
+
+    def test_a_check_the_owner_added_by_hand_is_yours_kept_and_never_removed(self):
+        text = self.accept(change=self.THREE)
+        self.put(SHARED, text + '\n[[quality.checks]]\nname = "MINE"\nargv = ["make", "lint"]\nreports = { x = "target/r.xml" }\n')
+        before = self.shared().decode()
+        code, output = self.review(ask=YES)
+        self.assertIn("quality.checks[MINE] · yours, kept", output)
+        self.assertIn("MINE", self.shared().decode())
+        self.assertIn('name = "MINE"', self.shared().decode(), "the owner's check is still there")
+
+    def test_the_json_document_lists_the_differences_and_writes_nothing(self):
+        self.accept(change=self.THREE)
+        before, asked = self.shared(), []
+        code, output = self.review(ask=lambda prompt: asked.append(prompt) or "y", as_json=True)
+        document = json.loads(output)
+        self.assertEqual((code, asked, self.shared()), (0, [], before))
+        item, = document["differences"]
+        self.assertEqual((item["table"], item["key"], item["writable"]), ("quality.checks[MAVEN]", "reports", True))
+        self.assertEqual(sorted(item["accepted"]), ["m1", "m2", "m3"])
+        self.assertEqual(list(item["today"]), ["m1"])
+
+
+class WritingTest(Repository):
+    def setUp(self):
+        super().setUp()
+        self.maven()
+
+    def test_a_value_that_spans_several_lines_is_changed_by_hand_and_not_written(self):
+        text = self.today()
+        start = text.index("source_extensions = ")
+        end = text.index("\n", start)
+        self.accept(text[:start] + 'source_extensions = [\n  ".java",\n  ".kt",\n]' + text[end:])
+        before = self.shared()
+        asked = []
+        code, output = self.review(ask=lambda prompt: asked.append(prompt) or "y")
+        self.assertEqual((code, asked, self.shared()), (0, [], before), "nothing can be written, so nothing is asked")
+        self.assertIn("Change by hand:", output)
+        self.assertIn('source_extensions = [".java"]', output)
+
+    def test_a_file_changed_between_comparing_and_writing_is_refused(self):
+        self.accept(change=('reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml" }',
+                            'reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", "m2" = "m2/target/surefire-reports/TEST-*.xml" }'))
+
+        def answer(prompt):
+            (self.root / SHARED).write_text((self.root / SHARED).read_text() + "# edited meanwhile\n")
+            return "y"
+        code, output = self.review(ask=answer)
+        self.assertEqual(code, 1)
+        self.assertIn("changed after it was compared", output)
+        self.assertTrue(self.shared().decode().endswith("# edited meanwhile\n"), "the owner's edit is untouched")
+        self.assertIn('"m2" = "m2/target/surefire-reports/TEST-*.xml"', self.shared().decode())
+
+    def test_a_link_is_refused(self):
+        self.accept()
+        real = self.root / "elsewhere.toml"
+        (self.root / SHARED).rename(real)
+        (self.root / SHARED).symlink_to(real)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 1)
+        self.assertIn("is a link", output)
+
+    def test_a_result_that_does_not_load_is_put_back(self):
+        self.accept(change=('reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml" }',
+                            'reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", "m2" = "m2/target/surefire-reports/TEST-*.xml" }'))
+        before = self.shared()
+        original = initialize.load_project
+        calls = []
+
+        def refusing(root, engine=ENGINE):
+            calls.append(1)
+            if len(calls) > 1:
+                raise ValueError("refused for the test")
+            return original(root, engine)
+        initialize.load_project = refusing
+        self.addCleanup(setattr, initialize, "load_project", original)
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, self.shared()), (1, before))
+        self.assertIn("The old content is back.", output)
+
+    def test_the_trailing_comment_of_a_changed_line_is_kept(self):
+        self.accept(change=('reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml" }',
+                            'reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", "m2" = "m2/target/surefire-reports/TEST-*.xml" }  # mine'))
+        self.review(ask=YES)
+        self.assertIn('TEST-*.xml" }  # mine', self.shared().decode())
+
+
+class OpenTasksTest(Repository):
+    def setUp(self):
+        super().setUp()
+        self.maven()
+        self.accept(change=('reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml" }',
+                            'reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", "m2" = "m2/target/surefire-reports/TEST-*.xml" }'))
+
+    def task(self, name, stage):
+        self.put(f".verrun/local/tasks/{name}/intake.json", "{}")
+        self.put(f".verrun/local/{name}/state.json", json.dumps({"stage": stage}))
+
+    def test_open_tasks_are_named_after_a_change_and_nothing_is_approved(self):
+        self.task("F001", "REFINED")
+        self.task("F002", "COMPLETED")
+        self.task("F003", "CANCELLED")
+        code, output = self.review(ask=YES)
+        self.assertIn("Open tasks need verrun approve ID --baseline once: F001", output)
+        self.assertNotIn("F002", output.split("Open tasks")[1])
+        self.assertFalse((self.root / ".verrun/local/F001/approvals").exists())
+
+    def test_no_line_when_no_task_is_open_or_nothing_was_changed(self):
+        code, output = self.review(ask=YES)
+        self.assertNotIn("Open tasks", output)
+        self.task("F001", "REFINED")
+        code, output = self.review(ask=lambda prompt: "n")
+        self.assertNotIn("Open tasks", output)
+
+
+class NoSettingsTest(Repository):
+    def test_without_verrun_toml_init_comes_first_and_the_exit_is_1(self):
+        self.maven()
+        code, output = self.review()
+        self.assertEqual(code, 1)
+        self.assertIn("init first", output)
+
+    def test_a_repository_that_gets_no_proposal_says_why_and_exits_0(self):
+        self.put("notes.txt", "nothing to build\n")
+        self.commit()
+        self.put(SHARED, 'schema_version = 2\nproject = "x"\n')
+        code, output = self.review()
+        self.assertEqual(code, 0)
+        self.assertIn("No build and test checks are proposed for this repository:", output)
+
+
+class PythonProjectTest(Repository):
+    def test_a_python_project_with_today_s_lines_is_equal_and_a_changed_check_is_shown(self):
+        self.python()
+        self.accept()
+        self.assertEqual(self.review(ask=YES), (0, "The accepted checks are what init proposes today."))
+        self.accept(change=('"--discover", "tests"]', '"--discover", "tests", "--jobs", "1"]'))
+        code, output = self.review(ask=None)
+        self.assertIn("quality.checks[UNITTEST] · argv differs from today's proposal", output)
+
+
+class ClassificationTest(Repository):
+    def test_changelog_is_a_documentation_file_only_when_the_file_exists(self):
+        self.maven()
+        self.assertNotIn("CHANGELOG.md", self.today())
+        self.put("CHANGELOG.md", "# Changelog\n")
+        self.commit()
+        text = self.today()
+        self.assertIn('documentation_files = ["README.md", "CHANGELOG.md"]', text)
+
+    def test_review_shows_that_line_for_a_project_that_has_the_file(self):
+        self.maven()
+        accepted = self.today()
+        self.accept(accepted)
+        self.put("CHANGELOG.md", "# Changelog\n")
+        self.commit()
+        code, output = self.review(ask=None)
+        self.assertIn('+ documentation_files = ["README.md", "CHANGELOG.md"]', output)
+        self.assertIn("CHANGELOG.md exists in this repository, so a task may change it", output)
+
+
+class CheckLastLineTest(unittest.TestCase):
+    def found(self, problem):
+        group = {"label": "shop", "pattern": "p", "files": [], "tests": 0, "failures": 0, "errors": 0, "skipped": 0,
+                 "suites": [], "problem": problem}
+        item = {"name": "MAVEN", "ran": True, "passed": False, "exit_code": 0, "seconds": 1.0, "jdk": None,
+                "could_not_fetch": False, "printed_expected_output": None, "groups": [group], "failures": [],
+                "command": ["mvn", "verify"]}
+        return {"root": "/r", "source_files": 1, "source_problem": None, "checks": [item], "changed_source_files": [],
+                "written_outside_build_directories": [], "stopped": None, "red": "x", "logs": "l", "seconds": 1.0,
+                "passed": False, "readiness": None}
+
+    def test_an_empty_group_ends_the_text_with_the_pointer(self):
+        for problem in ("no report matched shop/target/*.xml", "the reports ran no test"):
+            with self.subTest(problem=problem):
+                last = check.text(self.found(problem)).splitlines()[-1]
+                self.assertEqual(last, f"The checks may differ from today's proposal: {cli()} init --review-checks")
+
+    def test_another_reason_does_not(self):
+        text = check.text(self.found("2 skipped: a skipped test has not passed"))
+        self.assertNotIn("review-checks", text)
+        self.assertTrue(text.splitlines()[-1].startswith("Result: FAILED"))
+
+
+class CommandLineTest(Repository):
+    def test_the_flag_reaches_the_command_and_json_alone_is_refused(self):
+        self.maven()
+        self.accept()
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = app.main(["init", "--review-checks", "--json"], self.root)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["differences"], [])
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            with self.assertRaises(Exception):
+                app.main(["init", "--json"], self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,273 @@
+"""verrun init --review-checks: how the accepted checks differ from what init would propose today.
+
+init proposes [quality], [workspace] and [classification] once and never looks again. This reads the same proposal
+for the repository as it is now, compares it with .verrun/verrun.toml value by value, and changes the file only with
+a yes: each differing value is replaced in the text of the file, and every other line stays byte for byte. No command
+of the project is run, no model is called, and nothing outside the four tables below is touched.
+"""
+import json
+import re
+import tomllib
+
+from . import initialize
+from .cli import cli
+from .core import atomic_write
+
+SHARED = initialize.SHARED
+TABLES = ("quality.red", "workspace", "classification")
+CHECKS = "quality.checks"
+HEADER = re.compile(r"^\s*(\[\[?)\s*([^\[\]#]+?)\s*\]\]?\s*(#.*)?$")
+UNTESTED = re.compile(r"no test files under src/test in (.+?):")
+ASK = f"Change these lines in {SHARED}? [y/N] "
+
+
+def dig(document, dotted):
+    for part in dotted.split("."):
+        document = document.get(part) if isinstance(document, dict) else None
+    return document if isinstance(document, dict) else {}
+
+
+def checks_of(document):
+    entries = dig(document, "quality").get("checks")
+    return [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+
+
+def groups_of(value):
+    return set(value) if isinstance(value, dict) else set()
+
+
+def why(table, key, accepted, today, evidence):
+    """A plain sentence where the proposal carries evidence for the difference, otherwise None."""
+    if key == "reports" and isinstance(accepted, dict) and isinstance(today, dict):
+        untested = {name.strip() for line in evidence for found in UNTESTED.findall(line) for name in found.split(",")}
+        said = [f"{name} has no test" if name in untested else f"today's proposal has no report group for {name}"
+                for name in sorted(groups_of(accepted) - groups_of(today))]
+        said += [f"{name} has a test now, so a report group for it is proposed" for name in sorted(groups_of(today) - groups_of(accepted))]
+        return "; ".join(said) or None
+    if table == "classification" and key == "documentation_files" and "CHANGELOG.md" in (today or []) \
+            and "CHANGELOG.md" not in (accepted or []):
+        return "CHANGELOG.md exists in this repository, so a task may change it"
+    if table == "classification" and key == "source_extensions":
+        return next((line for line in evidence if line.startswith("resource files")), None)
+    return None
+
+
+def table_differences(table, loc_accepted, loc_today, accepted, today, evidence):
+    found = []
+    for key in sorted(set(accepted) | set(today)):
+        if key in accepted and key in today and accepted[key] == today[key]:
+            continue
+        found.append({"table": table, "key": key, "in_accepted": key in accepted, "in_today": key in today,
+                      "accepted": accepted.get(key), "today": today.get(key), "loc_accepted": loc_accepted,
+                      "loc_today": loc_today, "why": why(table.split("[")[0], key, accepted.get(key),
+                                                         today.get(key), evidence)})
+    return found
+
+
+def compare(accepted, today, evidence):
+    """The differences, the checks that are only the owner's, and the checks only today's proposal has."""
+    mine = {entry.get("name"): (index, entry) for index, entry in enumerate(checks_of(accepted))}
+    new = {entry["name"]: (index, entry) for index, entry in enumerate(checks_of(today))}
+    found = []
+    for name, (index, entry) in new.items():
+        if name in mine:
+            found += table_differences(f"{CHECKS}[{name}]", (CHECKS, mine[name][0]), (CHECKS, index),
+                                       mine[name][1], entry, evidence)
+    for table in TABLES:
+        found += table_differences(table, (table, 0), (table, 0), dig(accepted, table), dig(today, table), evidence)
+    return found, [name for name in mine if name and name not in new], [name for name in new if name not in mine]
+
+
+def segment(lines, header, nth):
+    """The first and one past the last line of the nth table or array entry called header, or None."""
+    seen, start = -1, None
+    for number, line in enumerate(lines):
+        found = HEADER.match(line)
+        if not found:
+            continue
+        if start is not None:
+            return start, number
+        if re.sub(r"\s+", "", found.group(2)) == header and (found.group(1) == "[[") == (header == CHECKS):
+            seen += 1
+            start = number if seen == nth else None
+    return (start, len(lines)) if start is not None else None
+
+
+def single_line(lines, header, nth, key, value):
+    """(line number, indent, text of the value, trailing comment) where the key stands as key = value on one line
+    whose whole value is the one given; otherwise None."""
+    place = segment(lines, header, nth)
+    if place is None:
+        return None
+    for number in range(place[0] + 1, place[1]):
+        match = re.match(rf"^(\s*){re.escape(key)}\s*=\s*(.*?)\s*$", lines[number].rstrip("\r\n"))
+        if not match:
+            continue
+        body = lines[number].rstrip("\r\n")
+        wanted = {key: value}
+        try:
+            if tomllib.loads(body) != wanted:
+                return None
+        except tomllib.TOMLDecodeError:
+            return None
+        cut = len(body)
+        for at in (i for i, char in enumerate(body) if char == "#"):
+            try:
+                if tomllib.loads(body[:at]) == wanted:
+                    cut = at
+                    break
+            except tomllib.TOMLDecodeError:
+                continue
+        text = re.match(rf"^\s*{re.escape(key)}\s*=\s*(.*?)\s*$", body[:cut]).group(1)
+        return number, match.group(1), text, body[cut:].strip()
+    return None
+
+
+def lines_of(text):
+    return text.splitlines(keepends=True)
+
+
+def plan(found, accepted_text, today_text):
+    """Each difference as one that can be written (its new line) or one to change by hand (the exact line)."""
+    mine, new = lines_of(accepted_text), lines_of(today_text)
+    for item in found:
+        old = single_line(mine, *item["loc_accepted"], item["key"], item["accepted"]) if item["in_accepted"] else None
+        now = single_line(new, *item["loc_today"], item["key"], item["today"]) if item["in_today"] else None
+        item["shown_accepted"] = old[2] if old else json.dumps(item["accepted"])
+        item["shown_today"] = now[2] if now else json.dumps(item["today"])
+        item["writable"] = bool(old and now and item["in_accepted"] and item["in_today"])
+        item["line"] = (f"{old[1]}{item['key']} = {now[2]}" + (f"  {old[3]}" if old[3] else "")) if item["writable"] else (
+            f"{item['key']} = {item['shown_today']}" if item["in_today"] else None)
+        item["number"] = old[0] if item["writable"] else None
+    return found
+
+
+def text_of_difference(item):
+    lines = [f"{item['table']} · {item['key']} differs from today's proposal"]
+    if item["in_accepted"]:
+        lines.append(f"  - {item['key']} = {item['shown_accepted']}")
+    if item["in_today"]:
+        lines.append(f"  + {item['key']} = {item['shown_today']}")
+    elif item["in_accepted"]:
+        lines.append("  + (today's proposal does not set it)")
+    if item["why"]:
+        lines.append(f"  because {item['why']}" if not item["why"].startswith("resource") else f"  because: {item['why']}")
+    return "\n".join(lines)
+
+
+def by_hand_text(item):
+    where = item["table"].split("[")[0]
+    if item["line"]:
+        return f"  in [{where}]{' (the entry ' + item['table'].split('[')[1][:-1] + ')' if '[' in item['table'] else ''}: {item['line']}"
+    return f"  in [{where}]: remove the line that sets {item['key']}"
+
+
+def today_of(root):
+    found = initialize.propose(root, initialize.candidates(root), lambda name: initialize.text_of(
+        root, name, initialize.LIMITS["document"]), initialize.tracked(root))
+    return found
+
+
+def open_tasks(root, cfg):
+    """The IDs of the tasks that are not finished: they need verrun approve ID --baseline once after a change."""
+    local = root / cfg["verrun"]["local_directory"]
+    found = []
+    for directory in sorted((local / "tasks").glob("F[0-9]*")) if (local / "tasks").is_dir() else []:
+        try:
+            stage = json.loads((local / directory.name / "state.json").read_text()).get("stage")
+        except (OSError, ValueError):
+            continue
+        if stage not in {"CANCELLED", "COMPLETED"}:
+            found.append(directory.name)
+    return found
+
+
+def write(root, engine, expected, found, today_text, out):
+    """Replace each writable value, check that the file is still what was compared, and load the result."""
+    path = root / SHARED
+    if (root / ".verrun").is_symlink() or path.is_symlink() or not path.is_file():
+        out(f"Not written: {SHARED} is not a regular file.")
+        return 1
+    before = path.read_bytes()
+    if before != expected:
+        out(f"Not written: {SHARED} changed after it was compared. Run --review-checks again.")
+        return 1
+    lines = lines_of(before.decode())
+    for item in found:
+        if item["writable"]:
+            ending = lines[item["number"]][len(lines[item["number"]].rstrip("\r\n")):]
+            lines[item["number"]] = item["line"] + ending
+    atomic_write(path, "".join(lines).encode(), path.stat().st_mode & 0o777)
+    try:
+        initialize.load_project(root, engine)
+    except Exception as error:  # the engine's own loader decides: whatever it refuses, the old content goes back
+        atomic_write(path, before, path.stat().st_mode & 0o777)
+        out(f"Not written: the changed file did not load ({error}). The old content is back.")
+        return 1
+    return 0
+
+
+def run(root, engine, *, ask=None, as_json=False, out=print):
+    path = root / SHARED
+    if (root / ".verrun").is_symlink() or path.is_symlink():
+        message = f"{SHARED} is a link: Verrun does not change a file through a link."
+        out(json.dumps({"error": message}) if as_json else message)
+        return 1
+    if not path.is_file() or initialize.context_only(root):
+        message = (f"{SHARED} holds no accepted checks yet: run {initialize.command(root, engine)} init first, "
+                   "then --review-checks.")
+        out(json.dumps({"error": message}) if as_json else message)
+        return 1
+    expected = path.read_bytes()
+    today = today_of(root)
+    if isinstance(today, str):
+        message = f"No build and test checks are proposed for this repository: {today}."
+        out(json.dumps({"proposal": None, "reason": today, "differences": []}) if as_json else message)
+        return 0
+    try:
+        accepted = tomllib.loads(expected.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        out(f"{SHARED} could not be read: {error}")
+        return 1
+    todays = tomllib.loads(today["text"])
+    found, kept, added = compare(accepted, todays, today["evidence"])
+    plan(found, expected.decode(), today["text"])
+    cfg = initialize.load_project(root, engine)
+    if as_json:
+        out(json.dumps({"proposal": today["shape"], "differences": [
+            {key: item[key] for key in ("table", "key", "accepted", "today", "in_accepted", "in_today", "why", "writable")}
+            for item in found], "yours_kept": kept, "only_in_todays_proposal": added}, indent=2))
+        return 0
+    if not found and not added:
+        out("The accepted checks are what init proposes today." + "".join(f"\nYours, kept: {name}" for name in kept))
+        return 0
+    out(f"Verrun init --review-checks · {root}\n"
+        f"Compared {SHARED} with what init proposes for this repository today ({today['shape']}). Nothing was run.\n")
+    out("\n\n".join(text_of_difference(item) for item in found))
+    for name in kept:
+        out(f"\n{CHECKS}[{name}] · yours, kept: today's proposal has no check by that name, and it is never "
+            "proposed for removal")
+    by_hand = [by_hand_text(item) for item in found if not item["writable"]]
+    for name in added:
+        entry = next(entry for entry in checks_of(todays) if entry["name"] == name)
+        by_hand.append(f"  [[quality.checks]] name = {json.dumps(name)}: today's proposal has a check by that name "
+                       f"that your file does not; its lines: {json.dumps(entry)}")
+    if by_hand:
+        out("\nChange by hand:\n" + "\n".join(by_hand))
+    writable = [item for item in found if item["writable"]]
+    if not writable:
+        return 0
+    if ask is None:
+        out(f"\nNothing was written: nobody can answer here. Run {cli()} init --review-checks in a terminal to change them.")
+        return 0
+    if ask(f"\n{ASK}").strip().lower() not in {"y", "yes"}:
+        out("Nothing was written.")
+        return 0
+    code = write(root, engine, expected, found, today["text"], out)
+    if code:
+        return code
+    out(f"Written: {len(writable)} line{'s' * (len(writable) > 1)} of {SHARED}.")
+    tasks = open_tasks(root, cfg)
+    if tasks:
+        out("Open tasks need verrun approve ID --baseline once: " + ", ".join(tasks))
+    return 0

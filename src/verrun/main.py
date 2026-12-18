@@ -19,8 +19,8 @@ import subprocess
 import termios
 import tomllib
 
-from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, scope_mentions, suggest,
-               views, worktree)
+from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
+               scope_mentions, suggest, views, worktree)
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -803,6 +803,11 @@ def build_parser():
     sub.add_argument("--accept-proposal", action="store_true",
                      help="write the build and test settings init proposes without the question, for where nobody "
                           "can answer one. The proposal is printed first; nothing it names is run")
+    sub.add_argument("--review-checks", action="store_true",
+                     help="show how the accepted checks in .verrun/verrun.toml differ from what init proposes today, "
+                          "and change them only with a yes. Runs no command of the project and calls no model")
+    sub.add_argument("--json", action="store_true", help="with --review-checks: print the differences as one JSON "
+                                                         "document and never ask")
     setup_parser = commands.add_parser("setup", help="check this machine and create personal settings")
     setup_parser.add_argument("--provider", choices=["codex", "claude", "gemini"],
                               help="use one signed-in provider for every role, with separate review sessions")
@@ -1270,11 +1275,14 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    if args.command in {"init", "setup"} and sys.stdout.isatty():  # once per typed command: init going on to setup is this same call
+    if args.command in {"init", "setup"} and sys.stdout.isatty() and not getattr(args, "json", False):  # once per typed command: init going on to setup is this same call
         print(progress.banner(sys.stdout), end="")
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
         require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
+        if args.review_checks:
+            return review_checks.run(root, ROOT, ask=input if interactive else None, as_json=args.json)
+        require(not args.json, "--json belongs to --review-checks")
         code = initialize.init(root, ROOT, ask=input if interactive else None, accept=args.accept_proposal)
         # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
         if code != 0 or not interactive or not initialize.continue_to_setup(root, ROOT, input):

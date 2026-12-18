@@ -22,6 +22,7 @@ from .quality import Quality
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
 RED = "not tried: verrun check runs the checks of [[quality.checks]], and [quality.red] needs the test file of a task"
+EMPTY_GROUP = ("no report matched", "the reports ran no test")  # a group the owner may not have meant to ask for
 SHOWN = 12  # the names of a list that are printed; --json has them all
 
 
@@ -217,4 +218,7 @@ def text(found):
               "", "RED", "  " + found["red"],
               "", f"Logs: {found['logs']} (replaced by the next run)",
               f"Result: {'PASSED' if found['passed'] else 'FAILED'} · {found['seconds']}s"]
+    if any((group.get("problem") or "").startswith(EMPTY_GROUP) for item in found["checks"]
+           for group in item.get("groups", ())):
+        lines.append(f"The checks may differ from today's proposal: {cli()} init --review-checks")
     return "\n".join(lines)

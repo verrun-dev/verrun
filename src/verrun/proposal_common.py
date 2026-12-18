@@ -31,7 +31,7 @@ def header(project):
 
 
 def classification(root, extensions, production, tests):
-    documents = ["README.md", *existing(root, ("AGENTS.md",))]
+    documents = ["README.md", *existing(root, ("AGENTS.md", "CHANGELOG.md"))]
     return ["[classification]", f"source_extensions = {array(extensions)}",
             f"production_directories = {array(production)}", f"test_directories = {array(tests)}",
             'documentation_extensions = [".md"]', f"documentation_files = {array(documents)}",

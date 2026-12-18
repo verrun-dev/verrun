@@ -39,7 +39,7 @@ cd ~/git/my-project
 verrun init
 ```
 
-`init` shows the build and test commands it found. Type `y` to accept them, then press Enter to go on to setup, where you choose your provider.
+`init` shows the build and test commands it found. Type `y` to accept them, then press Enter to go on to setup, where you choose your provider. Accepted an older proposal? `verrun init --review-checks` shows how it differs from today's and changes it only with a yes.
 
 **3. Check that your build works in Verrun.** This calls no model and changes no source file.
 
