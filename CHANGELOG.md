@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+## 0.1.6 (preview), 2026-12-18
+
+In short: verrun can now tell you whether a project builds before a task spends its first model call, and where your accepted checks differ from what init would propose today. verrun check keeps a note of its last result that doctor shows, init offers a small Python or Maven starter in an empty repository, and a title the refiner got too long is asked for again instead of stopping the task.
+
+**Upgrading:** nothing to do.
+
 - `verrun init` in an empty repository, at a terminal, offers a small working starter: Python with unittest or Maven with Java 21. It shows every file in full and writes them only after a yes; nothing is run, downloaded or committed, and the end of init says how to commit the files. A repository that holds anything else, or where nobody can answer, is handled as before.
 - `verrun init --review-checks` shows how the accepted checks in `.verrun/verrun.toml` differ from what init would propose today, with the reason where there is one, and changes the differing values only with a yes, leaving every other line as it was. `--json` prints the differences. `verrun check` points to it when a group of reports matched no file or held no test. init now lists `CHANGELOG.md` among the documentation files a task may change, when the file exists.
 - `verrun new --check` and `verrun refine --check` run the project's checks before the first model call, and stop with no model call, the task still unrefined, when they fail; a record `verrun check` left that still holds and passed is trusted instead. `--no-check` skips it and is remembered for the task. A note names tracked source files that are not committed. The check runs only with `--check`, not by default at a terminal.
 - `verrun check` leaves a small record, `.verrun/local/check/readiness.json`, of what it found: the source, the settings that decide how the checks run, and each check's result. `verrun check --json` names it in `readiness`, and `verrun doctor` prints one `Checks` line from it. No task reads it yet, and no check is skipped because of it.
 - For a check that does not start Maven, `verrun check` says "The build could not fetch an artifact" instead of naming Maven.
+- A refinement whose title is longer than 60 characters or on more than one line is asked for again once, as one with missing sections already was, instead of stopping the task. The two kinds share the one new attempt.
 
 ## 0.1.5 (preview), 2026-12-18
 
