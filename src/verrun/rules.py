@@ -68,12 +68,14 @@ FINDINGS_MAX, FINDING_MAX = 10, 300  # what a reviewer is asked for, and how muc
 FINDINGS_ACCEPTED, FINDING_ACCEPTED = 50, 2000  # what is accepted, kept and counted in the verdict; more is refused
 SEVERITIES = {"blocking", "note"}
 EDITS_MAX = 8  # the repository paths a finding may name as the files that must change
+ORIGINS = ("introduced", "missed", "unresolved", "decision")  # where a plan review finding comes from
 
 
 def findings_schema(security):
     """The findings list of a plan or final review. Only the security reviewer may flag a finding as a security defect."""
     properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
     properties["edits"] = {"type": ["array", "null"], "maxItems": EDITS_MAX, "items": {"type": "string"}}
+    properties["origin"] = {"type": ["string", "null"], "enum": [*ORIGINS, None]}
     if security:
         properties["security"] = {"type": "boolean"}
     return {"type": "array", "maxItems": FINDINGS_MAX,
@@ -135,7 +137,7 @@ def validate_findings(value, security=False):
         return []
     require(isinstance(value, list) and len(value) <= FINDINGS_ACCEPTED,
             f"Review findings must be a list of at most {FINDINGS_ACCEPTED}")
-    allowed = {"text", "severity", "edits"} | ({"security"} if security else set())
+    allowed = {"text", "severity", "edits", "origin"} | ({"security"} if security else set())
     kept = []
     for item in value:
         require(isinstance(item, dict) and {"text", "severity"} <= set(item) <= allowed, "Invalid review finding")
@@ -157,9 +159,14 @@ def validate_findings(value, security=False):
         flag = item.get("security", False)
         require(isinstance(flag, bool), "Review finding security flag must be true or false")
         edits = validate_edits(item.get("edits"))
+        origin = item.get("origin")
+        require(origin is None or (isinstance(origin, str) and origin in ORIGINS),
+                f"Invalid review finding: origin must be {', '.join(ORIGINS)} or null")
         entry = {"text": text, "severity": "blocking" if flag else severity}
         if edits:
             entry["edits"] = edits
+        if origin is not None:
+            entry["origin"] = origin
         if flag:
             entry["security"] = True
         kept.append(entry)
@@ -177,6 +184,8 @@ def shown_finding(item):
     """The text of a finding as a terminal shows it. The whole text is kept with the review."""
     text = item["text"]
     shown = text if len(text) <= FINDING_MAX else text[:FINDING_MAX] + " [cut]"
+    if item.get("origin"):
+        shown += f" · origin: {item['origin']}"
     edits = item.get("edits")
     return f"{shown} · edits: {', '.join(edits)}" if edits else shown
 

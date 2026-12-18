@@ -62,6 +62,8 @@ flowchart TD
 
 Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either has a blocking finding, Verrun revises the plan and submits it for review again. Smaller points are notes: they cost no new round and go to the writers with the plan. A finding may name in `edits` the files that must change. A blocking finding that names only files outside the approved scope stops the task before any correction, plan revision or model call: add the files to the scope and run `verrun approve ID --baseline`, or cancel. The named files also decide whether the test writer or the implementation writer corrects it. Security-sensitive work can add a security reviewer at both plan and final review.
 
+A plan review finding may also carry an `origin`: introduced, missed, unresolved or decision, or null. A reviewer gives decision only when no plan can resolve the finding because the owner must settle it. When every blocking finding of a round is a decision, the task stops for the owner before any plan revision is called or counted, even at the revision limit, and lists each finding with its reviewer. Settle them in the request or specification and run `verrun refine ID`, or run `verrun close ID`. The same stop, shown as a contradiction, happens when the plan is byte for byte the plan of the round before and a reviewer repeats one of their blocking findings. The revision limit and its setting do not change, and findings without an origin are handled as before.
+
 ```mermaid
 flowchart TD
     R["Model · Refine request"] --> S["Approve scope"]

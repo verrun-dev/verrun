@@ -1711,6 +1711,40 @@ class Workflow(Rules):
                       f"Next: add the files to the scope in the specification and run {cli()} approve {key} "
                       f"--baseline, or {cli()} cancel {key}.")
 
+    def owner_next(self):
+        key = self.task["id"]
+        return (f"Next: settle it in the request or specification and run {cli()} refine {key}, "
+                f"or {cli()} close {key}.")
+
+    def stop_for_decisions(self, reviews, what="plan review"):
+        """Stops the task for the owner when every blocking finding of the round has origin decision: no plan can
+        resolve it. Nothing is started, counted or called."""
+        found = [(role, item) for role in self.review_roles() if role in reviews
+                 for item in blocking_findings(reviews[role])]
+        if not found or any(item.get("origin") != "decision" for _, item in found):
+            return
+        if any(review["verdict"] != "APPROVED" and not blocking_findings(review) for review in reviews.values()):
+            return  # a reviewer without a blocking finding still leads to a revision
+        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in found)
+        raise Blocked(f"The {what} has blocking finding(s) that only the owner can settle: {listing}. No plan "
+                      f"revision was started or counted and no model call was made.\n{self.owner_next()}")
+
+    def stop_on_contradiction(self, reviews):
+        """Stops the task for the owner when the plan is byte for byte the plan of the round before and a reviewer
+        repeats one of their own blocking findings. Nothing is started, counted or called."""
+        earlier = self.data.get(REREVIEW_EARLIER)
+        if not earlier or (earlier.get("plan") or {}).get("sha256") != self.data["plan"]["sha256"]:
+            return
+        found = [(role, item) for role in self.review_roles() if role in reviews
+                 for item in blocking_findings(reviews[role])
+                 if item["text"] in ((earlier.get("findings") or {}).get(role) or [])]
+        if not found:
+            return
+        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in found)
+        raise Blocked(f"The plan is identical to the one before and a reviewer repeats the finding: {listing}. "
+                      f"This is a contradiction the planner cannot resolve. No plan revision was started or "
+                      f"counted and no model call was made.\n{self.owner_next()}")
+
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
         existing test lines, before any reviewer is called."""
@@ -2507,21 +2541,28 @@ class Workflow(Rules):
                 else:
                     self.stop_outside_scope([item for review in reviews.values() for item in blocking_findings(review)],
                                             "plan review")
+                    self.stop_for_decisions(reviews)
+                    at_limit = self.data["plan_revisions"] >= 1 + self.cfg["verrun"]["max_correction_iterations"]
+                    if not at_limit:
+                        self.stop_on_contradiction(reviews)
                     self.data["consolidation_from"] = round_name
                     found = [item for review in reviews.values() for item in review.get("findings") or []]
-                    if self.data["plan_revisions"] >= 1 + self.cfg["verrun"]["max_correction_iterations"]:
+                    if at_limit:
                         self.say_findings(found, NO_CORRECTION)
                     else:
                         self.say_findings(found, "the orchestrator revises the plan", "consolidate", "orchestrator")
                     self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
             elif stage == "CHANGES_REQUIRED":
                 # Before the revision limit: a finding no writer may fix is the owner's to settle, not a limit stop.
-                self.stop_outside_scope([item for review in self.current_reviews(self.data["consolidation_from"]).values()
-                                         for item in blocking_findings(review)], "plan review")
+                reviews = self.current_reviews(self.data["consolidation_from"])
+                self.stop_outside_scope([item for review in reviews.values() for item in blocking_findings(review)],
+                                        "plan review")
+                # Findings only the owner can settle also come before the limit: no revision can resolve them.
+                self.stop_for_decisions(reviews)
                 require(self.data["plan_revisions"] < 1 + self.cfg["verrun"]["max_correction_iterations"],
                         "Plan revision limit reached")
-                reviews = self.current_reviews(self.data["consolidation_from"])
                 require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
+                self.stop_on_contradiction(reviews)
                 context = self.consolidation_context({role: self.correction_reason(reviews[role], notes=True)
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
