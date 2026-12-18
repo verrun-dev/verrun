@@ -1364,6 +1364,37 @@ class Workflow(Rules):
         if self.call_limit is not None and self.calls_made() + calls > self.call_limit:
             raise LimitReached(self.calls_made(), self.call_limit)
 
+    def final_reviews(self):
+        """The final reviews that judge a correction: the security review too when the task has one."""
+        return 2 if self.security_review() else 1
+
+    def keep_round(self, calls, found=None):
+        """Refuse a corrective round of `calls` model calls that does not fit under --max-calls, before any starts.
+
+        The refusal is saved with the stage and the calls, so that the stop and the status name them. Without a
+        typed limit nothing is refused, and an earlier refusal is dropped: it would name calls no round needs."""
+        if self.call_limit is None:
+            self.data.pop(REFUSED_BATCH, None)
+            return
+        try:
+            self.keep_limit(calls)
+        except LimitReached:
+            self.data[REFUSED_BATCH] = {"calls": calls, "candidate": self.candidate_hash(),
+                                        "stage": self.data["stage"]}
+            self.state.save()
+            if found is not None:
+                self.say_findings(found, NO_CALL)
+            raise
+        self.data.pop(REFUSED_BATCH, None)  # a round that goes on is not refused
+
+    def implementation_to_come(self):
+        """Whether an implementation writer call is still to come after a test correction."""
+        if self.data.get(PENDING_IMPLEMENTATION):
+            return True
+        if "set_aside" in self.data:
+            return False  # the production changes are set aside and return unchanged
+        return not any(path in self.data["edits"] for path in self.task.get("implementation_files") or [])
+
     def ready(self, model):
         """The provider's own checks of consent and sign-in, before a call is counted or its run recorded.
 
@@ -1904,6 +1935,10 @@ class Workflow(Rules):
         else:
             note = self.seen_before("tests", [self.candidate_hash(), proposal], reason,
                                     f"the test writer sent the same refused edits again. {reason}")
+        if self.data["stage"] == "RED_VERIFICATION":
+            # The round after a refused RED: the test writer, the implementation writer when none exists yet (RED and
+            # GREEN call no model), then the final review(s). Nothing starts and nothing is counted when they do not fit.
+            self.keep_round(1 + (1 if self.implementation_to_come() else 0) + self.final_reviews())
         self.data["red_corrections"] = used + 1
         self.undo_test_updates()  # what goes back is the writer's own proposal, without the lines the engine made
         # The attempt number keeps a repeated rejection from replaying the saved, already rejected proposal.
@@ -1919,6 +1954,8 @@ class Workflow(Rules):
             self.state.save()
             progress.say(f"[VERRUN] TEST_IMPLEMENTATION · {note}")
         else:
+            # The round is checked again where the test writer is called, leaving out a saved answer.
+            self.data["round_check"] = "red"
             self.state.move("TEST_IMPLEMENTATION", note)
 
     @staticmethod
@@ -2283,6 +2320,25 @@ class Workflow(Rules):
                 if found is not None:
                     self.say_findings(found, NO_CALL)
                 raise
+        elif self.call_limit is not None:
+            # The writer (test writer or implementation writer) and the final review(s) that judge it must all fit.
+            # The writer is counted without looking for a saved answer: its prompt is not built yet, as in the
+            # mixed round above. A writer beyond the approved calls is checked too, so the stop is the limit and
+            # nothing is counted or moved. One case keeps the question of spend(): a failed build whose final
+            # review(s) are still among the approved calls, where the owner is asked about the writer alone. That
+            # question is put here, before anything is counted or moved, and the status names the whole round.
+            calls = 1 + self.final_reviews()
+            extra = (self.beyond_approved([self.call("correct", self.implementation_role())], False)[1]
+                     if failed is not None and self.data.get("model_calls") is not None else [])
+            if not extra or any(call["stage"] == "final-review" for call in extra):
+                self.keep_round(calls, found)
+            elif self.calls_made() + calls > self.call_limit:
+                self.data[REFUSED_BATCH] = {"calls": calls, "candidate": self.candidate_hash(),
+                                            "stage": self.data["stage"]}
+                self.state.save()
+                first = str(source or reason).splitlines()
+                self.spend(extra, first[0][:200] if first and first[0] else None)  # refused: the round does not fit
+                self.keep_round(calls, found)  # a yes to a writer whose round does not fit still starts nothing
         self.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
         note = None
         if failed is not None:
@@ -2396,8 +2452,15 @@ class Workflow(Rules):
                 earlier = {"plan": dict(self.data["plan"]),
                            "findings": {role: [item["text"] for item in blocking_findings(reviews[role])]
                                         for role in self.review_roles()}}
-                self.set_plan(self.invoke("consolidate", "orchestrator", context={
-                    **context, **self.route_context(), **self.plan_files_context()}, because=(
+                context = {**context, **self.route_context(), **self.plan_files_context()}
+                saved = False
+                if self.call_limit is not None:
+                    # The consolidation (none when it is saved), then one rereview per plan reviewer: all or nothing.
+                    binding = {**self.binding(diff=False), "stage": "consolidate"}
+                    saved = self.saved_call("consolidate", "orchestrator", self.model_for("orchestrator"), binding,
+                                            (), context)[3]
+                self.keep_round((0 if saved else 1) + len(self.review_roles()))
+                self.set_plan(self.invoke("consolidate", "orchestrator", context=context, because=(
                     f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
                     "reviewed again")))
                 self.data["plan_revisions"] += 1
@@ -2453,6 +2516,15 @@ class Workflow(Rules):
                 saved = self.saved_call("tests", "test_writer", self.model_for("test_writer"), binding,
                                         self.task["test_files"], context)[3]
                 self.keep_limit((0 if saved else 1) + 1 + (2 if self.security_review() else 1))
+            elif self.data.get("round_check") == "red" and self.call_limit is not None:
+                # The round after a refused RED, resumed where its first call is made: a saved test writer answer is
+                # no call. A refusal saves the marker, so a resume with a higher limit checks again.
+                binding = {**self.binding(diff=bool(correcting or self.data["edits"])), "stage": "tests"}
+                saved = self.saved_call("tests", "test_writer", self.model_for("test_writer"), binding,
+                                        self.task["test_files"], context)[3]
+                self.keep_round((0 if saved else 1) + (1 if self.implementation_to_come() else 0)
+                                + self.final_reviews())
+            self.data.pop("round_check", None)  # checked once; a later rejected-proposal retry is not a new round
             try:
                 result = self.invoke("tests", "test_writer",
                                      self.task["test_files"], context, edited=bool(correcting or self.data["edits"]))

@@ -629,16 +629,16 @@ def calls_needed(flow):
     data = flow.data
     try:
         stage = effective_stage(data)
+        batch = data.get(REFUSED_BATCH)
+        if batch and batch.get("stage", "FINAL_REVIEW") == stage and batch.get("candidate") == flow.candidate_hash():
+            # The round the limit refused for this candidate at this stage, whichever step asked for it.
+            return batch["calls"]
         roles = roles_for(flow, stage)
         if not roles:
             return None
         needed, allowance = len(roles), data.get("model_calls")
         if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
             needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
-        elif (stage == "FINAL_REVIEW" and (batch := data.get(REFUSED_BATCH))
-              and batch.get("candidate") == flow.candidate_hash()):
-            # The mixed round the limit refused for this candidate, whichever final review asked for it.
-            needed = batch["calls"]
         elif (stage == "FINAL_REVIEW" and (review := data.get("final_review"))
               and review.get("verdict") == "CHANGES_REQUIRED" and review.get("test_changes") and flow.test_route()
               and implementation_findings(flow.task, blocking_findings(review))):

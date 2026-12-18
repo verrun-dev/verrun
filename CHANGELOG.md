@@ -6,6 +6,7 @@
 - An approved change of an existing test can now be the test that fails first. When its new lines carry the task's RED marker in an assertion message, Verrun makes the change before RED and runs it against the unchanged production code, so no second test has to repeat it. The scope approval says which changes are made before RED. The RED proof is bound to the exact test text that ran: GREEN and the final approval refuse any other text, and tests that change must fail before the fix again. Guarded modules and prompts changed, so every open task needs `verrun approve ID --baseline` once.
 - `--check` on `verrun new` and `verrun refine` no longer trusts a passing record of `verrun check` from another source: after any change to a source file the checks run again before the first model call.
 - The README has a quick start, a how-to table and a diagram of the parts.
+- Under a typed `--max-calls`, a correction, a plan revision or a RED test correction starts only when its writer and the reviews that judge it all fit, and the stop says how many calls the round needs.
 
 ## 0.1.6 (preview), 2026-12-18
 
