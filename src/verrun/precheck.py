@@ -55,12 +55,16 @@ def failed_lines(found):
     return lines
 
 
-def gate(root, cfg, local, cache, task, task_id, say):
-    """True to go on to the refiner. False after saying why not: the task stays registered and unrefined."""
+def gate(root, cfg, local, cache, task, task_id, say, announce=None):
+    """True to go on to the refiner. False after saying why not: the task stays registered and unrefined.
+
+    announce is one line said only when a check really runs, never when a trusted record is used."""
     if not wanted(cfg, task):
         return True
     if trusted(readiness.read(root, cfg, local)):
         return True
+    if announce:
+        say(announce)
     found = check.run(root, cfg, local, cache, quiet=True)
     if found["passed"]:
         say(f"[CHECK] Project checks pass on the source · {round(found['seconds'])} s · no model was called yet")

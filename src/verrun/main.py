@@ -120,6 +120,22 @@ def at_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+CHECK_BY_DEFAULT = "[CHECK] Checking the project before the first model call. --no-check skips it."
+
+
+def stream_is_terminal(stream):
+    """Whether this stream's own file descriptor is a terminal. A stream with no usable fileno is not one."""
+    try:
+        return os.isatty(stream.fileno())
+    except (AttributeError, OSError, ValueError, TypeError):  # StringIO and fake streams
+        return False
+
+
+def both_streams_terminal():
+    """Read at call time, so a replaced sys.stdin or sys.stdout is what counts."""
+    return stream_is_terminal(sys.stdin) and stream_is_terminal(sys.stdout)
+
+
 def model_block(heading, calls):
     return "\n".join([f"[MODEL] {heading}", *("  " + line for line in views.calls_text(calls))])
 
@@ -1165,9 +1181,13 @@ def before_first_call(flow, root, cfg, local, args):
         flow.state.save()
         say("[CHECK] Skipped: --no-check")
         return True
-    if flow.data.get("no_check") or not getattr(args, "check", False):
-        return True  # only where --check asks: see docs/guide.md for why a terminal alone does not start it
-    return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say)
+    if flow.data.get("no_check"):
+        return True
+    check_typed = bool(getattr(args, "check", False))
+    if not check_typed and not (precheck.wanted(cfg, flow.task) and both_streams_terminal()):
+        return True
+    return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say,
+                         announce=None if check_typed else CHECK_BY_DEFAULT)
 
 
 def refine_first(root, cfg, task, state, args, session, typed, auto):

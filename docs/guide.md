@@ -266,7 +266,7 @@ A changed source file in scope, a changed specification, a changed policy or ins
 
 Before the first model call of a task, `verrun new` and `verrun refine` print one line `Note: N source files differ from the last commit (first: NAME). ...` when tracked source files hold changes that are not committed: the task builds on them and `verrun commit` asks about them. Nothing stops because of it.
 
-The check before the first call runs only where you ask with `--check`. A run at a terminal does not start it by itself: the request was to run it by default at a terminal, and the existing tests that stand in for a terminal would then run the real build of their sample project, so the narrowest rule that leaves every existing test as it is was built. Making it the default at a terminal is one condition in `before_first_call`, in `main.py`.
+The check before the first call runs by default when standard input and standard output are both a terminal, the project configures checks, and the task is not a documentation task. Verrun then prints `[CHECK] Checking the project before the first model call. --no-check skips it.` and runs the checks once; `--no-check` skips the check and is remembered for the task. A passed record of `verrun check` for this exact source and setup is trusted, so no check runs. In a pipe, a script or CI, nothing is checked unless you ask with `--check`, which works everywhere. A failed check stops before any model is called.
 
 ## Starting in a repository: init
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `verrun new` and `verrun refine` check the project before the first model call by default at a terminal (standard input and output both a terminal); `--no-check` skips it, and pipes, scripts and CI are unchanged.
 - Verrun's own settings let a task update `CHANGELOG.md`, as documentation, when the approved scope names it.
 - An approved change of an existing test can now be the test that fails first. When its new lines carry the task's RED marker in an assertion message, Verrun makes the change before RED and runs it against the unchanged production code, so no second test has to repeat it. The scope approval says which changes are made before RED. The RED proof is bound to the exact test text that ran: GREEN and the final approval refuse any other text, and tests that change must fail before the fix again. Guarded modules and prompts changed, so every open task needs `verrun approve ID --baseline` once.
 - `--check` on `verrun new` and `verrun refine` no longer trusts a passing record of `verrun check` from another source: after any change to a source file the checks run again before the first model call.
