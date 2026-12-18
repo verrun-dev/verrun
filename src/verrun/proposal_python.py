@@ -1,11 +1,41 @@
 """The proposal for a Python project tested with unittest. Nothing here runs a command or writes a file."""
 import re
 
-from .proposal_common import ROOT_FILES, array, classification, existing, header
+from .proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
 
 __all__ = ["recognise"]
 
 PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt")
+STARTER = "Python with unittest"
+TEST_COMMAND = "PYTHONPATH=src python3 -m unittest discover -s tests"
+
+WORDS = '''def word_count(text):
+    """The number of words in text, split on white space."""
+    return len(text.split())
+'''
+
+WORDS_TEST = '''import unittest
+
+from words import word_count
+
+
+class WordCountTest(unittest.TestCase):
+    def test_counts_words_split_on_white_space(self):
+        self.assertEqual(word_count("one two  three"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def starter(project, about):
+    """A small working project: the files it owns, and every file as text. Nothing is written here."""
+    own = ("src/words.py", "tests/test_words.py")
+    files = {"src/words.py": WORDS, "tests/test_words.py": WORDS_TEST,
+             **starter_documents(project, about, "src/", "tests/", TEST_COMMAND, "build/ and __pycache__/"),
+             ".gitignore": "build/\n__pycache__/\n"}
+    return own, files
 
 
 def recognise(root, names, read, project, tracked):

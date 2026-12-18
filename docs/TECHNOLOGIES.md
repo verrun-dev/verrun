@@ -6,7 +6,7 @@ init proposes a `verrun.toml` for a repository it recognises. Each technology is
 
 ## What a module gets and returns
 
-A module has one public function, `recognise(root, names, read, project, tracked)`, and `__all__ = ["recognise"]`.
+A module has one public function, `recognise(root, names, read, project, tracked)`, and `__all__ = ["recognise"]`. It may also have a `starter`, described below; `recognise` stays the only exported name.
 
 - `root`: the repository folder, as a `Path`.
 - `names`: the files Git tracks or would track that init may read.
@@ -24,9 +24,11 @@ It returns one of three things:
 
 ## What a module may do
 
-A module only proposes. It runs no command and writes no file. A person accepts the proposal, at a terminal or
+A module only proposes. It runs no command and writes no file; `starter` only returns text. A person accepts the proposal, at a terminal or
 with `verrun init --accept-proposal`.
 The engine alone runs the commands and judges RED and GREEN.
+
+A module may also have `starter(project, about)` and a `STARTER` label, for `init` in an empty repository. `starter` returns the files it owns and every file as text: a source file, one passing test, a build file if the technology needs one and a `.gitignore` for its build output. The project must be recognised by the module's own `recognise`. The text lives in the module, shared parts in `proposal_common`, and `init` lists the module in `STARTERS` by hand.
 
 A module imports only the standard library and `proposal_common`. The import test also rejects `subprocess`,
 `importlib` and `__import__`, although the first two are standard library, because a module runs no command and

@@ -3,9 +3,99 @@ import json
 from pathlib import Path
 import re
 
-from .proposal_common import JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, resources
+from .proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, resources,
+                              starter_documents)
 
 __all__ = ["recognise"]
+
+STARTER = "Maven with Java 21"
+TEST_COMMAND = "mvn test"
+
+POM = '''<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>demo</groupId>
+  <artifactId>{artifact}</artifactId>
+  <version>1.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+
+  <properties>
+    <maven.compiler.release>21</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.11.4</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.3</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+'''
+
+WORDS = '''package demo;
+
+public final class Words {
+    private Words() {
+    }
+
+    public static int count(String text) {
+        String trimmed = text.trim();
+        return trimmed.isEmpty() ? 0 : trimmed.split("\\\\s+").length;
+    }
+}
+'''
+
+WORDS_TEST = '''package demo;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class WordsTest {
+    @Test
+    void countsWordsSplitOnWhiteSpace() {
+        assertEquals(3, Words.count("one two  three"));
+    }
+}
+'''
+
+
+def artifact_id(name):
+    """The folder name in lower case, every character outside a-z, 0-9 and - replaced by -; project if nothing is left."""
+    cleaned = re.sub(r"[^a-z0-9-]", "-", name.lower())
+    return cleaned if cleaned.strip("-") else "project"
+
+
+def starter(project, about):
+    """A small working project: the files it owns, and every file as text. Nothing is written here."""
+    own = ("pom.xml", "src/main/java/demo/Words.java", "src/test/java/demo/WordsTest.java")
+    files = {"pom.xml": POM.format(artifact=artifact_id(project)), "src/main/java/demo/Words.java": WORDS,
+             "src/test/java/demo/WordsTest.java": WORDS_TEST,
+             **starter_documents(project, about, "src/main/java/demo/", "src/test/java/demo/", TEST_COMMAND,
+                                 "target/"),
+             ".gitignore": "target/\n"}
+    return own, files
 
 
 def java_version(pom):

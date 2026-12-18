@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 
 ROOT_FILES = ("README.md", "AGENTS.md", "CHANGELOG.md", ".gitignore")
+# What a repository may hold, beside files under .verrun/, and still be offered a starter.
+STARTER_ALLOWED = ("README.md", "AGENTS.md", "LICENSE", "LICENSE.md", ".gitignore")
 JVM = {".kt": "Kotlin", ".java": "Java"}
 RESOURCES = (".properties", ".yml", ".yaml", ".xml", ".sql", ".json", ".html", ".txt")
 RED_NOTES = {
@@ -49,3 +51,17 @@ def resources(names, bases):
     holders = [folder for folder, held in found.items() if held]
     return added, (f"resource files ({', '.join(added)}) in {', '.join(holders)}: source_extensions names them "
                    "so that a task can change those files")
+
+
+def starter_documents(project, about, source, tests, command, ignored):
+    """The README.md and AGENTS.md of a starter, made without a model. The answer about the project stands as
+    typed under its own heading, and the heading is left out when the answer is empty."""
+    agents = ["# Agents", ""]
+    if about.strip():
+        agents += ["## About this project", "", about, ""]
+    agents += ["## Where things belong", "", f"- Source: {source}", f"- Tests: {tests}", "",
+               "## Tests", "", "Run the tests with one command:", "", f"    {command}", "",
+               "## Secrets and build output", "",
+               f"Do not commit secrets. Keep build output ({ignored}) out of commits.", ""]
+    readme = [f"# {project}", "", "Run the tests:", "", f"    {command}", ""]
+    return {"README.md": "\n".join(readme), "AGENTS.md": "\n".join(agents)}

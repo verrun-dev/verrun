@@ -18,9 +18,10 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import prompts
+from . import prompts, proposal_maven, proposal_python
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
+from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
 from .display import Display
@@ -870,6 +871,148 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
     return not kept
 
 
+# ---------------------------------------------------------------- a starter for an empty repository
+
+# Listed by hand, as proposal.TECHNOLOGIES is: a technology with a starter is added here (see docs/TECHNOLOGIES.md).
+STARTERS = (proposal_python, proposal_maven)
+
+
+def starter_wanted(root):
+    """True when Git tracks or would track nothing but the allowed documents and files under .verrun/."""
+    return all(name in STARTER_ALLOWED or name.startswith(".verrun/") for name in tracked(root))
+
+
+def present(root, name):
+    path = root / name
+    return path.exists() or path.is_symlink()
+
+
+def starter_clash(root, own):
+    """Why the starter must not be written, or None: a source, test or build file of its own exists on disk (also
+    an ignored one), or Git ignores its path, so that git add would leave the file out."""
+    for name in own:
+        if present(root, name):
+            return f"{name} already exists. Move it aside, or start the project yourself."
+    for name in own:
+        if ignored(root, name):
+            return (f"Git ignores {name}, so git add would leave it out. Change the ignore rule, or start the "
+                    "project yourself.")
+    return None
+
+
+def missing_folders(root, names):
+    """The folders the given files would need that do not exist yet."""
+    found = set()
+    for name in names:
+        folder = (root / name).parent
+        while folder != root and not folder.exists() and not folder.is_symlink():
+            found.add(folder)
+            folder = folder.parent
+    return found
+
+
+def unwind(root, written, folders, out):
+    """Remove what this run created, newest first, and the folders it made if they are empty.
+    A name leaves `written` only when its file is gone."""
+    for name in reversed(list(written)):
+        try:
+            path = safe_path(root, name)
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+            written.remove(name)
+        except (OSError, VerrunError):
+            out(f"{name} could not be removed again: remove it yourself.")
+    for folder in sorted(folders, key=lambda item: len(item.parts), reverse=True):
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+def offer_starter(root, ask, out, written):
+    """An empty repository at a terminal: offer a small working project, written only after a yes.
+    Every file created is added to `written`, so that a caller that sees Ctrl-C knows what exists.
+    Returns "written" when files were written, "declined" when the confirmation was not a yes (nothing at all
+    is written then), and False when no starter was written for another reason."""
+    out("This repository is empty: Git tracks nothing here but documents and Verrun's own files.")
+    out("Verrun can put a small working project here to start from. Choose one:")
+    choices = {str(number): module for number, module in enumerate(STARTERS, 1)}
+    for number, module in choices.items():
+        out(f"  {number}. {module.STARTER}")
+    out("Gradle and other projects are brought by you. Enter goes on without a starter.\n")
+    module = None
+    for attempt in (1, 2):
+        answer = ask(f"Your choice [1-{len(choices)}, Enter for no starter]: ").strip()
+        if not answer:
+            return False
+        if answer in choices:
+            module = choices[answer]
+            break
+        if attempt == 1:
+            out(f"Please answer a number from 1 to {len(choices)}, or press Enter.")
+        else:
+            out("Not understood; counted as Enter: init goes on without a starter.\n")
+    if module is None:
+        return False
+    own, everything = module.starter(root.name, "")
+    clash = starter_clash(root, own)
+    if clash:
+        out(f"No starter was written: {clash}\n")
+        return False
+    for name in everything:  # a kept document that is a link or a folder would fail init after the starter is written
+        path = root / name
+        if present(root, name) and (path.is_symlink() or not path.is_file()):
+            out(f"No starter was written: {name} exists and is not a regular file. Move it aside, or start the "
+                "project yourself.\n")
+            return False
+    about = ""
+    if not present(root, "AGENTS.md"):
+        about = ask("What should agents know about this project? One or two sentences, Enter to skip ")
+    _, files = module.starter(root.name, about)
+    kept = [name for name in files if present(root, name)]
+    for name in kept:
+        out(f"{name} exists and is kept.")
+    new = {name: text for name, text in files.items() if name not in kept}
+    for name in new:
+        safe_path(root, name)  # a refusal comes before anything is shown
+    out(f"\nThese files would be written for {module.STARTER}. Nothing is run, downloaded or committed.")
+    for name, text in new.items():
+        out(f"\n----- {name} -----")
+        out(text.rstrip("\n"))
+    out("")
+    if ask("Create these files? [y/N] ").strip().lower() not in {"y", "yes"}:
+        out("No starter was written.\n")
+        return "declined"
+    clash = starter_clash(root, own)  # something may have appeared while the files were shown
+    if clash:
+        out(f"No starter was written: {clash}\n")
+        return False
+    for name in new:
+        safe_path(root, name)  # a symlink made while the files were shown is refused before anything is created
+    folders = missing_folders(root, new)
+    try:
+        for name, text in new.items():
+            if not create_only(safe_path(root, name), text.encode()):
+                unwind(root, written, folders, out)
+                out(f"No starter was written: {name} appeared while the files were being written and is kept as "
+                    "it is. What this run had created was removed again.\n")
+                return False
+            written.append(name)
+    except BaseException:
+        unwind(root, written, folders, out)
+        raise
+    out("Written: " + ", ".join(written) + "\n")
+    return "written"
+
+
+def report_commit(root, started, out):
+    """After a starter was written into a repository with no commit yet: how to commit it."""
+    if started and git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode:
+        out("\nThe new files must be committed before verrun check or the first task:\n"
+            "  git add -A\n"
+            "  git commit -m \"Start the project\"")
+
+
 # ---------------------------------------------------------------- the command
 
 def summary(root, engine, found, settings, cfg):
@@ -907,6 +1050,21 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     screen: where a draft is previewed; by default the display the owner's settings describe."""
     out(f"Verrun init · {root}")
     out("Reads the repository without running any of its commands. No model is called without your yes.\n")
+    created = []
+    if ask is not None and starter_wanted(root):
+        try:
+            outcome = offer_starter(root, ask, out, created)
+        except KeyboardInterrupt:
+            if created:
+                out("\nInterrupted while the starter was written. Created: " + ", ".join(created)
+                    + ". The starter is incomplete: finish it yourself or delete these files.")
+            else:
+                out("\nInterrupted. No starter was written.")
+            return 130
+        if outcome == "declined":
+            out("Nothing was changed in this repository. Run init again to be offered the starter again.")
+            return 1
+    started = bool(created)
     found = discover(root)
     out(overview_text(found))
     out("")
@@ -918,16 +1076,18 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     for name, state in found["documents"].items():
         if state == "present":
             found["documents"][name] = "present, kept as it is"
-    if wanted_documents(found) and ask is not None:
+    if wanted_documents(found) and ask is not None and not started:  # no model draft on the starter path
         try:
             offer_documents(root, engine, cfg, found, ask, run, out, screen or Display(cfg.get("display")))
         except KeyboardInterrupt:
             out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
             lines, _ = summary(root, engine, found, settings, cfg)
             out("\n".join(lines))
+            report_commit(root, started, out)
             return 130
     lines, complete = summary(root, engine, found, settings, cfg)
     out("\n".join(lines))
+    report_commit(root, started, out)
     return 0 if complete else 1
 
 
