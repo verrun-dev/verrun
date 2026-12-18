@@ -10,6 +10,7 @@
 - Under a typed `--max-calls`, a correction, a plan revision or a RED test correction starts only when its writer and the reviews that judge it all fit, and the stop says how many calls the round needs.
 - A review finding may name in `edits` the files that must change. A blocking finding that names only files outside the approved scope stops the task at once, before any correction, plan revision or model call, and the files decide which writer corrects it. Findings without `edits` work as before. Guarded modules and prompts changed, so every open task needs `verrun approve ID --baseline` once.
 - A plan review finding may carry an `origin` (introduced, missed, unresolved or decision). When every blocking finding of a plan review round is a decision, or a reviewer repeats a blocking finding on an identical plan, the task stops for the owner before any plan revision is called or counted, instead of ending at "Plan revision limit reached"; settle it and run `verrun refine ID`, or `verrun close ID`. Findings without `origin` work as before. Guarded modules and prompts changed, so every open task needs `verrun approve ID --baseline` once.
+- At a terminal the live progress line starts with a mark that moves every second (`| / - \`), and a check or a model call shows its seconds from the first second. NO_COLOR now draws that line without colour; output that is not a terminal is unchanged.
 
 ## 0.1.6 (preview), 2026-12-18
 
