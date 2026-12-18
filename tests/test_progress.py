@@ -57,8 +57,10 @@ def child(pause, stderr=""):
 
 
 def current(output):
-    """The live line still pending at the end of the output: after the last newline and the last clear."""
-    return output.rsplit("\n", 1)[-1].rsplit(CLEAR, 1)[-1]
+    """The live line still pending at the end of the output: after the last newline and the last clear, without the
+    moving mark (F079) that starts a live line on a terminal."""
+    line = output.rsplit("\n", 1)[-1].rsplit(CLEAR, 1)[-1]
+    return line[2:] if line[:2] in ("| ", "/ ", "- ", "\\ ") else line
 
 
 def permanent(output):
@@ -122,7 +124,7 @@ class ProgressCase(unittest.TestCase):
             check.note("Working · 15 s", "[label] Working · 15 s")
 
     def drawn(self, stream, label):
-        return any(write.startswith(CLEAR + f"[{label}]") for write in stream.writes)
+        return any(write.startswith(CLEAR) and current(write).startswith(f"[{label}]") for write in stream.writes)
 
 
 class LiveLineTest(ProgressCase):
@@ -237,11 +239,13 @@ class PlainOutputTest(ProgressCase):
         self.assertEqual(stream.getvalue(), PLAIN + "[MODEL] F000 · plan\n",
                          f"{MARK} piped output is byte for byte today's")
 
-    def test_no_color_keeps_todays_lines_on_a_terminal(self):
+    def test_no_color_writes_no_colour_on_a_terminal(self):
         stream = self.screen()
         os.environ["NO_COLOR"] = "1"
         self.emit()
-        self.assertEqual(stream.getvalue(), PLAIN, f"{MARK} NO_COLOR gives today's lines without escapes")
+        output = stream.getvalue()
+        self.assertNotIn("\x1b", output.replace(CLEAR, ""), f"{MARK} NO_COLOR writes no colour on a terminal")
+        self.assertEqual(current(output), "", f"{MARK} NO_COLOR leaves no live line behind")
 
     def test_a_dumb_terminal_keeps_todays_lines(self):
         stream = self.screen()
@@ -287,7 +291,7 @@ class WiringTest(ProgressCase):
         self.assertEqual((result.code, result.stdout, result.stderr), (0, "built\n", ""),
                          f"{MARK} the result is returned as before")
         self.assertNotIn("\n", output, f"{MARK} no Working line is printed on a terminal")
-        self.assertTrue(any(write.startswith(CLEAR + "[VERRUN-TESTS]") and "Working" in write
+        self.assertTrue(any(write.startswith(CLEAR) and current(write).startswith("[VERRUN-TESTS]") and "Working" in write
                             for write in stream.writes), f"{MARK} the heartbeat is shown on the live line")
         self.assertEqual(current(output), "", f"{MARK} no progress line is left behind")
 
@@ -491,14 +495,15 @@ class TickerTest(ProgressCase):
         stream = self.screen()
         self.stepping()
         with progress.track("label") as shown:
+            shown.note("Building", "[label] Building")
             self.tick(5)
             live = current(stream.getvalue())
             self.assertIs(type(shown), progress.Line, f"{MARK11} a tracked call is a Line")
-        self.assertEqual(live, "[label] Starting", f"{MARK11} text with no seconds does not change")
+        self.assertEqual(live, "[label] Building", f"{MARK11} text with no seconds does not change")
         self.whole(stream)
 
     def test_a_tick_writes_nothing_on_a_plain_output(self):
-        for case in ("pipe", "NO_COLOR", "TERM=dumb"):
+        for case in ("pipe", "TERM=dumb"):
             with self.subTest(case=case):
                 os.environ.pop("NO_COLOR", None)
                 os.environ["TERM"] = "xterm-256color"

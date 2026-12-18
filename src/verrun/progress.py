@@ -1,8 +1,9 @@
 """One live terminal line for the progress of running model calls and build checks.
 
-On an interactive terminal the progress of every running call or check is shown on one line that is rewritten in
-place. Everywhere else (a pipe, a file, CI, NO_COLOR, TERM=dumb) the plain lines are printed as before. One lock
-guards every write. Standard library only.
+On a live terminal (a tty, and TERM is not dumb) the progress of every running call or check is shown on one line
+that is rewritten in place and starts with one moving mark (| / - \\). With NO_COLOR that line is drawn without
+colour. Everywhere else (a pipe, a file, TERM=dumb) the plain lines are printed as before. One lock guards every
+write. Standard library only.
 """
 from contextlib import contextmanager
 import os
@@ -22,6 +23,8 @@ _clock = time.monotonic  # the progress clock; tests replace it
 TICK_SECONDS = 1.0  # how often the live line is redrawn while something runs
 _ticker = None  # the one daemon thread that redraws the live line, or None
 _SECONDS = re.compile(r"\b(\d+)( ?s)\b")  # 193s, 23s, 15 s
+MARKS = "|/-\\"  # the moving mark at the start of the live line, one step per drawn line
+_mark = 0  # the index of the next mark; read and changed only under _lock
 
 
 def interactive(stream):
@@ -32,6 +35,16 @@ def interactive(stream):
     except Exception:
         return False
     return "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+
+
+def live(stream):
+    """Whether the live line is drawn: a tty and TERM is not dumb. NO_COLOR only turns its colour off."""
+    try:
+        if stream is None or not stream.isatty():
+            return False
+    except Exception:
+        return False
+    return os.environ.get("TERM") != "dumb"
 
 
 CI_VARIABLES = ("CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL",
@@ -64,24 +77,33 @@ def _write(stream, text):
 
 def _release(stream):
     """Erase a live line that was drawn on a stream that is no longer the output."""
-    global _drawn
+    global _drawn, _mark
     if _drawn is not None and _drawn is not stream:
         try:
             _write(_drawn, CLEAR)
         except (OSError, ValueError):
             pass
         _drawn = None
+        _mark = 0
 
 
 def _redraw():
-    """Draw the live line again, or clear it when nothing runs. False if the output is not interactive."""
-    global _drawn
+    """Draw the live line again with the next mark, or clear it when nothing runs and start the mark over. False if
+    the output is not a live terminal."""
+    global _drawn, _mark
     stream = sys.stdout
     _release(stream)
-    if not interactive(stream):
+    if not live(stream):
         _drawn = None
+        _mark = 0
         return False
-    line = " | ".join(item.show() for item in _active.values())[:_width()]
+    body = " | ".join(item.show() for item in _active.values())
+    if body:
+        line = (MARKS[_mark] + " " + body)[:_width()]
+        _mark = (_mark + 1) % len(MARKS)
+    else:
+        line = ""
+        _mark = 0
     _write(stream, CLEAR + line)
     _drawn = stream if line else None
     return True
@@ -234,17 +256,19 @@ def shorten(command):
 
 def say(text):
     """Print a permanent line whole; a live line is cleared first and drawn again if something still runs."""
-    global _drawn, _state_last
+    global _drawn, _state_last, _mark
     text = printable(text)
     with _lock:
         stream = sys.stdout
         _release(stream)
-        if not interactive(stream):
+        colour = interactive(stream)
+        if not colour and not (_active and live(stream)):
             _drawn = None
+            _mark = 0
             print(text, flush=True)
             return
         air = ""
-        if _styled:
+        if colour and _styled:
             state = _STATE.match(text) is not None
             air = "\n" if state and not _state_last else ""
             # The last physical line decides: a state line followed by indented detail brings the air back.
@@ -256,12 +280,14 @@ def say(text):
         _drawn = None
         if _active:
             _redraw()
+        else:
+            _mark = 0
 
 
 def _tick():
-    """Redraw the live line once. False, and nothing written, if nothing runs or the output is not interactive."""
+    """Redraw the live line once. False, and nothing written, if nothing runs or the output is not a live terminal."""
     with _lock:
-        if not _active or not interactive(sys.stdout):
+        if not _active or not live(sys.stdout):
             return False
         return _redraw()
 
@@ -294,7 +320,9 @@ class Line:
     """The part of the live line that belongs to one running call or check."""
 
     def __init__(self, label, events):
-        self.label, self.events, self.count, self.text = label, events, 0, "Starting"
+        # The seconds count up through _SECONDS from the first tick until the first event or note.
+        text = "Starting · 0s" if events else "Working · 0 s"
+        self.label, self.events, self.count, self.text = label, events, 0, text
         self.stamp = _clock()
 
     def show(self):

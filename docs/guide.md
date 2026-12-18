@@ -448,7 +448,7 @@ The consent is your statement, not something Verrun can verify. A program cannot
 
 ### Display
 
-`[display]` in [verrun.toml](../src/verrun/defaults/verrun.toml) sets `markdown`, `diff`, `syntax_highlighting`, `theme` and `width`, all `auto` by default, `diff_viewer`, which is `terminal` by default, and `worktree`, which is `off` by default. The same section in your `verrun.local.toml` overrides them for you. `auto` leaves theme and width to each tool and the terminal. If that gives poor contrast, set `theme = "light"` or `"dark"`, or export `VERRUN_THEME=light` for your own shell. `NO_COLOR=1` turns the tools off. Verrun changes no global Git or terminal configuration.
+`[display]` in [verrun.toml](../src/verrun/defaults/verrun.toml) sets `markdown`, `diff`, `syntax_highlighting`, `theme` and `width`, all `auto` by default, `diff_viewer`, which is `terminal` by default, and `worktree`, which is `off` by default. The same section in your `verrun.local.toml` overrides them for you. `auto` leaves theme and width to each tool and the terminal. If that gives poor contrast, set `theme = "light"` or `"dark"`, or export `VERRUN_THEME=light` for your own shell. `NO_COLOR=1` turns the tools off. Verrun changes no global Git or terminal configuration. On a terminal the live progress line starts with a mark that turns through `|`, `/`, `-`, `\` at every redraw, about once a second, and shows the seconds of each running call or check; with `NO_COLOR` it is drawn without colour, and with `TERM=dumb` or in a pipe or file the plain lines are printed as before.
 
 ## When a provider runs out of quota
 
