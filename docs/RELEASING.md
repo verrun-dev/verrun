@@ -1,13 +1,13 @@
 # Releasing Verrun
 
-The repository is `verrun-dev/verrun`. `v0.1.0` and `v0.1.1` were tagged and released on GitHub on 2026-12-12 as previews, `v0.1.2` and `v0.1.3` on 2026-12-16, `v0.1.4` on 2026-12-17, `v0.1.5` on 2026-12-18, and `v0.1.6` on 2026-12-18. The Homebrew tap `verrun-dev/homebrew-tap` carries the formula for the latest. Nothing is on PyPI. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
+The repository is `verrun-dev/verrun`. `v0.1.0` and `v0.1.1` were tagged and released on GitHub on 2026-12-12 as previews, `v0.1.2` and `v0.1.3` on 2026-12-16, `v0.1.4` on 2026-12-17, `v0.1.5` on 2026-12-18, `v0.1.6` on 2026-12-18, and `v0.1.7` on 2026-12-19. The Homebrew tap `verrun-dev/homebrew-tap` carries the formula for the latest. Nothing is on PyPI. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
 
 A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else.
 
 ## Before the tag
 
 ```sh
-python3 -B -m unittest discover -s tests          # the whole suite, fake providers
+python3 -B src/verrun/unittest_junit.py --output build/tests.xml --jobs 0 --discover tests
 python3 -m pip install build && python3 -m build   # dist/verrun-<version>-py3-none-any.whl and .tar.gz
 python3 -m venv /tmp/verrun-check && /tmp/verrun-check/bin/pip install dist/*.whl
 cd /tmp && /tmp/verrun-check/bin/verrun --version  # from outside the source tree
