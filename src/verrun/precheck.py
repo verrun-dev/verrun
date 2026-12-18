@@ -1,7 +1,7 @@
 """Before a task spends its first model call: do the project's own checks pass on the source as it is?
 
-The answer comes from the record verrun check keeps (readiness.py) when that record still holds and passed, and
-from one run of the checks otherwise. A failure here is the project's, not the writer's, so no model is asked. The
+The answer comes from the record verrun check keeps (readiness.py) when that record is of this exact source and
+setup and passed, and from one run of the checks otherwise. A failure here is the project's, not the writer's, so no model is asked. The
 record never replaces a GREEN, a RED or an approval, and a failed record is never trusted without a new run.
 """
 import subprocess
@@ -20,10 +20,8 @@ def wanted(cfg, task):
 
 
 def trusted(answer):
-    """A current record that passed, or a stale one only because the source changed and that record passed."""
-    if answer[0] == "current":
-        return bool(answer[1]["passed"])
-    return answer[0] == "stale" and answer[2] == [readiness.SOURCE_REASON] and bool(answer[1]["passed"])
+    """Only a current record that passed: a stale record is of another source or setup, so it means a run."""
+    return answer[0] == "current" and bool(answer[1]["passed"])
 
 
 def uncommitted_note(root, cfg):

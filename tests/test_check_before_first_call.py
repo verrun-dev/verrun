@@ -119,9 +119,9 @@ class WhichRecordIsTrustedTest(Gate):
         self.assertEqual(self.runs, [])
         self.assertNotIn("[CHECK] Project checks", output)
 
-    def test_a_record_that_passed_and_is_stale_only_because_the_source_changed_means_no_run(self):
+    def test_a_record_that_passed_and_is_stale_only_because_the_source_changed_means_a_run(self):
         self.runs_with(("stale", {"passed": True}, [readiness.SOURCE_REASON]))
-        self.assertEqual(self.runs, [])
+        self.assertEqual(self.runs, [1])
 
     def test_a_record_of_another_setup_means_a_run(self):
         self.runs_with(("stale", {"passed": True}, [readiness.SETUP_REASON]))
