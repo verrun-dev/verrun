@@ -8,6 +8,7 @@ the risk the task got when it was refined: a task of kind `security` that was re
 
 - A task registered as kind `security` that the refinement rates `deep` keeps risk `deep`. `--auto` no longer approves its scope, plan or candidate, and it keeps every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests.
 - A test writer can no longer switch off an existing Python test by adding lines: a proposal that defines a name a second time in the same class or module, or that assigns, imports or deletes the name of an existing test, is refused before RED and goes back to the test writer.
+- A build check that fails while no test failed (for example Maven exit code 1 with all tests passing, or a group of reports with no test) is now also built on the approved source. If that fails too, the task stops before any model is asked. The stop and the writer's correction prompt show what the build itself said, as untrusted build output.
 
 ## 0.1.4 (preview), 2026-12-17
 

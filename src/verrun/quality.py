@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 import threading
+import unicodedata
 import xml.etree.ElementTree as ET
 
 from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
@@ -290,6 +291,59 @@ def note_gradle_download(record, argv, result):
         record["environment_failure"] = True
 
 
+BUILD_SAID_LINES = 5  # lines of a build's own words that a record keeps, and the characters they have together
+BUILD_SAID_CHARACTERS = 600
+
+
+def clean_stream(text):
+    """Output of a build as printable lines: no colour, no control, bidi or zero-width character, and no credential."""
+    out = []
+    for character in COLOR.sub("", text).replace("\r\n", "\n"):
+        if character == "\n":
+            out.append(character)
+        elif character.isspace():
+            out.append(" ")
+        elif unicodedata.category(character)[0] != "C":
+            out.append(character)
+    return redact("".join(out))
+
+
+def build_said(argv, uses, result):
+    """What the command itself said was wrong, as at most 5 cleaned lines and 600 characters together.
+
+    Maven: the first lines that begin with [ERROR]. Gradle: the lines under "* What went wrong:". Any other
+    command: the last lines of its error output, or of its output when that is empty. The output is untrusted:
+    it is cleaned and redacted before lines are chosen, and cut only after that."""
+    name = Path(argv[0]).name
+    streams = [clean_stream(result.stdout), clean_stream(result.stderr)]
+    lines = lambda text: [" ".join(line.split()) for line in text.split("\n")]
+    if "maven" in uses or name in {"mvn", "mvnw"}:
+        found = [line for text in streams for line in lines(text) if line.startswith("[ERROR] ")][:BUILD_SAID_LINES]
+    elif name in {"gradle", "gradlew"}:
+        block = next((match[1] for text in streams if (match := GRADLE_BLOCK.search(text))), "")
+        found = [line for line in lines(block) if line]
+    else:
+        found = [line for line in lines(streams[1]) if line] or [line for line in lines(streams[0]) if line]
+        found = found[-BUILD_SAID_LINES:]
+    kept = []
+    for line in found[:BUILD_SAID_LINES]:
+        room = BUILD_SAID_CHARACTERS - len("\n".join(kept)) - bool(kept)
+        if room < 1:
+            break
+        kept.append(line[:room])
+    return kept
+
+
+def without_failed_test(record, groups, result):
+    """Whether a check failed while no test in its reports failed or was in error.
+
+    Not when it failed only for skipped tests or a missing text (exit 0 and a test in every group), and not for
+    a recognised failure of the environment."""
+    if record["passed"] or record["failures"] or record["errors"] or record.get("environment_failure"):
+        return False
+    return bool(result.code) or any(not counts["tests"] for counts in groups.values())
+
+
 def identity_text(item):
     """A test accepted in RED as a person reads it: shop com.example.CalcTest.adds. The suite is named when it is
     not the class, such as the file of a Python test."""
@@ -441,13 +495,19 @@ class Quality:
             record["expected_output"] = printed
         if not record["passed"] and "maven" in uses and (hint := build_hint(result.stdout)):
             record["hint"] = redact(hint)[:300]
+        if without_failed_test(record, groups, result):
+            # What the command said, or, when it succeeded, which groups of reports held no test.
+            empty = [label for label, counts in groups.items() if not counts["tests"]]
+            record["build_said"] = (["no test was reported for " + ", ".join(empty)] if not result.code and empty
+                                    else build_said(check["argv"], uses, result))
         return record
 
     def baseline(self, check, before, evidence, runtime):
         """The same check on the approved source without the candidate, in a copy of its own.
 
-        Only asked for when the candidate's check failed in tests the task does not write. If the source
-        fails the same way without the change, no change of the candidate can make it pass.
+        Only asked for when the candidate's check failed in tests the task does not write, or failed while no
+        test failed. If the source fails the same way without the change, no change of the candidate can make it
+        pass.
         """
         with tempfile.TemporaryDirectory(prefix="baseline-", dir=before.parent) as temporary:
             copy = Path(temporary) / "source"
@@ -455,7 +515,7 @@ class Quality:
                             ignore=shutil.ignore_patterns(*self.cfg["quality"]["build_directories"]))
             record = self.check(check, copy, evidence, runtime, f"{check['name']}-BASELINE")
         return {key: record.get(key) for key in ("gate", "passed", "exit_code", "tests", "failures", "errors",
-                                                  "failure_details", "hint")}
+                                                  "failure_details", "hint", "build_said")}
 
     def after(self, checks, directory, evidence, runtime):
         """The checks that use what another check has just built, one after the other in its folder."""
@@ -533,7 +593,9 @@ class Quality:
                         records.append(self.check(check, directory, evidence, runtime))
                         if not records[-1]["passed"]:
                             failed = name
-                            if outside(task, records[-1]["failure_details"]):
+                            # workflow always makes the snapshot: the folder guard only matters for callers in tests.
+                            if (outside(task, records[-1]["failure_details"])
+                                    or ("build_said" in records[-1] and before.is_dir())):
                                 records[-1]["baseline"] = self.baseline(check, before, evidence, runtime)
                         elif users[name]:
                             busy[directory] = pool.submit(self.after, users[name], directory, evidence, runtime)
