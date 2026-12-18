@@ -4,6 +4,7 @@
 
 - `--check` on `verrun new` and `verrun refine` no longer trusts a passing record of `verrun check` from another source: after any change to a source file the checks run again before the first model call.
 - The README has a quick start, a how-to table and a diagram of the parts.
+
 ## 0.1.6 (preview), 2026-12-18
 
 In short: verrun can now tell you whether a project builds before a task spends its first model call, and where your accepted checks differ from what init would propose today. verrun check keeps a note of its last result that doctor shows, init offers a small Python or Maven starter in an empty repository, and a title the refiner got too long is asked for again instead of stopping the task.
