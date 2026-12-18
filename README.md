@@ -14,6 +14,18 @@ Verrun (Verified Run) is a command-line tool that puts the AI coding CLI you alr
 
 > **Preview, 0.1.6.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
 
+## Quick start
+
+```sh
+brew install verrun-dev/tap/verrun
+cd ~/git/my-project      # a Git repository built with Maven, the Gradle wrapper or Python unittest
+verrun init              # finds your build and test commands, then sets up your provider
+verrun check             # runs your build the way a task would; no model is called
+verrun new bug "Describe a small bug and how to reproduce it"
+```
+
+Verrun asks before every model call and shows you the scope and the result to approve. When it is done, the change is one commit on the branch `verrun/F001`, and merging it is yours. The same five steps with explanations follow.
+
 ## Get started
 
 You need macOS or Linux, Python 3.11+, Git, and one AI subscription with its CLI signed in:
@@ -75,6 +87,24 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 
 </details>
 
+## How to
+
+| You want to | Do this |
+| --- | --- |
+| Start a project from nothing | `git init` in an empty folder, then `verrun init` and choose the Python or Maven starter |
+| Know that the build works before a model is called | `verrun check`, or add `--check` to `verrun new` |
+| Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
+| Let a task run without questions | `verrun new bug "..." --auto --max-calls 7`, see below |
+| See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
+| Continue a task that stopped | `verrun resume F001` |
+| Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
+| Follow the change in your IDE while Verrun works | `verrun worktree F001` |
+| Compare old settings with what init proposes today | `verrun init --review-checks` |
+| See what is installed and what is missing | `verrun doctor` |
+| See what your tasks cost | `verrun report --stats`: calls, tokens and time over all tasks |
+
+Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
+
 ## Let it run by itself
 
 ```sh
@@ -101,7 +131,8 @@ It stops and saves the task when something needs a person, such as a build that 
 
 ```mermaid
 flowchart TD
-    A["You describe the change"] --> B["Refine: specification and scope"]
+    A["You describe the change"] --> K["Optional, with --check: your build passes before any model is called"]
+    K --> B["Refine: specification and scope"]
     B --> C{"You approve the scope"}
     C -->|"Fast: small, low risk"| T["Write the tests"]
     C -->|"Standard: larger or riskier"| P["Write a plan"]
@@ -123,7 +154,7 @@ flowchart TD
     classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16;
     class A,C,R,D,M you;
     class B,T,P,Q,I,V model;
-    class RED,G,E engine;
+    class K,RED,G,E engine;
 ```
 
 **Blue is you, purple is a model call, green is Verrun.** Every step is saved, so a stopped task continues where it was. RED is skipped for work that cannot have a failing test first, such as documentation; the scope you approve says which applies.
@@ -140,19 +171,31 @@ Verrun recommends one and you decide. Security work always runs on Standard, wit
 
 ```mermaid
 flowchart LR
-    CLI["verrun command line"] --> CORE["Verrun core"]
-    CORE --> POL["Approvals and evidence"]
-    CORE --> FLOW["Workflow: Fast and Standard"]
-    CORE --> BUILD["Your build and tests"]
-    CORE --> AI["AI providers, through their own CLI"]
-    BUILD --> MVN["Maven"]
-    BUILD --> GRD["Gradle wrapper"]
-    BUILD --> PY["Python unittest"]
-    BUILD --> OTHER["Other tools, with your own settings"]
-    AI --> CODEX["Codex"]
-    AI --> CLAUDE["Claude"]
-    AI --> GEMINI["Gemini"]
+    YOU["You, at a terminal"] --> CLI["verrun command line"]
+    subgraph ENGINE["Verrun, on your machine"]
+        CLI --> SETUP["Setup: init, setup, doctor, check"]
+        CLI --> FLOW["Workflow: the stages of one task"]
+        FLOW --> SCOPE["Scope: a model proposes, only approved files change"]
+        FLOW --> RULES["Approvals: what a yes covers, and when it ends"]
+        FLOW --> QUAL["Checks: RED, GREEN and your test reports"]
+        FLOW --> PROV["Providers: one bounded model call at a time"]
+        FLOW --> COMMIT["Commit: one local commit per task"]
+    end
+    SETUP --> TOML[".verrun/verrun.toml: shared settings, in Git"]
+    SETUP --> BUILD
+    FLOW --> LOCAL[".verrun/local: tasks and evidence, not in Git"]
+    PROV --> AI["codex, claude or agy: your subscription's own CLI"]
+    QUAL --> BUILD["Your build: Maven, Gradle wrapper, Python unittest, or your own commands"]
+    COMMIT --> GIT["Your repository: branch verrun/F001"]
+    classDef you fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d;
+    classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16;
+    classDef outside fill:#f3f4f6,stroke:#4b5563,color:#111827;
+    class YOU you;
+    class CLI,SETUP,FLOW,SCOPE,RULES,QUAL,PROV,COMMIT engine;
+    class TOML,LOCAL,AI,BUILD,GIT outside;
 ```
+
+**Green is Verrun, grey is yours and stays where it is.** The command line starts either the setup commands or the workflow of one task. The workflow is the only part that calls a model, and it does so through the provider's own CLI. It never edits your files directly from a model's answer: the scope part applies the proposed edits to the files you approved, and the checks part runs your build and reads its test reports. Everything about a task, with the evidence of each check, is kept under `.verrun/local`.
 
 One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemini`) uses it for every role, and the reviewer still gets a session of its own. With two or three, another provider than the writer does the review.
 
@@ -169,20 +212,6 @@ One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemin
 > **Verrun is not a sandbox.** Your build and tests run as ordinary processes on your machine, as you, with the generated code in them. Use it only on repositories you would build yourself.
 
 Verrun also does not run models locally, use API keys, merge, push, or have a server or GUI. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
-
-## Everyday commands
-
-| Command | What it does |
-| --- | --- |
-| `verrun new "..."` | Start a task |
-| `verrun status` | Your open tasks, and what comes next |
-| `verrun resume F001` | Continue a task that stopped |
-| `verrun diff F001` | Show the change |
-| `verrun commit F001` | Commit the approved change on its own branch |
-| `verrun check` | Run your build checks, without a model |
-| `verrun suggest` | Get up to three small tasks to start with |
-| `verrun report --stats` | Calls, tokens and time over all tasks |
-| `verrun doctor` | What is installed and what is missing |
 
 ## More
 
