@@ -14,6 +14,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+from . import readiness
 from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, identity, read_manifest, require,
                    safe_path, snapshot)
@@ -121,14 +122,14 @@ def run(root, cfg, local, cache, *, quiet=False):
     names = set(base["manifest"])
     found = {"root": str(root), "source_files": len(names), "source_problem": build_folder_problem(names, folders),
              "checks": [], "changed_source_files": [], "written_outside_build_directories": [], "stopped": None,
-             "red": RED, "logs": None, "seconds": 0.0, "passed": False}
+             "red": RED, "logs": None, "seconds": 0.0, "passed": False, "readiness": None}
     if found["source_problem"]:
         return found
     home = safe_path(local, FOLDER)
     home.mkdir(parents=True, exist_ok=True)
     kept = home / "logs"
     require(not kept.is_symlink(), f"{kept.relative_to(root).as_posix()} is a link: remove it")
-    started = time.monotonic()
+    started, began = time.monotonic(), readiness.moment()
     with one_run(home), tempfile.TemporaryDirectory(prefix="run-", dir=home) as temporary:
         work, evidence = Path(temporary) / "tree", Path(temporary) / "logs"
         evidence.mkdir()
@@ -159,11 +160,20 @@ def run(root, cfg, local, cache, *, quiet=False):
     found["seconds"] = round(time.monotonic() - started, 1)
     found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
         found["stopped"] or found["changed_source_files"] or found["written_outside_build_directories"])
+    if found["checks"] or found["stopped"]:
+        written = readiness.write(local, cfg, base, found, began, readiness.moment())
+        found["readiness"] = written.relative_to(root).as_posix()
     return found
 
 
 def listed(names):
     return ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
+
+
+def fetcher(item):
+    """Maven is named only for a check that starts Maven; any other build says "The build"."""
+    program = (item.get("command") or [""])[0]
+    return "Maven" if Path(str(program)).name in {"mvn", "mvnw"} else "The build"
 
 
 def check_lines(item):
@@ -173,7 +183,7 @@ def check_lines(item):
     lines = [f"  {item['name']}  {'passed' if item['passed'] else 'FAILED'} · exit {item['exit_code']} · "
              f"{item['seconds']}s" + (f" · {item['jdk']}" if item["jdk"] else "")]
     if item["could_not_fetch"]:
-        lines.append("    Maven could not fetch an artifact: a task would stop here for you, not for a writer")
+        lines.append(f"    {fetcher(item)} could not fetch an artifact: a task would stop here for you, not for a writer")
     if item["printed_expected_output"] is False:
         lines.append("    the command did not print the text its output setting requires")
     for found in item["groups"]:

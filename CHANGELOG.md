@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `verrun check` leaves a small record, `.verrun/local/check/readiness.json`, of what it found: the source, the settings that decide how the checks run, and each check's result. `verrun check --json` names it in `readiness`, and `verrun doctor` prints one `Checks` line from it. No task reads it yet, and no check is skipped because of it.
+- For a check that does not start Maven, `verrun check` says "The build could not fetch an artifact" instead of naming Maven.
+
 ## 0.1.5 (preview), 2026-12-18
 
 In short: an automatic run stops less often for reasons a person cannot act on, and says more when it does stop. A stop ends with why, what is safe and a next step that works; review findings are counted and shown; a build that fails although no test failed is explained and compared with the unchanged source.

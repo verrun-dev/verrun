@@ -19,7 +19,7 @@ import subprocess
 import termios
 import tomllib
 
-from . import __version__, check, commit, initialize, metrics, progress, scope_mentions, suggest, views, worktree
+from . import __version__, check, commit, initialize, metrics, progress, readiness, scope_mentions, suggest, views, worktree
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -1316,7 +1316,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
         verdict = ready(found)
-        emit(found) if args.json else print(doctor_text(root, found))
+        emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local)))
         return 0 if verdict else 1
     if command == "check":  # the checks of [quality] on the working tree: no provider, no consent, no task
         found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)

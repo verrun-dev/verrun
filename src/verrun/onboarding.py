@@ -289,7 +289,7 @@ def next_steps(found):
     return [new]
 
 
-def doctor_text(root, found, next_step=True):
+def doctor_text(root, found, next_step=True, checks=None):
     def line(name, value, missing):
         return f"  {name.ljust(8)} {value if value else 'MISSING · ' + missing}"
 
@@ -313,6 +313,8 @@ def doctor_text(root, found, next_step=True):
               for version, detail in found["build"]["java"].items()]
     if found.get("source_problem"):
         lines.append("  NOT USABLE · " + found["source_problem"])
+    if checks:
+        lines.append(line("Checks", checks, ""))
     lines += ["", "Recommended (Verrun works without them, output is then plain text)"]
     lines += [line(name, found["recommended"][name], PURPOSE[name]) for name in TOOLS]
     lines.append(line("rg", found["recommended"]["rg"], "faster, better targeted refinement context"))
