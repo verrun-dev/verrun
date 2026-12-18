@@ -149,7 +149,8 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a change of existing test lines, "
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a change of existing test lines "
+              "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
@@ -157,7 +158,8 @@ PERSON_RISKS = {"deep"}
 
 
 AUTO_HELP = ("answer the approvals for this one command and end in a local commit on verrun/ID; nothing is "
-             "merged or pushed, and it stops for a person at anything unexpected")
+             "merged or pushed, and it stops for a person at anything unexpected; a change of existing test "
+             "lines is asked of the owner at a terminal and stops the run elsewhere")
 MAX_CALLS_HELP = ("with --auto: the most model calls the task may use in total; by default the planned ones and "
                   "one round more, a plan revision or a correction with its reviews")
 
@@ -203,15 +205,23 @@ class Auto:
         risk = (flow.data.get("refinement") or {}).get("risk")
         return risk if self.person and risk in PERSON_RISKS else None
 
-    def refusal(self, flow, label, calls, offer, asked=False):
+    def asks_lines(self, flow):
+        """Whether the scope approval of this task is asked of the owner at this terminal because the specification
+        changes existing test lines. A task of risk deep has its own question (asks) and is not covered here.
+        Only the scope approval is asked this way; the plan and the final approval stay automatic."""
+        return bool(self.person and flow.test_updates() and not self.asks(flow))
+
+    def refusal(self, flow, label, calls, offer, asked=False, lines=False):
         """Why this approval is left to a person, or None when the automatic run may give it.
-        asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are."""
+        asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are.
+        lines: the owner answers the scope approval of a task with changed test lines at the terminal. It lifts
+        only the test-lines reason: a new source baseline, the scope and call-limit reasons still stop the run."""
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
             return "the source, the specification or the Verrun rules changed since the last approval"
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
-        if label == "baseline" and flow.test_updates() and not asked:
+        if label == "baseline" and flow.test_updates() and not asked and not lines:
             return "the specification changes existing test lines, which a person approves"
         if label == "baseline" and not asked and (outside := scope_mentions.contradictions(flow)):
             many = len(outside) > 1
@@ -662,6 +672,9 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     def approve(name):
         asked, wanted, planned, refused, offered = [], [], [], [], []
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
+        # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
+        lines = bool(auto and not risk and name == "baseline" and auto.asks_lines(flow))
+        own = bool(risk) or lines
 
         def confirm(label, binding):
             asked.append(label)
@@ -685,11 +698,16 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                              "run the command again.")
                 return False
             if auto:
-                refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk))] if reason]
+                refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
+                                                                 lines=lines and label == "baseline")] if reason]
             if auto and risk and not refused:
                 progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                              "You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
+            elif auto and lines and label == "baseline" and not refused:
+                notice = ("\n\n[VERRUN] Automatic run · the specification changes existing test lines, which a person "
+                          "approves. You are asked here; nothing is approved without your answer.")
+                answer = terminal_confirm(label, binding, f"{summary or ''}{notice}", commit=offer)
             elif auto:
                 progress.say("\n" + (summary or f"Approve {label} for this exact identity?\n"
                                      f"{json.dumps(binding, indent=2)}"))
@@ -699,7 +717,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             wanted[:] = [bool(offer) and answer == "commit"]
             return answer
 
-        done = flow.approve(name, confirm, **({"actor": auto.actor} if auto and not risk else {}))
+        done = flow.approve(name, confirm, **({"actor": auto.actor} if auto and not own else {}))
         if done and name == "baseline" and asked:
             # The model calls that were shown are the ones approved. Shown none: every call asks first.
             flow.grant(planned[0] if planned else [])
@@ -707,7 +725,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             # A security task that nobody was asked about says so at each approval: it is never approved quietly.
             by = (f" Automatically, by {progress.shorten(auto.typed)}" + (
                 " · risk security, with the independent security review of the plan and of the candidate"
-                if flow.security_review() else "")) if auto and not risk else ""
+                if flow.security_review() else "")) if auto and not own else ""
             progress.say("\n" + views.approved_text(flow, asked[-1] if asked else name) + by)
             if wanted == [True]:
                 print(flush=True)
@@ -921,7 +939,7 @@ def build_parser():
             group = sub.add_mutually_exclusive_group()
             group.add_argument("--interactive", dest="interactive", action="store_true", default=None)
             group.add_argument("--non-interactive", dest="interactive", action="store_false")
-            group.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
         if name == "refine":
             sub.add_argument("--provider", choices=sorted(ADAPTERS))
@@ -1272,6 +1290,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command in {"run", "resume"} and args.auto and args.interactive is True:
+        parser.error("argument --auto: not allowed with argument --interactive")
     if args.command == "report" and bool(args.task) == args.stats:
         parser.error("report takes a task ID, or --stats for the totals of all tasks, but not both")
     if getattr(args, "json", False):

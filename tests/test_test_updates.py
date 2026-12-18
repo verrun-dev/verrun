@@ -524,17 +524,13 @@ class TerminalTest(test_auto_run.AutoRun):
             self.assertIn(line, text, f"{MARK} the owner sees the change as a diff with its place")
 
     def test_an_automatic_run_shows_the_lines_and_stops_before_the_scope_approval(self):
-        for terminal in (False, True):
-            with self.subTest(terminal=terminal):
-                self.setUp()
-                self.terminal = terminal
-                code, output = self.auto(*test_auto_run.NEW)
-                self.assertEqual((code, self.asked, self.actors(), self.stages()), (app.STOPPED, [], {}, ["refine"]), output)
-                self.assertIn("stopped before this approval: the specification changes existing test lines, which a "
-                              "person approves", output)
-                self.assertIn("./verrun approve F001", output)
-                self.shown(output)
-                self.tearDown()
+        self.terminal = False
+        code, output = self.auto(*test_auto_run.NEW)
+        self.assertEqual((code, self.asked, self.actors(), self.stages()), (app.STOPPED, [], {}, ["refine"]), output)
+        self.assertIn("stopped before this approval: the specification changes existing test lines, which a "
+                      "person approves", output)
+        self.assertIn("./verrun approve F001", output)
+        self.shown(output)
 
     def test_the_owner_sees_the_lines_at_the_scope_and_at_a_new_baseline_and_in_show(self):
         self.registered()

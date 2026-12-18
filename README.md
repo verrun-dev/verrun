@@ -125,7 +125,7 @@ verrun new bug "add subtracts instead of adding" --auto --max-calls 7
          Nothing was merged or pushed: read it, then merge it yourself.
 ```
 
-It stops and saves the task when something needs a person, such as a build that fails without the change, a limit that is reached or an existing test that must change. `verrun resume F001 --auto` continues from there.
+It stops and saves the task when something needs a person, such as a build that fails without the change, a limit that is reached or an existing test that must change while interactive terminal use is off. At an interactive terminal, Verrun shows the changed lines and continues after you approve them. `verrun resume F001 --auto` continues from there.
 
 ## How it works
 
