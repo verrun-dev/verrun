@@ -85,7 +85,8 @@ class PassingTest(Check):
                      "Source files changed by a check: none", "RED\n  not tried", "Result: PASSED"):
             self.assertIn(part, output)
         self.assertEqual(self.local(), ["check/lock", "check/logs/UNITTEST-tests/tests.xml",
-                                        "check/logs/UNITTEST.stderr.log", "check/logs/UNITTEST.stdout.log"],
+                                        "check/logs/UNITTEST.stderr.log", "check/logs/UNITTEST.stdout.log",
+                                        "check/readiness.json"],
                          "one folder of logs: no task folder, no state and no workspace left behind")
         self.assertFalse((self.root / "build").exists(), "the checks ran in a copy, not in the working tree")
         self.assertEqual(self.git("status", "--short"), "", "the working tree is as it was")
