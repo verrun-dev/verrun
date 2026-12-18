@@ -43,5 +43,5 @@ test_directories = ["tests"]
 # The engine's prompt wording is text a task may be approved to change: .txt counts as documentation, and
 # only in the two folders below. A file is still written only when the approved scope names it.
 documentation_extensions = [".md", ".txt"]
-documentation_files = ["README.md"]
+documentation_files = ["CHANGELOG.md", "README.md"]
 documentation_directories = ["docs", "src/verrun/prompts"]
