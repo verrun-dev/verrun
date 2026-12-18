@@ -976,7 +976,7 @@ def show(flow, screen, args, *, dry=False):
     if flow.test_updates() and not wants_plan:
         print("\nExisting test lines that change with this task:")
         try:
-            print("\n".join(views.test_update_lines(flow.root, flow.test_updates())))
+            print("\n".join(views.test_update_lines(flow.root, flow.test_updates(), flow.test_updates(before_red=True))))
         except (VerrunError, OSError) as error:
             print(f"not shown: {error}")
     if plan and not wants_plan:

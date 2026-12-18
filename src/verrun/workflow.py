@@ -1125,7 +1125,8 @@ class Workflow(Rules):
                             for name in pipelines if name not in planned)
         red = self.cfg["quality"]["red"]
         return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
-                            red_suite=f" ({red['suite']})" if "suite" in red else "", **self.scope_wording())
+                            red_suite=f" ({red['suite']})" if "suite" in red else "",
+                            marker=f"[{self.task['id']} regression]", **self.scope_wording())
 
     def scope_wording(self):
         """Where tests, production code and documentation live, as [classification] and [quality] say it."""
@@ -1904,6 +1905,7 @@ class Workflow(Rules):
             note = self.seen_before("tests", [self.candidate_hash(), proposal], reason,
                                     f"the test writer sent the same refused edits again. {reason}")
         self.data["red_corrections"] = used + 1
+        self.undo_test_updates()  # what goes back is the writer's own proposal, without the lines the engine made
         # The attempt number keeps a repeated rejection from replaying the saved, already rejected proposal.
         self.data["red_feedback"] = f"Correction {used + 1} of {budget}. {reason}"
         # What is dropped is named until it is sent again or the tests pass RED: it could be lost unseen.
@@ -2034,7 +2036,7 @@ class Workflow(Rules):
         red_route = self.red_route()
         red = None
         if red_route:
-            tests = self.tests_before_updates()
+            tests = self.tests_in_red()
             test_candidate = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": tests})
             # The live history records the accepted RED. If it was cleared, only these pre-fix inputs can supply it.
             red = passed_batch("red", None, test_candidate)
@@ -2100,6 +2102,7 @@ class Workflow(Rules):
         On the RED route the production changes are set aside instead, and return unchanged once the changed
         tests have failed without them."""
         self.undo_test_updates()  # the writer gets its own proposal back; the engine makes the changes again later
+        self.data.pop("red_test_text", None)  # tests that change have no RED proof until they fail again
         rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
         kept = self.keep_new_tests()
         if self.red_route():
@@ -2230,8 +2233,10 @@ class Workflow(Rules):
 
     def updates_may_suffice(self):
         """Whether the test writer may answer without a test: the approved changes of existing lines can be all that a
-        task without a RED check needs."""
-        return bool(self.test_updates()) and not (self.red_route() or self.data.get("correction_reason"))
+        task without a RED check needs, and on the RED route those that are made before RED are the test that fails."""
+        if self.data.get("correction_reason"):
+            return False
+        return bool(self.test_updates(before_red=True) if self.red_route() else self.test_updates())
 
     def in_updated_tests(self, failing):
         """Whether every failure is in a test that existed, in a file whose existing lines changed as approved. A name that
@@ -2408,7 +2413,12 @@ class Workflow(Rules):
                 raise Blocked(f"Unsupported workflow stage: {stage}")
 
     def implement(self, stage):
-        # Every way to GREEN passes one of these two stages, whichever comes first. RED has run on the old lines then.
+        # An approved change that carries the RED marker is the test that must fail before the fix: it is made first.
+        if stage == "RED_VERIFICATION" and (made := self.use_test_updates(before_red=True)):
+            self.state.save()
+            progress.say(f"[VERRUN] The approved changes of existing test lines that carry {self.task['red_marker']} "
+                         f"are made before RED in {', '.join(made)}")
+        # Every way to GREEN passes one of these two stages, whichever comes first. RED has run without the others.
         if stage in {"IMPLEMENTATION", "GREEN_VERIFICATION"} and self.use_test_updates():
             self.state.save()
             progress.say("[VERRUN] The approved changes of existing test lines are made in "
@@ -2500,6 +2510,7 @@ class Workflow(Rules):
                 return
             self.data.pop("red_feedback", None)
             self.data.pop("dropped_tests", None)
+            self.lock_red_tests()  # the proof belongs to this exact test text, and GREEN is held to it
             # What GREEN must show again: each test that failed in the accepted RED.
             if tests := [item for record in records for item in record.get("red_tests") or []]:
                 self.data["red_tests"] = tests
@@ -2602,6 +2613,7 @@ class Workflow(Rules):
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
         elif stage == "GREEN_VERIFICATION":
             self.require_approved_test_lines()
+            self.require_red_tests()
             records = self.quality_run("green")
             require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")

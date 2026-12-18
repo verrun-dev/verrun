@@ -978,8 +978,9 @@ def review_lines(data, binding):
             *(note_lines("Notes from the security review", security) if secured else [])]
 
 
-def test_update_lines(root, updates):
-    """Each approved change of existing test lines as a diff with its reason, whole: what is read is what is made."""
+def test_update_lines(root, updates, before_red=()):
+    """Each approved change of existing test lines as a diff with its reason, whole: what is read is what is made.
+    before_red: the changes the engine makes before RED, each said to be the test that must fail before the fix."""
     lines = []
     for number, item in enumerate(updates, start=1):
         before = safe_path(root, item["path"]).read_bytes().decode()
@@ -987,6 +988,8 @@ def test_update_lines(root, updates):
         diff = list(difflib.unified_diff(before.split("\n"), after.split("\n"), n=3, lineterm=""))[2:]
         lines += [f"{number}. {item['path']}: {item['reason']}",
                   *("   " + "".join(c if c.isprintable() or c == "\t" else "?" for c in line) for line in diff)]
+        if item in before_red:
+            lines.append("   Made before RED: this changed test must fail before the fix, then pass with it.")
     return lines
 
 
@@ -1015,7 +1018,9 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
     show = command(flow, "show")
     updates = (binding.get("scope") or {}).get("test_updates") or []
     existing = ([f"Existing test lines that change ({len(updates)}). The engine makes exactly these, and no model changes "
-                 "an existing test line:", *test_update_lines(flow.root, updates)] if updates else [])
+                 "an existing test line:",
+                 *test_update_lines(flow.root, updates, [item for item in updates if flow.made_before_red(item)])]
+                if updates else [])
     if kind == "new source baseline":
         current = identity(flow.root, flow.cfg)
         if current["fingerprint"] != binding["source_fingerprint"] or current["commit"] != binding["baseline_commit"]:

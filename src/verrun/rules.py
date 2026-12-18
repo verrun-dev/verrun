@@ -18,6 +18,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, n
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
+from .quality import belongs
 from . import progress
 
 
@@ -461,27 +462,57 @@ class Rules:
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
                 **({"test_updates": detail["test_updates"]} if detail.get("test_updates") else {})}
 
-    def test_updates(self, path=None):
-        """The changes of existing test lines in the scope, in one file or in all of them."""
+    def test_updates(self, path=None, before_red=None):
+        """The changes of existing test lines in the scope, in one file or in all of them. before_red True gives
+        only those the engine makes before RED, False only those it makes after it."""
         updates = (self.data.get("refinement") or {}).get("test_updates") or []
-        return [item for item in updates if path in (None, item["path"])]
+        return [item for item in updates if path in (None, item["path"])
+                and before_red in (None, self.made_before_red(item))]
 
-    def with_updates(self, path, text=None):
+    def made_before_red(self, item):
+        """Whether an approved change is itself a test that must fail before the fix: on the RED route, in the file
+        RED runs, with the task's marker in the failure message of its new lines. The engine makes such a change
+        before RED, so the changed test is the RED proof and no second test of the same behavior is needed. A
+        change without the marker is made after RED, as a failure without it is never an accepted RED."""
+        marker = self.task.get("red_marker")
+        if (not marker or self.task.get("verification", "red") != "red"
+                or not belongs(self.task.get("red_suite"), item["path"])):
+            return False
+        marked = [line for line in item["after"].split("\n") if marker in line]
+        return bool(marked) and all(marker_in_message(line, marker) for line in marked)
+
+    def with_updates(self, path, text=None, before_red=None):
         """The baseline text of a test file, or text, with its approved changes made."""
         if text is None:
             text = safe_path(self.root, path).read_bytes().decode()
-        updates = self.test_updates(path)
+        updates = self.test_updates(path, before_red)
         return with_test_updates(path, text, updates) if updates else text
 
-    def use_test_updates(self):
+    def updates_made(self):
+        """Which approved changes are in the candidate: None, "red" for those made before RED, or "all"."""
+        return self.data.get("updates_made") or ("all" if "before_updates" in self.data else None)
+
+    def use_test_updates(self, before_red=False):
         """Make the approved changes of existing test lines in the candidate. Only the engine does this, never a model,
-        and only once: what each file was before is kept, for the test writer and for the RED evidence."""
-        if not self.test_updates() or "before_updates" in self.data:
-            return False
-        before = {item["path"]: self.data["edits"].get(item["path"]) for item in self.test_updates()}
-        self.data["edits"].update({path: self.with_updates(path, text) for path, text in before.items()})
-        self.data["before_updates"] = before
-        return True
+        and each change only once: before RED those that are the RED proof, and from the implementation on all of
+        them. What each file was before is kept, for the test writer and for the RED evidence.
+
+        Returns the files it changed now."""
+        made = self.updates_made()
+        wanted = self.test_updates(before_red=True if before_red else None)
+        if not wanted or made == "all" or (before_red and made):
+            return []
+        if made and not self.test_updates(before_red=False):
+            self.data["updates_made"] = "all"  # every change was made before RED
+            return []
+        before = self.data.get("before_updates")
+        if before is None:
+            before = {item["path"]: self.data["edits"].get(item["path"]) for item in self.test_updates()}
+        paths = sorted({item["path"] for item in wanted})
+        for path in paths:
+            self.data["edits"][path] = self.with_updates(path, before.get(path), True if before_red else None)
+        self.data.update(before_updates=before, updates_made="red" if before_red else "all")
+        return paths
 
     def tests_before_updates(self):
         """The proposed test files as their writer left them, without the approved changes the engine made."""
@@ -489,10 +520,41 @@ class Rules:
         edits.update(self.data.get("before_updates") or {})
         return {path: text for path, text in edits.items() if text is not None}
 
+    def tests_in_red(self):
+        """The test files as RED runs them: the writer's proposal with the approved changes that are made before
+        RED. The RED evidence belongs to exactly this text."""
+        tests = self.tests_before_updates()
+        for path in {item["path"] for item in self.test_updates(before_red=True)}:
+            tests[path] = self.with_updates(path, tests.get(path), True)
+        return tests
+
+    def lock_red_tests(self):
+        """Remember the exact test text an accepted RED ran, so that GREEN can be held to it."""
+        self.data["red_test_text"] = {path: sha(text.encode()) for path, text in sorted(self.tests_in_red().items())}
+
+    def require_red_tests(self):
+        """GREEN runs the tests that failed in RED: the same text, with nothing changed but the approved changes the
+        engine makes after RED. Any other text has no RED proof, so it must fail before the fix first."""
+        locked = self.data.get("red_test_text")
+        if locked is None or self.task.get("verification", "red") != "red":
+            return
+        tests = self.tests_in_red()
+        changed = sorted(path for path in set(locked) | set(tests)
+                         if locked.get(path) != (sha(tests[path].encode()) if path in tests else None))
+        # A file with approved changes holds its writer's text with exactly the changes made so far.
+        before, made = self.data.get("before_updates") or {}, self.updates_made()
+        changed += sorted(path for path, text in before.items() if path not in changed and self.data["edits"].get(path)
+                          != self.with_updates(path, text, True if made == "red" else None))
+        require(not changed,
+                f"{', '.join(changed)} is not the test text that failed in RED. The RED proof belongs to the exact "
+                "text of the tests, so GREEN is refused: changed tests must fail before the fix again. Run "
+                f"{cli()} approve {self.task['id']} --baseline to verify the task from the start")
+
     def undo_test_updates(self):
         tests = self.tests_before_updates()
         for path in self.data.pop("before_updates", {}):
             self.data["edits"].pop(path, None)
+        self.data.pop("updates_made", None)
         self.data["edits"].update(tests)
 
     def require_approved_test_lines(self):
@@ -547,7 +609,7 @@ class Rules:
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
                         "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
-                        "correction_history", "before_updates"):
+                        "correction_history", "before_updates", "updates_made", "red_test_text"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
@@ -576,6 +638,7 @@ class Rules:
                     and self.data["final_review"]["verdict"] == "APPROVED", "Final review is stale")
             require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
             self.require_approved_test_lines()
+            self.require_red_tests()
         binding = self.approval_value(kind)
         if not confirm(kind, binding):
             return False
@@ -619,7 +682,8 @@ class Rules:
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
-                    "set_aside", "learning_candidates", "correction_history", "before_updates"):
+                    "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
+                    "red_test_text"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)
