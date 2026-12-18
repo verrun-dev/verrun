@@ -13,8 +13,9 @@ import unicodedata
 import warnings
 
 from .cli import cli
-from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, identity, json_sha, now, profile, project_document, require,
-                   require_sources_outside_build_folders, relative_path, safe_path, sha)
+from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, derived_owner, identity, json_sha, now, profile,
+                   project_document, require, require_sources_outside_build_folders, relative_path, safe_path, sha,
+                   writer_edits)  # noqa: F401 (writer_edits is re-exported)
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
@@ -197,6 +198,14 @@ def findings_record(review):
 
 def any_cut(findings):
     return any(len(item["text"]) > FINDING_MAX for item in findings)
+
+
+def candidate_digest(data):
+    """Bind the approved source, file contents and ownership of any derived edits."""
+    value = {"baseline": data["baseline"]["fingerprint"], "edits": data["edits"]}
+    if data.get("derived"):
+        value["derived"] = data["derived"]
+    return json_sha(value)
 
 
 def blocking_findings(review):
@@ -452,8 +461,7 @@ class Rules:
             self.state.save()
 
     def candidate_hash(self):
-        # A canonical digest of the exact edit set paired with the approved source identity.
-        return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.data["edits"]})
+        return candidate_digest(self.data)
 
     def binding(self, *, diff=False):
         base = self.data["baseline"]
@@ -646,7 +654,7 @@ class Rules:
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
                         "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
-                        "correction_history", "before_updates", "updates_made", "red_test_text"):
+                        "correction_history", "before_updates", "updates_made", "red_test_text", "derived"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
@@ -720,7 +728,7 @@ class Rules:
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
                     "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
-                    "red_test_text"):
+                    "red_test_text", "derived"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)
@@ -738,6 +746,8 @@ class Rules:
         proposed = {}
         for change in result["changes"]:
             name, contents = change["path"], change["content"]
+            owner = derived_owner(self.cfg, name)
+            require(owner is None, f"{name} is written by derived {owner}; change the sources it follows from")
             path = safe_path(self.root, name)
             actual = path.read_bytes() if path.exists() else b""
             before = self.data["edits"].get(name, actual.decode())

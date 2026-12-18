@@ -14,7 +14,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from .core import Blocked, now, require, selected
+from .core import Blocked, now, require, selected, writer_edits
 from .progress import cut_command
 from .rules import OWNER
 
@@ -206,7 +206,7 @@ def plan(flow, first=None):
                                           "committed")
     flow.prepare()  # the archived final approval still names the stored candidate and its exported diff
     base, binding, candidate = data["baseline"], data["approvals"]["final"]["binding"], flow.candidate_hash()
-    require(data["edits"] and binding["diff_hash"] == binding["tested"] == data.get("verified_candidate") == candidate
+    require(writer_edits(data) and binding["diff_hash"] == binding["tested"] == data.get("verified_candidate") == candidate
             and binding["exported_diff"] == data["exported_diff"]["sha256"]
             and binding["baseline_commit"] == base["commit"]
             and binding["source_fingerprint"] == base["fingerprint"] == fingerprint(base["manifest"]),
@@ -229,6 +229,9 @@ def plan(flow, first=None):
         textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
                       f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
                       break_on_hyphens=False), "",
+        *(f"Derived by {entry}: " + ", ".join(repr(path) for path, name in sorted(data.get("derived", {}).items())
+                                               if name == entry) + "\n"
+          for entry in dict.fromkeys(data.get("derived", {}).values())),
         f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
             "message": message, "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}

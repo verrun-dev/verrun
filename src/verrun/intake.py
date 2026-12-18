@@ -288,6 +288,8 @@ def validate_scope(root, cfg, detail):
         relative_path(path)
         require(selected(cfg, path), f"Writer path is outside allowed project inputs: {path}")
         safe_path(root, path)
+    updated = [item.get("path") for item in detail.get("test_updates") or [] if isinstance(item, dict)]
+    derived_refusal(cfg, [*tests, *prod, *updated])
     files = cfg["file_rules"]
     for path in tests:
         require(files.writable_test(path),
@@ -557,6 +559,17 @@ def plan_file_conflicts(root, plan_files, tests, implementation, updated=()):
                   if entry["path"] in tests and entry["change"] != "add_tests" and (root / entry["path"]).is_file()
                   and not (entry["change"] == "change_tests" and entry["path"] in updated)]
     return outside, test_lines, not plan_files
+
+
+def derived_refusal(cfg, paths):
+    """No writer writes a file a project command writes: a scope, a plan or a test update that names one is refused,
+    with the name of the derived entry. The paths are a model's text: shown cut and plain."""
+    from .core import derived_owner
+    for path in paths:
+        owner = derived_owner(cfg, path)
+        shown = "".join(c if c.isprintable() else "?" for c in str(path)[:200])
+        require(owner is None, f"{shown} is written by derived {owner}: no writer may write it. "
+                               "Name the files it follows from instead")
 
 
 def validate_edit_changes(root, edits, changes, allowed):

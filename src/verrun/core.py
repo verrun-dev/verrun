@@ -51,7 +51,8 @@ def relative_path(value):
 
 
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
-                "jdk_homes"}
+                "jdk_homes", "derived"}
+DERIVED_KEYS = {"name", "argv", "paths"}
 CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
 RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example"}
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
@@ -225,7 +226,89 @@ def check_programs(quality):
     """The programs the configured commands start by name: what doctor looks for on this machine."""
     commands = [*quality["checks"], quality["red"]]
     named = [item["argv"][0] for item in commands if "/" not in item["argv"][0]]
-    return list(dict.fromkeys(named + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]))
+    # A derived command is a program of this machine too, unless it is a script of the repository.
+    derived = [item["argv"][0] for item in quality.get("derived", []) if "/" not in item["argv"][0]]
+    return list(dict.fromkeys(named + derived + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]))
+
+
+def writer_edits(data):
+    """The edits the writers made: a task's edits without the files a derived command wrote."""
+    derived = data.get("derived") or {}
+    return {path: text for path, text in data.get("edits", {}).items() if path not in derived}
+
+
+def derived_owner(cfg, path):
+    """The name of the [[quality.derived]] entry whose paths hold this file, or None."""
+    if isinstance(path, str):
+        for entry in cfg["quality"].get("derived", []):
+            if any(path == own or (own.endswith("/") and path.startswith(own)) for own in entry["paths"]):
+                return entry["name"]
+    return None
+
+
+def overlapping(first, second):
+    """Whether two derived paths, each a folder ending in / or a file, are the same or one is inside the other."""
+    return (first.removesuffix("/") == second.removesuffix("/") or (first.endswith("/") and second.startswith(first))
+            or (second.endswith("/") and first.startswith(second)))
+
+
+def derived_entries(cfg):
+    """[[quality.derived]]: the files a project's own commands write, held to a form the controller can run and take.
+
+    An entry has exactly name, argv and paths. argv follows the rules of a check's. paths are folders ending in / or
+    single files, inside [workspace], outside build_directories and the documentation of [classification], and no
+    two overlap. Every refusal names the entry and the setting."""
+    from .classification import starts_with
+    quality, rules, workspace = cfg["quality"], cfg["file_rules"], cfg["workspace"]
+    entries = quality.get("derived", [])
+    require(isinstance(entries, list), "quality.derived is a list of tables: write [[quality.derived]] for each command")
+    taken = {check["name"] for check in quality["checks"]} | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"}
+    scripts = [item["argv"][0].removeprefix("./") for item in [*quality["checks"], quality["red"]]
+               if "/" in item["argv"][0]]
+    for entry in entries:
+        keys = set(entry) if isinstance(entry, dict) else set()
+        name = entry.get("name") if isinstance(entry, dict) else None
+        where = f"[[quality.derived]] entry {name if isinstance(name, str) else '(unnamed)'}"
+        require(keys == DERIVED_KEYS, f"{where}: has exactly name, argv and paths"
+                + (f"; missing {', '.join(sorted(DERIVED_KEYS - keys))}" if DERIVED_KEYS - keys else "")
+                + (f"; not allowed: {', '.join(sorted(map(str, keys - DERIVED_KEYS)))}" if keys - DERIVED_KEYS else ""))
+        require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*", name) and name not in taken
+                and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE")),
+                f"{where}: name is invalid, or already used by a derived entry or a check")
+        taken.add(name)
+        try:
+            check_command(name, entry)
+        except Blocked as error:
+            raise Blocked(f"{where}: argv: {error}") from None
+        if "/" in entry["argv"][0]:
+            scripts.append(entry["argv"][0].removeprefix("./"))
+    claimed = []
+    for entry in entries:
+        name = entry["name"]
+        where = f"[[quality.derived]] entry {name}"
+        paths = entry["paths"]
+        require(strings(paths) and paths, f"{where}: paths is a non-empty list of folders ending in / or of single files")
+        for path in paths:
+            try:
+                require(not path.endswith("//"), "A folder ends in one /")
+                relative_path(path.removesuffix("/"))
+            except Blocked as error:
+                raise Blocked(f"{where}: paths: {error}") from None
+            require(path in workspace["files"] or any(path.startswith(prefix) for prefix in workspace["prefixes"]),
+                    f"{where}: paths {path!r} is outside [workspace]")
+            require(not build_output(path, quality["build_directories"]),
+                    f"{where}: paths {path!r} is inside a folder listed in build_directories")
+            parts = PurePosixPath(path).parts
+            folders = parts if path.endswith("/") else parts[:-1]
+            require(path.removesuffix("/") not in rules.documentation_files
+                    and not any(starts_with(folders, directory) for directory in rules.documentation_directories),
+                    f"{where}: paths {path!r} is a documentation file or inside a documentation folder of [classification]")
+            held = next((script for script in scripts
+                         if overlapping(path, script)), None)
+            require(held is None, f"{where}: paths {path!r} holds {held!r}, a script a command of the build runs")
+            clash = next(((other, owner) for other, owner in claimed if overlapping(path, other)), None)
+            require(clash is None, f"{where}: paths {path!r} overlaps {clash and clash[0]!r} of {clash and clash[1]}")
+            claimed.append((path, name))
 
 
 def safe_path(root, name):
@@ -442,6 +525,8 @@ def load_config(path, *, include_local=True):
         cfg["file_rules"] = file_rules(cfg.get("classification"))
     except ValueError as error:
         raise Blocked(str(error)) from None
+    # Needs [workspace] and [classification], so it is read last.
+    derived_entries(cfg)
     return cfg
 
 

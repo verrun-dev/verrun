@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from copy import deepcopy
 import difflib
+from io import StringIO
 import json
 import os
 import re
@@ -25,7 +26,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      validate_refinement, declared_suite)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
 from .check import tree_changes
-from .core import require_sources_outside_build_folders
+from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, belongs, own_test, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
@@ -1495,6 +1496,9 @@ class Workflow(Rules):
             path = change.get("path") if isinstance(change, dict) else None
             if isinstance(path, str):
                 shown = "".join(c if c.isprintable() else "?" for c in redact(path)[:200])
+                owner = derived_owner(self.cfg, path)
+                require(owner is None, f"{shown} is written by derived {owner}: no writer may change it. "
+                                       "Change the files it follows from")
                 require(path in allowed, f"Invalid or out-of-scope edit hunk: {shown} is not a file approved for this stage")
                 safe_path(self.root, path)
         for change in changes:
@@ -1791,8 +1795,11 @@ class Workflow(Rules):
         key, reasons, ways = self.task["id"], [], []
         if outside:
             many = len(outside) > 1
+            owners = [f"{shown([path])} is written by derived {owner}" for path in outside
+                      if (owner := derived_owner(self.cfg, path))]
             reasons.append(f"The plan declares {shown(outside)}, which {'are' if many else 'is'} not among the files "
-                           f"approved for this task ({', '.join(approved) or 'none'}).")
+                           f"approved for this task ({', '.join(approved) or 'none'})."
+                           + (f" {'; '.join(owners)}: declare the files it follows from instead." if owners else ""))
             ways.append(f"For files outside the scope: add {'them' if many else 'it'} to the scope in the "
                         f"specification and run approve {key} --baseline, or cancel the task.")
         if test_lines:
@@ -1831,14 +1838,29 @@ class Workflow(Rules):
                     "Cached verification evidence differs")
         return checkpoint["records"]
 
+    def store_derived(self, found):
+        owners = self.data.pop("derived", {})
+        old = {path: (entry, self.data["edits"].pop(path)) for path, entry in owners.items()}
+        if found:
+            self.data["edits"].update({path: text for path, (_, text) in found.items()})
+            self.data["derived"] = {path: entry for path, (entry, _) in found.items()}
+        if old != found:
+            for stale in ("verified_candidate", "exported_diff", "final_review", "security_final_review"):
+                self.data.pop(stale, None)
+            self.data["approvals"].pop("final", None)
+
     def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
-        key = json_sha([stage, self.candidate_hash(), options, runtime_identity, policy,
-                        *([accepted] if accepted else []), *([suite] if suite else [])])
+
+        def checkpoint_key():
+            return json_sha([stage, self.candidate_hash(), options, runtime_identity, policy,
+                             *([accepted] if accepted else []), *([suite] if suite else [])])
+
+        key = checkpoint_key()
         verified = self.data.get("quality_checkpoints", {}).get(key)
         if verified and verified.get("policy_hash") == policy:
             records = self.checked_quality_records(verified)
@@ -1848,13 +1870,16 @@ class Workflow(Rules):
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir=self.state.directory) as temporary:
             directory = Path(temporary)
             work, original = directory / "candidate", directory / "baseline"
-            self.make_snapshot(work, self.data["edits"])
+            # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
+            edits = writer_edits(self.data)
+            self.make_snapshot(work, edits)
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
-            source_names = set(self.data["baseline"]["manifest"]) | set(self.data["edits"])
+            source_names = set(self.data["baseline"]["manifest"]) | set(edits)
             before = read_manifest(work, source_names)[1]
             folders = options["build_directories"]
             # A check may write there and a copy leaves it out, so nothing the task covers can live there.
             require_sources_outside_build_folders(source_names, folders)
+            extra = set()
             if stage == TESTS_FIRST_STAGE:
                 task = {**self.task, "red_suite": suite, "red_file_new": True}
                 try:
@@ -1867,9 +1892,31 @@ class Workflow(Rules):
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
                 self.make_snapshot(original)
+                made = ()
+                if options.get("derived"):
+                    try:
+                        require(edits, "No writer changes to build a candidate from")
+                        for path in sorted(edits):
+                            owner = derived_owner(self.cfg, path)
+                            require(owner is None, f"{path} is written by derived {owner}; change its sources")
+                        manifest = self.data["baseline"]["manifest"]
+                        ran, found, left = self.quality.derive(work, evidence, original, manifest)
+                        for path, (_, text) in found.items():
+                            # Store an independent file with the same mode that a commit would have.
+                            mode = 0o700 if manifest.get(path, {}).get("kind") == "X" else 0o600
+                            atomic_write(safe_path(work, path), text.encode(), mode=mode)
+                        extra = set(found) | left
+                        before.update(read_manifest(work, extra)[1])
+                    except (VerrunError, OSError):
+                        self.store_derived({})
+                        self.state.save()
+                        raise
+                    self.store_derived(found)
+                    key = checkpoint_key()
+                    made = (ran,)
                 records = self.quality.green({**self.task, "red_tests": accepted} if accepted else self.task,
-                                             work, evidence, original, self.data["edits"])
-            changed, written = tree_changes(work, source_names, before, folders)
+                                             work, evidence, original, self.data["edits"], *made)
+            changed, written = tree_changes(work, source_names | extra, before, folders)
             require(not changed, "Quality command changed candidate files")
             require(not written, "Quality command wrote files outside build outputs")
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
@@ -1970,17 +2017,28 @@ class Workflow(Rules):
         return tests_first_fact_text(gate) if gate else None
 
     def diff_text(self, names=None):
-        chunks = []
+        chunks, empty_files = [], []
         for name, content in sorted(self.data["edits"].items()):
             if names is not None and name not in names:
                 continue
             path = safe_path(self.root, name)
-            before = path.read_text() if path.is_file() else ""
-            chunks.extend(difflib.unified_diff(before.splitlines(keepends=True), content.splitlines(keepends=True),
-                                               fromfile="a/" + name if path.is_file() else "/dev/null",
-                                               tofile="b/" + name))
+            exists = path.is_file()
+            source = "a/" + name if exists else "/dev/null"
+            target = "b/" + name
+            if name in (self.data.get("derived") or {}):
+                before = path.read_bytes().decode("utf-8") if exists else ""
+                if not exists and not content:
+                    empty_files.extend((f"diff --git a/{name} {target}\n", "new file mode 100644\n"))
+                else:
+                    chunks.extend(difflib.unified_diff(StringIO(before).readlines(), StringIO(content).readlines(),
+                                                       fromfile=source, tofile=target))
+            else:
+                before = path.read_text() if exists else ""
+                chunks.extend(difflib.unified_diff(before.splitlines(keepends=True), content.splitlines(keepends=True),
+                                                   fromfile=source, tofile=target))
+        # Metadata-only Git diffs go last so they cannot absorb subsequent unified diff headers.
         return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-                       for line in chunks)
+                       for line in [*chunks, *empty_files])
 
     def new_test(self, path):
         """Whether the task creates this test file: it is approved and the baseline does not have it."""
@@ -2152,7 +2210,9 @@ class Workflow(Rules):
         directory = safe_path(self.state.directory, folder)
         complete = len(names) == len(set(names)) and directory.is_dir()
         if real:
-            expected = {check["name"] for check in self.cfg["quality"]["checks"] if required(check, self.task)}
+            options = self.cfg["quality"]
+            expected = {check["name"] for check in options["checks"] if required(check, self.task)}
+            expected.update(entry["name"] for entry in options.get("derived", []))
             complete = complete and expected <= set(names) and diffs == len(self.data["edits"]) and all(
                 (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
         require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "
@@ -2251,7 +2311,10 @@ class Workflow(Rules):
         rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
         kept = self.keep_new_tests()
         if self.red_route():
-            self.data["set_aside"] = {path: text for path, text in self.data["edits"].items() if path not in kept}
+            # A derived file is made again by the next GREEN build, so it is not set aside.
+            derived = self.data.pop("derived", None) or {}
+            self.data["set_aside"] = {path: text for path, text in self.data["edits"].items()
+                                      if path not in kept and path not in derived}
             self.data["edits"] = kept
         for key in ("red_feedback", "dropped_tests", "test_failures", "green_correction"):
             self.data.pop(key, None)

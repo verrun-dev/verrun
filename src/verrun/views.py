@@ -14,13 +14,13 @@ import time
 
 from . import chosen, commit
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, identity, json_sha, read_manifest, safe_path, sha
+from .core import Blocked, VerrunError, INTERRUPTED, State, identity, read_manifest, safe_path, sha, writer_edits
 from .display import effort_text
 from .intake import with_test_updates
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
 from . import scope_mentions
 from .providers import effort_of, redact
-from .rules import any_cut, blocking_findings, findings_record, shown_finding
+from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
 from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings, test_writer_first
@@ -135,7 +135,7 @@ def has_plan(cfg, data):
 def committed_headline(data, root, task_id):
     """The completed wording for a candidate that is already a commit, or None. Git is only read."""
     try:
-        made = commit.recorded(root, json_sha({"baseline": data["baseline"]["fingerprint"], "edits": data["edits"]}))
+        made = commit.recorded(root, candidate_digest(data))
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         return None  # status never fails on Git: the wording then stays as it was
     if not made:
@@ -511,6 +511,8 @@ def status(flow, attention=None, *, settled=False):
         "needs_approval": approval or timing["approval"],
         "next": following,
         "tests_before_implementation": tests_first_status(data),
+        **({"derived_files": {"writer": [path for path in sorted(data.get("edits") or {}) if path not in data["derived"]],
+                              "derived": derived_groups(data)}} if data.get("derived") else {}),
         **({"recheck": note} if (note := flow.recheck_note()) else {}),
     }
 
@@ -781,6 +783,12 @@ def status_text(info, detail=None, *, full=False, colour=False):
         if usage["reused_checks"]:
             text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
         pairs.append(("Model use", text))
+    if info.get("derived_files"):
+        found = info["derived_files"]
+        pairs.append(("Files", [*(printable(path) for path in found["writer"]),
+                              *(line for name, paths in found["derived"].items()
+                                for line in (f"Written by {printable(name)} (derived):",
+                                             *("  " + printable(path) for path in paths)))]))
     if info.get("recheck"):
         pairs.append(("Recheck", info["recheck"]))
     if info.get("tests_before_implementation"):
@@ -855,7 +863,7 @@ def list_text(entries):
 def changes(diff_text):
     """Files and line counts of a unified diff, read from its hunk headers: language-agnostic and exact."""
     files, current, old_left, new_left, previous = [], None, 0, 0, ""
-    for line in diff_text.splitlines():
+    for line in diff_text.split("\n"):
         if old_left or new_left:
             if line.startswith("\\"):
                 continue
@@ -867,6 +875,9 @@ def changes(diff_text):
                 old_left -= 1
             else:
                 old_left, new_left = old_left - 1, new_left - 1
+        elif line == "new file mode 100644" and (header := re.fullmatch(r"diff --git a/(.*) b/\1", previous)):
+            current = {"path": header[1], "added": 0, "removed": 0, "new": True}
+            files.append(current)
         elif line.startswith("+++ ") and previous.startswith("--- "):
             new = previous[4:] == "/dev/null"
             name = (line[4:] if line[4:] != "/dev/null" else previous[4:]).split("\t")[0]
@@ -879,23 +890,52 @@ def changes(diff_text):
     return files
 
 
-def changes_text(files):
-    if not files:
+def changes_text(files, derived=None):
+    """The files the writers changed, then, per entry, the files a project command wrote under a line that names it."""
+    derived = derived or {}
+    every = [*files, *(item for items in derived.values() for item in items)]
+    if not every:
         return ["no file changes"]
-    total = f"{len(files)} file{'s' * (len(files) != 1)}, +{sum(f['added'] for f in files)} -{sum(f['removed'] for f in files)}"
-    width = max(len(f["path"]) for f in files)
-    return [total, *(f"{f['path'].ljust(width)}  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
-                     for f in files)]
+    total = (f"{len(every)} file{'s' * (len(every) != 1)}, +{sum(f['added'] for f in every)} "
+             f"-{sum(f['removed'] for f in every)}")
+    width = max(len(printable(f["path"])) for f in every)
+
+    def row(f):
+        return f"{printable(f['path']).ljust(width)}  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
+
+    return [total, *(row(f) for f in files),
+            *(line for name, items in derived.items()
+              for line in (f"Written by {printable(name)} (derived):", *("  " + row(f) for f in items)))]
+
+
+def derived_groups(data):
+    """The derived files of a candidate by the entry that wrote each, in path order."""
+    groups = {}
+    for path, name in sorted((data.get("derived") or {}).items()):
+        groups.setdefault(name, []).append(path)
+    return groups
+
+
+def candidate_text(data, diff):
+    """changes_text of a candidate diff, with the derived files apart from the files the writers changed."""
+    owners = data.get("derived") or {}
+    files, derived = [], {}
+    for item in changes(diff):
+        if item["path"] in owners:
+            derived.setdefault(owners[item["path"]], []).append(item)
+        else:
+            files.append(item)
+    return changes_text(files, derived)
 
 
 def candidate(flow):
     """The candidate diff and whether it is the verified one. None when nothing has been proposed yet."""
     data = flow.data
+    if not writer_edits(data):
+        return None
     if "exported_diff" in data and data.get("verified_candidate") == flow.candidate_hash():
         return {"verified": True, "diff": flow.read_artifact(data["exported_diff"])}
-    if data.get("edits"):
-        return {"verified": False, "diff": flow.diff_text()}
-    return None
+    return {"verified": False, "diff": flow.diff_text()}
 
 
 def source_moved(flow):
@@ -1116,8 +1156,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
         pairs = [("Why", ["The candidate passed the build checks and an independent review.",
                           "Approving completes the task. It does not apply anything to your working tree."]),
-                 ("You approve", ["The verified candidate: " + changes_text(changes(diff))[0],
-                                  *("  " + line for line in changes_text(changes(diff))[1:]),
+                 ("You approve", ["The verified candidate: " + candidate_text(data, diff)[0],
+                                  *("  " + line for line in candidate_text(data, diff)[1:]),
                                   *(["Existing test lines changed as approved with the scope: "
                                      + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
                                   "Checks:", *("  " + line for line in checks or ["see the report"]),
@@ -1202,7 +1242,14 @@ def report_markdown(flow, info, *, verbose=False):
     if found:
         lines += ["", "## Candidate changes" + ("" if found["verified"] else " (not verified yet)"), "",
                   "| File | Added | Removed |", "| --- | ---: | ---: |"]
-        lines += [f"| `{f['path']}` | {f['added']} | {f['removed']} |" for f in changes(found["diff"])]
+        owners = data.get("derived") or {}
+        lines += [f"| `{f['path']}` | {f['added']} | {f['removed']} |" for f in changes(found["diff"])
+                  if f["path"] not in owners]
+        for name in dict.fromkeys(owners.values()):
+            lines += ["", f"### Derived files ({printable(name)})", "", "| File | Added | Removed |",
+                      "| --- | ---: | ---: |"]
+            lines += [f"| `{printable(f['path'])}` | {f['added']} | {f['removed']} |" for f in changes(found["diff"])
+                      if owners.get(f["path"]) == name]
         lines += ["", f"See them: `{command(flow, 'diff')}`"]
     pending = [item for item in data.get("learning_candidates", []) if item["status"] == "pending"]
     if pending:

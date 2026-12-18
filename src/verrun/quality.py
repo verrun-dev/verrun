@@ -1,17 +1,131 @@
 from concurrent.futures import ThreadPoolExecutor
+import difflib
 import os
 from pathlib import Path
 import re
 import shutil
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 import tempfile
 import threading
 import unicodedata
 import xml.etree.ElementTree as ET
 
 from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
-                   read_manifest, require)
+                   read_manifest, relative_path, require, sha)
 from .providers import environment, metadata, redact, run_process
 from . import progress
+
+
+def shown_name(name):
+    """A file name as a message shows it: redacted, cut and on one line."""
+    return "".join(char if char.isprintable() else "?" for char in redact(str(name))[:200])
+
+
+def tree_state(directory, folders):
+    """What is in a folder as lstat sees it, build folders left out. A link is never followed, a folder's own
+    change time is not part of it."""
+    def describe(path):
+        mode = path.lstat().st_mode
+        if S_ISLNK(mode):
+            return "l", os.readlink(path)
+        if S_ISREG(mode):
+            return "f", mode, sha(path.read_bytes())
+        return ("d" if S_ISDIR(mode) else "o"), mode
+
+    def unreadable(error):
+        raise error
+
+    try:
+        state = {".": describe(directory)}
+        if state["."][0] == "d":
+            for current, dirs, names in os.walk(directory, onerror=unreadable):
+                dirs[:] = sorted(set(dirs) - set(folders))
+                for item in [*dirs, *sorted(set(names) - set(folders))]:
+                    path = Path(current) / item
+                    state[path.relative_to(directory).as_posix()] = describe(path)
+    except OSError:
+        raise Blocked("Could not inspect a derived build tree") from None
+    return state
+
+
+def claimed_file(path, paths):
+    return any(path == own or (own.endswith("/") and path.startswith(own)) for own in paths)
+
+
+def validate_derived_name(name, entry):
+    require(name.isprintable() and redact(name) == name,
+            f"A derived {entry} file name is credential-shaped or not printable")
+    try:
+        relative_path(name)
+    except Blocked:
+        raise Blocked(f"A derived {entry} file name is not a permitted repository path") from None
+
+
+def stray_files(name, paths, before, after):
+    """Stops the task when a derived command left, changed or removed anything but below its own paths. The folders
+    above one of its paths may be made."""
+    def own(entry):
+        kinds = {state[0] for state in (before.get(entry), after.get(entry)) if state}
+        return (claimed_file(entry, paths)
+                or (kinds == {"d"} and (entry not in before or entry not in after)
+                    and any(path.startswith(entry + "/") for path in paths)))
+
+    changed = sorted(entry for entry in before.keys() | after.keys()
+                     if before.get(entry) != after.get(entry) and not own(entry))
+    if changed:
+        more = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
+        raise Blocked(f"Derived command {name} wrote outside its paths and the build folders: "
+                      f"{shown_name(changed[0])}{more}")
+
+
+def derived_text(directory, name, entry):
+    """The text of a file a derived command left. A link, a file reached through one, a file that is not a regular
+    file and a file that is not UTF-8 text stop the task."""
+    shown = shown_name(name)
+    parts = relative_path(name).parts
+    current = directory
+    for part in parts[:-1]:
+        current = current / part
+        require(not current.is_symlink(), f"derived {entry}: {shown} is not a text file: it is reached through a link")
+    path = current / parts[-1]
+    require(S_ISREG(os.lstat(path).st_mode), f"derived {entry}: {shown} is not a text file: it is a link or not a regular file")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise Blocked(f"derived {entry}: {shown} is not a text file: it is not valid UTF-8") from None
+    require("\0" not in text, f"derived {entry}: {shown} is not a text file: it holds a NUL character")
+    return text
+
+
+def approved_text(original, item, name):
+    """The approved text of a file, read from the baseline copy and held to the digest of the approval."""
+    if not item or item["kind"] not in {"F", "X"}:
+        return ""
+    path = original / name
+    require(path.is_file() and not path.is_symlink(), f"The baseline copy of {shown_name(name)} changed while a derived command ran")
+    data = path.read_bytes()
+    require(sha(data) == item["sha256"], f"The baseline copy of {shown_name(name)} changed while a derived command ran")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Blocked(f"The approved baseline of {shown_name(name)} is not UTF-8 text") from None
+    require("\0" not in text, f"The approved baseline of {shown_name(name)} is not a text file")
+    return text
+
+
+def taken_text(entry, name, workspace, original, manifest):
+    """The text of one file a derived command left, or None when it is as the baseline has it. A credential-shaped
+    name or added line stops the task, and the message never holds the value."""
+    text = derived_text(workspace, name, entry)
+    known = approved_text(original, manifest.get(name), name).splitlines()
+    lines = text.splitlines()
+    matcher = difflib.SequenceMatcher(None, known, lines, autojunk=False)
+    for op, _, _, start, end in matcher.get_opcodes():
+        if op in {"insert", "replace"}:
+            for index in range(start, end):
+                require(redact(lines[index]) == lines[index],
+                        f"Credential-shaped added line: {name}:{index + 1} (derived {entry})")
+    return text
 
 
 def java_runtimes(cwd, required, configured=None):
@@ -555,15 +669,73 @@ class Quality:
         if last is not None:
             last["accepted_red"] = len(wanted)
 
-    def green(self, task, workspace, evidence, before, edited):
+    def derive(self, workspace, evidence, original, manifest):
+        """Runs each [[quality.derived]] command in the candidate's folder, in the order written, and collects what
+        it wrote below its own paths. Returns (records, found, left): one record per entry, as a check's; found
+        maps each file to (entry name, text), and is empty unless every command passed; left names what a failed
+        command left below its paths, which is not a stray write.
+
+        A command may write only below its paths and in build folders: any other change stops the task, also when
+        the command failed. A file taken is UTF-8 text without a credential-shaped added line, and no file of the
+        baseline below the paths may be gone."""
+        options = self.cfg["quality"]
+        folders = options["build_directories"]
+        baseline = tree_state(original, ())
+        first = tree_state(workspace, folders)
+        records, found, left, failed = [], {}, set(), None
+        for entry in options.get("derived", []):
+            name, paths = entry["name"], entry["paths"]
+            if failed:
+                records.append({"gate": name, "passed": False, "reason": f"{failed} failed first"})
+                continue
+            record = self.check({"name": name, "argv": entry["argv"]}, workspace, evidence, None)
+            require(tree_state(original, ()) == baseline,
+                    f"Derived command {name} changed the approved baseline copy")
+            after = tree_state(workspace, folders)
+            stray_files(name, paths, first, after)
+            for old, item in sorted(manifest.items()):
+                if item["kind"] != "M" and claimed_file(old, paths) and not build_output(old, folders):
+                    require(after.get(old, ("d",))[0] != "d", f"derived {name} removed {shown_name(old)}")
+            # A claimed directory itself must remain a directory, and a claimed file cannot become a directory.
+            for path in paths:
+                claimed = path.removesuffix("/")
+                item = after.get(claimed)
+                if item is not None:
+                    require((item[0] == "d") == path.endswith("/"),
+                            f"derived {name}: {shown_name(claimed)} does not match its configured file or folder")
+            records.append(record)
+            changed = [file for file, item in after.items()
+                       if item[0] != "d" and claimed_file(file, paths) and item != first.get(file)]
+            for file in sorted(changed):
+                validate_derived_name(file, name)
+                left.add(file)
+                if record["passed"]:
+                    item = manifest.get(file)
+                    if item and item["sha256"] == after[file][-1] and after[file][0] == "f":
+                        # Keep the approved mode when the command changed only permissions.
+                        target = workspace / file
+                        atomic_write(target, target.read_bytes(), mode=0o700 if item["kind"] == "X" else 0o600)
+                        after[file] = ("f", target.lstat().st_mode, item["sha256"])
+                    else:
+                        found[file] = (name, taken_text(name, file, workspace, original, manifest))
+            first = after
+            if not record["passed"]:
+                failed = name
+        return records, ({} if failed else found), (left if failed else set())
+
+    def green(self, task, workspace, evidence, before, edited, derived=None):
         options = self.cfg["quality"]
         self.ran = {}
         checks = [check for check in options["checks"] if required(check, task)]
+        records = list(derived or [])
+        failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)
+        if failed_first:
+            return records + [{"gate": check["name"], "passed": False, "reason": f"{failed_first} failed first"}
+                              for check in checks]
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
         runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))
         available = [("java" not in check or check["java"] in runtimes) for check in first]
-        records = []
         for number, name in enumerate(sorted(edited), start=1):
             old = before / name
             result, record = self.process([*options["diff"], "--no-index", "--no-ext-diff", "--", str(old) if old.exists()
