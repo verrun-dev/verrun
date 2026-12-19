@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun reverify ID --from-commit SHA` records separate immutable attempts, reuses checked same-parent evidence, and runs new GREEN and independent review for production-only edits. Changed tests or parent park for fresh approval and verification; VERIFIED is not final approval.
+
 - Propose pytest xunit2 checks with explicit RED selectors and isolate installed proposal extensions in a child interpreter; require fresh human approval and new evidence after baseline-parent drift.
 
 - Compare logical baseline test inventories, repeat negative RED after GREEN, and harden check environments and process cleanup. Unattended candidate checks are blocked without OS isolation; guarded check changes require fresh approvals.

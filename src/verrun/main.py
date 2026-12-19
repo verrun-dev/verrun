@@ -20,7 +20,7 @@ import termios
 import tomllib
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
-               scope_mentions, suggest, ui, views, worktree)
+               scope_mentions, suggest, ui, views, worktree, reverify)
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -67,6 +67,7 @@ More:
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
   report ID             the result, its checks, approvals and measurements (--compare-commit SHA)
+  reverify ID           create a new immutable verification attempt (--from-commit SHA)
   worktree ID           the candidate as a folder for your IDE
   run-all               run the open tasks in order
   pause ID   cancel ID   close ID --delivered-by-hand
@@ -897,7 +898,7 @@ def build_parser():
             sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
             sub.add_argument("--check", action="store_true", help=CHECK_HELP)
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
-                 "run-all", "report", "pause", "cancel", "close"):
+                 "run-all", "report", "reverify", "pause", "cancel", "close"):
         sub = commands.add_parser(name)
         if name != "run-all":
             sub.add_argument("task", nargs="?" if name == "report" else None)
@@ -906,8 +907,11 @@ def build_parser():
         sub.add_argument("--pipeline")
         if name in {"show", "report", "approve", "run", "resume", "refine"}:
             sub.add_argument("--verbose", action="store_true", help=technical)
-        if name in {"show", "diff", "report"}:
+        if name in {"show", "diff", "report", "reverify"}:
             sub.add_argument("--json", action="store_true", help=machine)
+        if name == "reverify":
+            sub.add_argument("--from-commit", required=True, metavar="SHA",
+                             help="verify a local commit without changing the historical task")
         if name == "report":
             report_mode = sub.add_mutually_exclusive_group()
             report_mode.add_argument("--stats", action="store_true",
@@ -932,8 +936,9 @@ def build_parser():
             sub.add_argument("--delivered-by-hand", action="store_true",
                              help="record that you finished this task yourself; it ends as cancelled does")
             sub.add_argument("--commit", metavar="SHA", help="the commit you made by hand; it must be in this repository")
-        if name in {"refine", "plan", "review-plan", "run", "resume", "run-all"}:
-            sub.add_argument("--dry-run", action="store_true")
+        if name in {"refine", "plan", "review-plan", "run", "resume", "run-all", "reverify"}:
+            if name != "reverify":
+                sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--subscription-only", action="store_true",
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
             sub.add_argument("--authorize-claude", action="store_true",
@@ -1064,6 +1069,44 @@ def compare_commit(root, directory, task, args):
         print(f"Saved candidate final review · {result['final_review'] or 'not recorded'}")
         print(f"Saved candidate final approval · {result['final_approval'].replace('_', ' ')}")
     return 0 if result["content"] == "match" and result["tests"] > 0 else 1
+
+
+def reverify_commit(root, cfg, directory, task, args):
+    """Read historical state under its lock; write only a new attempt directory."""
+    state = State(directory, task, args.pipeline)
+    require(state.file.is_file(), "Reverification requires an existing historical attempt")
+    state.command = "reverify"
+    with state.lock():
+        state = State(directory, task, args.pipeline)
+        original = state.file.read_bytes()
+        flow = flow_for(root, cfg, task, state, args)
+        comparison, decision = reverify.comparison_decision(root, flow.data, args.from_commit)
+        verified = None
+        if decision.route == "reuse_if_valid":
+            try:
+                verified = reverify.verify_reuse(flow, comparison)
+            except Blocked as error:
+                decision = reverify.Decision("parked", str(error))
+        require(state.file.read_bytes() == original, "Historical state changed during re-verification")
+        if decision.route == "fresh_green_review":
+            try:
+                def new_flow(attempt):
+                    fresh = flow_for(root, cfg, task, attempt, args)
+                    fresh.more_calls = ask_for_more(fresh)
+                    return fresh
+                result = reverify.production_attempt(flow, comparison, original, new_flow)
+            except (Blocked, UnicodeError) as error:
+                decision = reverify.Decision("parked", str(error))
+                result = reverify.write_attempt(directory, state_bytes=original, comparison=comparison, decision=decision)
+        else:
+            result = reverify.write_attempt(directory, state_bytes=original, comparison=comparison,
+                                            decision=decision, verified=verified)
+    if args.json:
+        emit(result)
+    else:
+        print(f"{task['id']} · attempt {result['attempt']} · {result['status']} · {result['approval']}")
+        print(result["reason"])
+    return 0 if result["status"] == "VERIFIED" else 1
 
 
 def diff(flow, screen, args):
@@ -1552,6 +1595,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     directory = safe_path(local, task["id"])
     if command == "report" and args.compare_commit is not None:
         return compare_commit(root, directory, task, args)
+    if command == "reverify":
+        return reverify_commit(root, cfg, directory, task, args)
     state = State(directory, task, None if command == "refine" else args.pipeline)
     if command in {"run", "resume"}:
         _subject[:] = [(root, cfg, task, args)]

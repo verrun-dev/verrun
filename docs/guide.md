@@ -163,6 +163,7 @@ brew install glow git-delta bat
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
 | `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
 | `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
+| `reverify ID --from-commit SHA [--json]` | Create a new recorded verification attempt for a local commit. Exit 0 means VERIFIED, not APPROVED; exit 1 means parked. The original task and its approval are not overwritten. |
 | `run-all --dry-run`, `run-all --priority P1` | Inspect or process tasks sequentially, with dependency checks. A pending approval or unusable task stops the batch. |
 | `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
 | `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |
@@ -241,6 +242,24 @@ It refuses, and creates nothing, when:
 Git hooks do not run for this commit and it is not signed.
 
 After the commit the task's IDE worktree is removed, with the same check as `verrun worktree ID --remove`: it stays, and its files are named, when it holds anything Verrun did not write. A worktree that could not be removed never undoes the commit.
+
+### Reverify a local commit
+
+```sh
+verrun reverify F001 --from-commit a1b2c3d
+```
+
+- An identical commit content and parent can reuse complete checked evidence when the baseline, policy,
+  approvals and runtime still match. No model call is needed.
+- When only approved production file contents changed with the same parent, Verrun verifies the old locked RED,
+  runs fresh GREEN (including its negative RED control) and asks for the additional independent final review.
+  It never starts an automatic correction writer. An unattended candidate check is refused without enforced OS isolation.
+- Changed tests, parent, modes, scope or missing evidence park the attempt. Fresh RED, GREEN, inventory and approvals
+  are needed for changed tests or parent; this command does not yet execute that route.
+- New attempt records live separately under the original task's `attempts/N` directory. No historical state or
+  approval is replaced. `VERIFIED` says the new attempt passed its checks and independent review;
+  `NOT_APPROVED` says it has not been approved for delivery. The nested comparison reports historical evidence,
+  not an approval of the new commit. There is no automatic commit or branch replacement from `reverify`.
 
 ### Following a task in your IDE
 

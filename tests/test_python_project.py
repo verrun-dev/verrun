@@ -94,7 +94,7 @@ class PythonProject(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.STDOUT).decode().strip()
 
-    def cli(self, *argv, answer=True):
+    def cli(self, *argv, answer=True, model_answer=True):
         def build(root, cfg, task, state, args):
             quality = Quality(cfg, root / cfg["verrun"]["local_directory"] / "cache/checks")
             for name in ("red", "green"):
@@ -103,7 +103,7 @@ class PythonProject(unittest.TestCase):
 
         out = StringIO()
         with patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", return_value=answer), \
-                patch("verrun.main.model_confirm", return_value=True), patch("verrun.main.terminal_answer", return_value="y\n"), \
+                patch("verrun.main.model_confirm", return_value=model_answer), patch("verrun.main.terminal_answer", return_value="y\n"), \
                 patch("verrun.main.at_terminal", return_value=False), redirect_stdout(out), redirect_stderr(out):
             code = app.main(list(argv), self.root)
         return code, out.getvalue()
@@ -177,6 +177,72 @@ class WholeFlowTest(PythonProject):
         self.assertIn(MARKER, self.git("show", f"verrun/F001:{TEST}"))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("symbolic-ref", "--short", "HEAD")), (before, "main"))
         self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"], "the commit called no model")
+
+
+class ReverifyTest(PythonProject):
+    def test_same_content_and_parent_creates_verified_not_approved_attempt_without_models(self):
+        from verrun.core import State, load_config
+        from verrun.intake import load_tasks
+        from verrun.reverify import comparison_decision, verify_reuse, write_attempt
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        self.ok("commit", "F001")
+        prior_calls = list(self.models.stages)
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        load_tasks(self.root, cfg)
+        task = cfg["tasks"]["F001"]
+        directory = self.root / ".verrun/local/F001"
+        state = State(directory, task)
+        original = state.file.read_bytes()
+        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg))
+        comparison, decision = comparison_decision(self.root, flow.data, self.git("rev-parse", "verrun/F001"))
+        proof = verify_reuse(flow, comparison)
+        attempt = write_attempt(directory, state_bytes=original, comparison=comparison, decision=decision, verified=proof)
+        self.assertEqual((attempt["status"], attempt["approval"]), ("VERIFIED", "NOT_APPROVED"))
+        self.assertEqual(state.file.read_bytes(), original)
+        self.assertEqual(self.models.stages, prior_calls)
+        output = self.ok("reverify", "F001", "--from-commit", self.git("rev-parse", "verrun/F001"), "--json")
+        second = json.loads(output)
+        self.assertEqual((second["attempt"], second["status"], second["approval"]), (2, "VERIFIED", "NOT_APPROVED"))
+        self.assertEqual(state.file.read_bytes(), original)
+        self.assertEqual(self.models.stages, prior_calls)
+
+
+    def test_production_edit_reuses_locked_red_but_runs_green_and_independent_review(self):
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        self.ok("commit", "F001")
+        original = self.root / ".verrun/local/F001/state.json"
+        old_bytes = original.read_bytes()
+        stages = list(self.models.stages)
+        with tempfile.TemporaryDirectory() as temporary:
+            other = Path(temporary) / "candidate"
+            self.git("worktree", "add", "--detach", str(other), "verrun/F001")
+            try:
+                source = other / PRODUCTION
+                source.write_text(source.read_text().replace("return a + b", "return b + a"))
+                self.git("-C", str(other), "add", PRODUCTION)
+                self.git("-C", str(other), "commit", "--amend", "--no-edit")
+                candidate = self.git("-C", str(other), "rev-parse", "HEAD")
+                code, output = self.cli("reverify", "F001", "--from-commit", candidate, "--json", model_answer=False)
+                self.assertEqual(code, 1, output)
+                self.assertIn("PARKED_HUMAN", output)
+                self.assertEqual(self.models.stages, stages)
+                refused = original.parent / "attempts/1/state.json"
+                refused_bytes = refused.read_bytes()
+                code, output = self.cli("reverify", "F001", "--from-commit", candidate, "--json")
+                self.assertEqual(code, 0, output)
+                self.assertEqual(refused.read_bytes(), refused_bytes)
+                # The single final-review result is not another writer or a human approval.
+                self.assertEqual(self.models.stages, [*stages, "final-review"])
+                attempt = json.loads((original.parent / "attempts/2/state.json").read_text())
+                self.assertEqual((attempt["stage"], attempt["attempt_status"], attempt["approval"]),
+                                 ("FINAL_APPROVAL_REQUIRED", "VERIFIED", "NOT_APPROVED"))
+                self.assertEqual(original.read_bytes(), old_bytes)
+            finally:
+                self.git("worktree", "remove", str(other))
 
 
 class NothingElsePassesTest(PythonProject):
