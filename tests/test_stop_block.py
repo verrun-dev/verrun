@@ -447,7 +447,8 @@ class WhereItShowsTest(StopBlock):
 
     def test_run_all_ends_with_one_block_after_batch_stopped(self):
         self.refined()
-        _, output = self.cli("run-all")
+        code, output = self.cli("run-all")
+        self.assertNotEqual(code, 0, output)
         self.assertBlockLast(output, after="Batch stopped at F001")
 
     def test_a_completed_task_shows_no_block(self):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `run-all` returns a nonzero exit status when any selected task remains incomplete, even if the individual command returned zero.
+
 - Gradle and Maven proposals render larger report maps as TOML dotted keys; review-checks safely updates contiguous generated report rows.
 
 - `init`, `setup` and `check` now distinguish sign-in from workspace builds, highlight commands and paths, and summarize multi-module projects and Kotlin DSL scripts. Provider selection accepts names or numbers and retries mistakes. Incomplete setup stops chained commands.

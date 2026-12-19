@@ -1489,7 +1489,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             result = main(["run", key, "--non-interactive", *flags], root)
             if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
                 progress.say(f"[VERRUN] Batch stopped at {key}")
-                return result
+                return result or 1
             completed.add(key)
         return 0
 
