@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare logical baseline test inventories, repeat negative RED after GREEN, and harden check environments and process cleanup. Unattended candidate checks are blocked without OS isolation; guarded check changes require fresh approvals.
+
 - Test evidence is read once, checked against each suite and aggregate counter, and bound to original and redacted SHA-256 digests. Inconsistent reports stop verification. Approval hashes include enforcement imports and active evidence readers; open tasks need fresh baseline approval.
 
 - `run-all` returns a nonzero exit status when any selected task remains incomplete, even if the individual command returned zero.

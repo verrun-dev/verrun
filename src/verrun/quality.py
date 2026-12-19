@@ -17,6 +17,7 @@ from .providers import environment, metadata, redact, run_process
 from . import progress
 from .evidence import InvalidEvidence
 from .evidence.junit import JUnitParser as ReportParser
+from .evidence.inventory import compare as compare_inventory, inventory
 
 
 def shown_name(name):
@@ -461,8 +462,10 @@ def identity_text(item):
 class Quality:
     def __init__(self, cfg, cache=None):
         self.cfg = cfg
+        self.attended = True  # direct checks of local source; candidate workflows set this explicitly
         self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
         self.cancel = None  # set to stop the checks that run side by side when one of them cannot finish
+        self.inventories = {}  # logical baseline inventory per report group
         self.cases = {}  # the tests of each group of reports read, by the name it was collected under
         self.ran = {}  # each test and its status in each check of the GREEN that runs, by check name
 
@@ -476,6 +479,7 @@ class Quality:
                  for year, (home, version) in runtimes.items()}]
 
     def process(self, argv, cwd, evidence, name, runtime=None, uses=(), red=False):
+        require(self.attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
         env = environment()
         if self.cache and (variable := self.cfg["quality"].get("cache_env")):
             env[variable] = str(self.cache)
@@ -485,19 +489,27 @@ class Quality:
             env["JAVA_HOME"] = str(home)
             env["PATH"] = str(home / "bin") + os.pathsep + env.get("PATH", os.defpath)
         maven = "maven" in uses
-        build_tool = next(iter(run_process([BUILD_TOOLS["maven"], "-version"], cwd, label="mvn-version", timeout=25,
-                                           env=env, progress=False).stdout.splitlines()), None) if maven else None
+        build_tool = None
         settings = self.cfg["verrun"]
         # Verrun only needs Maven Central for public dependencies. Suppress user settings
         # and use the distribution defaults without reading local repository credentials.
-        with tempfile.TemporaryDirectory(prefix="verrun-maven-", dir="/tmp") as temporary:
+        with tempfile.TemporaryDirectory(prefix="verrun-check-", dir="/tmp") as temporary:
+            home, scratch = Path(temporary) / "home", Path(temporary) / "tmp"
+            home.mkdir(mode=0o700)
+            scratch.mkdir(mode=0o700)
+            env.update(HOME=str(home), TMPDIR=str(scratch), PYTHONNOUSERSITE="1")
+            # Java obtains user.home from the OS account on some platforms, not HOME.
+            if runtime or any(tool in uses for tool in ("maven", "gradle")):
+                env["JAVA_TOOL_OPTIONS"] = f"-Duser.home={home} -Djava.io.tmpdir={scratch}"
             if maven:
+                build_tool = next(iter(run_process([BUILD_TOOLS["maven"], "-version"], cwd, label="mvn-version",
+                                                   timeout=25, env=env, progress=False, quiescent=True).stdout.splitlines()), None)
                 settings_path = Path(temporary) / "settings.xml"
                 settings_path.write_text("<settings/>\n")
                 env["MAVEN_ARGS"] = f"-s {settings_path}"
                 env["MAVEN_SKIP_RC"] = "true"
             result = run_process(engine_argv(argv), cwd, env=env, label=name, timeout=settings["timeout_seconds"],
-                                 heartbeat=settings["heartbeat_seconds"], cancel=self.cancel)
+                                 heartbeat=settings["heartbeat_seconds"], cancel=self.cancel, quiescent=True)
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
@@ -525,6 +537,7 @@ class Quality:
         found = report_paths(directory, pattern)
         names, used = [source.name for _, source in found], set()
         counts, failures, cases, digests = dict(tests=0, failures=0, errors=0, skipped=0), [], [], {}
+        suites = []
         folders = self.cfg["quality"]["build_directories"]
         try:
             for shown, source in found:
@@ -544,10 +557,12 @@ class Quality:
                 digests[target] = {"original_sha256": report.original_sha256, "saved_sha256": sha(saved)}
                 add_report(report, counts, failures)
                 cases.extend(parsed_cases(report))
+                suites.extend(report.suites)
             if digests:
                 atomic_write(evidence / (name + ".digests.json"),
                              json.dumps(digests, sort_keys=True).encode())
             self.cases[name] = cases
+            self.inventories[name] = inventory(tuple(suites))
             return counts, failures
         except (InvalidEvidence, UnicodeError, OSError) as error:
             raise Blocked(f"{name}: invalid JUnit XML evidence") from error
@@ -665,6 +680,23 @@ class Quality:
         if last is not None:
             last["accepted_red"] = len(wanted)
 
+    def compare_baseline_inventory(self, baseline):
+        """Fail closed on disappearance; report reduced logical method multiplicity."""
+        reductions = []
+        for group, known in sorted(baseline.items()):
+            difference = compare_inventory(known, self.inventories.get(group, {}))
+            if difference.missing:
+                names = [identity_text({"module": item.identity.module, "suite": item.identity.owner,
+                                        "class": item.identity.owner, "name": item.identity.method})
+                         for item in difference.missing]
+                raise Blocked("Baseline test inventory lost methods in " + plain(group) + ": " +
+                              "; ".join(plain(name) for name in names[:10]))
+            reductions.extend({"group": plain(group),
+                               "identity": {key: plain(value) for key, value in asdict(item.identity).items()},
+                               "baseline": item.baseline, "candidate": item.candidate}
+                              for item in difference.reduced)
+        return reductions
+
     def derive(self, workspace, evidence, original, manifest):
         """Runs each [[quality.derived]] command in the candidate's folder, in the order written, and collects what
         it wrote below its own paths. Returns (records, found, left): one record per entry, as a check's; found
@@ -722,6 +754,7 @@ class Quality:
     def green(self, task, workspace, evidence, before, edited, derived=None):
         options = self.cfg["quality"]
         self.ran = {}
+        self.inventories = {}
         checks = [check for check in options["checks"] if required(check, task)]
         records = list(derived or [])
         failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)

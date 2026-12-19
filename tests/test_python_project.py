@@ -141,6 +141,12 @@ class WholeFlowTest(PythonProject):
 
         # RED: the real runner, on the candidate with the new test and without the fix.
         red, diff, green = self.records[0], self.records[1:-1], self.records[-1]
+        negative = green["negative_red"]
+        self.assertEqual((negative["accepted"], negative["evidence"]), (1, "negative-red"))
+        control, = negative["records"]
+        self.assertEqual((control["gate"], control["passed"], control["exit_code"]), ("TEST-RED", True, 1))
+        self.assertEqual(control["red_tests"], red["red_tests"])
+        self.assertEqual(green["baseline_inventory"], {"evidence": "baseline-inventory", "reduced": []})
         self.assertEqual((red["gate"], red["passed"], red["exit_code"]), ("TEST-RED", True, 1))
         self.assertEqual((red["tests"], red["failures"], red["errors"], red["skipped"]), (3, 1, 0, 0))
         self.assertEqual([(d["suite"], d["test"], d["type"]) for d in red["failure_details"]],

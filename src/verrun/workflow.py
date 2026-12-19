@@ -27,7 +27,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
-from .providers import CREDENTIAL_VALUE, ProcessFailure, SCHEMA, effort_of, failure_kind, redact
+from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
 from .check import tree_changes
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, belongs, own_test, red_file, red_file_new, required
@@ -704,6 +704,8 @@ class Workflow(Rules):
     def __init__(self, root, cfg, task, state, providers, quality):
         self.root, self.cfg, self.task, self.state = root, cfg, task, state
         self.providers, self.quality = providers, quality
+        if isinstance(quality, Quality) and isinstance(providers, Providers):
+            quality.attended = False  # only the terminal entrypoint may establish attended operation
         self.data = state.data
         self.directory = root / task["directory"]
         self.spec_path = safe_path(self.directory, task.get("spec", "SPEC.md"))
@@ -1772,6 +1774,9 @@ class Workflow(Rules):
 
     def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
+        if isinstance(self.quality, Quality):
+            require(self.quality.attended,
+                    "Unattended candidate checks require enforced OS isolation; use an attended run")
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
@@ -1788,7 +1793,7 @@ class Workflow(Rules):
             self.data.setdefault("reused", []).append("check:" + stage)
             progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
             return records
-        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir=self.state.directory) as temporary:
+        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
             directory = Path(temporary)
             work, original = directory / "candidate", directory / "baseline"
             # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
@@ -1839,6 +1844,44 @@ class Workflow(Rules):
             changed, written = tree_changes(work, source_names | extra, before, folders)
             require(not changed, "Quality command changed candidate files")
             require(not written, "Quality command wrote files outside build outputs")
+            if stage == "green" and isinstance(self.quality, Quality) and self.quality.inventories and all(
+                    r["passed"] for r in records):
+                # Re-run the same checks on a pristine baseline in another working copy.
+                inventory_base = directory / "inventory-baseline"
+                self.make_snapshot(inventory_base)
+                inventory_names = set(self.data["baseline"]["manifest"])
+                inventory_before = read_manifest(inventory_base, inventory_names)[1]
+                inventory_evidence = evidence / "baseline-inventory"
+                inventory_evidence.mkdir()
+                baseline_quality = Quality(self.cfg, cache=self.quality.cache)
+                baseline_records = baseline_quality.green(self.task, inventory_base, inventory_evidence, original, {})
+                require(bool(baseline_records) and all(r["passed"] and not r.get("missing") for r in baseline_records),
+                        "Cannot establish baseline test inventory: baseline checks did not pass")
+                inventory_changed, inventory_written = tree_changes(inventory_base, inventory_names, inventory_before, folders)
+                require(not inventory_changed and not inventory_written, "Baseline inventory check changed source files")
+                require(baseline_quality.inventories, "No baseline test inventory was reported")
+                records[-1]["baseline_inventory"] = {
+                    "evidence": "baseline-inventory",
+                    "reduced": self.quality.compare_baseline_inventory(baseline_quality.inventories),
+                }
+            if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
+                negative = directory / "negative"
+                test_edits = {path: text for path, text in edits.items() if path in self.task["test_files"]}
+                self.make_snapshot(negative, test_edits)
+                negative_names = set(self.data["baseline"]["manifest"]) | set(test_edits)
+                negative_before = read_manifest(negative, negative_names)[1]
+                negative_evidence = evidence / "negative-red"
+                negative_evidence.mkdir()
+                task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
+                control_quality = Quality(self.cfg, cache=self.quality.cache)
+                control = control_quality.red(task, negative, negative_evidence)
+                found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
+                require(bool(control) and all(r["passed"] for r in control)
+                        and found == {json_sha(item) for item in accepted},
+                        "Negative RED control failed: approved tests no longer fail on baseline production code")
+                negative_changed, negative_written = tree_changes(negative, negative_names, negative_before, folders)
+                require(not negative_changed and not negative_written, "Negative RED control changed source files")
+                records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
             progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · "
@@ -1888,7 +1931,7 @@ class Workflow(Rules):
             return None, None
         path = files[0]
         try:
-            with tempfile.TemporaryDirectory(prefix="suite-", dir=self.state.directory) as temporary:
+            with tempfile.TemporaryDirectory(prefix="suite-", dir="/tmp") as temporary:
                 source = self.root
                 edited = self.data["edits"].get(path)
                 if edited is not None:
@@ -2152,6 +2195,12 @@ class Workflow(Rules):
         accepted = next((record["accepted_red"] for record in records if type(record.get("accepted_red")) is int), None)
         if accepted:
             lines.append(f"RED tests that passed in this GREEN: {accepted}")
+        for record in records:
+            if control := record.get("negative_red"):
+                lines.append(f"Negative RED after GREEN: {control['accepted']} accepted regressions fail again "
+                             "on original production code.")
+            for reduced in record.get("baseline_inventory", {}).get("reduced", []):
+                lines.append("Baseline test inventory: fewer runs (review required): " + json.dumps(reduced, sort_keys=True))
         red_route = self.red_route()
         red = None
         if red_route:

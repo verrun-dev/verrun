@@ -26,6 +26,18 @@ def check_counters(element, actual, *, required=()):
             raise InvalidEvidence(f"Invalid {key} counter") from error
         if declared != getattr(actual, key):
             raise InvalidEvidence(f"{key} counter differs from testcase outcomes")
+    # Some producers also count disabled tests; a nonzero value cannot hide
+    # behind a suite that reports no corresponding skipped testcase.
+    disabled = element.get("disabled")
+    if disabled is not None:
+        if not re.fullmatch(r"[0-9]+", disabled):
+            raise InvalidEvidence("Invalid disabled counter")
+        try:
+            count = int(disabled)
+        except ValueError as error:
+            raise InvalidEvidence("Invalid disabled counter") from error
+        if count > actual.skipped:
+            raise InvalidEvidence("Disabled tests lack skipped testcase outcomes")
 
 
 def read_case(case, suite, module):
@@ -37,6 +49,12 @@ def read_case(case, suite, module):
     if len([node for node in case.iter() if node.tag in STATUSES]) != len(statuses):
         raise InvalidEvidence("Nested testcase outcome")
     status = statuses[0] if statuses else None
+    # Do not silently treat a non-running or contradictory testcase status as passed.
+    declared = case.get("status", "run").lower()
+    known = {"passed": "passed", "success": "passed", "failure": "failure", "failed": "failure",
+             "error": "error", "skipped": "skipped", "notrun": "skipped", "disabled": "skipped"}
+    if declared != "run" and known.get(declared) != (status.tag if status is not None else "passed"):
+        raise InvalidEvidence("Unsupported or contradictory testcase status attribute")
     name = case.get("name") or (case.get("classname") or suite if status is not None and status.tag == "error" else "")
     if not name:
         raise InvalidEvidence("Missing testcase name")

@@ -206,7 +206,8 @@ def run_streaming(argv, cwd, label, timeout, heartbeat, input_text, env, cancel)
                 raise
 
 
-def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env=None, cancel=None, progress=True):
+def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env=None, cancel=None,
+                progress=True, quiescent=False):
     started = time.monotonic()
     if cancel is not None and cancel.is_set():
         raise ProcessFailure("cancelled", label)
@@ -231,6 +232,17 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
                     raise ProcessFailure("timeout", label)
                 try:
                     stdout, stderr = child.communicate(input=pending, timeout=min(1, timeout - elapsed))
+                    if quiescent:
+                        # communicate reaped the leader. A remaining group member is a
+                        # background process and can modify evidence after the check.
+                        try:
+                            os.killpg(child.pid, 0)
+                        except ProcessLookupError:
+                            pass
+                        except PermissionError as error:
+                            raise Blocked(f"{label}: cannot inspect the check process group") from error
+                        else:
+                            raise Blocked(f"{label}: background processes remained after the check")
                     return ProcessResult(argv, child.returncode, round(time.monotonic() - started, 3), stdout, stderr)
                 except subprocess.TimeoutExpired:
                     pending = None
@@ -240,7 +252,10 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
                         shown.note(f"Working · {seconds} s", f"[{label}] Working · {seconds} s")
                         last_progress = current
         except BaseException:
-            stop_group(child)
+            try:
+                stop_group(child)
+            except PermissionError as cleanup_error:
+                raise Blocked(f"{label}: cannot terminate the check process group") from cleanup_error
             raise
 
 

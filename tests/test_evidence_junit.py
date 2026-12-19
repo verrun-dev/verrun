@@ -50,6 +50,9 @@ class EvidenceTest(unittest.TestCase):
                 suite('<testcase name="x"/>', tests=-1),
                 suite('<testcase name="x"><failure/><error/></testcase>', tests=1, failures=1, errors=1),
                 suite('<error/>', tests=0),
+                suite('<testcase name="x" status="notrun"/>', tests=1),
+                suite('<testcase name="x" status="passed"><error/></testcase>', tests=1, errors=1),
+                suite('<testcase name="x"/>', tests=1).replace('skipped="0"', 'skipped="0" disabled="1"'),
                 suite('<testcase name="x"><properties><error/></properties></testcase>', tests=1),
                 '<testsuites tests="2">' + suite('<testcase name="x"/>', tests=1) + '</testsuites>',
                 '<testsuites>' + suite('<testcase name="x"/>', tests=0) + suite('', tests=1) + '</testsuites>'):

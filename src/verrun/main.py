@@ -975,7 +975,12 @@ def flow_for(root, cfg, task, state, args):
     subscription, claude = permissions(cfg, args)
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
-    return Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
+    flow = Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
+    interactive = getattr(args, "interactive", None)
+    if interactive is None:
+        interactive = cfg["verrun"].get("interactive", True)
+    flow.quality.attended = bool(interactive and at_terminal() and not getattr(args, "auto", False))
+    return flow
 
 
 CHECK_HELP = "run the project's checks before the first model call, and stop without a model call when they fail"
