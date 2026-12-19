@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import re
 import shlex
 import json
 import shutil
@@ -31,7 +32,7 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
 
 DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
               ("Remember", "y"), ("Run this model call?", "y")]
-STOP = ("Continue to setup now?", "n")  # init is complete: the owner stops there
+STOP = ("Continue to setup now?", "n")  # the documents are ready, but setup still needs consent
 
 
 # These tests also run where Verrun's folder is no Git checkout: in the copy of a candidate that a check
@@ -41,9 +42,10 @@ NOT_SOURCE = {"local", "build", "__pycache__", "verrun.local.toml", ".DS_Store"}
 
 
 def engine_files(*names):
-    """The files of this checkout under the given names: what Git tracks, or every source file of an export."""
+    """Copy the current engine, including newly added sources before they are staged."""
     if CHECKOUT:
-        return subprocess.run(["git", "ls-files", *names], cwd=ROOT, capture_output=True, text=True,
+        return subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", *names],
+                              cwd=ROOT, capture_output=True, text=True,
                               check=True).stdout.split()
     found = []
     for name in names:
@@ -173,7 +175,7 @@ class TargetRepositoryTest(Repositories):
         self.verrun(repo, "init")
         code, out, err = self.verrun(repo, "doctor")
         self.assertEqual(code, 1, out + err)
-        self.assertIn(f"Verrun check · {repo}", out)
+        self.assertIn(f"Verrun doctor · {repo}", out)
         self.assertIn("codex    0.200.0 · ", out)
         self.assertIn(f"{VERRUN} setup saves it", out, "started by full path: the full path")
         self.assertNotIn("./verrun", out + err)
@@ -254,7 +256,7 @@ class TargetRepositoryTest(Repositories):
         next_line = [line.strip() for line in done.stdout.splitlines() if line.strip().endswith(" setup")][-1]
         done = subprocess.run(shlex.split(next_line), cwd=linked / "src", env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
-        self.assertIn(f"Verrun check · {linked}", done.stdout, done.stdout + done.stderr)
+        self.assertIn(f"Verrun setup · {linked}", done.stdout, done.stdout + done.stderr)
         self.assertEqual(git("status", "--porcelain", "--untracked-files=all", "--ignored"), engine_before,
                          "Verrun's own checkout is untouched")
         self.assertEqual(calls(self.bin, "model") + calls(self.bin, "login"), [])
@@ -505,7 +507,7 @@ class DocumentsTest(Repositories):
     def test_one_approved_call_drafts_both_documents_and_writes_them_after_a_preview(self):
         repo = python_repository(self.folder / "calc")
         code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         models = calls(self.bin, "model")
         self.assertEqual(len(models), 1)
         prompt = models[0]["prompt"]
@@ -530,7 +532,7 @@ class DocumentsTest(Repositories):
 
         written = self.snapshot(repo, "README.md", "AGENTS.md", ".verrun/verrun.local.toml")
         code, out = self.init(repo, [STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertEqual(self.snapshot(repo, "README.md", "AGENTS.md", ".verrun/verrun.local.toml"), written)
         self.assertEqual(len(calls(self.bin, "model")), 1, "a complete repository needs no model")
 
@@ -540,7 +542,7 @@ class DocumentsTest(Repositories):
         code, out = self.init(repo, [("Draft now or write yourself?", "d"),
                                      ("Model: ", "fake-small"), ("Remember", ""), ("Run this model call?", "y"),
                                      ("Save AGENTS.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         prompt = calls(self.bin, "model")[0]["prompt"]
         self.assertIn("Documents to write: AGENTS.md\n", prompt)
         self.assertIn("README.md already exists and stays as it is", prompt)
@@ -577,7 +579,7 @@ class DocumentsTest(Repositories):
         self.assertTrue(self.ignored(repo, initialize.DRAFT))
         code, out = self.init(repo, [("Show it again, without a new model call?", "y"),
                                      ("Save README.md and AGENTS.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertEqual(len(calls(self.bin, "model")), 1)
         self.assertTrue((repo / "README.md").is_file() and (repo / "AGENTS.md").is_file())
 
@@ -585,7 +587,7 @@ class DocumentsTest(Repositories):
         repo = python_repository(self.folder / "calc")
         (self.bin / "codex.race").write_text(str(repo / "README.md"))
         code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertEqual((repo / "README.md").read_text(), "# Written by a person while the draft was made\n")
         self.assertTrue((repo / "AGENTS.md").read_text().startswith("# Draft AGENTS"))
         self.assertIn("README.md was written by someone else while the draft was made", out)
@@ -595,7 +597,7 @@ class DocumentsTest(Repositories):
         code, out = self.init(repo, [("Draft now or write yourself?", "d"),
                                      ("Model: ", "1"), ("Remember", ""), ("Run this model call?", "y"),
                                      ("Save README.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("README.md exists but is empty", out)
         self.assertTrue((repo / "README.md").read_text().startswith("# Draft README"))
         self.assertEqual((repo / "AGENTS.md").read_text(), "# Agents\n\nRun the tests.\n")
@@ -611,7 +613,7 @@ class PreviewTest(Repositories):
         repo = python_repository(self.folder / "calc")
         code, out = converse([str(VERRUN), "init"], repo, self.env,
                              [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "y"), STOP], 90)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         for name, title in (("README.md", "Draft README"), ("AGENTS.md", "Draft AGENTS")):
             start, end = out.index(f"----- Draft {name} ("), out.index(f"----- End of {name} -----")
             shown = out[start:end]
@@ -647,22 +649,50 @@ class InitToSetupTest(Repositories):
             ("Continue to setup now? [Y/n]", "y"), ("Which signed-in providers do you want to use?", ""),
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
             ("Where do you want to review a candidate's changes?", "")])
-        self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun check · {repo}"), out)
-        self.assertIn(f"Wrote {onboarding.LOCAL_FILE}.", out)
+        self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun setup · {repo}"), out)
+        self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", re.sub(r"\x1b\[[0-9;]+m", "", out))
         settings = tomllib.loads((repo / onboarding.LOCAL_FILE).read_text())
         self.assertTrue(settings["verrun"]["subscription_confirmed"])
         self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
         self.assertNotIn("Traceback", out)
         self.assertEqual(calls(self.bin, "model"), [])
 
+    def test_no_consent_in_chained_setup_stops_the_shell_without_changing_the_starter(self):
+        repo = project_copy(self.folder / "shop")
+        self.verrun(repo, "init")
+        local = repo / onboarding.LOCAL_FILE
+        before = local.read_bytes()
+        question = "Which signed-in providers do you want to use?"
+        for answers in ([STOP], [("Continue to setup now?", "y"), *[(question, "bad")] * 3],
+                        [("Continue to setup now?", ""), (question, "yes"), ("Use all signed-in providers?", ""),
+                         ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "n")]):
+            with self.subTest(answers=answers):
+                code, out = converse(["/bin/sh", "-c", '"$1" init && echo FOLLOWING_COMMAND', "sh", str(VERRUN)],
+                                     repo, self.env, answers)
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("FOLLOWING_COMMAND", out)
+                self.assertEqual(local.read_bytes(), before)
+        self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_skip_after_a_completed_setup_keeps_the_saved_consent_and_succeeds(self):
+        repo = self.ready()
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [
+            ("Continue to setup now?", ""), ("Model: ", "1"), ("Use your existing subscriptions", "y"),
+            (f"Write {onboarding.LOCAL_FILE}?", "y")])
+        self.assertEqual(code, 0, out)
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [STOP])
+        self.assertEqual(code, 0, out)
+        self.assertTrue(initialize.load_project(repo)["verrun"]["subscription_confirmed"])
+
     def test_no_or_anything_else_stops_after_init_with_the_command_for_later(self):
         repo = self.ready()
         for answer in ("n", "later"):
             with self.subTest(answer=answer):
-                code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now?", answer)])
-                self.assertEqual(code, 0, out)
-                self.assertIn(f"Next\n  {VERRUN} setup", out)
-                self.assertIn(f"Setup was not started. Run it when you are ready: {VERRUN} setup", out)
+                code, out = converse([str(VERRUN), "init"], repo, {**self.env, "NO_COLOR": "1"},
+                                     [("Continue to setup now?", answer)])
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"Next\n    {VERRUN} setup", out)
+                self.assertIn(f"Setup was not started. Run it when you are ready.\n    {VERRUN} setup", out)
                 self.assertNotIn("Verrun setup ·", out)
         self.assertEqual(calls(self.bin), [], "no sign-in check, no model")
 
@@ -672,8 +702,7 @@ class InitToSetupTest(Repositories):
         self.assertEqual((code, err), (0, ""), out)
         self.assertNotIn("Continue to setup", out)
         self.assertNotIn("Verrun setup ·", out)
-        self.assertTrue(out.rstrip().endswith(f"{VERRUN} setup    choose your provider and model, sign in and save "
-                                              "your consents"), out[-300:])
+        self.assertTrue(out.rstrip().endswith(f"Next\n  {VERRUN} setup"), out[-300:])
 
     def test_ctrl_c_at_the_question_or_in_the_setup_that_follows_ends_cleanly(self):
         repo = self.ready()
@@ -699,7 +728,7 @@ class SignInTest(Repositories):
             ("Draft now or write yourself?", "d"),
             ("Sign in to Codex using your browser?", "y"), ("Model: ", "1"), ("Remember", ""),
             ("Run this model call?", "y"), ("Save README.md and AGENTS.md", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         kinds = [entry["kind"] for entry in calls(self.bin)]
         self.assertEqual(kinds.count("login"), 1)
         self.assertLess(kinds.index("login"), kinds.index("model"))
@@ -890,8 +919,8 @@ class SetupAfterInitTest(Repositories):
                                     out=said.append)
         text = "\n".join(said)
         self.assertIn("Which signed-in providers do you want to use?", text)
-        self.assertIn("The project's roles: ", text)
-        self.assertIn(f"Wrote {onboarding.LOCAL_FILE}.", text)
+        self.assertIn("Providers & roles\n  #  Provider   Assigned roles", text)
+        self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", text)
         self.assertIn("Where do you want to review a candidate's changes?", text,
                       "the example's diff_viewer line is init's, not a choice the owner made")
         written = local.read_text()

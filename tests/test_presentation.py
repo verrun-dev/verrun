@@ -1772,7 +1772,7 @@ class OnboardingTest(Presentation):
             with self.subTest(name):
                 (self.root / onboarding.LOCAL_FILE).unlink(missing_ok=True)
                 code, said, found = self.first_setup(installed, answers)
-                self.assertIn("Wrote .verrun/verrun.local.toml.", said)
+                self.assertIn("✓ written   .verrun/verrun.local.toml\n", said)
                 self.assertEqual((code, found["used"], found["problems"]), (0, used, []), said[-400:])
                 self.assertEqual(self.next_lines(said), start)
 
@@ -1799,7 +1799,11 @@ class OnboardingTest(Presentation):
     def test_a_needed_provider_that_is_still_signed_out_keeps_setup_required(self):
         code, said, found = self.first_setup(("codex",), ["n", "codex", "y", "y", ""],
                                              states={"codex": "sign-in required"})
-        self.assertEqual((code, found["problems"]), (1, ["codex: sign-in required"]))
+        self.assertEqual(code, 1)
+        self.assertIn("codex: sign-in required", found["problems"])
+        self.assertIn("subscription use not confirmed", found["problems"])
+        self.assertNotIn("Which signed-in providers", said)
+        self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
         self.assertEqual(self.next_lines(said), ["  ./verrun setup"])
 
     def test_a_provider_the_saved_settings_now_use_is_asked_before_it_counts(self):
@@ -1977,7 +1981,7 @@ class OnboardingTest(Presentation):
 
     def test_without_a_terminal_setup_reports_and_changes_nothing(self):
         code, said, ran = self.setup_with(machine(providers=("claude",), tools=()), [])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("Run ./verrun setup in a terminal", said)
         self.assertIn("brew install glow git-delta bat", said)
         self.assertEqual(ran, [])

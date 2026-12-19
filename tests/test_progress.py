@@ -244,8 +244,8 @@ class PlainOutputTest(ProgressCase):
         os.environ["NO_COLOR"] = "1"
         self.emit()
         output = stream.getvalue()
-        self.assertNotIn("\x1b", output.replace(CLEAR, ""), f"{MARK} NO_COLOR writes no colour on a terminal")
-        self.assertEqual(current(output), "", f"{MARK} NO_COLOR leaves no live line behind")
+        self.assertNotIn("\x1b", output, f"{MARK} NO_COLOR writes no ANSI on a terminal")
+        self.assertRegex(output, r"\r +\r\Z", f"{MARK} NO_COLOR clears the live line with spaces")
 
     def test_a_dumb_terminal_keeps_todays_lines(self):
         stream = self.screen()

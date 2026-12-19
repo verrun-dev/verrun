@@ -169,18 +169,19 @@ class LiveMarkTest(unittest.TestCase):
         with progress.track("L"):
             self.tick()
             progress.say(text)
+        erase = "\r" + " " * 119 + "\r"  # leave the last column free to avoid wrapping
         output = stream.getvalue()
-        self.assertIn(CLEAR + "| [L] Working · 0 s", output, f"{MARK} NO_COLOR on a tty draws the live line")
-        self.assertNotIn("\x1b", output.replace(CLEAR, ""), f"{MARK} the live line under NO_COLOR has no SGR code")
-        self.assertIn(CLEAR + text + "\n", stream.writes,
+        self.assertIn(erase + "| [L] Working · 0 s", output, f"{MARK} NO_COLOR on a tty draws the live line")
+        self.assertNotIn("\x1b", output, f"{MARK} the live line under NO_COLOR has no ANSI codes")
+        self.assertIn(erase + text + "\n", stream.writes,
                       f"{MARK} say clears the live line and writes its line with no air and no colour")
-        after = stream.writes[stream.writes.index(CLEAR + text + "\n") + 1:]
-        self.assertTrue(after and after[0].startswith(CLEAR)
-                        and after[0][len(CLEAR):len(CLEAR) + 2] in MARKED
-                        and unmarked(after[0][len(CLEAR):]).startswith("[L] Working · 1 s"),
+        after = stream.writes[stream.writes.index(erase + text + "\n") + 1:]
+        self.assertTrue(after and after[0].startswith(erase)
+                        and after[0][len(erase):len(erase) + 2] in MARKED
+                        and unmarked(after[0][len(erase):]).startswith("[L] Working · 1 s"),
                         f"{MARK} the live line is drawn again after say: {after[:1]!r}")
         self.assertNotIn("\n\n", output, f"{MARK} NO_COLOR adds no air")
-        self.assertEqual(stream.writes[-1], CLEAR, f"{MARK} no live line is left behind")
+        self.assertEqual(stream.writes[-1], erase, f"{MARK} no live line is left behind")
 
     def test_the_whole_line_with_its_mark_is_cut_to_the_width(self):
         stream = self.screen(width=30)

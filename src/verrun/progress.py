@@ -1,9 +1,8 @@
 """One live terminal line for the progress of running model calls and build checks.
 
 On a live terminal (a tty, and TERM is not dumb) the progress of every running call or check is shown on one line
-that is rewritten in place and starts with one moving mark (| / - \\). With NO_COLOR that line is drawn without
-colour. Everywhere else (a pipe, a file, TERM=dumb) the plain lines are printed as before. One lock guards every
-write. Standard library only.
+that is rewritten in place and starts with one moving mark (| / - \\). With NO_COLOR, spaces erase the line
+without ANSI. A pipe, a file or TERM=dumb gets plain lines. One lock guards every write. Standard library only.
 """
 from contextlib import contextmanager
 import os
@@ -29,16 +28,11 @@ _mark = 0  # the index of the next mark; read and changed only under _lock
 
 def interactive(stream):
     """Decided at every write from the stream of that moment."""
-    try:
-        if stream is None or not stream.isatty():
-            return False
-    except Exception:
-        return False
-    return "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+    return "NO_COLOR" not in os.environ and live(stream)
 
 
 def live(stream):
-    """Whether the live line is drawn: a tty and TERM is not dumb. NO_COLOR only turns its colour off."""
+    """Whether the output is a terminal that supports interactive layout."""
     try:
         if stream is None or not stream.isatty():
             return False
@@ -67,7 +61,13 @@ def printable(text):
 
 def _width():
     columns = shutil.get_terminal_size().columns
-    return columns if columns > 0 else 80
+    width = columns if columns > 0 else 80
+    # A space in the last column could wrap to the next line when clearing without ANSI.
+    return max(1, width - 1) if "NO_COLOR" in os.environ else width
+
+
+def _clear():
+    return "\r" + " " * _width() + "\r" if "NO_COLOR" in os.environ else CLEAR
 
 
 def _write(stream, text):
@@ -80,7 +80,7 @@ def _release(stream):
     global _drawn, _mark
     if _drawn is not None and _drawn is not stream:
         try:
-            _write(_drawn, CLEAR)
+            _write(_drawn, _clear())
         except (OSError, ValueError):
             pass
         _drawn = None
@@ -104,7 +104,7 @@ def _redraw():
     else:
         line = ""
         _mark = 0
-    _write(stream, CLEAR + line)
+    _write(stream, _clear() + line)
     _drawn = stream if line else None
     return True
 
@@ -276,7 +276,7 @@ def say(text):
             text = paint(text)
             if coloured(stream):
                 text = _emphasise(text, getattr(_local, "kind", None))
-        _write(stream, CLEAR + air + text + "\n")
+        _write(stream, _clear() + air + text + "\n")
         _drawn = None
         if _active:
             _redraw()

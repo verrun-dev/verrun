@@ -14,7 +14,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from . import readiness
+from . import readiness, ui
 from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, identity, read_manifest, require,
                    safe_path, snapshot)
@@ -177,11 +177,21 @@ def fetcher(item):
     return "Maven" if Path(str(program)).name in {"mvn", "mvnw"} else "The build"
 
 
+def header(root, cfg):
+    checks = ", ".join(item["name"] for item in cfg["quality"]["checks"])
+    modules = cfg["quality"].get("modules", [])
+    count = f" · {len(modules)} modules" if modules else ""
+    return "\n" + ui.title("check", root) + f"\n  Workspace build · {checks}{count} · working tree copy · no model call\n"
+
+
 def check_lines(item):
     if not item["ran"]:
         return [f"  {item['name']}  not run · {item['reason']}"
                 + (" (not required: require_all_java_versions is false)" if item["passed"] else "")]
-    lines = [f"  {item['name']}  {'passed' if item['passed'] else 'FAILED'} · exit {item['exit_code']} · "
+    state = "passed" if item["passed"] else "FAILED"
+    if ui.terminal():
+        state = ui.status(state, level="ok" if item["passed"] else "error")
+    lines = [f"  {item['name']}  {state} · exit {item['exit_code']} · "
              f"{item['seconds']}s" + (f" · {item['jdk']}" if item["jdk"] else "")]
     if item["could_not_fetch"]:
         lines.append(f"    {fetcher(item)} could not fetch an artifact: a task would stop here for you, not for a writer")
@@ -190,7 +200,8 @@ def check_lines(item):
     if not item["groups"]:
         lines.append("    no test report asked for: the exit code decides")
     for found in item["groups"]:
-        counted = (f"{found['tests']} tests · {found['failures'] + found['errors']} failed · {found['skipped']} skipped"
+        counted = (f"{found['tests']} test{'' if found['tests'] == 1 else 's'} · "
+                   f"{found['failures'] + found['errors']} failed · {found['skipped']} skipped"
                    f" · {len(found['files'])} report file{'' if len(found['files']) == 1 else 's'}")
         lines.append(f"    {found['label']}: {found['problem'] or counted}"
                      + (f" ({counted})" if found["problem"] and found["files"] else ""))
@@ -203,24 +214,25 @@ def check_lines(item):
 
 
 def text(found):
-    lines = [f"Verrun check · {found['root']}",
-             "The checks of [quality] on a copy of the working tree: no model call, no task, no RED or GREEN evidence.",
-             "", "Source",
+    result = "Result: " + ("PASSED" if found["passed"] else "FAILED")
+    if ui.terminal():
+        result = ui.status("PASSED" if found["passed"] else "FAILED", level="ok" if found["passed"] else "error")
+    lines = ["", ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
              f"  {found['source_files']} files copied" if not found["source_problem"] else
              "  NOT USABLE · " + found["source_problem"]]
     if found["source_problem"]:
-        return "\n".join([*lines, "", "Result: FAILED · no check was run", "", "Next",
-                          f"  Move the file or change build_directories, then: {cli()} check"])
-    lines += ["", "Checks", *(line for item in found["checks"] for line in check_lines(item))]
+        return "\n".join([*lines, "", result + " · no check was run",
+                          ui.next_steps([f"Move the file or change build_directories, then: {cli()} check"])])
+    lines += ["", ui.heading("Checks"), *(line for item in found["checks"] for line in check_lines(item))]
     if found["stopped"]:
         lines.append(f"  stopped: {found['stopped']}")
-    lines += ["", "Files",
+    lines += ["", ui.heading("Files"),
               "  Written outside build_directories: " + (listed(found["written_outside_build_directories"]) or "none"),
               "  Source files changed by a check: " + (listed(found["changed_source_files"]) or "none"),
-              "", "RED", "  " + found["red"],
-              "", f"Logs: {found['logs']} (replaced by the next run)",
-              f"Result: {'PASSED' if found['passed'] else 'FAILED'} · {found['seconds']}s"]
+              "", ui.heading("RED"), "  " + found["red"],
+              "", f"Logs: {ui.path(found['logs'])} (replaced by the next run)",
+              f"{result} · {found['seconds']}s"]
     if any((group.get("problem") or "").startswith(EMPTY_GROUP) for item in found["checks"]
            for group in item.get("groups", ())):
-        lines.append(f"The checks may differ from today's proposal: {cli()} init --review-checks")
+        lines += ["The checks may differ from today's proposal.", ui.command(f"{cli()} init --review-checks")]
     return "\n".join(lines)

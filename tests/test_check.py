@@ -75,6 +75,20 @@ class Check(unittest.TestCase):
 
 
 class PassingTest(Check):
+    def test_workspace_header_precedes_the_build_and_is_not_repeated_in_the_results(self):
+        run = check.run
+
+        def observe(*args, **kwargs):
+            self.assertIn(f"Verrun check · {self.root}\n  Workspace build · UNITTEST", sys.stdout.getvalue())
+            self.assertTrue(sys.stdout.getvalue().endswith("\n\n"))
+            return run(*args, **kwargs)
+
+        with patch.object(check, "run", side_effect=observe):
+            code, output, _ = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count("Verrun check ·"), 1)
+        self.assertNotIn("\x1b", output)
+
     def test_the_checks_pass_on_the_tree_and_no_task_or_evidence_of_one_is_made(self):
         before = self.git("status", "--short", "--ignored")
         code, output, _ = self.check()

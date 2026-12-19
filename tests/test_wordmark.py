@@ -88,7 +88,7 @@ class ShownTest(Repositories):
     def test_init_in_a_terminal_shows_the_wordmark_first_and_once(self):
         repo = self.ready()
         code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now?", "n")])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertShownFirstOnce(out)
         self.assertIn(f"Verrun init · {repo}", out)
         self.assertLess(plain(out).index(max(art(), key=len)), plain(out).index("Verrun init ·"))

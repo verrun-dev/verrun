@@ -346,8 +346,8 @@ class CheckLastLineTest(unittest.TestCase):
     def test_an_empty_group_ends_the_text_with_the_pointer(self):
         for problem in ("no report matched shop/target/*.xml", "the reports ran no test"):
             with self.subTest(problem=problem):
-                last = check.text(self.found(problem)).splitlines()[-1]
-                self.assertEqual(last, f"The checks may differ from today's proposal: {cli()} init --review-checks")
+                last = check.text(self.found(problem)).splitlines()[-2:]
+                self.assertEqual(last, ["The checks may differ from today's proposal.", f"    {cli()} init --review-checks"])
 
     def test_another_reason_does_not(self):
         text = check.text(self.found("2 skipped: a skipped test has not passed"))

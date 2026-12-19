@@ -18,15 +18,15 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import prompts, proposal_maven, proposal_python
+from . import prompts, proposal_maven, proposal_python, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
 from .display import Display
-from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, offer_sign_in, override_lines,
-                         starter_text, untouched, with_setting)
+from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
+                         override_lines, starter_text, untouched, used_providers, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
 ENGINE = Path(__file__).resolve().parents[2]  # the checkout Verrun runs from: its provider interfaces
@@ -273,7 +273,7 @@ def ensure_ignored(root, out):
     if missing:
         text = before + ("" if not before or before.endswith("\n") else "\n") + "\n".join(missing) + "\n"
         atomic_write(path, text.encode(), 0o644)
-        out(f"  {IGNORE_FILE}: added {', '.join(missing)}")
+        out(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}")
     for name in names:
         require(ignored(root, name), f"Git does not ignore {name} even with {IGNORE_FILE}: another rule or a "
                                      "tracked file keeps it in version control. Nothing personal was written.")
@@ -319,9 +319,12 @@ def offer_checks(root, ask, out, accept=False):
         out(f"No build and test checks are proposed for this repository: {found}.\n")
         return False
     load_config_text(found["text"])  # before anyone is asked
-    out(f"Proposed build and test checks · this looks like {found['shape']}")
-    out("\n".join(f"  because: {line}" for line in found["evidence"]))
-    out(f"Proposed {SHARED}, nothing written yet:\n")
+    out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
+    for line in found["evidence"]:
+        reason = "  because: " + line
+        out(ui.wrap(reason, "           ") if ui.terminal() else reason)
+    out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
+        else f"Proposed {SHARED}, nothing written yet:\n")
     out("\n".join("    " + line for line in found["text"].splitlines()))
     unignored = [folder for folder in tomllib.loads(found["text"])["quality"]["build_directories"]
                  if folder != "__pycache__" and not ignored(root, f"{folder}/x")]
@@ -332,8 +335,10 @@ def offer_checks(root, ask, out, accept=False):
         out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it, or "
             f"{command(root)} init --accept-proposal to accept it as shown.\n")
         return False
-    out("\nIn every task Verrun would run these commands in a copy of the repository: "
-        + "; ".join(found["commands"]) + ", and the same for one test class or file.")
+    out("\n" + ui.heading("Commands for each task in a copy of the repository"))
+    for line in found["commands"]:
+        out(ui.command(line))
+    out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
     elif ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
@@ -343,7 +348,7 @@ def offer_checks(root, ask, out, accept=False):
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)
-    out(f"Written: {SHARED}. Read it through and commit it.\n")
+    out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
     return True
 
 
@@ -395,7 +400,7 @@ def kind(name):
     if name.startswith(".github/workflows/") and base.endswith((".yml", ".yaml")) or name in {
             ".gitlab-ci.yml", "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile"}:
         return "ci"
-    if base in BUILD_FILES and name.count("/") <= 1:
+    if name.endswith(".gradle.kts") or (base in BUILD_FILES and name.count("/") <= 1):
         return "build"
     suffix = Path(base).suffix
     if suffix in LANGUAGES:
@@ -513,7 +518,8 @@ def discover(root):
         for line in commands_in(name, text):
             if (line, name) not in observed:
                 observed.append((line, name))
-    languages = Counter(LANGUAGES[Path(name).suffix] for name in names if Path(name).suffix in LANGUAGES)
+    languages = Counter("Kotlin DSL build scripts" if name.endswith(".gradle.kts") else LANGUAGES[Path(name).suffix]
+                        for name in names if Path(name).suffix in LANGUAGES)
     # A test command the repository names itself makes a suggestion unnecessary.
     tested = any(re.search(r"\btest|pytest|unittest|\bcheck\b", line) for line, _ in observed)
     return {"root": root, "files": len(names), "languages": languages.most_common(), "groups": groups,
@@ -521,29 +527,64 @@ def discover(root):
             "suggested": [] if tested else suggestions(names, texts)}
 
 
-def overview_text(found):
-    lines = [f"Repository · {found['root']}",
+def file_summary(names, modules):
+    """Keep short paths clickable. Long lists count the files actually in this section."""
+    if len(names) == 1 or (len(names) <= 6 and len(", ".join(names)) <= 60):
+        return "  ".join(ui.path(name) for name in names)
+    folders = (name.partition("/")[0] for name in names)
+    counts = Counter(folder if folder in modules else "root" for folder in folders)
+    rows = [f"{len(names)} files"]
+    if not modules:
+        return rows[0]
+    for name, count in sorted(counts.items()):
+        part = f"{name} ({count})"
+        if len(rows[-1]) + len(part) > 60:
+            rows.append("    " + part)
+        else:
+            rows[-1] += " · " + part
+    return "\n".join(rows)
+
+
+def overview_text(found, *, for_display=True):
+    # Draft prompts get plain evidence, independent of the terminal and its layout.
+    heading = ui.heading if for_display else str
+    modules = {name.split("/", 1)[0] for name in found["groups"]["build"] if "/" in name}
+    lines = [heading(f"Repository · {found['root']}"),
              f"  Files read by Git rules: {found['files']} tracked or new and not ignored"]
     languages = ", ".join(f"{name} ({count})" for name, count in found["languages"]) or "none recognised"
     lines.append(f"  Languages: {languages}")
     for key, label in (("build", "Build files"), ("ci", "CI"), ("tests", "Tests"), ("sources", "Source")):
         items = found["groups"][key]
-        shown = ", ".join(items[:6]) + (f" and {len(items) - 6} more" if len(items) > 6 else "")
+        if for_display:
+            shown = file_summary(items, modules)
+        else:
+            shown = ", ".join(items[:6]) + (f" and {len(items) - 6} more" if len(items) > 6 else "")
         lines.append(f"  {label}: {shown or 'none found'}")
-    lines.append("  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()))
-    lines.append("Commands written in the repository (found, not run):")
-    lines += [f"  {line}  · {source}" for line, source in found["observed"]] or ["  none found"]
-    if found["suggested"]:
-        lines.append("Suggested, not found in the repository and not verified:")
-        lines += [f"  {line}  · {reason}" for line, reason in found["suggested"]]
-    lines.append("Evidence read: " + (", ".join(found["texts"]) or "none"))
+    if for_display and ui.terminal():
+        lines.append("  " + " · ".join(f"{ui.path(name)}  {state}" for name, state in found["documents"].items()))
+    else:
+        lines.append("  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()))
+    for key, label in (("observed", "Commands written in the repository (found, not run):"),
+                       ("suggested", "Suggested, not found in the repository and not verified:")):
+        if key == "suggested" and not found[key]:
+            continue
+        lines.append(heading(label))
+        if not found[key]:
+            lines.append("  none found")
+        for line, source in found[key]:
+            if for_display:
+                lines += [ui.command(line), "      · " + (ui.path(source) if key == "observed" else source)]
+            else:
+                lines.append(f"  {line}  · {source}")
+    read = file_summary(found["texts"], modules) if for_display else ", ".join(found["texts"])
+    lines.append("Evidence read: " + (read or "none"))
     return "\n".join(lines)
 
 
 def evidence(found, checks=()):
     """The text a model gets: the overview and the files it rests on. Nothing else from the repository.
     checks: the lines of accepted_checks, given as configured and not run."""
-    parts = [overview_text(found).replace(str(found["root"]), found["root"].name)]
+    parts = [overview_text(found, for_display=False).replace(str(found["root"]), found["root"].name)]
     counted = len(found["groups"]["sources"]) + len(found["groups"]["tests"])
     if counted < FEW_SOURCE_FILES:
         parts.append(f"\nThis repository has few source files ({counted}). Write any style you see in the code as "
@@ -1017,38 +1058,47 @@ def report_commit(root, started, out):
 
 def summary(root, engine, found, settings, cfg):
     cmd = command(root, engine)
-    lines = ["", "Status"]
-    lines += [f"  {name.ljust(10)} {state}" for name, state in found["documents"].items()]
+    lines = ["", ui.heading("Status")]
     descriptions = {SHARED: "shared settings, belongs in version control",
                     IGNORE_FILE: "ignore rules for personal settings and local state",
                     LOCAL_FILE: "your personal settings, ignored by Git"}
-    lines += [f"  {name}: {state} · {descriptions[name]}" for name, state in settings.items()]
+    if ui.terminal():
+        for name, state in {**found["documents"], **settings}.items():
+            short = "kept" if state.startswith("present") else state.split()[0]
+            detail = "  · " + descriptions[name] if name in descriptions else ""
+            lines.append(ui.file_status(short, name) + detail)
+    else:
+        lines += [f"  {name.ljust(10)} {state}" for name, state in found["documents"].items()]
+        lines += [f"  {name}: {state} · {descriptions[name]}" for name, state in settings.items()]
     missing = [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
     full = not cfg.get("context_only")
     if missing:
         lines += ["", f"Not ready: {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
                       f"{'missing or empty' if len(missing) > 1 else found['documents'][missing[0]]}. "
                       f"Nothing was created in {'its' if len(missing) == 1 else 'their'} place.",
-                  "", "Next",
-                  f"  Write {' and '.join(missing)} yourself, then: {cmd} init",
-                  f"  Or let a model draft {'it' if len(missing) == 1 else 'them'}: {cmd} init, in a terminal"]
+                  "", ui.heading("Next")]
+        if ui.terminal():
+            lines += [f"  Write {' and '.join(missing)} yourself or request a draft when you run", ui.command(f"{cmd} init")]
+        else:
+            lines += [f"  Write {' and '.join(missing)} yourself, then: {cmd} init",
+                      f"  Or let a model draft {'it' if len(missing) == 1 else 'them'}: {cmd} init, in a terminal"]
         return lines, False
     lines.append("")
     lines.append("Documentation and personal settings are ready.")
     if full:
-        lines += ["Verrun can run complete tasks in this repository once setup has checked your providers and "
-                  "saved your consents.", "", "Next", f"  {cmd} setup"]
+        lines.append("Verrun can run complete tasks in this repository once setup has checked your providers and "
+                     "saved your consents.")
     else:
-        lines += ["Verrun cannot run a complete task in this repository yet: build and test verification is not "
-                  "supported for this project.", "", "Next",
-                  f"  {cmd} setup    choose your provider and model, sign in and save your consents"]
+        lines.append("Verrun cannot run a complete task in this repository yet: build and test verification is not "
+                     "supported for this project.")
+    lines.append(ui.next_steps([f"{cmd} setup"]))
     return lines, True
 
 
 def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False):
     """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
     screen: where a draft is previewed; by default the display the owner's settings describe."""
-    out(f"Verrun init · {root}")
+    out(ui.title("init", root))
     out("Reads the repository without running any of its commands. No model is called without your yes.\n")
     created = []
     if ask is not None and starter_wanted(root):
@@ -1097,8 +1147,16 @@ def continue_to_setup(root, engine, ask, out=print):
     if ask("\nContinue to setup now? [Y/n] ").strip().lower() in {"", "y", "yes"}:
         out("")
         return True
-    out(f"Setup was not started. Run it when you are ready: {command(root, engine)} setup")
+    out("Setup was not started. Run it when you are ready.")
+    out(ui.command(f"{command(root, engine)} setup"))
     return False
+
+
+def setup_needed(root, engine):
+    """A skipped setup must not let a chained command run without the project's consents."""
+    cfg = load_project(root, engine)
+    used = [cfg["init"].get("provider")] if cfg.get("context_only") else used_providers(cfg)
+    return bool(missing_consents(cfg["verrun"], used))
 
 
 # ---------------------------------------------------------------- setup where no task can run yet
@@ -1110,7 +1168,7 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     is shown and kept, and only the choices changed here are written, line by line.
     """
     cmd = command(root, engine)
-    out(f"Verrun setup · {root}")
+    out(ui.title("setup", root))
     out("Build and test verification is not supported for this project yet, so setup prepares what Verrun can "
         "do here: your provider and model, its sign-in and your consents.\n")
     prepare_settings(root, engine, out)
@@ -1127,16 +1185,19 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     if ask is None:
         out(f"Nothing was changed. Run {cmd} setup in a terminal to choose a provider and save your consents.")
         return 1
-    yes = lambda question: ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
+    yes = lambda question: ui.confirm(ask, question)
     try:
         model, keep = choose(root, cfg, ask, run, out, cmd + " setup", offer_to_remember=False)
     except KeyboardInterrupt:
         out(f"\nSign-in interrupted. Nothing was saved. Run {cmd} setup again when you are ready.")
         return 130
+    if model is None:
+        out(ui.status("Setup aborted", level="error") + " · No provider or model was selected.")
+        return 1
     text = before
-    if model is not None and (keep or cfg["init"].get("provider") == model["provider"]):
+    if keep or cfg["init"].get("provider") == model["provider"]:
         text = with_setting(with_setting(text, "init", "provider", model["provider"]), "init", "model", model["model"])
-    provider = model["provider"] if model else cfg["init"].get("provider")
+    provider = model["provider"]
     for name, (give, take_back) in CONSENTS.items():
         current = cfg["verrun"].get(name, False)
         if name == "claude_authorized" and provider != "claude" and not current:
@@ -1144,20 +1205,21 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
         if yes(take_back if current else give):
             text = with_setting(text, "verrun", name, not current)
     if text != before:
-        out(f"\nChanges to {LOCAL_FILE}:")
+        out("\n" + ui.heading("Proposed changes") + " · " + ui.path(LOCAL_FILE))
         out("\n".join(f"  {line}" for line in text.splitlines() if line not in before.splitlines()) or "  (values only)")
         if yes(f"Write {LOCAL_FILE}?"):
             save_personal(root, engine, before, text)
-            out(f"Wrote {LOCAL_FILE}.")
+            out(ui.file_status("written", LOCAL_FILE))
         else:
             out("Nothing was written.")
+            return 1
     else:
         out("Nothing changed. Nothing was written.")
     saved = load_project(root, engine)
     found = discover(root)
     missing = wanted_documents(found)
     chosen = saved["init"].get("provider")
-    lines = ["", "Status",
+    lines = ["", ui.heading("Status"),
              f"  Provider and model: {(NAMES[chosen] + ' / ' + saved['init']['model']) if chosen else 'not chosen'}",
              "  Subscription use confirmed: " + ("yes" if saved["verrun"].get("subscription_confirmed") else "no"),
              "  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()),
@@ -1166,4 +1228,6 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     if missing:
         lines += ["", "Next", f"  {cmd} init    draft or check {' and '.join(missing)}"]
     out("\n".join(lines))
-    return 0 if chosen and saved["verrun"].get("subscription_confirmed") and not missing else 1
+    complete = chosen and not missing_consents(saved["verrun"], [chosen]) and not missing
+    out(ui.status("Setup complete") if complete else ui.status("SETUP REQUIRED", level="warning"))
+    return 0 if complete else 1

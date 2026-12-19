@@ -20,7 +20,7 @@ import termios
 import tomllib
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
-               scope_mentions, suggest, views, worktree)
+               scope_mentions, suggest, ui, views, worktree)
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -280,8 +280,9 @@ def ask_for_more(flow):
 def setup_required(reason, then):
     """No model call starts without the project's consent: which one is missing, and the two commands that go on."""
     _setup[:] = [(reason, then)]  # the stop block of this command says the same
-    progress.say("\n".join(["", "[VERRUN] Verrun setup required", "", reason, "", "Run:", f"  {cli()} setup", "",
-                            "Then:", f"  {then}", "", "No model call was started."]))
+    progress.say("\n".join(["", "[VERRUN] Verrun setup required", "", reason, ""]))
+    print("\n".join([ui.heading("Run:"), ui.next_command(f"{cli()} setup"), "",
+                     ui.heading("Then:"), ui.next_command(then), "", "No model call was started."]))
 
 
 SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
@@ -1325,8 +1326,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         require(not args.json, "--json belongs to --review-checks")
         code = initialize.init(root, ROOT, ask=input if interactive else None, accept=args.accept_proposal)
         # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
-        if code != 0 or not interactive or not initialize.continue_to_setup(root, ROOT, input):
+        if code != 0 or not interactive:
             return code
+        if not initialize.continue_to_setup(root, ROOT, input):
+            return 1 if initialize.setup_needed(root, ROOT) else 0
         args.command = "setup"
     if not (root / ".verrun/verrun.toml").is_file():
         require(not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
@@ -1393,6 +1396,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local)))
         return 0 if verdict else 1
     if command == "check":  # the checks of [quality] on the working tree: no provider, no consent, no task
+        if not args.json:
+            print(check.header(root, cfg), flush=True)
         found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)
         emit(found) if args.json else print(check.text(found))
         return 0 if found["passed"] else 1

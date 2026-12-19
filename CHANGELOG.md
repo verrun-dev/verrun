@@ -4,6 +4,8 @@
 
 - Gradle and Maven proposals render larger report maps as TOML dotted keys; review-checks safely updates contiguous generated report rows.
 
+- `init`, `setup` and `check` now distinguish sign-in from workspace builds, highlight commands and paths, and summarize multi-module projects and Kotlin DSL scripts. Provider selection accepts names or numbers and retries mistakes. Incomplete setup stops chained commands.
+
 - Earlier review findings now count toward the extra correction even after intervening build fixes or more than three review rounds. All findings must still fit the reviewer's evidence limit.
 
 - With `--auto --max-calls N`, Verrun can reserve one extra review correction when all earlier findings are resolved and one or two new findings need regression coverage. The call limit stays fixed. Open tasks need fresh baseline approval after this change to review prompts and approval rules.

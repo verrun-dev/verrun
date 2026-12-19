@@ -378,7 +378,7 @@ class InitTest(Folder):
 
     def test_a_yes_at_the_terminal_writes_the_proposal_and_the_repository_can_run_tasks(self):
         code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "y"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("this looks like a Python project tested with unittest", out)
         self.assertIn("because: 1 test file in tests/ that import unittest", out)
         self.assertIn("Git does not ignore build/ here", out)
@@ -395,7 +395,7 @@ class InitTest(Folder):
         code, out = self.verrun("init", "--accept-proposal")
         self.assertEqual(code, 0, out)
         self.assertIn("Proposed .verrun/verrun.toml, nothing written yet:", out, "shown in full before it is written")
-        self.assertIn("Accepted with --accept-proposal.\nWritten: .verrun/verrun.toml.", out)
+        self.assertIn("Accepted with --accept-proposal.\n  ✓ written   .verrun/verrun.toml  ·", out)
         self.assertEqual(load_config(self.repo / SHARED, include_local=False)["quality"]["checks"][0]["name"], "UNITTEST")
         self.assertFalse((self.repo / "build").exists(), "init ran none of the commands it proposed")
         before = (self.repo / SHARED).read_text()
@@ -406,14 +406,14 @@ class InitTest(Folder):
 
     def test_a_gradle_repository_gets_its_settings_and_none_of_its_commands_run(self):
         self.repo = self.folder / "shop"
-        shutil.copytree(GRADLE, self.repo)
+        shutil.copytree(GRADLE, self.repo, ignore=shutil.ignore_patterns(".gradle", "build"))
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         code, out = self.verrun("init", "--accept-proposal")
         self.assertEqual(code, 0, out)
         self.assertIn("this looks like a Gradle project", out)
         self.assertIn("because: settings.gradle.kts and the Gradle wrapper at the top of the repository", out)
-        self.assertIn("Verrun would run these commands in a copy of the repository: "
-                      "./gradlew --no-daemon --console=plain clean build", out)
+        self.assertIn("Commands for each task in a copy of the repository\n"
+                      "    ./gradlew --no-daemon --console=plain clean build\n", out)
         self.assertNotIn("Git does not ignore", out, "the fixture ignores build/ and .gradle/")
         self.assertIn("Verrun can run complete tasks in this repository", out)
         data = load_config(self.repo / SHARED, include_local=False)
@@ -452,7 +452,7 @@ class InitTest(Folder):
                 self.assertIn("Not accepted", out)
                 self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
         code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "yes"), STOP])
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertNotIn("build_verification", (self.repo / SHARED).read_text())
 
     def test_without_a_terminal_the_proposal_is_shown_and_not_accepted(self):
