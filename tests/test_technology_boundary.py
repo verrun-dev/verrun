@@ -35,7 +35,8 @@ SIGNAL = re.compile(
 def new_locations(package):
     for path in sorted(package.rglob("*.py")):
         name = path.relative_to(package)
-        if name.parent == Path("technologies") and name.name != "__init__.py":
+        if (name.parent == Path("technologies") and name.name != "__init__.py"
+                or name == Path("evidence/junit.py")):
             continue
         limit = LIMITS.get(name.as_posix(), 0)
         count = 0

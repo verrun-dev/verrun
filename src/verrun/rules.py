@@ -6,6 +6,7 @@ which is deliberately outside the hash so that fixing the controller does not re
 """
 import ast
 import difflib
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -251,9 +252,58 @@ GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "cl
 CONTROLLER = Path(__file__).resolve().parent
 
 
+@lru_cache(maxsize=128)
+def internal_imports(source, parts):
+    """Cache syntax analysis only, keyed by the exact source bytes and package."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tree = ast.parse(source)
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                module = item.name.split(".")
+                if module[0] == "verrun":
+                    modules.append(tuple(module[1:]))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level > len(parts) + 1:
+                    continue
+                base = list(parts[:len(parts) - node.level + 1])
+                module = base + (node.module.split(".") if node.module else [])
+            elif node.module == "verrun" or (node.module or "").startswith("verrun."):
+                module = node.module.split(".")[1:]
+            else:
+                continue
+            modules.append(tuple(module))
+            modules.extend(tuple(module + item.name.split(".")) for item in node.names if item.name != "*")
+    return tuple(modules)
+
+
 def guarded_sources(directory=None):
-    directory = directory or CONTROLLER
-    return {name: sha((directory / name).read_bytes()) for name in GUARDED}
+    """Hash enforcement roots and their internal import closure without importing a module."""
+    directory = (directory or CONTROLLER).resolve()
+    pending = set(GUARDED) | {"__init__.py"}
+    digests = {}
+
+    def add_module(parts):
+        for end in range(1, len(parts) + 1):
+            module = directory.joinpath(*parts[:end])
+            for path in (module / "__init__.py", module.with_suffix(".py")):
+                if path.is_file():
+                    pending.add(path.relative_to(directory).as_posix())
+
+    while pending:
+        name = pending.pop()
+        if name in digests:
+            continue
+        path = directory / name
+        require(path.is_file() and path.resolve() == path, f"Guarded controller source is missing or linked: {name}")
+        source = path.read_bytes()
+        digests[name] = sha(source)
+        for module in internal_imports(source, Path(name).parts[:-1]):
+            add_module(module)
+    return dict(sorted(digests.items()))
 
 
 def python_scopes(text):

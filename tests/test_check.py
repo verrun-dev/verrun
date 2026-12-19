@@ -98,7 +98,8 @@ class PassingTest(Check):
                      "suites: test_calc", "Written outside build_directories: none",
                      "Source files changed by a check: none", "RED\n  not tried", "Result: PASSED"):
             self.assertIn(part, output)
-        self.assertEqual(self.local(), ["check/lock", "check/logs/UNITTEST-tests/tests.xml",
+        self.assertEqual(self.local(), ["check/lock", "check/logs/UNITTEST-tests.digests.json",
+                                        "check/logs/UNITTEST-tests/tests.xml",
                                         "check/logs/UNITTEST.stderr.log", "check/logs/UNITTEST.stdout.log",
                                         "check/readiness.json"],
                          "one folder of logs: no task folder, no state and no workspace left behind")

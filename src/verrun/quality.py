@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import difflib
+import json
 import os
 from pathlib import Path
 import re
@@ -8,12 +9,14 @@ from stat import S_ISDIR, S_ISLNK, S_ISREG
 import tempfile
 import threading
 import unicodedata
-import xml.etree.ElementTree as ET
+from dataclasses import asdict
 
 from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, sha)
 from .providers import environment, metadata, redact, run_process
 from . import progress
+from .evidence import InvalidEvidence
+from .evidence.junit import JUnitParser as ReportParser
 
 
 def shown_name(name):
@@ -171,27 +174,23 @@ def junit(paths):
 
 
 def read_report(path, counts, failures, module=None):
-    """Add one report file to the counts and the failures. module: where a check found the report, when it knows;
-    each failure of the file then carries it."""
-    root = ET.parse(path).getroot()
-    require(root.tag in {"testsuite", "testsuites"}, "Unexpected JUnit XML root")
-    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    for suite in suites:
-        # A suite inside a suite would be counted twice by one writer and once by another.
-        require(suite.find("testsuite") is None, "Unexpected JUnit XML: a test suite inside a test suite")
-        for key in ("tests", "failures", "errors"):
-            counts[key] += int(suite.attrib[key])
-        # Some writers leave the attribute out and only mark the tests.
-        counts["skipped"] += int(suite.attrib.get("skipped", len(suite.findall("testcase/skipped"))))
-        for case in suite.findall("testcase"):
-            for kind in ("failure", "error"):
-                if (found := case.find(kind)) is not None:
-                    failures.append({"suite": suite.attrib["name"],
-                                     "test": case.attrib.get("name") or case.attrib.get("classname")
-                                     or suite.attrib["name"],
-                                     "type": found.attrib.get("type", ""), "kind": kind,
-                                     "message": found.attrib.get("message", ""),
-                                     **({"module": module} if module else {})})
+    try:
+        report = ReportParser().parse(path.read_bytes(), module=module or "")
+    except (InvalidEvidence, OSError) as error:
+        raise Blocked(f"Unexpected JUnit XML evidence: {error}") from error
+    add_report(report, counts, failures)
+
+
+def add_report(report, counts, failures):
+    for key, value in asdict(report.counts).items():
+        counts[key] += value
+    for suite in report.suites:
+        for case in suite.cases:
+            identity = case.identity
+            if case.status in {"failure", "error"}:
+                failures.append({"suite": identity.suite, "test": identity.name,
+                                 "type": case.failure_type, "kind": case.status, "message": case.message,
+                                 **({"module": identity.module} if identity.module else {})})
 
 
 def details(failure):
@@ -338,26 +337,20 @@ def plain(value):
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
-def testcases(found, folders):
-    """Each test in the reports as (identity, status). The identity is its module, suite, class and name;
-    where the report gives an origin (file::Class.method) that replaces suite, class and name. The status is
-    failure, error, skipped or passed."""
+def parsed_cases(report):
+    """Each outcome as the existing saved RED identity and status."""
     items = []
-    for shown, source in found:
-        module = module_of(shown, folders)
-        root = ET.parse(source).getroot()
-        for suite in [root] if root.tag == "testsuite" else root.findall("testsuite"):
-            for case in suite.findall("testcase"):
-                status = next((kind for kind in ("failure", "error", "skipped") if case.find(kind) is not None),
-                              "passed")
-                if case.get("origin"):
-                    place, _, owner = case.get("origin").partition("::")
-                    owner_class, _, name = owner.rpartition(".")
-                    values = (place, owner_class, name)
-                else:
-                    values = (suite.get("name"), case.get("classname") or suite.get("name"), case.get("name"))
-                items.append((dict(zip(("module", "suite", "class", "name"),
-                                       [plain(value) for value in (module, *values)])), status))
+    for suite in report.suites:
+        for case in suite.cases:
+            identity = case.identity
+            if identity.origin:
+                place, _, owner = identity.origin.partition("::")
+                owner_class, _, name = owner.rpartition(".")
+                values = (place, owner_class, name)
+            else:
+                values = (identity.suite, identity.classname, identity.name)
+            items.append((dict(zip(("module", "suite", "class", "name"),
+                                   [plain(value) for value in (identity.module, *values)])), case.status))
     return items
 
 
@@ -530,30 +523,33 @@ class Quality:
     def collect(self, directory, pattern, evidence, name, seen=None):
         """The JUnit XML a command left where the project said it would, copied to the evidence and read."""
         found = report_paths(directory, pattern)
-        paths = [path for _, path in found]
         names, used = [source.name for _, source in found], set()
-        for shown, source in found:
-            # Two groups that name the same file would count its tests twice. Compared as resolved paths.
-            require(seen is None or source not in seen, f"{name}: {shown} is counted by two groups of reports")
-            if seen is not None:
-                seen.add(source)
-            # Reports of one file name from different modules are all kept, each under the path it was found at.
-            target = source.name if names.count(source.name) == 1 else shown.replace("/", "-")
-            base, number = target, 1
-            while target in used:
-                number += 1
-                target = f"{number}-{base}"
-            used.add(target)
-            atomic_write(evidence / name / target, redact(source.read_text()).encode())
+        counts, failures, cases, digests = dict(tests=0, failures=0, errors=0, skipped=0), [], [], {}
+        folders = self.cfg["quality"]["build_directories"]
         try:
-            # As junit reads them, and each failure with the module of the report it is in.
-            folders = self.cfg["quality"]["build_directories"]
-            counts, failures = dict(tests=0, failures=0, errors=0, skipped=0), []
-            for shown, source in sorted(found, key=lambda item: item[1]):
-                read_report(source, counts, failures, module_of(shown, folders))
-            self.cases[name] = testcases(found, folders)
+            for shown, source in found:
+                require(seen is None or source not in seen, f"{name}: {shown} is counted by two groups of reports")
+                if seen is not None:
+                    seen.add(source)
+                target = source.name if names.count(source.name) == 1 else shown.replace("/", "-")
+                base, number = target, 1
+                while target in used:
+                    number += 1
+                    target = f"{number}-{base}"
+                used.add(target)
+                raw = source.read_bytes()
+                report = ReportParser().parse(raw, module=module_of(shown, folders))
+                saved = redact(raw.decode("utf-8")).encode()
+                atomic_write(evidence / name / target, saved)
+                digests[target] = {"original_sha256": report.original_sha256, "saved_sha256": sha(saved)}
+                add_report(report, counts, failures)
+                cases.extend(parsed_cases(report))
+            if digests:
+                atomic_write(evidence / (name + ".digests.json"),
+                             json.dumps(digests, sort_keys=True).encode())
+            self.cases[name] = cases
             return counts, failures
-        except (ET.ParseError, KeyError, ValueError) as error:
+        except (InvalidEvidence, UnicodeError, OSError) as error:
             raise Blocked(f"{name}: invalid JUnit XML evidence") from error
 
     def runtime(self, item, runtimes):

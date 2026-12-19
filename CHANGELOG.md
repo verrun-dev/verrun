@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test evidence is read once, checked against each suite and aggregate counter, and bound to original and redacted SHA-256 digests. Inconsistent reports stop verification. Approval hashes include enforcement imports and active evidence readers; open tasks need fresh baseline approval.
+
 - `run-all` returns a nonzero exit status when any selected task remains incomplete, even if the individual command returned zero.
 
 - Gradle and Maven proposals render larger report maps as TOML dotted keys; review-checks safely updates contiguous generated report rows.

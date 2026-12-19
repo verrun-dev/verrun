@@ -21,7 +21,7 @@ from verrun.providers import ProcessResult, Providers
 from verrun.quality import Quality
 from verrun.workflow import Workflow
 
-PASSED = '<testsuite name="pkg.T" tests="2" failures="0" errors="0" skipped="0"/>'
+PASSED = '<testsuite name="pkg.T" tests="2" failures="0" errors="0" skipped="0"><testcase name="test_0"/><testcase name="test_1"/></testsuite>'
 FAILED = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
           '<testcase name="redaction"><failure type="org.opentest4j.AssertionFailedError" '
           'message="[F001 regression] expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')

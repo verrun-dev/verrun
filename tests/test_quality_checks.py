@@ -24,7 +24,7 @@ from verrun.providers import ProcessResult
 from verrun.quality import Quality, expected_red, junit, red_command
 from verrun.workflow import Workflow
 
-PASSED = '<testsuite name="tests.test_a.A" tests="2" failures="0" errors="0" skipped="0"/>'
+PASSED = '<testsuite name="tests.test_a.A" tests="2" failures="0" errors="0" skipped="0"><testcase name="test_0"/><testcase name="test_1"/></testsuite>'
 EMPTY = '<testsuite name="tests.test_a.A" tests="0" failures="0" errors="0" skipped="0"/>'
 MARKER = "[F001 regression]"
 
@@ -159,12 +159,13 @@ class ReportTest(unittest.TestCase):
 
     def test_several_suites_under_one_root_are_read_as_pytest_jest_and_go_write_them(self):
         counts, failures = self.read(
-            '<testsuites tests="99"><testsuite name="a" tests="2" failures="1" errors="0" skipped="0">'
+            '<testsuites tests="5"><testsuite name="a" tests="2" failures="1" errors="0" skipped="0">'
             '<testcase name="one"/><testcase name="two"><failure type="AssertionError" message="no"/></testcase>'
             '</testsuite><testsuite name="b" tests="3" failures="0" errors="1" skipped="1">'
-            '<testcase classname="b.C"><error type="ImportError" message="gone"/></testcase></testsuite></testsuites>')
+            '<testcase classname="b.C"><error type="ImportError" message="gone"/></testcase>'
+            '<testcase name="skip"><skipped/></testcase><testcase name="pass"/></testsuite></testsuites>')
         self.assertEqual(counts, {"tests": 5, "failures": 1, "errors": 1, "skipped": 1},
-                         "the suites are counted, not the root's own total")
+                         "the suites and root totals agree")
         self.assertEqual([(f["suite"], f["test"], f["kind"], f["type"]) for f in failures],
                          [("a", "two", "failure", "AssertionError"), ("b", "b.C", "error", "ImportError")])
 
@@ -182,7 +183,7 @@ class ReportTest(unittest.TestCase):
                          '<testsuite name="b" tests="1" failures="0" errors="0"/></testsuite></testsuites>'):
             with self.subTest(document), self.assertRaisesRegex(Blocked, "Unexpected JUnit XML"):
                 self.read(document)
-        with self.assertRaises(KeyError):  # collect turns this into "invalid JUnit XML evidence"
+        with self.assertRaisesRegex(Blocked, "Missing tests counter"):
             self.read('<testsuite name="a" failures="0" errors="0"/>')
 
 

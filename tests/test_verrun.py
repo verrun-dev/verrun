@@ -474,7 +474,7 @@ class VerificationTest(unittest.TestCase):
         config = copy.deepcopy(CFG)
         quality = Quality(config)
         calls = []
-        xml = '<testsuite name="T" tests="3" failures="0" errors="0" skipped="0"/>'
+        xml = '<testsuite name="T" tests="3" failures="0" errors="0" skipped="0"><testcase name="test_0"/><testcase name="test_1"/><testcase name="test_2"/></testsuite>'
 
         def reports(path):
             path.mkdir(parents=True, exist_ok=True)
@@ -510,7 +510,7 @@ class VerificationTest(unittest.TestCase):
         failed = ('<testsuite name="pkg.T" tests="2" failures="1" errors="0" skipped="0"><testcase name="kept"/>'
                   '<testcase name="redaction"><failure type="org.opentest4j.AssertionFailedError" '
                   'message="expected: &lt;a&gt; but was: &lt;b&gt;">trace</failure></testcase></testsuite>')
-        passed = '<testsuite name="pkg.U" tests="1" failures="0" errors="0" skipped="0"/>'
+        passed = '<testsuite name="pkg.U" tests="1" failures="0" errors="0" skipped="0"><testcase name="test_0"/></testsuite>'
 
         def fake_process(argv, cwd, evidence, name, runtime=None, uses=()):
             if name == "MAVEN-JAVA-21":

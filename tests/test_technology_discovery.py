@@ -87,6 +87,15 @@ class InstalledTechnologiesTest(unittest.TestCase):
         third, _ = self.result(self.extended)
         self.assertEqual(len({first, second, third}), 3)
 
+    def test_engine_identity_covers_other_distributed_python_packages(self):
+        before, _ = self.result(self.extended)
+        nested = self.extended / "verrun/evidence/inactive.py"
+        nested.write_text("# a new reader\n")
+        after, _ = self.result(self.extended)
+        self.assertNotEqual(before, after)
+        nested.write_text("# a revised reader\n")
+        self.assertNotEqual(after, self.result(self.extended)[0])
+
     def test_order_comes_from_modules_and_duplicate_positions_name_both_files(self):
         self.example.write_text(EXAMPLE)
         earlier = self.technologies / "zzz.py"

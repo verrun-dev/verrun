@@ -203,12 +203,20 @@ class PolicyScopeTest(Fixture):
         before = rules.guarded_sources(copy)
         (copy / "workflow.py").write_text("# resequenced stages\n")
         self.assertEqual(rules.guarded_sources(copy), before)
-        for name in rules.GUARDED:
+        self.assertTrue({"cli.py", "progress.py", "prompts.py", "evidence/__init__.py", "evidence/junit.py"} <= before.keys())
+        for name in before:
             with self.subTest(module=name):
                 original = (copy / name).read_text()
                 (copy / name).write_text(original + "# relaxed check\n")
                 self.assertNotEqual(rules.guarded_sources(copy), before)
                 (copy / name).write_text(original)
+
+    def test_inactive_readers_and_proposals_do_not_change_the_guard(self):
+        copy = self.controller_copy()
+        before = rules.guarded_sources(copy)
+        (copy / "evidence" / "inactive.py").write_text("# unused reader\n")
+        (copy / "technologies" / "unused.py").write_text("# unused proposal\n")
+        self.assertEqual(rules.guarded_sources(copy), before)
 
     def test_controller_fix_keeps_approvals_and_a_gate_change_invalidates_them(self):
         # Live regression: every controller fix restarted F001, which is where five refinements came from.

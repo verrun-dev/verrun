@@ -30,10 +30,8 @@ FILE_KINDS = CATEGORIES
 def engine_identity():
     """A short digest of the controller code that runs this process, recorded with each model call."""
     digest = hashlib.sha256()
-    technologies = CONTROLLER / "technologies"
-    files = list(CONTROLLER.glob("*.py"))
-    if not technologies.is_symlink():
-        files.extend(path for path in technologies.glob("*.py") if not path.is_symlink())
+    files = [path for path in CONTROLLER.rglob("*.py")
+             if path.is_file() and not path.is_symlink() and path.resolve() == path]
     for path in sorted(files):
         digest.update(path.relative_to(CONTROLLER).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
