@@ -23,4 +23,4 @@ Approved context paths (inspect targeted ranges): README.md, shop-dsl/src/main/k
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
-Provide a focused plan and concise criteria-to-verification mapping. Do not change scope. This stage changes no files: return changes as an empty list.
+Provide a focused plan and concise criteria-to-verification mapping. For a behavior change, map up to two relevant edge cases to existing or planned tests, including behavior that must stay intact. Check dependencies on optional tools and describe a deterministic test setup where needed. Do not change scope. This stage changes no files: return changes as an empty list.

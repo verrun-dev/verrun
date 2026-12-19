@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refinement highlights existing tests to inspect before scope approval. Plans distinguish read-only tests, new files, additions and exact approved updates, and consider relevant edge cases. Open tasks need a new baseline approval after this prompt change.
+
 - Final reviewers now describe the rule behind a failure. During correction, writers look for a related case and address the cause within the approved scope. The new prompts require a fresh baseline approval for open tasks after upgrade.
 
 - Refinement discovery now reserves up to four of its eight context places for test files whose text holds the request's words, rarer words counting more, so the refiner sees the existing tests that assert the behaviour a request changes; the excerpts are made as before and no prompt changes. Guarded modules changed, so every open task needs `verrun approve ID --baseline` once.

@@ -1017,7 +1017,14 @@ class Workflow(Rules):
         suggestions, evidence = discovery(self.root, self.cfg, self.task, spec)
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
-        context = {"Targeted discovery": evidence, "Suggested context paths": "\n".join(suggestions)}
+        # Discovery offers evidence only. The refiner must justify any write access separately.
+        tests = [path for path in suggestions if self.cfg["file_rules"].category(path) == "test"]
+        context = {"Targeted discovery": evidence}
+        if tests:
+            context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
+        other = [path for path in suggestions if path not in tests]
+        if other:
+            context["Suggested context paths"] = "\n".join(other)
         self.owner_pipeline = pipeline
         refused = []
         while True:
@@ -1324,8 +1331,16 @@ class Workflow(Rules):
 
     def plan_files_context(self):
         """The planner's wording about the plan_files declaration, as one context entry."""
+        tests = self.task.get("test_files") or []
+        updated = self.updated_paths()
+        paths = (self.data.get("refinement") or {}).get("paths", [])
+        read_only = [p for p in paths if p not in tests and self.cfg["file_rules"].category(p) == "test"]
+        new = [p for p in tests if self.new_test(p)]
         return {"Plan files": self.wording(
-            "plan-files", test_files=", ".join(self.task.get("test_files") or []) or "none",
+            "plan-files", read_only=", ".join(read_only) or "none",
+            create=", ".join(new) or "none",
+            add_tests=", ".join(p for p in tests if p not in updated and p not in new) or "none",
+            change_tests=", ".join(p for p in tests if p in updated) or "none",
             implementation_files=", ".join(self.task.get("implementation_files") or []) or "none")}
 
     def route_context(self):
