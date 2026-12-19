@@ -4,6 +4,7 @@ import posixpath
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -116,6 +117,31 @@ def duplicate_part(task, text):
     return "same text" if task.get("intake_hash") == sha(text.strip().encode()) else "same first line"
 
 
+def _test_places(root, cfg, code, matches, terms):
+    """Up to four test files that hold request words in their text, the rarer words counting more."""
+    if not any(cfg["file_rules"].category(path) == "test" for path in matches):
+        return []
+    held = {}
+    for path in matches:
+        try:
+            listed = root / path
+            if listed.is_symlink() or not listed.is_file():
+                continue
+            text = safe_path(root, path).read_text(errors="replace")
+        except (Blocked, OSError):
+            continue
+        held[path] = {term for term in terms if re.search(r"\b" + re.escape(term) + r"\b", text, re.I)}
+    frequency = {term: sum(term in words for words in held.values()) for term in terms}
+    scored = []
+    for path, words in held.items():
+        if cfg["file_rules"].category(path) != "test":
+            continue
+        score = math.fsum(math.log(1 + len(code) / frequency[term]) for term in terms if term in words)
+        if score > 0:
+            scored.append((-score, path))
+    return [path for _, path in sorted(scored)[:4]]
+
+
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
     code = [p for p in names if cfg["file_rules"].is_source(p)]
@@ -129,9 +155,13 @@ def discovery(root, cfg, task, spec):
                                 capture_output=True, text=True, timeout=15)
         if result.returncode == 0:
             matches = result.stdout.splitlines()
-    candidates = sorted(set(matches) | set(code), key=lambda p: (
+    ranked = sorted(set(matches) | set(code), key=lambda p: (
         -sum(word in Path(p).stem.lower() for word in terms), p not in matches, p))
-    paths = candidates[:8]
+    chosen = _test_places(root, cfg, code, matches, terms) if matches else []
+    paths = ranked[:8]
+    if matches:
+        fill = [p for p in ranked if cfg["file_rules"].category(p) != "test"][:8 - len(chosen)]
+        paths = chosen + fill
     excerpts = []
     for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".verrun/BACKLOG.md", *paths]:
         source = safe_path(root, path)

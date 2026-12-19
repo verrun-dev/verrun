@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Refinement discovery now reserves up to four of its eight context places for test files whose text holds the request's words, rarer words counting more, so the refiner sees the existing tests that assert the behaviour a request changes; the excerpts are made as before and no prompt changes. Guarded modules changed, so every open task needs `verrun approve ID --baseline` once.
 - The final reviewer now sees the blocking findings of the earlier correction rounds whole, newest round first and one per line, before the shortened reports. When they do not fit the 2048-byte limit, whole findings are left out from the oldest round first and one line says how many.
 
 ## 0.1.7 (preview), 2026-12-19
