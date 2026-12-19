@@ -9,6 +9,7 @@ Like the worktree, this module is outside the policy hash.
 """
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from .core import Blocked, now, require, selected, writer_edits
 from .progress import cut_command
-from .rules import OWNER
+from .rules import OWNER, candidate_digest
 
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
@@ -24,10 +25,12 @@ TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fi
 MODES = {"F": "100644", "X": "100755", "L": "120000"}  # a manifest entry's kind as Git stores it
 
 
-def git(root, *args, data=None, index=None, check=True):
+def git(root, *args, data=None, index=None, check=True, local_only=False):
     """Git with the owner's own identity and configuration, and never a prompt."""
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    if local_only:
+        environment.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
     if index:
         environment["GIT_INDEX_FILE"] = str(index)
     done = subprocess.run(["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args], cwd=root,
@@ -75,30 +78,51 @@ def uncommitted(root, cfg, baseline):
     The build checks ran on the owner's working tree as it was. Only when that was the commit itself is
     "the baseline commit plus the candidate" the thing they verified.
     """
-    committed = {}
-    for line in git(root, "ls-tree", "-r", "-z", baseline["commit"]).stdout.split(b"\0"):
-        if line:
-            entry, name = line.split(b"\t", 1)
-            committed[os.fsdecode(name)] = (entry.split()[0].decode(), entry.split()[2].decode())
+    committed = tree(root, baseline["commit"])
     manifest = baseline["manifest"]
     names = [name for name in committed if selected(cfg, name) and name not in manifest]
-    # A file that is missing on one side or has another mode differs without being read.
-    names += [name for name, entry in manifest.items()
-              if committed.get(name, (None, None))[0] != MODES.get(entry["kind"])]
-    compared = [name for name, entry in manifest.items() if entry["kind"] in MODES and name not in names]
-    blobs = contents(root, [committed[name][1] for name in compared])
-    names += [name for name in compared
-              if hashlib.sha256(blobs[committed[name][1]]).hexdigest() != manifest[name]["sha256"]]
-    return sorted(names)
+    return sorted(names + manifest_differences(root, committed, manifest))
 
 
-def contents(root, blobs):
+def tree(root, sha, *, local_only=False):
+    entries = {}
+    for line in git(root, "ls-tree", "-r", "-z", sha, local_only=local_only).stdout.split(b"\0"):
+        if line:
+            entry, name = line.split(b"\t", 1)
+            mode, _, blob = entry.decode().split()
+            entries[os.fsdecode(name)] = (mode, blob)
+    return entries
+
+
+def manifest_differences(root, committed, manifest, *, local_only=False):
+    compared, differences = [], []
+    for name, entry in manifest.items():
+        mode = committed.get(name, (None, None))[0]
+        if mode != MODES.get(entry["kind"]):
+            differences.append(name)
+        elif mode is not None:
+            compared.append(name)
+    blobs = contents(root, [committed[name][1] for name in compared], local_only=local_only)
+    differences += [name for name in compared
+                    if hashlib.sha256(blobs[committed[name][1]]).hexdigest() != manifest[name]["sha256"]]
+    return sorted(differences)
+
+
+def contents(root, blobs, *, local_only=False):
     """The content of each of these blobs, read by one Git process."""
-    out = git(root, "cat-file", "--batch", data="".join(f"{blob}\n" for blob in blobs).encode()).stdout
+    blobs = list(dict.fromkeys(blobs))
+    if not blobs:
+        return {}
+    out = git(root, "cat-file", "--batch", data="".join(f"{blob}\n" for blob in blobs).encode(),
+              local_only=local_only).stdout
     found, at = {}, 0
     for blob in blobs:
-        end = out.index(b"\n", at)  # "<object> blob <size>", then the content and a newline
-        size = int(out[at:end].split()[2])
+        end = out.find(b"\n", at)  # "<object> blob <size>", then the content and a newline
+        fields = out[at:end].split()
+        require(end >= 0 and len(fields) == 3 and fields[:2] == [blob.encode(), b"blob"] and fields[2].isdigit(),
+                f"Git blob {blob} is unavailable")
+        size = int(fields[2])
+        require(out[end + 1 + size:end + 2 + size] == b"\n", f"Git blob {blob} is incomplete")
         found[blob] = out[end + 1:end + 1 + size]
         at = end + 2 + size
     return found
@@ -113,6 +137,112 @@ def holds(root, made, base, edits):
     return changed <= set(edits) and all(
         (found := git(root, "cat-file", "blob", f"{made}:{name}", check=False)).returncode == 0
         and found.stdout == content.encode() for name, content in edits.items())
+
+
+def local_commit(root, prefix):
+    """Resolve a hexadecimal object ID without using ref names, replacements or the network."""
+    require(re.fullmatch(r"[0-9a-fA-F]{4,64}", prefix), "Use a hexadecimal commit ID of at least four characters")
+    found = git(root, "rev-parse", f"--disambiguate={prefix.lower()}", local_only=True).stdout.decode().splitlines()
+    require(found, "Commit ID is unavailable locally")
+    require(len(found) == 1, "Commit ID is ambiguous. Use the full ID")
+    sha = found[0]
+    kind = git(root, "cat-file", "-t", sha, local_only=True).stdout.strip()
+    require(kind == b"commit", "Object ID does not name a commit")
+    return sha
+
+
+def green_records(data, candidate):
+    """Return one passing GREEN batch for the saved candidate, if recorded."""
+    if data.get("verified_candidate") != candidate:
+        return []
+    batches = {}
+    for record in data.get("gates", []):
+        batches.setdefault(record.get("evidence"), []).append(record)
+    # A reused checkpoint may have no entry in the current gate history.
+    checkpoints = [entry["records"] for entry in data.get("quality_checkpoints", {}).values()
+                   if entry.get("policy_hash") == data.get("policy_hash")]
+    for batch in reversed([*checkpoints, *batches.values()]):
+        folder = batch[0].get("evidence") if batch else None
+        if (isinstance(folder, str) and folder.startswith("green-evidence-")
+                and all(r.get("passed") is True and r.get("candidate") == candidate
+                        and r.get("evidence") == folder for r in batch)):
+            return batch
+    return []
+
+
+def candidate_evidence(data, candidate):
+    """Summarize saved GREEN and decisions for the candidate being compared."""
+    green = green_records(data, candidate)
+    tests = sum(r["tests"] for r in green if type(r.get("tests")) is int and r["tests"] > 0
+                and not r.get("missing") and not r.get("reason")
+                and all(r.get(key, 0) == 0 for key in ("failures", "errors", "skipped")))
+    base = data["baseline"]
+    binding = {"baseline_commit": base["commit"], "source_fingerprint": base["fingerprint"], "diff_hash": candidate}
+    final = data.get("approvals", {}).get("final", {}).get("binding", {})
+    review = data.get("final_review", {})
+    review_binding = review.get("binding", {})
+    verdict = review.get("verdict") if all(review_binding.get(k) == v for k, v in binding.items()) else None
+    approved = (data.get("stage") == "COMPLETED" and final.get("tested") == candidate
+                and all(final.get(k) == v for k, v in binding.items()))
+    return {"green": "recorded" if green else "not_recorded", "tests": tests,
+            "final_review": verdict, "final_approval": "recorded" if approved else "not_recorded"}
+
+
+def compare(root, data, prefix):
+    """Compare one local commit against the saved baseline plus edits."""
+    result = {"task": data.get("task_id"), "commit": None, "candidate": None, "content": "unknown",
+              "green": "unknown", "tests": 0, "final_review": None, "final_approval": "unknown", "differences": []}
+    try:
+        sha = result["commit"] = local_commit(root, prefix)
+        edits = data.get("edits")
+        require(edits, "There is no saved candidate to compare")
+        base = data["baseline"]
+        manifest = base["manifest"]
+        require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base["commit"])
+                and manifest and fingerprint(manifest) == base["fingerprint"], "The saved baseline is incomplete")
+        candidate = candidate_digest(data)
+        result.update(candidate=candidate, **candidate_evidence(data, candidate))
+        original = tree(root, base["commit"], local_only=True)
+        require(all(entry["kind"] in {*MODES, "M"} for entry in manifest.values()),
+                "The saved baseline contains an unsupported file type")
+        off_commit = manifest_differences(root, original, manifest, local_only=True)
+        if off_commit:
+            result["differences"] = [{"path": name, "reason": "baseline differs from saved source"} for name in off_commit]
+            raise Blocked("The saved source did not match its baseline commit")
+        header = git(root, "cat-file", "commit", sha, local_only=True).stdout.partition(b"\n\n")[0]
+        parents = [line[7:].decode() for line in header.split(b"\n") if line.startswith(b"parent ")]
+        checked = tree(root, sha, local_only=True)
+        differences = result["differences"]
+        if parents != [base["commit"]]:
+            differences.append({"path": None, "reason": "commit does not have the saved baseline as its only parent"})
+        differences.extend(tree_differences(root, original, checked, edits))
+        result["content"] = "different" if differences else "match"
+    except Blocked as error:
+        result["reason"] = str(error)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        result["reason"] = "The saved candidate or local Git data is incomplete or invalid"
+    except (OSError, subprocess.SubprocessError):
+        result["reason"] = "The saved candidate or local Git objects could not be read"
+    return result
+
+
+def tree_differences(root, original, checked, edits):
+    blobs = contents(root, [checked[name][1] for name in edits if name in checked
+                            and checked[name][0] in ("100644", "100755")], local_only=True)
+    for name in sorted(original.keys() | checked.keys() | edits.keys()):
+        if name not in edits:
+            if original.get(name) != checked.get(name):
+                yield {"path": name, "reason": "change outside the saved candidate"}
+            continue
+        mode, blob = checked.get(name, (None, None))
+        baseline_mode = original.get(name, (None, None))[0]
+        expected = "100755" if baseline_mode == "100755" else "100644"
+        if mode is None:
+            yield {"path": name, "reason": "candidate file is missing"}
+        elif mode != expected:
+            yield {"path": name, "reason": "file mode or type differs"}
+        elif blobs[blob] != edits[name].encode():
+            yield {"path": name, "reason": "file content differs"}
 
 
 def trailer(candidate):

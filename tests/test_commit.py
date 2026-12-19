@@ -53,6 +53,147 @@ class Committing(presentation.Presentation):
         return self.err.getvalue()
 
 
+class CompareCommitTest(Committing):
+    def completed(self):
+        fake_green = self.gates.green
+
+        def green(*args):
+            return [dict(record, tests=2, failures=0, errors=0, skipped=0) for record in fake_green(*args)]
+
+        with patch.object(self.gates, "green", side_effect=green):
+            return super().completed()
+
+    def comparison(self, sha):
+        code, output = self.cli("report", "F001", "--compare-commit", sha, "--json")
+        return code, json.loads(output)
+
+    def candidate(self):
+        self.completed()
+        self.ok("commit", "F001")
+        return self.git("rev-parse", BRANCH)
+
+    def test_matches_tested_content_after_head_moves_and_leaves_task_and_checkout_alone(self):
+        sha = self.candidate()
+        self.git("commit", "-q", "--allow-empty", "-m", "HEAD has advanced")
+        (self.root / legacy.PROD_PATH).write_text("unsaved changes in the owner's checkout\n")
+        before = self.everything(), self.branches(), self.task_files()
+        calls = list(self.providers.calls), list(self.gates.calls)
+        with patch("verrun.main.Workflow", side_effect=AssertionError("comparison must not open a workflow")):
+            code, report = self.comparison(sha[:12].upper())
+        self.assertEqual(code, 0, report)
+        self.assertEqual((report["commit"], report["content"], report["green"], report["tests"],
+                          report["final_review"], report["final_approval"]),
+                         (sha, "match", "recorded", 2, "APPROVED", "recorded"))
+        self.assertEqual((self.everything(), self.branches(), self.task_files()), before)
+        self.assertEqual((self.providers.calls, self.gates.calls), calls)
+
+    def test_extra_file_is_reported_and_green_stays_scoped_to_the_candidate(self):
+        self.candidate()
+        self.git("checkout", "-q", BRANCH)
+        (self.root / "extra.txt").write_text("additional content\n")
+        self.git("add", "extra.txt")
+        self.git("commit", "--amend", "-qm", "candidate and extra file")
+        code, report = self.comparison(self.git("rev-parse", "HEAD"))
+        self.assertEqual((code, report["content"], report["green"]), (1, "different", "recorded"))
+        self.assertEqual(report["differences"], [{"path": "extra.txt", "reason": "change outside the saved candidate"}])
+
+    def test_same_bytes_differ_if_the_parent_mode_or_type_changed(self):
+        sha = self.candidate()
+        self.git("checkout", "-q", BRANCH)
+        changed_parent = self.git("commit-tree", f"{sha}^{{tree}}", "-p", sha, "-m", "new parent")
+        code, report = self.comparison(changed_parent)
+        self.assertEqual((code, report["content"]), (1, "different"))
+        self.assertIn("only parent", report["differences"][0]["reason"])
+        self.git("update-index", "--chmod=+x", legacy.PROD_PATH)
+        self.git("commit", "--amend", "-qm", "same bytes, executable")
+        code, report = self.comparison(self.git("rev-parse", "HEAD"))
+        self.assertEqual((code, report["content"]), (1, "different"))
+        self.assertEqual(report["differences"], [{"path": legacy.PROD_PATH, "reason": "file mode or type differs"}])
+        path = self.root / legacy.PROD_PATH
+        path.unlink()
+        path.symlink_to("target")
+        self.git("add", "--", legacy.PROD_PATH)
+        self.git("commit", "--amend", "-qm", "same path, symlink")
+        code, report = self.comparison(self.git("rev-parse", "HEAD"))
+        self.assertEqual((code, report["content"]), (1, "different"))
+        self.assertEqual(report["differences"], [{"path": legacy.PROD_PATH, "reason": "file mode or type differs"}])
+
+    def test_green_is_separate_from_review_and_must_match_the_saved_candidate(self):
+        sha = self.candidate()
+        path = self.root / ".verrun/local/F001/state.json"
+        data = self.state()
+        data["stage"] = "BLOCKED"
+        del data["approvals"]["final"]
+        data["final_review"]["verdict"] = "CHANGES_REQUIRED"
+        path.write_text(json.dumps(data))
+        code, report = self.comparison(sha)
+        self.assertEqual((code, report["content"], report["green"], report["final_review"], report["final_approval"]),
+                         (0, "match", "recorded", "CHANGES_REQUIRED", "not_recorded"))
+        path.write_text(json.dumps({**data, "gates": []}))
+        code, report = self.comparison(sha)
+        self.assertEqual((code, report["green"], report["tests"]), (0, "recorded", 2))
+        # The test run could also belong to an older candidate while the contents and review still match.
+        for gate in data["gates"]:
+            gate["candidate"] = "0" * 64
+        data.pop("quality_checkpoints", None)
+        path.write_text(json.dumps(data))
+        code, report = self.comparison(sha)
+        self.assertEqual((code, report["content"], report["green"], report["tests"]), (1, "match", "not_recorded", 0))
+
+    def test_writer_edit_preserves_the_baselines_executable_bit(self):
+        self.git("update-index", "--chmod=+x", legacy.PROD_PATH)
+        self.git("commit", "-qm", "executable baseline")
+        (self.root / legacy.PROD_PATH).chmod(0o700)
+        green = self.gates.green
+
+        def check_modes(task, workspace, *args):
+            self.assertEqual((workspace / legacy.PROD_PATH).stat().st_mode & 0o777, 0o700)
+            self.assertEqual((workspace / legacy.TEST_PATH).stat().st_mode & 0o777, 0o600)
+            return green(task, workspace, *args)
+
+        with patch.object(self.gates, "green", side_effect=check_modes) as checked:
+            sha = self.candidate()
+        checked.assert_called_once()
+        code, report = self.comparison(sha)
+        self.assertEqual((code, report["content"]), (0, "match"))
+        self.git("checkout", "-q", BRANCH)
+        self.git("update-index", "--chmod=-x", legacy.PROD_PATH)
+        self.git("commit", "--amend", "-qm", "removed executable bit")
+        code, report = self.comparison(self.git("rev-parse", "HEAD"))
+        self.assertEqual((code, report["content"]), (1, "different"))
+        self.assertEqual(report["differences"], [{"path": legacy.PROD_PATH, "reason": "file mode or type differs"}])
+
+    def test_unavailable_commit_or_candidate_is_unknown(self):
+        self.refined()
+        head = self.git("rev-parse", "HEAD")
+        before = self.everything(), self.branches(), self.task_files()
+        for sha, message in ((head, "no saved candidate"), ("0" * len(head), "unavailable locally"),
+                             ("HEAD", "hexadecimal")):
+            with self.subTest(sha=sha):
+                code, report = self.comparison(sha)
+                self.assertEqual((code, report["content"]), (1, "unknown"))
+                self.assertIn(message, report["reason"])
+        with patch("verrun.commit.git", return_value=subprocess.CompletedProcess([], 0, b"a\nb\n")):
+            code, report = self.comparison("1234")
+        self.assertEqual((code, report["content"]), (1, "unknown"))
+        self.assertIn("ambiguous", report["reason"])
+        self.assertEqual((self.everything(), self.branches(), self.task_files()), before)
+
+    def test_baseline_with_uncommitted_source_cannot_bind_the_commit(self):
+        self.candidate()
+        sha = self.git("rev-parse", BRANCH)
+        path = self.root / ".verrun/local/F001/state.json"
+        data = self.state()
+        baseline = data["baseline"]
+        baseline["manifest"][legacy.PROD_PATH]["sha256"] = "0" * 64
+        baseline["fingerprint"] = commit.fingerprint(baseline["manifest"])
+        path.write_text(json.dumps(data))
+        code, report = self.comparison(sha)
+        self.assertEqual((code, report["content"]), (1, "unknown"))
+        self.assertIn("saved source did not match", report["reason"])
+        self.assertEqual(report["differences"], [{"path": legacy.PROD_PATH, "reason": "baseline differs from saved source"}])
+
+
 class CommitTest(Committing):
     def test_the_commit_is_the_baseline_plus_exactly_the_candidate_on_its_own_branch(self):
         self.completed()

@@ -722,6 +722,11 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
     return result, payload, redact_saved(payload["report"])
 
 
+def snapshot_mode(manifest, name):
+    """Preserve the baseline executable bit for both writer and derived edits."""
+    return 0o700 if manifest.get(name, {}).get("kind") == "X" else 0o600
+
+
 class Workflow(Rules):
     def __init__(self, root, cfg, task, state, providers, quality):
         self.root, self.cfg, self.task, self.state = root, cfg, task, state
@@ -818,7 +823,7 @@ class Workflow(Rules):
         snapshot(self.root, destination, baseline)
         for name, content in (edits or {}).items():
             path = safe_path(destination, name)
-            atomic_write(path, content.encode(), mode=0o600)
+            atomic_write(path, content.encode(), mode=snapshot_mode(baseline["manifest"], name))
         require(identity(self.root, self.cfg) == baseline, "Source changed during copying")
 
     def configure_scope(self, detail):
@@ -1976,8 +1981,7 @@ class Workflow(Rules):
                         ran, found, left = self.quality.derive(work, evidence, original, manifest)
                         for path, (_, text) in found.items():
                             # Store an independent file with the same mode that a commit would have.
-                            mode = 0o700 if manifest.get(path, {}).get("kind") == "X" else 0o600
-                            atomic_write(safe_path(work, path), text.encode(), mode=mode)
+                            atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
                         extra = set(found) | left
                         before.update(read_manifest(work, extra)[1])
                     except (VerrunError, OSError):

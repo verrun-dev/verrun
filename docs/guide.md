@@ -162,6 +162,7 @@ brew install glow git-delta bat
 | `commit ID [--message "first line"]` | Put the approved candidate on its own branch, `verrun/ID`, as one local commit. Nothing is merged or pushed. See [Committing an approved candidate](#committing-an-approved-candidate). |
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
 | `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
+| `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
 | `run-all --dry-run`, `run-all --priority P1` | Inspect or process tasks sequentially, with dependency checks. A pending approval or unusable task stops the batch. |
 | `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
 | `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |

@@ -66,7 +66,7 @@ More:
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
-  report ID             the result, its checks, approvals and measurements
+  report ID             the result, its checks, approvals and measurements (--compare-commit SHA)
   worktree ID           the candidate as a folder for your IDE
   run-all               run the open tasks in order
   pause ID   cancel ID   close ID --delivered-by-hand
@@ -909,8 +909,11 @@ def build_parser():
         if name in {"show", "diff", "report"}:
             sub.add_argument("--json", action="store_true", help=machine)
         if name == "report":
-            sub.add_argument("--stats", action="store_true",
-                             help="totals over every saved task, from the saved state only; takes no task ID")
+            report_mode = sub.add_mutually_exclusive_group()
+            report_mode.add_argument("--stats", action="store_true",
+                                     help="totals over every saved task, from the saved state only; takes no task ID")
+            report_mode.add_argument("--compare-commit", metavar="SHA",
+                                     help="compare a local commit with the task's saved candidate and GREEN evidence")
         if name == "show":
             sub.add_argument("--plan", action="store_true", help="show the current plan instead of the specification")
         if name == "diff":
@@ -1034,6 +1037,28 @@ def report(flow, screen, args):
         screen.markdown(text)
         print(f"\nSaved as {saved}")
     return 0
+
+
+def compare_commit(root, directory, task, args):
+    """Read one saved state without constructing, preparing or locking a workflow."""
+    data = State(directory, task, args.pipeline).data
+    result = commit.compare(root, data, args.compare_commit)
+    if args.json:
+        emit(result)
+    else:
+        shown = result["commit"] or "unresolved commit"
+        print(f"{task['id']} · {shown}")
+        print(f"Content compared with saved candidate · {result['content']}")
+        if "reason" in result:
+            print(result["reason"])
+        for difference in result["differences"]:
+            path, reason = difference["path"], difference["reason"]
+            print(f"  {path!r} · {reason}" if path is not None else f"  {reason}")
+        tests = f" ({result['tests']} passing tests recorded)" if result["green"] == "recorded" else ""
+        print(f"Saved candidate GREEN · {result['green'].replace('_', ' ')}{tests}")
+        print(f"Saved candidate final review · {result['final_review'] or 'not recorded'}")
+        print(f"Saved candidate final approval · {result['final_approval'].replace('_', ' ')}")
+    return 0 if result["content"] == "match" and result["tests"] > 0 else 1
 
 
 def diff(flow, screen, args):
@@ -1520,6 +1545,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if args.pipeline and args.pipeline not in cfg["pipelines"]:
         raise Blocked(f"Unknown pipeline: {args.pipeline}")
     directory = safe_path(local, task["id"])
+    if command == "report" and args.compare_commit is not None:
+        return compare_commit(root, directory, task, args)
     state = State(directory, task, None if command == "refine" else args.pipeline)
     if command in {"run", "resume"}:
         _subject[:] = [(root, cfg, task, args)]
