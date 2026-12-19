@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With `--auto --max-calls N`, Verrun can reserve one extra review correction when all earlier findings are resolved and one or two new findings need regression coverage. The call limit stays fixed. Open tasks need fresh baseline approval after this change to review prompts and approval rules.
+
 - Refinement highlights existing tests to inspect before scope approval. Plans distinguish read-only tests, new files, additions and exact approved updates, and consider relevant edge cases. Open tasks need a new baseline approval after this prompt change.
 
 - Final reviewers now describe the rule behind a failure. During correction, writers look for a related case and address the cause within the approved scope. The new prompts require a fresh baseline approval for open tasks after upgrade.

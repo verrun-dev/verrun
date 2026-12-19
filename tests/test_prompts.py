@@ -75,6 +75,9 @@ VARIANTS = {
                   {"Independent test strategy": "Cover spaces and slashes."}),
     "tests-correction": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,),
                          {"Correct exactly this": "Check encoding of consecutive spaces."}),
+    "review-progress": ("final-review", "code_reviewer", "standard", refinement(), True, (), {}),
+    "progress-tests": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,), {}),
+    "verify-regressions": ("final-review", "code_reviewer", "standard", refinement(), True, (), {}),
     "tests-green-with-plan": ("tests", "test_writer", "standard", refinement(**GREEN), True, (TEST_FILE,), {}),
     "tests-green-without-plan-stage": ("tests", "test_writer", "fast",
                                        refinement(pipeline="fast", risk="low", findings=[], **GREEN), False,
@@ -124,6 +127,14 @@ class PromptFixture(unittest.TestCase):
             task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
                     "test_files": [TEST_FILE], "implementation_files": [PROD_FILE]}
         flow = self.flow(pipeline, detail, plan, task)
+        if name in {"review-progress", "progress-tests", "verify-regressions"}:
+            flow.cfg["verrun"]["max_correction_iterations"] = 1
+            history = [{"round": 1, "findings": ["A space must be encoded."]}]
+            if name != "review-progress":
+                history.append({"round": 2, "findings": ["Two spaces must both be encoded."],
+                                "progress_tests": {TEST_FILE: "f" * 64}})
+                flow.data["correction_reason"] = "Cover repeated spaces."
+            flow.data.update(correction_history=history, review_corrections=len(history))
         if name == "tests-correction":
             flow.data["correction_reason"] = context["Correct exactly this"]
         binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
@@ -154,6 +165,9 @@ class GoldenPromptTest(PromptFixture):
             "final-review-without-plan-stage": "This pipeline has no plan stage.",
             "tests-red": "Before the fix every new test of what the change adds or fixes must fail",
             "tests-correction": "one related boundary case",
+            "review-progress": "previous_findings_resolved",
+            "progress-tests": "regression test for each",
+            "verify-regressions": "regressions_verified",
             "tests-green-with-plan": "Write the tests the approved plan describes",
             "tests-green-without-plan-stage": "the specification's acceptance criteria call for",
             "tests-security": "Include adversarial regression cases",

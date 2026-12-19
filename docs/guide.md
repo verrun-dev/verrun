@@ -101,6 +101,10 @@ Lines that start with `[MODEL]` are model calls on your subscriptions. Lines tha
 
 A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. When a final review asks for test changes and also has a blocking finding that is not about the approved test files alone, a finding that names no file included, the test writer and then the implementation writer correct them in one correction, under one question, before one GREEN check and one new final review. A task with a security review gets both final reviews again, and a security review that asks for the changes starts the same round. If you say no, or there is no terminal to ask at, the task pauses and `verrun resume ID` asks again. `max_correction_iterations` limits the corrections after failed checks and, separately, the corrections a final review asks for.
 
+With `--auto --max-calls N`, one extra review correction is possible after the configured rounds. A limit of zero disables corrections. The code reviewer must have the full list of earlier blocking findings, confirm they are resolved, and identify one or two distinct new defects. Every required edit must be in scope and at least one must name a test file the writer can change. Missing evidence, a recurring defect or an owner decision ends the run at the usual limit.
+
+Verrun reserves the writers and all required final reviews before starting, within the same call limit. It requires changed tests, repeats RED when applicable, runs GREEN and repeats all required reviews. The code reviewer must confirm regression coverage for each case. A rejected proposal, failed check or further rejection stops the extra round. Existing approvals still apply.
+
 ### Letting one command answer the approvals
 
 ```sh

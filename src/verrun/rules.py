@@ -494,6 +494,11 @@ class Rules:
                 value["security_review"] = security["artifact"]["sha256"]
                 if security.get("findings"):
                     value["security_findings"] = findings_digest(security)
+            history = self.data.get("correction_history")
+            if history and history[-1].get("progress_tests"):
+                require(self.data["final_review"].get("regressions_verified") is True,
+                        "Extra review round lacks verified regression tests")
+                value["regressions_verified"] = True
             value.update(diff_hash=self.candidate_hash(), tested=self.data.get("verified_candidate"),
                          final_review=self.data["final_review"]["artifact"]["sha256"],
                          exported_diff=self.data["exported_diff"]["sha256"])

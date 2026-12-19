@@ -1,0 +1,1 @@
+Set regressions_verified to true only if the latest round fixes every reported case and the candidate includes a regression test for each. Check the assertions and test evidence. If unsure, set it to false. Cite the tests in your report.
