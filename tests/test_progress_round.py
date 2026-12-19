@@ -199,3 +199,72 @@ class ProgressRoundTest(EditsFixture):
         self.assertEqual(self.counters(flow), (3, 3))
         self.assertEqual(self.providers.count("correct"), 3)
         self.assertEqual(self.providers.count("final-review"), 3)
+
+    def at_history_window(self, sequence, first=FIRST):
+        """Reach the next review through real corrections, with a scripted check for each round."""
+        limit = sequence.count("review")
+        self.base.cfg["verrun"]["max_correction_iterations"] = limit
+        flow = self.prepared()
+        self.final["code_reviewer"] = ([("CHANGES_REQUIRED", True, None)] * (limit + 1)
+                                       + [("APPROVED", False, None)])
+        earlier = [first, SECOND, "Count each path once", "Skip stale paths"][:limit]
+        self.reviewed["code_reviewer"] = [[issue(text)] for text in earlier + [LAST]] + [[]]
+        steps = iter(sequence)
+
+        def green(*args):
+            self.gates.calls.append("green")
+            if next(steps, None) == "build":
+                return [{"gate": "GREEN", "passed": False, "exit_code": 1}]
+            return [{"gate": "GREEN", "passed": True}]
+
+        self.gates.green = green
+        for step in sequence:
+            stop = "TEST_IMPLEMENTATION" if step == "review" else "IMPLEMENTATION"
+            # Finish the preceding writers before asking to stop at the next correction.
+            _, error = self.drive(flow, "GREEN_VERIFICATION")
+            self.assertIsNone(error)
+            _, error = self.drive(flow, stop)
+            self.assertIsNone(error)
+        _, error = self.drive(flow, "FINAL_REVIEW")
+        self.assertIsNone(error)
+        self.assertEqual(self.counters(flow), (len(sequence), limit))
+        return flow
+
+    def verify_window(self, sequence):
+        flow = self.at_history_window(sequence)
+        self.assertEqual(len(self.saved()["correction_history"]), 3)
+        repeated = {"previous_findings_resolved": True, "findings": [issue(FIRST)]}
+        self.assertFalse(flow.can_extend_review(repeated))
+        _, error = self.drive(flow)
+        self.finished(flow, error)
+        self.assertEqual(self.counters(flow), (len(sequence) + 1, sequence.count("review") + 1))
+        self.assertEqual(self.checks, [("code_reviewer", "previous_findings_resolved"),
+                                       ("code_reviewer", "regressions_verified")])
+        self.assertIn("Round 1 finding: " + FIRST, self.prompts("final-review")[-2])
+        self.assertEqual(self.stages()[-3:], ROUND)
+
+    def test_window_review_build_build_review(self):
+        self.verify_window(["review", "build", "build", "review"])
+
+    def test_window_review_build_review_build(self):
+        self.verify_window(["review", "build", "review", "build"])
+
+    def test_window_four_short_reviews(self):
+        self.verify_window(["review"] * 4)
+
+    def test_window_missing_candidate_still_refuses_the_extra_round(self):
+        flow = self.at_history_window(["review", "build", "build", "review"])
+        self.assertIn(FIRST, flow.history_wording())
+        flow.data["correction_history"][-1].pop("candidate")
+        _, error = self.drive(flow)
+        self.assertIn("Correction limit reached", str(error))
+        self.assertEqual(self.counters(flow), (4, 2))
+
+    def test_window_dropped_findings_still_refuse_the_extra_round(self):
+        flow = self.at_history_window(["review"] * 4, first="長" * 750)
+        text, complete = flow.history_summary()
+        self.assertFalse(complete)
+        self.assertLessEqual(len(text.encode()), 2048)
+        _, error = self.drive(flow)
+        self.assertIn("Correction limit reached", str(error))
+        self.assertEqual(self.counters(flow), (4, 4))

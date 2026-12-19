@@ -2499,6 +2499,14 @@ class Workflow(Rules):
             kept.append({"task_id": self.task["id"], "title": item["title"], "rule": item["rule"],
                          "status": "pending"})
 
+    def review_evidence(self):
+        """Blocking findings and candidate identities survive eviction of the full reports."""
+        history = self.data.get("correction_history") or []
+        if not history:
+            return []
+        rounds = history[0].get("earlier_reviews", []) + history
+        return [entry for entry in rounds if entry.get("findings")]
+
     def history_wording(self):
         return self.history_summary()[0]
 
@@ -2519,7 +2527,8 @@ class Workflow(Rules):
             return f"{count} earlier finding left out" if count == 1 else f"{count} earlier findings left out"
 
         rounds = list(reversed(self.data["correction_history"]))
-        lines = [f"Round {e['round']} finding: {flat(text)}" for e in rounds for text in e.get("findings") or []]
+        lines = [f"Round {e['round']} finding: {flat(text)}"
+                 for e in reversed(self.review_evidence()) for text in e["findings"]]
         kept = list(lines)
         used = size(heading) + sum(size(line) + 1 for line in kept)
         # Whole findings are dropped from the end of the list, so the oldest round goes first; the left-out line is reserved.
@@ -2559,8 +2568,7 @@ class Workflow(Rules):
         limit = self.review_corrections()
         if not limit or limit != self.cfg["verrun"]["max_correction_iterations"] or not self.test_route():
             return None
-        history = self.data.get("correction_history") or []
-        if sum(bool(entry.get("findings")) for entry in history) == limit and self.history_summary()[1]:
+        if len(self.review_evidence()) == limit and self.history_summary()[1]:
             return "previous_findings_resolved"
         return None
 
@@ -2572,14 +2580,15 @@ class Workflow(Rules):
             return False
         # A restored candidate cannot demonstrate progress, even if a reviewer rephrases the finding.
         current = self.data.get("verified_candidate")
-        earlier = [e.get("candidate") for e in self.data["correction_history"] if e.get("findings")]
+        evidence = self.review_evidence()
+        earlier = [e.get("candidate") for e in evidence]
         if not all(earlier) or current != self.candidate_hash() or current in earlier:
             return False
         found = blocking_findings(item)
         if not 1 <= len(found) <= 2 or any_cut(found):
             return False
         writable = scope_of(self.task) - self.updated_paths()
-        seen = {text.casefold() for entry in self.data["correction_history"] for text in entry.get("findings", [])}
+        seen = {text.casefold() for entry in evidence for text in entry["findings"]}
         for finding in found:
             edits = finding.get("edits")
             text = finding["text"].casefold()
@@ -2707,7 +2716,16 @@ class Workflow(Rules):
                                        for finding in blocking for path in finding["edits"]
                                        if path in self.task["test_files"]}
         history.append(entry)
-        del history[:-3]
+        if len(history) > 3:
+            # Keep the archive on the oldest retained entry. A build recheck pops the newest
+            # entry, and a new baseline or refinement clears the whole history.
+            old = history.pop(0)
+            earlier = old.get("earlier_reviews", [])
+            if old.get("findings"):
+                earlier.append({"round": old["round"], "findings": old["findings"],
+                                "candidate": old.get("candidate")})
+            if earlier:
+                history[0]["earlier_reviews"] = earlier
         self.data.pop("test_failures", None)
         self.data.pop("green_correction", None)
         self.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
