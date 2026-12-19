@@ -73,6 +73,8 @@ VARIANTS = {
                                         refinement(pipeline="fast", risk="low", **GREEN), False, (), {}),
     "tests-red": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,),
                   {"Independent test strategy": "Cover spaces and slashes."}),
+    "tests-correction": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,),
+                         {"Correct exactly this": "Check encoding of consecutive spaces."}),
     "tests-green-with-plan": ("tests", "test_writer", "standard", refinement(**GREEN), True, (TEST_FILE,), {}),
     "tests-green-without-plan-stage": ("tests", "test_writer", "fast",
                                        refinement(pipeline="fast", risk="low", findings=[], **GREEN), False,
@@ -122,6 +124,8 @@ class PromptFixture(unittest.TestCase):
             task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
                     "test_files": [TEST_FILE], "implementation_files": [PROD_FILE]}
         flow = self.flow(pipeline, detail, plan, task)
+        if name == "tests-correction":
+            flow.data["correction_reason"] = context["Correct exactly this"]
         binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
                    "plan_hash": flow.data.get("plan", {}).get("sha256"), "diff_hash": None, "stage": stage}
         return flow.compact_prompt(stage, role, binding, allowed, dict(context)).encode()
@@ -149,6 +153,7 @@ class GoldenPromptTest(PromptFixture):
             "final-review-test-route": "Set test_changes_required to true",
             "final-review-without-plan-stage": "This pipeline has no plan stage.",
             "tests-red": "Before the fix every new test of what the change adds or fixes must fail",
+            "tests-correction": "one related boundary case",
             "tests-green-with-plan": "Write the tests the approved plan describes",
             "tests-green-without-plan-stage": "the specification's acceptance criteria call for",
             "tests-security": "Include adversarial regression cases",

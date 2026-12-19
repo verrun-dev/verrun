@@ -32,7 +32,9 @@ Current plan:
 
 Edit only: shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass.
 
-Implement production or documentation only. Preserve approved tests. For corrections address only current failed evidence.
+Implement production or documentation only. Preserve approved tests.
+
+Use the current failure evidence to fix the underlying cause within the approved scope. Check that the same rule holds for related inputs and that unaffected behavior stays intact. Avoid unrelated changes. In your report, link each finding to the fix and cite relevant tests or other evidence.
 
 Approved test diff and candidate:
 --- a/t

@@ -1,0 +1,1 @@
+For a review finding that needs a test, cover the reported failure and one related boundary case or unchanged behavior governed by the same rule, where relevant and within the approved scope. Reuse existing coverage. In your report, link each finding to the test that covers it.

@@ -1,0 +1,1 @@
+Use the current failure evidence to fix the underlying cause within the approved scope. Check that the same rule holds for related inputs and that unaffected behavior stays intact. Avoid unrelated changes. In your report, link each finding to the fix and cite relevant tests or other evidence.

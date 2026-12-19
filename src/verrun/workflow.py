@@ -1249,6 +1249,10 @@ class Workflow(Rules):
             parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
                                       max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
             parts += self.tests_wording(detail) if stage == "tests" else [self.wording("implement")]
+            if stage == "tests" and self.data.get("correction_reason"):
+                parts.append(self.wording("tests-correction"))
+            elif stage == "correct":
+                parts.append(self.wording("correct"))
         return parts
 
     def test_updates_wording(self, stage):
