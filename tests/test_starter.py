@@ -13,7 +13,8 @@ import unittest
 from unittest.mock import patch
 
 from init_support import VERRUN, tools
-from verrun import initialize, proposal_maven, proposal_python
+from verrun import initialize
+from verrun.technologies import maven as proposal_maven, python as proposal_python
 from verrun.core import VerrunError
 from verrun.proposal import propose
 

@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 import re
 
-from .proposal_common import JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources
+from verrun.proposal_common import JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources
 
 __all__ = ["recognise"]
+ORDER = 30
+BUILD_SCRIPT_LANGUAGES = ((".gradle.kts", "Kotlin DSL build scripts"),)
 
 GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
 GRADLE_BUILDS = ("build.gradle.kts", "build.gradle")

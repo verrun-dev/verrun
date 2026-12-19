@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import re
 
-from .proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources,
+from verrun.proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources,
                               starter_documents)
 
 __all__ = ["recognise"]
+ORDER = 10
+STARTER_ORDER = 20
 
 STARTER = "Maven with Java 21"
 TEST_COMMAND = "mvn test"

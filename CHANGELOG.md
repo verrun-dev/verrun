@@ -10,6 +10,8 @@
 
 - `verrun report ID --compare-commit SHA` compares a local commit with the saved candidate and shows GREEN and final approval separately.
 
+- Add a proposal or starter in one installed technology module. Verrun checks the module contract and orders proposals and starters independently.
+
 - Earlier review findings now count toward the extra correction even after intervening build fixes or more than three review rounds. All findings must still fit the reviewer's evidence limit.
 
 - With `--auto --max-calls N`, Verrun can reserve one extra review correction when all earlier findings are resolved and one or two new findings need regression coverage. The call limit stays fixed. Open tasks need fresh baseline approval after this change to review prompts and approval rules.

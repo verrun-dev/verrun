@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import prompts, proposal_maven, proposal_python, ui
+from . import prompts, technologies, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_common import STARTER_ALLOWED
@@ -400,7 +400,7 @@ def kind(name):
     if name.startswith(".github/workflows/") and base.endswith((".yml", ".yaml")) or name in {
             ".gitlab-ci.yml", "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile"}:
         return "ci"
-    if name.endswith(".gradle.kts") or (base in BUILD_FILES and name.count("/") <= 1):
+    if technologies.script_language(name) is not None or (base in BUILD_FILES and name.count("/") <= 1):
         return "build"
     suffix = Path(base).suffix
     if suffix in LANGUAGES:
@@ -518,7 +518,7 @@ def discover(root):
         for line in commands_in(name, text):
             if (line, name) not in observed:
                 observed.append((line, name))
-    languages = Counter("Kotlin DSL build scripts" if name.endswith(".gradle.kts") else LANGUAGES[Path(name).suffix]
+    languages = Counter(technologies.script_language(name) or LANGUAGES[Path(name).suffix]
                         for name in names if Path(name).suffix in LANGUAGES)
     # A test command the repository names itself makes a suggestion unnecessary.
     tested = any(re.search(r"\btest|pytest|unittest|\bcheck\b", line) for line, _ in observed)
@@ -914,10 +914,6 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
 
 # ---------------------------------------------------------------- a starter for an empty repository
 
-# Listed by hand, as proposal.TECHNOLOGIES is: a technology with a starter is added here (see docs/TECHNOLOGIES.md).
-STARTERS = (proposal_python, proposal_maven)
-
-
 def starter_wanted(root):
     """True when Git tracks or would track nothing but the allowed documents and files under .verrun/."""
     return all(name in STARTER_ALLOWED or name.startswith(".verrun/") for name in tracked(root))
@@ -977,7 +973,8 @@ def offer_starter(root, ask, out, written):
     is written then), and False when no starter was written for another reason."""
     out("This repository is empty: Git tracks nothing here but documents and Verrun's own files.")
     out("Verrun can put a small working project here to start from. Choose one:")
-    choices = {str(number): module for number, module in enumerate(STARTERS, 1)}
+    _, starters = technologies.discover()
+    choices = {str(number): module for number, module in enumerate(starters, 1)}
     for number, module in choices.items():
         out(f"  {number}. {module.STARTER}")
     out("Gradle and other projects are brought by you. Enter goes on without a starter.\n")

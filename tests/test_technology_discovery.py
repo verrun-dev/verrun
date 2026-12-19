@@ -1,0 +1,175 @@
+"""Exercise discovery in two isolated copies of the actual engine package."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SOURCE))
+
+from verrun.proposal import propose
+from verrun.technologies import maven
+
+
+EXAMPLE = '''__all__ = ["recognise"]
+ORDER = 40
+
+def recognise(root, names, read, project, tracked):
+    if "example.build" in names:
+        return {"shape": "example", "text": read("example.build"), "evidence": [project], "commands": []}
+'''
+
+PROBE = """
+import json
+from pathlib import Path
+import sys
+from verrun import metrics, proposal
+repo = Path(sys.argv[1])
+names = sorted(p.name for p in repo.iterdir() if p.is_file())
+found = proposal.propose(repo, names, lambda name: (repo / name).read_text(), names)
+print(json.dumps([metrics.engine_identity(), found]))
+"""
+
+
+def files(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+class InstalledTechnologiesTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.original = self.root / "installed"
+        self.extended = self.root / "extended"
+        shutil.copytree(SOURCE / "verrun", self.original / "verrun", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(self.original, self.extended)
+        self.technologies = self.extended / "verrun/technologies"
+        self.example = self.technologies / "example.py"
+        self.repo = self.root / "project"
+        self.cwd = self.root / "working"
+        self.other = self.root / "other"
+        for directory in (self.repo, self.cwd, self.other):
+            directory.mkdir()
+        (self.repo / "example.build").write_text("example settings")
+
+    def probe(self, package):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root),
+               "PYTHONPATH": os.pathsep.join((str(package), str(self.other)))}
+        return subprocess.run([sys.executable, "-B", "-P", "-c", PROBE, str(self.repo)],
+                              cwd=self.cwd, env=env, capture_output=True, text=True, timeout=30)
+
+    def result(self, package):
+        done = self.probe(package)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_one_file_enables_the_proposal_in_the_same_project(self):
+        self.example.write_text(EXAMPLE)
+        _, before = self.result(self.original)
+        _, after = self.result(self.extended)
+        self.assertEqual(before, "it is neither a Maven project, a Gradle project with the wrapper, nor a Python "
+                                 "project tested with unittest")
+        self.assertEqual(after, {"shape": "example", "text": "example settings", "evidence": ["project"], "commands": []})
+        self.assertEqual(files(self.extended), {**files(self.original), "verrun/technologies/example.py": EXAMPLE.encode()})
+
+    def test_engine_identity_includes_module_content_and_relative_filename(self):
+        self.example.write_text(EXAMPLE)
+        first, _ = self.result(self.extended)
+        self.example.write_text(EXAMPLE + "\n# revision\n")
+        second, _ = self.result(self.extended)
+        self.example.rename(self.technologies / "other.py")
+        third, _ = self.result(self.extended)
+        self.assertEqual(len({first, second, third}), 3)
+
+    def test_order_comes_from_modules_and_duplicate_positions_name_both_files(self):
+        self.example.write_text(EXAMPLE)
+        earlier = self.technologies / "zzz.py"
+        earlier.write_text(EXAMPLE.replace("40", "35").replace('"example"', '"earlier"'))
+        self.assertEqual(self.result(self.extended)[1]["shape"], "earlier")
+        earlier.write_text(EXAMPLE)
+        failed = self.probe(self.extended)
+        self.assertNotEqual(failed.returncode, 0)
+        for part in ("example.py", "zzz.py", "ORDER", "40"):
+            self.assertIn(part, failed.stderr)
+
+    def test_duplicate_starter_positions_name_both_files(self):
+        self.example.write_text(EXAMPLE + """
+STARTER = "Example"
+STARTER_ORDER = 10
+
+def starter(project, about):
+    return {}, {}
+""")
+        done = self.probe(self.extended)
+        self.assertNotEqual(done.returncode, 0)
+        for part in ("example.py", "python.py", "STARTER_ORDER", "10"):
+            self.assertIn(part, done.stderr)
+
+    def test_no_technology_is_imported_from_project_cwd_or_pythonpath(self):
+        marker = self.root / "imported"
+        script = f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+        for folder in (self.repo, self.cwd, self.other):
+            for subdir in ("", "technologies", "verrun/technologies"):
+                place = folder / subdir
+                place.mkdir(parents=True, exist_ok=True)
+                for name in ("maven.py", "example.py", "other.py"):
+                    (place / name).write_text(script)
+        self.example.write_text(EXAMPLE)
+        self.assertEqual(self.result(self.extended)[1]["shape"], "example")
+        self.assertFalse(marker.exists())
+
+    def test_a_symlink_cannot_turn_project_code_into_an_installed_module(self):
+        target = self.repo / "example.py"
+        target.write_text("raise AssertionError('outside file executed')\n")
+        self.example.symlink_to(target)
+        done = self.probe(self.extended)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("example.py", done.stderr)
+        self.assertNotIn("outside file executed", done.stderr)
+
+    def test_package_cannot_shadow_a_checked_file(self):
+        self.example.write_text(EXAMPLE)
+        shadow = self.technologies / "example"
+        shadow.mkdir()
+        (shadow / "__init__.py").write_text("raise AssertionError('shadow executed')\n")
+        done = self.probe(self.extended)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("example.py", done.stderr)
+        self.assertNotIn("shadow executed", done.stderr)
+
+    def test_bad_module_is_named_and_forbidden_imports_and_writes_are_rejected(self):
+        for bad in (EXAMPLE.replace("def recognise", "def missing"), EXAMPLE.replace(", tracked", ""),
+                    EXAMPLE.replace(", tracked", ", tracked=None"), EXAMPLE.replace("ORDER = 40", ""),
+                    "import subprocess as process", "from importlib import import_module", "import another_package",
+                    "from . import maven", "from builtins import __import__ as get", "__import__('sys')",
+                    "def hidden():\n    import subprocess", "from pathlib import Path\nPath('x').write_text('x')"):
+            with self.subTest(module=bad):
+                self.example.write_text(bad)
+                done = self.probe(self.extended)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("example.py", done.stderr)
+                self.assertFalse((self.cwd / "x").exists())
+
+    def test_maven_still_wins_in_a_repository_with_both_builds(self):
+        paths = {"pom.xml": "<project/>", "src/test/java/Test.java": "class Test {}",
+                 "build.gradle": "plugins { id 'java' }", "gradlew": "",
+                 "gradle/wrapper/gradle-wrapper.jar": "", "gradle/wrapper/gradle-wrapper.properties": ""}
+        for name, text in paths.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        (self.repo / "gradlew").chmod(0o700)
+        names = sorted(paths)
+        expected = maven.recognise(self.repo, names, paths.get, "project", names)
+        self.assertIsInstance(expected, dict)
+        self.assertEqual(propose(self.repo, names, paths.get, names), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

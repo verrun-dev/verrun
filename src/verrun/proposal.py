@@ -9,12 +9,11 @@ repository.
 from pathlib import Path
 import re
 
-from . import proposal_gradle, proposal_maven, proposal_python
+from .technologies import discover
 
-# One function per technology, listed by hand and tried in this order: the first dict wins. Nothing is scanned or
-# imported by name. Gradle last: a repository that got a Maven or Python proposal before Gradle was read still
-# gets it. How to add one: docs/TECHNOLOGIES.md.
-TECHNOLOGIES = (proposal_maven.recognise, proposal_python.recognise, proposal_gradle.recognise)
+
+def recognisers():
+    return discover()[0]
 
 
 def propose(root, names, read, tracked=None):
@@ -23,7 +22,7 @@ def propose(root, names, read, tracked=None):
     Returns a proposal, or the reason there is none as a sentence that completes "No proposal: ..."."""
     project = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(root).name).strip("-") or "project"
     reasons = []
-    for recognise in TECHNOLOGIES:
+    for recognise in recognisers():
         found = recognise(Path(root), names, read, project, tracked)
         if isinstance(found, dict):
             return found

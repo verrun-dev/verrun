@@ -1,9 +1,11 @@
 """The proposal for a Python project tested with unittest. Nothing here runs a command or writes a file."""
 import re
 
-from .proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
+from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
 
 __all__ = ["recognise"]
+ORDER = 20
+STARTER_ORDER = 10
 
 PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt")
 STARTER = "Python with unittest"

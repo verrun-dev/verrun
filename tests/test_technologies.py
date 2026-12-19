@@ -1,4 +1,4 @@
-"""init's proposals come from one module per technology, each listed by hand in proposal.TECHNOLOGIES.
+"""init's proposals come from one module per technology, discovered in the installed package.
 
 Every technology module has one public function, recognise(root, names, read, project, tracked), and imports only
 the standard library and proposal_common. propose tries them in order: the first dict wins, a sentence becomes part
@@ -15,7 +15,8 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
-from verrun import proposal, proposal_common, proposal_gradle, proposal_maven, proposal_python
+from verrun import proposal, proposal_common
+from verrun.technologies import gradle as proposal_gradle, maven as proposal_maven, python as proposal_python
 from verrun.proposal import propose
 
 MARKER = "[F064] one module per technology:"
@@ -24,8 +25,8 @@ PARAMETERS = ["root", "names", "read", "project", "tracked"]
 DENIED = {"importlib", "subprocess", "builtins"}
 FALLBACK = ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python project tested with "
             "unittest")
-TECHNOLOGY_MODULES = {"proposal_maven.py": proposal_maven, "proposal_python.py": proposal_python,
-                      "proposal_gradle.py": proposal_gradle}
+TECHNOLOGY_MODULES = {"technologies/maven.py": proposal_maven, "technologies/python.py": proposal_python,
+                      "technologies/gradle.py": proposal_gradle}
 
 
 def tree(root, files):
@@ -81,10 +82,10 @@ def wrong_imports(path, common_allowed):
 
 class TechnologyModulesTest(unittest.TestCase):
     def test_technologies_are_maven_python_gradle_in_that_order(self):
-        self.assertIsInstance(proposal.TECHNOLOGIES, tuple, f"{MARKER} TECHNOLOGIES is a hand-written tuple")
-        self.assertEqual(proposal.TECHNOLOGIES,
+        self.assertIsInstance(proposal.recognisers(), tuple, f"{MARKER} discovery returns a tuple")
+        self.assertEqual(proposal.recognisers(),
                          (proposal_maven.recognise, proposal_python.recognise, proposal_gradle.recognise),
-                         f"{MARKER} TECHNOLOGIES lists Maven, Python and Gradle, in that order")
+                         f"{MARKER} discovery lists Maven, Python and Gradle, in that order")
 
     def test_every_recognise_has_the_same_five_parameters(self):
         for module in TECHNOLOGY_MODULES.values():
@@ -119,7 +120,7 @@ class TechnologyModulesTest(unittest.TestCase):
         _, found = imports(PACKAGE / "proposal.py")
         scanning = [module for level, module, _ in found if level == 0 and module
                     and module.split(".")[0] in {"importlib", "pkgutil", "os", "glob"}]
-        self.assertEqual(scanning, [], f"{MARKER} proposal.py lists the technologies by hand and scans no folder")
+        self.assertEqual(scanning, [], f"{MARKER} proposal.py delegates discovery and scans no folder")
 
 
 class ProposeOrderTest(unittest.TestCase):
@@ -129,7 +130,7 @@ class ProposeOrderTest(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def run_with(self, *technologies, **given):
-        with mock.patch.object(proposal, "TECHNOLOGIES", technologies):
+        with mock.patch.object(proposal, "recognisers", return_value=technologies):
             return propose(self.folder, ["README.md"], lambda name: "", **given)
 
     def test_a_dict_first_is_what_propose_returns(self):
@@ -150,7 +151,7 @@ class ProposeOrderTest(unittest.TestCase):
         def never(root, names, read, project, tracked):
             self.fail(f"{MARKER} nothing after a dict is tried")
 
-        with mock.patch.object(proposal, "TECHNOLOGIES", (first, never)):
+        with mock.patch.object(proposal, "recognisers", return_value=(first, never)):
             found = propose(str(root), names, read, tracked)
             self.assertIs(found, expected, f"{MARKER} propose returns the dict of the first technology")
             self.assertEqual(len(calls), 1, f"{MARKER} the first technology is asked once")

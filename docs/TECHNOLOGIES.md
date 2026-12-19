@@ -1,56 +1,49 @@
-# Adding a technology to init's proposals
+# Adding a technology to Verrun
 
-init proposes a `verrun.toml` for a repository it recognises. Each technology is one module in `src/verrun`:
-`proposal_maven.py`, `proposal_gradle.py` and `proposal_python.py`. What at least two of them use is in
-`proposal_common.py`. There is no subfolder: `engine_identity` counts only the `.py` files directly in `src/verrun`.
+To add a build proposal, add **one file** under `src/verrun/technologies/`, plus tests and documentation.
+The installed package discovers its direct Python modules when it first needs proposals or starters.
+There is no registration list. Keep helpers shared by two or more modules in `verrun.proposal_common`.
 
-## What a module gets and returns
+## Module contract
 
-A module has one public function, `recognise(root, names, read, project, tracked)`, and `__all__ = ["recognise"]`. It may also have a `starter`, described below; `recognise` stays the only exported name.
+Optional `BUILD_SCRIPT_LANGUAGES` metadata is a tuple of (file suffix, display language) pairs. Init categorises matching files as build scripts and counts them under the given language. Longer suffixes take priority; duplicate suffixes are rejected.
 
-- `root`: the repository folder, as a `Path`.
-- `names`: the files Git tracks or would track that init may read.
-- `read`: `read(name)` gives the text of a file. A long file is cut, and the text then ends in a
-  `[... cut at N bytes]` marker: a module that needs the whole file must look for it, as the Gradle module does.
-  It gives None for a symlink, binary data or text that looks like a credential. Treat None as unreadable.
-- `project`: the project name, taken from the folder name.
-- `tracked`: every file Git tracks or would track, or None. Ignore it when you do not need it.
+```python
+__all__ = ["recognise"]
+ORDER = 40
 
-It returns one of three things:
+def recognise(root, names, read, project, tracked):
+    if "example.build" not in names:
+        return None
+    return "its example build has no supported test reports"
+```
 
-- a dict with `shape`, `text`, `evidence` and `commands`: the proposal;
-- a sentence with the reason there is no proposal, which init shows to the person;
-- None, when the repository is not of this technology and there is nothing to say.
+- Give the file an importable name and a unique integer `ORDER`. Lower numbers run first.
+  Maven uses 10, Python 20 and Gradle 30. A tie or invalid module stops discovery and names the file.
+- Use the five parameters shown above. `root` is a Path and `project` is the cleaned folder name.
+  `names` lists readable candidates. `tracked` includes excluded names too, or can be None.
+- Get text from `read(name)`. Treat None as unreadable. If a complete file matters, check for the
+  `[... cut at N bytes]` suffix as the Gradle module does.
+- Return a dict with `shape`, `text` (the proposed TOML), `evidence` and `commands` for a match.
+  The first dict wins. Return a sentence to explain an unsupported layout, or None for an unrelated repo.
+  If no module matches, init joins the reasons or uses the existing fallback sentence.
 
-## What a module may do
+## Optional starter
 
-A module only proposes. It runs no command and writes no file; `starter` only returns text. A person accepts the proposal, at a terminal or
-with `verrun init --accept-proposal`.
-The engine alone runs the commands and judges RED and GREEN.
+Provide `starter(project, about)`, a `STARTER` label and a unique integer `STARTER_ORDER`.
+The menu uses a separate order, currently Python 10 and Maven 20. The function returns the files
+it owns and a mapping of all files to their text. Include source, a passing test, any build file
+and the appropriate ignore rules. Verify that your proposal recognises the generated project.
 
-A module may also have `starter(project, about)` and a `STARTER` label, for `init` in an empty repository. `starter` returns the files it owns and every file as text: a source file, one passing test, a build file if the technology needs one and a `.gitignore` for its build output. The project must be recognised by the module's own `recognise`. The text lives in the module, shared parts in `proposal_common`, and `init` lists the module in `STARTERS` by hand.
+## Review and verification
 
-A module imports only the standard library and `proposal_common`. The import test also rejects `subprocess`,
-`importlib` and `__import__`, although the first two are standard library, because a module runs no command and
-imports nothing by name. A helper moves into `proposal_common` only when two modules use it.
-
-## Where it is listed, and why order matters
-
-Add the function by hand to the tuple `TECHNOLOGIES` in `src/verrun/proposal.py`. No folder is scanned.
-`propose` tries the functions in order: the first dict is the proposal, each sentence becomes part of the reason,
-and None adds nothing. A repository that fits two technologies gets the first one's proposal, so put a technology
-that is easy to confuse with another after it. Gradle is last for that reason.
-
-## The tests a new technology needs
-
-- Proposal tests like those in `tests/test_proposal.py`: one for the dict, one for each sentence it can return,
-  and one for None.
-- An entry for the module in `tests/test_technologies.py`: the order of `TECHNOLOGIES`, the five parameters, the
-  imports and `__all__`.
-
-## The RED test file and the suite
-
-RED needs a report whose suite matches the approved test file, and GREEN must report the same test under the same
-module, suite, class and name. Both must write JUnit XML. Using one runner for both is the simplest way.
-A proposal alone cannot add a technology whose reports do not do this. pytest is one: it names every suite
-`pytest`, so the suite does not match a test file.
+- Modules ship as trusted engine code. Use standard library imports and `verrun.proposal_common` only.
+  Keep subprocess, importlib, builtins and dynamic imports out of modules. Run no commands and write no files.
+  Source checks help enforce the convention. They provide no isolation for untrusted Python.
+- The owner accepts the proposal. The engine runs commands and decides RED and GREEN.
+  Both runs need JUnit XML and a stable module, suite, class and test identity.
+  RED also needs the suite to identify one approved file. A runner that names every suite
+  `pytest` needs additional verification support.
+- Test each match, refusal and non-match, priority in mixed projects and any starter.
+  See `tests/test_technology_discovery.py` for a package extended with a single file,
+  and `tests/test_technologies.py` for the contract covered by TECHNOLOGIES.md.
