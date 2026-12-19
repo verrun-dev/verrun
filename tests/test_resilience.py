@@ -577,8 +577,9 @@ class TestCorrectionRouteTest(Fixture):
 
     def test_a_new_baseline_drops_the_production_changes_that_were_set_aside(self):
         flow = self.stopped_with_changed_tests_that_pass_before_the_fix()
-        workflow = self.root / ".verrun/WORKFLOW.md"
-        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
+        policy = self.root / ".verrun/policies/architecture.md"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text((policy.read_text() if policy.is_file() else "") + "\nA changed rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()
@@ -601,8 +602,8 @@ class TestCorrectionRouteTest(Fixture):
             flow.advance()
         self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
         calls = len(self.providers.seen)
-        workflow = self.root / ".verrun/WORKFLOW.md"
-        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
+        limit = flow.cfg["verrun"]["max_correction_iterations"]
+        flow.cfg["verrun"].update(max_correction_iterations=limit + 1)
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()

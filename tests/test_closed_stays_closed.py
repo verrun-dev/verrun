@@ -79,7 +79,7 @@ class Final(by_hand.Closing):
         path.write_text(path.read_text() + "changed by the owner\n")
 
     def change_policy(self):
-        path = self.root / ".verrun/policies/cost.md"
+        path = self.root / ".verrun/policies/architecture.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((path.read_text() if path.is_file() else "") + "\nSynthetic policy change.\n")
 

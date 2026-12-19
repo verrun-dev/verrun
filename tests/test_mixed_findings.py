@@ -327,8 +327,9 @@ class ResumeTest(MixedFixture):
     def test_a_new_baseline_removes_the_waiting_step(self):
         flow = self.waiting(self.start(mixed(TEST_ONLY, PRODUCTION)))
         self.assertIn(KEY, flow.data, f"{MARK} the implementation step waits")
-        workflow = self.root / ".verrun/WORKFLOW.md"
-        workflow.write_text(workflow.read_text() + "\nA changed rule.\n")
+        policy = self.root / ".verrun/policies/architecture.md"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text((policy.read_text() if policy.is_file() else "") + "\nA changed rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted", msg=f"{MARK} fixture: the baseline drifted"):
                 flow.prepare()

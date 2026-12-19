@@ -110,7 +110,7 @@ class OpenTasks(committing.Committing):
         (folder / "result.json").write_text(json.dumps(QUOTA))
 
     def change_policy(self):
-        path = self.root / ".verrun/policies/cost.md"
+        path = self.root / ".verrun/policies/architecture.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((path.read_text() if path.is_file() else "") + "\nSynthetic policy change.\n")
 

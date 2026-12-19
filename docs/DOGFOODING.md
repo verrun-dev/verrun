@@ -64,6 +64,12 @@ gives the code on `verrun/ID` another digest; that is the candidate, and it must
 Upgrade the controller between tasks, not during one: a new release has other guarded modules and prompts, so an
 open task then needs `verrun approve ID --baseline` once.
 
+Maintainer note for tests: a test that needs policy drift changes an effective policy, one that is in the policy
+hash, such as `.verrun/policies/architecture.md`, and not `WORKFLOW.md` or a reviewer policy. A test of plan and
+review reuse changes a hashed controller setting that leaves the plan and review prompts unchanged: it raises
+`max_correction_iterations` by one, which keeps the replay within the plan revision limit, so the same plan and
+reviews are reused with no new model calls.
+
 ## What Git ignores
 
 `.verrun/.gitignore` keeps `.verrun/local/` (task state, model reports, build evidence) and
