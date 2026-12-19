@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from .proposal_common import JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, resources
+from .proposal_common import JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources
 
 __all__ = ["recognise"]
 
@@ -161,7 +161,6 @@ def recognise(root, names, read, project, tracked):
     wrapper = ["./gradlew", "--no-daemon", "--console=plain"]
     red = [*wrapper, ":{module}:test" if modules else "test", "--tests", "{suite}"]
     verify = [*wrapper, "clean", "build"]
-    groups = ", ".join(f"{json.dumps(module)} = {json.dumps(f'{module}/{GRADLE_REPORTS}')}" for module in tested)
     top = existing(root, (*settings, *builds, "gradle.properties", "gradlew", *ROOT_FILES))
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
@@ -172,7 +171,7 @@ def recognise(root, names, read, project, tracked):
         'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
-        "reports = { " + (groups or f"tests = {json.dumps(GRADLE_REPORTS)}") + " }", "",
+        *report_lines(tested, GRADLE_REPORTS), "",
         "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]

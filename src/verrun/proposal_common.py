@@ -21,6 +21,14 @@ def array(values):
     return "[" + ", ".join(json.dumps(value) for value in values) + "]"
 
 
+def report_lines(modules, pattern):
+    """Dotted keys keep long report maps readable and valid on Python 3.11 (TOML 1.0)."""
+    groups = [f"{json.dumps(module)} = {json.dumps(f'{module}/{pattern}')}" for module in modules]
+    if len(groups) > 2:
+        return ["reports." + group for group in groups]
+    return ["reports = { " + (", ".join(groups) or f"tests = {json.dumps(pattern)}") + " }"]
+
+
 def existing(root, names):
     return [name for name in names if (root / name).is_file() and not (root / name).is_symlink()]
 

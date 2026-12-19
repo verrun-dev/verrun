@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from .proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, resources,
+from .proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources,
                               starter_documents)
 
 __all__ = ["recognise"]
@@ -131,7 +131,6 @@ def recognise(root, names, read, project, tracked):
     verify = ["mvn", "-B", "-ntp", "clean", "verify"]
     tested = [module for module in modules if any(name.startswith(module + "/src/test/") for name in tests)]
     untested = [module for module in modules if module not in tested]
-    groups = ", ".join(f"{json.dumps(module)} = {json.dumps(f'{module}/{reports}')}" for module in tested)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         'build_directories = ["target"]', "",
@@ -142,7 +141,7 @@ def recognise(root, names, read, project, tracked):
         'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "MAVEN"', f"argv = {array(verify)}", *java, 'uses = ["maven"]',
-        "reports = { " + (groups or f"tests = {json.dumps(reports)}") + " }", "",
+        *report_lines(tested, reports), "",
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],

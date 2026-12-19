@@ -119,6 +119,28 @@ class ReportsTest(Repository):
         self.assertIn("# the checks of the shop, kept by hand\n[[quality.checks]]", written)
         self.assertIn("Written: 1 line of .verrun/verrun.toml", output)
 
+    def test_generated_report_rows_can_grow_and_shrink_without_changing_other_settings(self):
+        original = self.accept()
+        extra = [f"{name}/src/test/java/T.java" for name in ("m2", "m3")]
+        for file in extra:
+            self.put(file, "class T {}\n")
+        expanded = self.today()
+        self.assertEqual(expanded.count('reports."'), 3)
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, self.shared().decode()), (0, expanded), output)
+        for file in extra:
+            (self.root / file).unlink()
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, self.shared().decode()), (0, original), output)
+
+    def test_user_comments_between_report_rows_are_never_overwritten(self):
+        for name in ("m2", "m3"):
+            self.put(f"{name}/src/test/java/T.java", "class T {}\n")
+        original = self.accept(change=('reports."m2"', '# keep this\nreports."m2"'))
+        (self.root / "m2/src/test/java/T.java").unlink()
+        _, output = self.review(ask=YES)
+        self.assertEqual(self.shared().decode(), original, output)
+
     def test_no_leaves_the_file_byte_for_byte(self):
         self.accept(change=self.THREE)
         before = self.shared()

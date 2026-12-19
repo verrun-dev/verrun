@@ -89,13 +89,11 @@ class MavenModuleReportsTest(unittest.TestCase):
         self.assertEqual(len(found["evidence"]), 5,
                          f"{MARKER} the evidence gets exactly one more line: {found['evidence']}")
 
-    def test_maven_every_module_tested_keeps_todays_proposal(self):
+    def test_maven_every_module_tested_gets_one_report_line_per_module(self):
         found = proposal(tree(self.folder / "shop", maven_modules({"api", "core", "web"})))
         self.assertIsInstance(found, dict, found)
-        expected = ('reports = { "api" = "api/target/surefire-reports/TEST-*.xml", '
-                    '"core" = "core/target/surefire-reports/TEST-*.xml", '
-                    '"web" = "web/target/surefire-reports/TEST-*.xml" }')
-        self.assertIn(expected, found["text"].split("\n"), found["text"])
+        expected = [f'reports."{name}" = "{name}/{SUREFIRE}"' for name in ("api", "core", "web")]
+        self.assertEqual([line for line in found["text"].splitlines() if line.startswith("reports.")], expected)
         self.assertEqual(len(found["evidence"]), 4, found["evidence"])
         self.assertEqual(untested_lines(found, "api", "web"), [], found["evidence"])
 

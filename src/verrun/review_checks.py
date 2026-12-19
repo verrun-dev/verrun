@@ -8,6 +8,7 @@ of the project is run, no model is called, and nothing outside the four tables b
 import json
 import re
 import tomllib
+from typing import NamedTuple
 
 from . import initialize
 from .cli import cli
@@ -93,13 +94,27 @@ def segment(lines, header, nth):
     return (start, len(lines)) if start is not None else None
 
 
-def single_line(lines, header, nth, key, value):
-    """(line number, indent, text of the value, trailing comment) where the key stands as key = value on one line
-    whose whole value is the one given; otherwise None."""
+class Assignment(NamedTuple):
+    number: int
+    indent: str
+    text: str
+    comment: str
+
+
+def assignment(lines, header, nth, key, value):
+    """A complete single assignment or a contiguous group of generated, uncommented report keys."""
     place = segment(lines, header, nth)
     if place is None:
         return None
     for number in range(place[0] + 1, place[1]):
+        if key == "reports" and isinstance(value, dict) and lines[number].lstrip().startswith("reports."):
+            # Never consume an owner's comments, interleaved settings or a partial group.
+            block = [line.rstrip("\r\n") for line in lines[number:min(number + len(value), place[1])]]
+            indent = block[0][:len(block[0]) - len(block[0].lstrip())]
+            expected = [f"reports.{json.dumps(name)} = {json.dumps(path)}" for name, path in value.items()]
+            if block != [indent + line for line in expected]:
+                return None
+            return Assignment(number, indent, "\n".join(expected), "")
         match = re.match(rf"^(\s*){re.escape(key)}\s*=\s*(.*?)\s*$", lines[number].rstrip("\r\n"))
         if not match:
             continue
@@ -119,7 +134,7 @@ def single_line(lines, header, nth, key, value):
             except tomllib.TOMLDecodeError:
                 continue
         text = re.match(rf"^\s*{re.escape(key)}\s*=\s*(.*?)\s*$", body[:cut]).group(1)
-        return number, match.group(1), text, body[cut:].strip()
+        return Assignment(number, match.group(1), f"{key} = {text}", body[cut:].strip())
     return None
 
 
@@ -128,26 +143,31 @@ def lines_of(text):
 
 
 def plan(found, accepted_text, today_text):
-    """Each difference as one that can be written (its new line) or one to change by hand (the exact line)."""
+    """Each difference as a replacement or a suggestion to apply by hand."""
     mine, new = lines_of(accepted_text), lines_of(today_text)
     for item in found:
-        old = single_line(mine, *item["loc_accepted"], item["key"], item["accepted"]) if item["in_accepted"] else None
-        now = single_line(new, *item["loc_today"], item["key"], item["today"]) if item["in_today"] else None
-        item["shown_accepted"] = old[2] if old else json.dumps(item["accepted"])
-        item["shown_today"] = now[2] if now else json.dumps(item["today"])
-        item["writable"] = bool(old and now and item["in_accepted"] and item["in_today"])
-        item["line"] = (f"{old[1]}{item['key']} = {now[2]}" + (f"  {old[3]}" if old[3] else "")) if item["writable"] else (
-            f"{item['key']} = {item['shown_today']}" if item["in_today"] else None)
-        item["number"] = old[0] if item["writable"] else None
+        key = item["key"]
+        old = assignment(mine, *item["loc_accepted"], key, item["accepted"]) if item["in_accepted"] else None
+        now = assignment(new, *item["loc_today"], key, item["today"]) if item["in_today"] else None
+        item["shown_accepted"] = old.text if old else f"{key} = {json.dumps(item['accepted'])}"
+        item["shown_today"] = now.text if now else f"{key} = {json.dumps(item['today'])}"
+        item["writable"] = bool(old and now)
+        item["line"] = item["shown_today"] if item["in_today"] else None
+        if old and now:
+            item["number"] = old.number
+            item["length"] = len(old.text.splitlines())
+            item["line"] = "\n".join(old.indent + line for line in now.text.splitlines())
+            if old.comment:
+                item["line"] += "  " + old.comment
     return found
 
 
 def text_of_difference(item):
     lines = [f"{item['table']} · {item['key']} differs from today's proposal"]
     if item["in_accepted"]:
-        lines.append(f"  - {item['key']} = {item['shown_accepted']}")
+        lines.extend("  - " + line for line in item["shown_accepted"].splitlines())
     if item["in_today"]:
-        lines.append(f"  + {item['key']} = {item['shown_today']}")
+        lines.extend("  + " + line for line in item["shown_today"].splitlines())
     elif item["in_accepted"]:
         lines.append("  + (today's proposal does not set it)")
     if item["why"]:
@@ -195,8 +215,14 @@ def write(root, engine, expected, found, today_text, out):
     lines = lines_of(before.decode())
     for item in found:
         if item["writable"]:
-            ending = lines[item["number"]][len(lines[item["number"]].rstrip("\r\n")):]
-            lines[item["number"]] = item["line"] + ending
+            start = item["number"]
+            stop = start + item["length"]
+            end = lines[stop - 1]
+            ending = end[len(end.rstrip("\r\n")):]
+            # Keep list indices stable for all remaining edits, even when a group grows or shrinks.
+            lines[start] = item["line"].replace("\n", ending or "\n") + ending
+            for number in range(start + 1, stop):
+                lines[number] = ""
     atomic_write(path, "".join(lines).encode(), path.stat().st_mode & 0o777)
     try:
         initialize.load_project(root, engine)
