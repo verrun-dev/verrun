@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha, now, require, safe_path, selected, sha
-from . import commit
+from . import checkpoints, commit
 from .commit import compare
 from .quality import Quality
 from .rules import blocking_findings
@@ -69,25 +69,6 @@ class ValidatedReuse:
     evidence: tuple[tuple[str, str], ...]
 
 
-def checked_files(flow, checkpoint, stage, candidate):
-    records = flow.checked_quality_records(checkpoint)
-    require(records and all(record.get("passed") is True and record.get("candidate") == candidate
-                            and not record.get("missing") and not record.get("reason") for record in records),
-            "No complete passing verification checkpoint")
-    folder = records[0].get("evidence")
-    require(isinstance(folder, str) and folder.startswith(stage + "-evidence-")
-            and all(record.get("evidence") == folder for record in records), "Inconsistent verification checkpoint")
-    directory = safe_path(flow.state.directory, folder)
-    require(directory.is_dir(), "Verification evidence directory is missing")
-    files = set()
-    for path in directory.rglob("*"):
-        require(not path.is_symlink(), "Linked verification evidence")
-        if path.is_file():
-            files.add(path.relative_to(flow.state.directory).as_posix())
-    require(files and files == set(checkpoint["evidence"]), "Verification evidence manifest is incomplete")
-    return records, checkpoint["evidence"]
-
-
 def verify_reuse(flow, comparison):
     """Prove that the same-parent candidate has complete, current, reusable evidence."""
     data = flow.data
@@ -107,22 +88,21 @@ def verify_reuse(flow, comparison):
     policy, options = data["policy_hash"], flow.cfg["quality"]
     runtime = flow.quality.runtime_identity(flow.root)
     accepted = data.get("red_tests") if flow.red_route() else None
-    keys = [("green", candidate, json_sha(["green", parent, candidate, options, runtime, policy,
-                                          *([accepted] if accepted else [])]))]
+    keys = [("green", candidate, checkpoints.key("green", parent, candidate, options, runtime, policy, accepted=accepted))]
     if flow.red_route():
         require(accepted and data.get("red_test_text"), "No locked RED identity")
         red_candidate = json_sha({"baseline": data["baseline"]["fingerprint"], "edits": flow.tests_in_red()})
-        keys.append(("red", red_candidate, json_sha(["red", parent, red_candidate, options, runtime, policy])))
+        keys.append(("red", red_candidate, checkpoints.key("red", parent, red_candidate, options, runtime, policy)))
     evidence = {}
     for stage, fingerprint, key in keys:
         checkpoint = data.get("quality_checkpoints", {}).get(key)
-        require(checkpoint and checkpoint.get("policy_hash") == policy, "No current runtime and policy checkpoint")
-        records, files = checked_files(flow, checkpoint, stage, fingerprint)
-        evidence.update(files)
+        require(checkpoints.current(checkpoint, policy), "No current runtime and policy checkpoint")
+        records = checkpoints.checked_records(flow.state.directory, checkpoint, parent, policy,
+                                              stage=stage, candidate=fingerprint, complete=True, passing=True)
+        evidence.update(checkpoint["evidence"])
         if stage == "green":
-            require(any(record.get("tests", 0) > 0 for record in records)
-                    and all(not any(record.get(k, 0) for k in ("failures", "errors", "skipped"))
-                            for record in records), "GREEN test outcomes are incomplete")
+            require(any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),
+                    "GREEN test outcomes are incomplete")
             require(any(record.get("baseline_inventory") for record in records), "No baseline test inventory")
             if accepted:
                 require(any(record.get("negative_red") for record in records), "No negative RED control")

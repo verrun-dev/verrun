@@ -265,6 +265,15 @@ verrun reverify F001 --from-commit a1b2c3d
   `NOT_APPROVED` says it has not been approved for delivery. The nested comparison reports historical evidence,
   not an approval of the new commit. There is no automatic commit or branch replacement from `reverify`.
 
+### What a verification checkpoint covers
+
+Workflow and reverify use the same key for a check. It binds the stage, baseline commit, candidate,
+quality settings, runtime and policy, plus accepted RED identities or the preview suite when applicable.
+Before reusing results, Verrun checks that every record belongs to that run and that the whole evidence
+directory matches the recorded file names and SHA-256 digests. A missing, linked, changed or extra file
+blocks reuse. A permitted missing optional runtime is shown in the live review and cannot be replayed.
+A tests-first preview may record a failure. It cannot satisfy RED or GREEN.
+
 ### Following a task in your IDE
 
 To see the tests and the code arrive while Verrun works, turn the IDE worktree on once:

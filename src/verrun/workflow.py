@@ -15,7 +15,7 @@ import time
 
 from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
-from . import call_budget, corrections
+from . import call_budget, checkpoints, corrections
 from .corrections import NO_CORRECTION, WRITERS
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
@@ -1765,14 +1765,11 @@ class Workflow(Rules):
         self.data.pop("plan_review_round", None)
         self.data.pop(REREVIEW_EARLIER, None)
 
-    def checked_quality_records(self, checkpoint):
-        require(checkpoint.get("baseline_commit") == self.data["baseline"]["commit"],
-                "Cached verification evidence belongs to another baseline parent")
-        for path, digest in checkpoint["evidence"].items():
-            evidence = safe_path(self.state.directory, path)
-            require(evidence.is_file() and sha(evidence.read_bytes()) == digest,
-                    "Cached verification evidence differs")
-        return checkpoint["records"]
+    def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
+        return checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
+                                           self.data["policy_hash"], stage=stage, candidate=candidate,
+                                           complete=isinstance(self.quality, Quality),
+                                           passing=stage in {"red", "green"} if passing is None else passing)
 
     def store_derived(self, found):
         owners = self.data.pop("derived", {})
@@ -1796,13 +1793,13 @@ class Workflow(Rules):
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
 
         def checkpoint_key():
-            return json_sha([stage, self.data["baseline"]["commit"], self.candidate_hash(), options, runtime_identity, policy,
-                             *([accepted] if accepted else []), *([suite] if suite else [])])
+            return checkpoints.key(stage, self.data["baseline"]["commit"], self.candidate_hash(), options,
+                                   runtime_identity, policy, accepted=accepted, suite=suite)
 
         key = checkpoint_key()
         verified = self.data.get("quality_checkpoints", {}).get(key)
-        if verified and verified.get("policy_hash") == policy:
-            records = self.checked_quality_records(verified)
+        if checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage):
+            records = self.checked_quality_records(verified, stage=stage, candidate=self.candidate_hash())
             self.data.setdefault("reused", []).append("check:" + stage)
             progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
             return records
@@ -1908,20 +1905,13 @@ class Workflow(Rules):
             progress.say(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}")
             if not item["passed"] and (first := first_failure(item)):
                 progress.say(f"  first failure: {first}")
-        if stage == TESTS_FIRST_STAGE:
-            # A failed run with a test report is a result worth reusing; a run that was not made is not.
-            savable = bool(records) and all(item["outcome"] != "not run" and not item.get("no_report")
-                                            for item in records)
-        else:
-            savable = bool(records) and all(item["passed"] and not item.get("missing") for item in records)
-        if savable:
-            self.data.setdefault("quality_checkpoints", {})[key] = {
-                "policy_hash": policy,
-                "baseline_commit": self.data["baseline"]["commit"],
-                "records": records,
-                "evidence": {p.relative_to(self.state.directory).as_posix(): sha(p.read_bytes())
-                             for p in evidence.rglob("*") if p.is_file()},
-            }
+        # Save unavailable optional checks for the live review only. They never qualify for replay.
+        checkpoint = {"policy_hash": policy, "baseline_commit": self.data["baseline"]["commit"], "records": records}
+        if checkpoints.reusable(checkpoint, stage) or (
+                isinstance(self.quality, Quality) and stage == "green" and records
+                and all(item["passed"] is True for item in records)):
+            checkpoint["evidence"] = checkpoints.evidence_manifest(self.state.directory, evidence)
+            self.data.setdefault("quality_checkpoints", {})[key] = checkpoint
         self.state.save()
         return records
 
@@ -2166,20 +2156,27 @@ class Workflow(Rules):
                 return (identity and folder.startswith(f"{stage}-evidence-")
                         and (expected is None or identity == expected) and all(record["passed"] for record in records))
 
+            runtime = self.quality.runtime_identity(self.root) if real else None
+            accepted = self.data.get("red_tests") if stage == "green" and self.red_route() else None
+            identity = checkpoints.key(stage, self.data["baseline"]["commit"], checkpoint_fingerprint,
+                                       self.cfg["quality"], runtime, self.data["policy_hash"], accepted=accepted)
+            checkpoint = self.data.get("quality_checkpoints", {}).get(identity)
             for key, records in reversed(batches.items()):
                 if matches(key, records, fingerprint):
+                    if real:
+                        require(checkpoint and key[0] == checkpoint_fingerprint,
+                                "No current runtime and policy checkpoint")
+                        checked = self.checked_quality_records(checkpoint, stage=stage, candidate=key[0],
+                                                               passing=not any(r.get("missing") for r in records))
+                        require(checked == records, "Live verification records differ from the checkpoint")
                     return key, records
 
-            # A new approval clears the gate history but can reuse checkpoints of those exact inputs.
-            for checkpoint in reversed(self.data.get("quality_checkpoints", {}).values()):
-                records = checkpoint["records"]
-                if (not records or checkpoint.get("policy_hash") != self.data["policy_hash"]
-                        or checkpoint.get("baseline_commit") != self.data["baseline"]["commit"]):
-                    continue
+            # A new approval clears the gate history. Only a reusable checkpoint of these exact inputs can supply it.
+            if checkpoints.current(checkpoint, self.data["policy_hash"]) and checkpoints.reusable(checkpoint, stage):
+                records = self.checked_quality_records(checkpoint, stage=stage, candidate=checkpoint_fingerprint)
                 key = records[0]["candidate"], records[0]["evidence"]
-                if matches(key, records, checkpoint_fingerprint) and all(
-                        (record["candidate"], record["evidence"]) == key for record in records):
-                    return key, self.checked_quality_records(checkpoint)
+                if matches(key, records, checkpoint_fingerprint):
+                    return key, records
             return None
 
         green = passed_batch("green", candidate, candidate)

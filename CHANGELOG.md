@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workflow and reverify now validate the same checkpoint bindings and complete evidence manifests before reuse. A changed, extra or linked file blocks review. This policy change requires fresh baseline approval.
+
 - Reverify changed tests or a rebased candidate on an unplanned RED route with fresh human binding, RED, GREEN, baseline inventory and independent review; park changed scope, stale refinement and unsupported routes. Guard reverify and its comparison dependency in approval hashes; existing approvals require renewal. Match historical commits by exact content and parent rather than a copied candidate trailer.
 
 - `verrun reverify ID --from-commit SHA` records separate immutable attempts, reuses checked same-parent evidence, and runs new GREEN and independent review for production-only edits. Changed tests or parent park for fresh approval and verification; VERIFIED is not final approval.

@@ -74,6 +74,7 @@ class Runner(Quality):
         return [copy.deepcopy(found)]
 
     def green(self, task, workspace, evidence, before, edited):
+        (evidence / "synthetic.stdout.log").write_text("synthetic GREEN output")
         records = [{"gate": f"DIFF-{number}", "passed": True} for number, _ in enumerate(sorted(edited), start=1)]
         for check in self.cfg["quality"]["checks"]:
             if required(check, task):

@@ -180,6 +180,33 @@ class WholeFlowTest(PythonProject):
 
 
 class ReverifyTest(PythonProject):
+    def test_live_review_and_reverify_share_complete_evidence_validation(self):
+        from verrun.core import Blocked, State, load_config
+        from verrun.intake import load_tasks
+        from verrun.reverify import comparison_decision, verify_reuse
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        self.ok("commit", "F001")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        load_tasks(self.root, cfg)
+        task = cfg["tasks"]["F001"]
+        directory = self.root / ".verrun/local/F001"
+        state = State(directory, task)
+        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg))
+        comparison, _ = comparison_decision(self.root, flow.data, self.git("rev-parse", "verrun/F001"))
+        self.assertIn("GREEN", flow.quality_summary())
+        verify_reuse(flow, comparison)
+        green = next(entry for entry in flow.data["quality_checkpoints"].values()
+                     if entry["records"][0]["evidence"].startswith("green-evidence-"))
+        path = directory / next(iter(green["evidence"]))
+        before = flow.data["stage"]
+        path.write_bytes(path.read_bytes() + b"tampered")
+        for check in (flow.quality_summary, lambda: verify_reuse(flow, comparison)):
+            with self.assertRaisesRegex(Blocked, "Cached verification evidence differs"):
+                check()
+        self.assertEqual(flow.data["stage"], before)
+
     def test_same_content_and_parent_creates_verified_not_approved_attempt_without_models(self):
         from verrun.core import State, load_config
         from verrun.intake import load_tasks
