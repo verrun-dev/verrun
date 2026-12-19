@@ -254,8 +254,12 @@ verrun reverify F001 --from-commit a1b2c3d
 - When only approved production file contents changed with the same parent, Verrun verifies the old locked RED,
   runs fresh GREEN (including its negative RED control) and asks for the additional independent final review.
   It never starts an automatic correction writer. An unattended candidate check is refused without enforced OS isolation.
-- Changed tests, parent, modes, scope or missing evidence park the attempt. Fresh RED, GREEN, inventory and approvals
-  are needed for changed tests or parent; this command does not yet execute that route.
+- Changed tests or parent on an unplanned RED route can run fresh verification when the checkout matches the exact
+  candidate parent, refinement inputs and policy remain valid, and the proposed files preserve existing test lines
+  and scope. The owner confirms the new baseline and exact candidate diff before checks. RED, GREEN, baseline
+  inventory and negative RED run anew, followed by independent review with new model-call consent. No previous
+  approval or gate is copied. Changes to modes, scope, refinement inputs, policy, planned routes, exact existing
+  test-line updates and derived files still park for fresh refinement or verification.
 - New attempt records live separately under the original task's `attempts/N` directory. No historical state or
   approval is replaced. `VERIFIED` says the new attempt passed its checks and independent review;
   `NOT_APPROVED` says it has not been approved for delivery. The nested comparison reports historical evidence,

@@ -224,7 +224,9 @@ class ReverifyTest(PythonProject):
                 source = other / PRODUCTION
                 source.write_text(source.read_text().replace("return a + b", "return b + a"))
                 self.git("-C", str(other), "add", PRODUCTION)
-                self.git("-C", str(other), "commit", "--amend", "--no-edit")
+                # Newer amend keeps the old trailer; lookup must not mistake it for verified content.
+                with patch.dict("os.environ", {"GIT_COMMITTER_DATE": "2035-01-01T00:00:00+00:00"}):
+                    self.git("-C", str(other), "commit", "--amend", "--no-edit")
                 candidate = self.git("-C", str(other), "rev-parse", "HEAD")
                 code, output = self.cli("reverify", "F001", "--from-commit", candidate, "--json", model_answer=False)
                 self.assertEqual(code, 1, output)
@@ -241,6 +243,99 @@ class ReverifyTest(PythonProject):
                 self.assertEqual((attempt["stage"], attempt["attempt_status"], attempt["approval"]),
                                  ("FINAL_APPROVAL_REQUIRED", "VERIFIED", "NOT_APPROVED"))
                 self.assertEqual(original.read_bytes(), old_bytes)
+            finally:
+                self.git("worktree", "remove", str(other))
+
+
+    def test_changed_tests_and_rebased_parent_require_fresh_human_binding_and_evidence(self):
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        self.ok("commit", "F001")
+        original = self.root / ".verrun/local/F001/state.json"
+        old_bytes = original.read_bytes()
+        old = json.loads(old_bytes)
+        parent = self.git("rev-parse", "HEAD")
+        old_ref = self.git("rev-parse", "verrun/F001")
+        stages = list(self.models.stages)
+        with tempfile.TemporaryDirectory() as temporary:
+            other = Path(temporary) / "candidate"
+            self.git("worktree", "add", "--detach", str(other), old_ref)
+            try:
+                test = other / TEST
+                test.write_text(test.read_text().replace('add(2, 2), 4', 'add(3, 3), 6'))
+                self.git("-C", str(other), "add", TEST)
+                self.git("-C", str(other), "commit", "--amend", "--no-edit")
+                candidate = self.git("-C", str(other), "rev-parse", "HEAD")
+                self.records.clear()
+                code, output = self.cli("reverify", "F001", "--from-commit", candidate, "--json", answer=False)
+                self.assertEqual(code, 1, output)
+                self.assertIn("approval declined", output)
+                self.assertEqual(self.records, [])
+                self.assertEqual(self.models.stages, stages)
+                refused = original.parent / "attempts/1/state.json"
+                refused_bytes = refused.read_bytes()
+                # A new clean parent changes an unrelated source file. The actual candidate is rebased on it.
+                (self.root / "src/other.py").write_text("# Unrelated baseline work\n")
+                self.git("add", "src/other.py")
+                self.git("commit", "-m", "unrelated baseline change")
+                new_parent = self.git("rev-parse", "HEAD")
+                self.git("-C", str(other), "rebase", "--onto", new_parent, parent)
+                rebased = self.git("-C", str(other), "rev-parse", "HEAD")
+                code, output = self.cli("reverify", "F001", "--from-commit", rebased, "--json")
+                self.assertEqual(code, 0, output)
+                attempt = json.loads((original.parent / "attempts/2/state.json").read_text())
+                self.assertEqual((attempt["attempt_status"], attempt["approval"]), ("VERIFIED", "NOT_APPROVED"))
+                self.assertEqual(attempt["baseline"]["commit"], new_parent)
+                self.assertEqual(attempt["approvals"]["baseline"]["binding"]["baseline_commit"], new_parent)
+                self.assertEqual(attempt["reverify_binding"]["binding"]["candidate_commit"], rebased)
+                self.assertNotEqual(attempt["red_test_text"], old["red_test_text"])
+                self.assertTrue(any(g.get("baseline_inventory") and g.get("negative_red") for g in attempt["gates"]))
+                self.assertTrue(any(g["gate"] == "TEST-RED" and g["passed"] for g in attempt["gates"]))
+                self.assertEqual(self.models.stages, [*stages, "final-review"])
+                self.assertEqual(original.read_bytes(), old_bytes)
+                self.assertEqual(refused.read_bytes(), refused_bytes)
+                self.assertEqual(self.git("rev-parse", "verrun/F001"), old_ref)
+            finally:
+                self.git("worktree", "remove", str(other))
+
+
+    def test_same_parent_changed_tests_pass_fresh_but_non_reproducing_test_parks(self):
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        self.ok("commit", "F001")
+        original = self.root / ".verrun/local/F001/state.json"
+        old_bytes = original.read_bytes()
+        old_ref = self.git("rev-parse", "verrun/F001")
+        stages = list(self.models.stages)
+        with tempfile.TemporaryDirectory() as temporary:
+            other = Path(temporary) / "candidate"
+            self.git("worktree", "add", "--detach", str(other), old_ref)
+            try:
+                test = other / TEST
+                test.write_text(test.read_text().replace('add(2, 2), 4', 'add(3, 3), 6'))
+                self.git("-C", str(other), "add", TEST)
+                self.git("-C", str(other), "commit", "--amend", "--no-edit")
+                candidate = self.git("-C", str(other), "rev-parse", "HEAD")
+                code, output = self.cli("reverify", "F001", "--from-commit", candidate, "--json")
+                self.assertEqual(code, 0, output)
+                verified = original.parent / "attempts/1/state.json"
+                verified_bytes = verified.read_bytes()
+                self.assertEqual(self.models.stages, [*stages, "final-review"])
+                # This changed regression passes even on the broken implementation, so GREEN/review must not run.
+                test.write_text(test.read_text().replace('add(3, 3), 6', 'add(3, 0), 3'))
+                self.git("-C", str(other), "add", TEST)
+                self.git("-C", str(other), "commit", "--amend", "--no-edit")
+                weak = self.git("-C", str(other), "rev-parse", "HEAD")
+                self.records.clear()
+                code, output = self.cli("reverify", "F001", "--from-commit", weak, "--json")
+                self.assertEqual(code, 1, output)
+                self.assertIn("Fresh RED did not demonstrate", output)
+                self.assertFalse(any(r["gate"].startswith("GREEN") for r in self.records))
+                self.assertEqual(self.models.stages, [*stages, "final-review"])
+                self.assertEqual(original.read_bytes(), old_bytes)
+                self.assertEqual(verified.read_bytes(), verified_bytes)
             finally:
                 self.git("worktree", "remove", str(other))
 

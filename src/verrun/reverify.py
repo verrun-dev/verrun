@@ -8,7 +8,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha, require, safe_path, sha
+from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha, now, require, safe_path, selected, sha
 from . import commit
 from .commit import compare
 from .quality import Quality
@@ -181,9 +181,14 @@ def comparison_decision(root, data, prefix):
 def production_attempt(flow, comparison, state_bytes, make_flow):
     """Verify a same-parent manual production edit; never run a correction writer."""
     data = flow.data
-    old = commit.recorded(flow.root, flow.candidate_hash())
-    require(old is not None, "A committed historical candidate is required for production-only reuse")
-    proof = verify_reuse(flow, compare(flow.root, data, old[0]))
+    # A manual amend can preserve the candidate trailer while changing its content.
+    # Find an exact local historical commit; a message alone is never evidence.
+    history = commit.text(flow.root, "log", "--all", "--max-count=100", "--format=%H",
+                          "--fixed-strings", f"--grep={commit.trailer(flow.candidate_hash())}", local_only=True)
+    original = next((item for sha in history.splitlines()
+                     if (item := compare(flow.root, data, sha))["content"] == "match"), None)
+    require(original is not None, "An exact committed historical candidate is required for production-only reuse")
+    proof = verify_reuse(flow, original)
     edits = dict(data["edits"])
     differences = comparison["differences"]
     require(differences and all(item["path"] in flow.task["implementation_files"]
@@ -241,3 +246,108 @@ def production_attempt(flow, comparison, state_bytes, make_flow):
     return {"attempt": number, "status": status, "approval": "NOT_APPROVED", "reason": reason,
             "route": "fresh_green_review", "source_state_sha256": sha(state_bytes),
             "comparison": comparison, "verified_candidate": new.data.get("verified_candidate") if status == "VERIFIED" else None}
+
+
+def fresh_candidate(flow, comparison):
+    """Resolve the exact changes against the supplied commit's actual parent, not the historical parent."""
+    require(not flow.planned() and flow.red_route() and not flow.test_updates() and not flow.cfg["quality"].get("derived"),
+            "Fresh verification needs re-refinement for planned, GREEN-only, exact test-update or derived routes")
+    require(flow.data.get("policy_hash") == flow.policy_hash(), "Policy changed; refine again before fresh verification")
+    candidate = comparison["commit"]
+    parent_line = commit.text(flow.root, "rev-list", "--parents", "-1", candidate, local_only=True).split()
+    require(len(parent_line) == 2 and parent_line[0] == candidate, "Candidate must have exactly one parent")
+    parent = parent_line[1]
+    baseline = identity(flow.root, flow.cfg)
+    require(baseline["commit"] == parent, "Check out the supplied candidate's parent before fresh verification")
+    require(flow.refinement_current(baseline, sha(flow.spec_path.read_bytes())),
+            "Refinement inputs changed; a fresh refinement is required")
+    require(not (problem := flow.scope_problem()), problem or "Invalid scope")
+    before = commit.tree(flow.root, parent, local_only=True)
+    after = commit.tree(flow.root, candidate, local_only=True)
+    manifest = baseline["manifest"]
+    require(not baseline["untracked"] and not commit.manifest_differences(flow.root, before, manifest, local_only=True)
+            and all(name in manifest for name in before if selected(flow.cfg, name)),
+            "Source checkout does not match the committed parent")
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    require(changed and set(changed) <= set(flow.task["test_files"]) | set(flow.task["implementation_files"]),
+            "Candidate changes files outside the approved scope")
+    require(all(name in after and after[name][0] == (before[name][0] if name in before else "100644")
+                and after[name][0] in {"100644", "100755"} for name in changed),
+            "Fresh verification requires regular files and unchanged executable modes, with no deletions")
+    blobs = commit.contents(flow.root, [after[name][1] for name in changed], local_only=True)
+    edits = {name: blobs[after[name][1]].decode("utf-8") for name in changed}
+    require(all(redact(text) == text and "\0" not in text for text in edits.values()), "Unsafe candidate content")
+    require(set(edits) & set(flow.task["test_files"]), "Fresh verification requires a changed test relative to the parent")
+    return baseline, edits
+
+
+def fresh_attempt(flow, comparison, state_bytes, make_flow, confirm):
+    """Fresh human-bound RED/GREEN/inventory and review; never reuse previous approvals or call a writer."""
+    baseline, edits = fresh_candidate(flow, comparison)
+    number, path = reserve(flow.state.directory)
+    # Start a genuinely empty workflow. Keep only the refinement whose inputs and policy still match.
+    state = State(path, deepcopy(flow.task), flow.pipeline)
+    state.data.update(stage="REFINED", refinement=deepcopy(flow.data["refinement"]), attempt=number,
+                      attempt_status="RUNNING", approval="NOT_APPROVED", source_state_sha256=sha(state_bytes),
+                      intervention="hand_edit")
+    state.save()
+    new = make_flow(state)
+    status, reason = "PARKED_HUMAN", "Fresh verification did not pass all gates and review"
+    try:
+        new.prepare()
+        require(new.data["baseline"] == baseline and new.data["policy_hash"] == flow.data["policy_hash"]
+                and new.data["task_hash"] == flow.data["task_hash"], "Verification subject changed")
+        # Validate the manual proposal with the same test-line and content rules as a writer's proposal.
+        tests = {name: content for name, content in edits.items() if name in new.task["test_files"]}
+        production = {name: content for name, content in edits.items() if name not in tests}
+        new.apply({"changes": [{"path": name, "content": text} for name, text in tests.items()]}, tests=True)
+        if production:
+            new.apply({"changes": [{"path": name, "content": text} for name, text in production.items()]}, tests=False)
+        expected = new.candidate_hash()
+        require(compare(new.root, new.data, comparison["commit"])["content"] == "match",
+                "Candidate differs from the supplied commit")
+        diff = new.diff_text()
+        require(redact(diff) == diff, "Cannot safely display the candidate diff")
+
+        def approve_candidate(label, binding):
+            subject = {**binding, "candidate_commit": comparison["commit"], "candidate_hash": expected,
+                       "diff_sha256": sha(diff.encode())}
+            accepted = confirm("fresh verification baseline and candidate", subject, diff)
+            if accepted:
+                require(new.candidate_hash() == expected and new.diff_text() == diff,
+                        "Candidate changed during confirmation")
+                new.data["reverify_binding"] = {"binding": subject, "at": now()}
+            return accepted
+
+        require(new.approve("baseline", approve_candidate), "Fresh human approval declined; no checks or models started")
+        # No model call is granted with the approval; normal extra-call consent governs review(s).
+        new.grant([])
+        new.write_context()
+        new.state.move("TEST_IMPLEMENTATION", "Human approved exact manual candidate for fresh verification")
+        new.data["edits"] = tests
+        new.data["set_aside"] = production
+        new.state.move("RED_VERIFICATION", "Fresh tests only; production changes set aside")
+        new.prepare()
+        new.implement("RED_VERIFICATION")
+        require(new.data["stage"] == "GREEN_VERIFICATION", "Fresh RED did not demonstrate the required assertion failure")
+        require(new.candidate_hash() == expected and new.has_approval("baseline"), "Fresh RED changed the approved candidate")
+        new.prepare()
+        new.implement("GREEN_VERIFICATION")
+        require(new.data["stage"] == "FINAL_REVIEW", "Fresh GREEN did not pass")
+        require(new.candidate_hash() == expected and compare(new.root, new.data, comparison["commit"])["content"] == "match",
+                "Fresh GREEN changed the approved commit")
+        new.prepare()
+        new.implement("FINAL_REVIEW")
+        require(new.data["stage"] == "FINAL_APPROVAL_REQUIRED" and new.candidate_hash() == expected,
+                "Fresh independent final review did not approve the exact candidate")
+        new.prepare()
+        require(new.data.get("verified_candidate") == expected, "Fresh candidate is not verified")
+        verify_reuse(new, compare(new.root, new.data, comparison["commit"]))
+        status, reason = "VERIFIED", "Fresh RED, GREEN, inventory and independent review; final approval required"
+    except (VerrunError, UnicodeError) as error:
+        reason = str(error)
+    new.data.update(attempt_status=status, approval="NOT_APPROVED", attempt_reason=reason)
+    new.state.save()
+    return {"attempt": number, "status": status, "approval": "NOT_APPROVED", "reason": reason,
+            "route": "fresh_red_green_inventory", "source_state_sha256": sha(state_bytes), "comparison": comparison,
+            "verified_candidate": new.data.get("verified_candidate") if status == "VERIFIED" else None}

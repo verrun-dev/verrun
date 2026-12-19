@@ -5,7 +5,7 @@ working tree, the owner's index and the IDE worktree are neither read nor writte
 can come along. Nothing is merged or pushed. No model is called and nothing is built: that the commit is
 the candidate the build checks ran on is proved by its hashes, not by running them again.
 
-Like the worktree, this module is outside the policy hash.
+This module is part of the guarded import closure because reverify relies on commit comparison.
 """
 import hashlib
 import os

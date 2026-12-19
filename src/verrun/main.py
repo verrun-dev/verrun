@@ -8,6 +8,7 @@ if sys.version_info < (3, 11):
              "on your PATH. Install a newer one (on macOS: brew install python@3.13) and put it first on PATH.")
 
 import argparse
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import os
@@ -1088,13 +1089,19 @@ def reverify_commit(root, cfg, directory, task, args):
             except Blocked as error:
                 decision = reverify.Decision("parked", str(error))
         require(state.file.read_bytes() == original, "Historical state changed during re-verification")
-        if decision.route == "fresh_green_review":
+        if decision.route in {"fresh_green_review", "fresh_red_green_inventory"}:
             try:
                 def new_flow(attempt):
-                    fresh = flow_for(root, cfg, task, attempt, args)
+                    fresh = flow_for(root, cfg, deepcopy(task), attempt, args)
                     fresh.more_calls = ask_for_more(fresh)
                     return fresh
-                result = reverify.production_attempt(flow, comparison, original, new_flow)
+                if decision.route == "fresh_green_review":
+                    result = reverify.production_attempt(flow, comparison, original, new_flow)
+                else:
+                    def confirm(label, binding, diff):
+                        return terminal_confirm(label, binding,
+                                                f"Approve {label}?\n{json.dumps(binding, indent=2)}\n{diff}")
+                    result = reverify.fresh_attempt(flow, comparison, original, new_flow, confirm)
             except (Blocked, UnicodeError) as error:
                 decision = reverify.Decision("parked", str(error))
                 result = reverify.write_attempt(directory, state_bytes=original, comparison=comparison, decision=decision)

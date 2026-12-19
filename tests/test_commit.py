@@ -375,10 +375,10 @@ class CommitTest(Committing):
                                                      "Enter or n declines: "))
         self.assertNotIn(BRANCH, self.branches())
 
-    def test_status_names_the_command_and_the_module_is_outside_the_policy_hash(self):
+    def test_status_names_the_command_and_comparison_is_in_the_policy_hash(self):
         self.completed()
         self.assertIn("./verrun commit F001", self.ok("status", "F001"))
-        self.assertNotIn("commit.py", rules.GUARDED)
+        self.assertIn("commit.py", rules.guarded_sources())
 
     def test_status_says_committed_on_the_task_branch_once_the_candidate_is_committed(self):
         self.completed()
