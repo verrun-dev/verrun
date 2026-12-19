@@ -1,0 +1,171 @@
+"""Correction rounds and the review evidence retained across them."""
+from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, REFUSED_BATCH
+from .core import require, sha
+from .quality import own_test
+from .rules import blocking_findings
+
+
+NO_CORRECTION = "no correction is left"
+WRITERS = {"developer": "the developer", "documentation": "the documentation writer"}
+
+
+def review_evidence(flow):
+    """Blocking findings and candidate identities survive eviction of the full reports."""
+    history = flow.data.get("correction_history") or []
+    if not history:
+        return []
+    rounds = history[0].get("earlier_reviews", []) + history
+    return [entry for entry in rounds if entry.get("findings")]
+
+
+def progress_tests(flow):
+    """The test files and their pre-round digests. The marker lives and resets with correction history."""
+    history = flow.data.get("correction_history")
+    return history[-1].get("progress_tests") if history else None
+
+
+def progress_field(flow):
+    """Ask only the code reviewer, and only with complete evidence at the review limit."""
+    if flow.progress_tests():
+        return "regressions_verified"
+    limit = flow.review_corrections()
+    if not limit or limit != flow.cfg["verrun"]["max_correction_iterations"] or not flow.test_route():
+        return None
+    if len(flow.review_evidence()) == limit and flow.history_summary()[1]:
+        return "previous_findings_resolved"
+    return None
+
+
+def review_corrections(flow):
+    """Corrections a final review asked for; 0 when correction_history is gone (new baseline or refinement)."""
+    if "correction_history" not in flow.data:
+        return 0
+    return flow.data.get("review_corrections", 0)
+
+
+def correction(flow, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
+               test_writer_first, implementation_findings, failure_signature, redact_history):
+    updated, flagged = flow.updated_paths(), bool(tests)
+    if review and item is not None:
+        blocking = blocking_findings(item)
+        # First of all, also before the budget: nothing is said, counted or called for a finding no writer may fix.
+        flow.stop_outside_scope(blocking, "final security review" if "security" in str(source) else "final review")
+        tests = test_writer_first(flow.task, blocking, flagged, updated)
+    budget = flow.cfg["verrun"]["max_correction_iterations"]
+    reviewed = flow.review_corrections()
+    # Two pots, each limited by the budget; data["corrections"] stays the total of both.
+    used = reviewed if review else flow.data["corrections"] - reviewed
+    # The findings of the final review that asks for this correction: their line is said once the route is known.
+    found = (item.get("findings") or []) if review and item is not None else None
+    extend = bool(review and item and used == budget and flow.can_extend_review(item))
+    if extend:
+        budget += 1
+    if found is not None and used >= budget:
+        flow.say_findings(found, NO_CORRECTION)
+    require(used < budget and not flow.progress_tests(), "Correction limit reached; inspect the evidence")
+    left = (implementation_findings(flow.task, blocking_findings(item), guess=flagged, updated=updated)
+            if tests and flow.test_route() and item else [])
+    if extend:
+        flow.reserve_progress_calls(bool(left), found)
+    elif left:
+        # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
+        batch = 2 + (2 if flow.security_review() else 1)
+        try:
+            flow.keep_limit(batch)
+        except LimitReached:
+            # The stop and the status say how many calls the round needs. They cannot count it themselves when
+            # the security review asked for it: that review is only saved once it approves.
+            flow.data[REFUSED_BATCH] = {"calls": batch, "candidate": flow.candidate_hash()}
+            flow.state.save()
+            if found is not None:
+                flow.say_findings(found, NO_CALL)
+            raise
+    elif flow.call_limit is not None:
+        # The writer (test writer or implementation writer) and the final review(s) that judge it must all fit.
+        # The writer is counted without looking for a saved answer: its prompt is not built yet, as in the
+        # mixed round above. A writer beyond the approved calls is checked too, so the stop is the limit and
+        # nothing is counted or moved. One case keeps the question of spend(): a failed build whose final
+        # review(s) are still among the approved calls, where the owner is asked about the writer alone. That
+        # question is put here, before anything is counted or moved, and the status names the whole round.
+        calls = 1 + flow.final_reviews()
+        extra = (flow.beyond_approved([flow.call("correct", flow.implementation_role())], False)[1]
+                 if failed is not None and flow.data.get("model_calls") is not None else [])
+        if not extra or any(call["stage"] == "final-review" for call in extra):
+            flow.keep_round(calls, found)
+        elif flow.calls_made() + calls > flow.call_limit:
+            flow.data[REFUSED_BATCH] = {"calls": calls, "candidate": flow.candidate_hash(),
+                                        "stage": flow.data["stage"]}
+            flow.state.save()
+            first = str(source or reason).splitlines()
+            flow.spend(extra, first[0][:200] if first and first[0] else None)  # refused: the round does not fit
+            flow.keep_round(calls, found)  # a yes to a writer whose round does not fit still starts nothing
+    flow.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
+    note = None
+    if failed is not None:
+        note = flow.seen_before("green", flow.candidate_hash(), failure_signature(failed),
+                                "the corrected candidate is one that was checked before and it fails the same "
+                                f"way. {reason}")
+    if note:
+        flow.data.setdefault("failures_seen", []).append(note)
+    count = used + 1
+    flow.data["corrections"] += 1
+    flow.data["review_corrections"] = reviewed + (1 if review else 0)
+    history = flow.data.setdefault("correction_history", [])
+    entry = {"round": flow.data["corrections"], "source": redact_history(str(source or ""))[:200],
+             "reason": redact_history(str(reason))[:600]}
+    if review and item is not None:
+        # Each blocking finding of the final review is kept whole, as its own text, beside the shortened report.
+        tail = "\n\nBlocking findings:\n" + "\n".join(f"- {found_item['text']}" for found_item in blocking)
+        report = str(reason)
+        if report.endswith(tail):
+            report = report[:-len(tail)]
+        entry["report"] = redact_history(report)[:600]
+        entry["findings"] = [redact_history(found_item["text"]) for found_item in blocking]
+        if flow.data.get("verified_candidate"):
+            entry["candidate"] = flow.data["verified_candidate"]
+    if extend:
+        before = flow.tests_before_updates()
+        entry["progress_tests"] = {path: sha(before[path].encode()) if path in before else None
+                                   for finding in blocking for path in finding["edits"]
+                                   if path in flow.task["test_files"]}
+    history.append(entry)
+    if len(history) > 3:
+        # Keep the archive on the oldest retained entry. A build recheck pops the newest
+        # entry, and a new baseline or refinement clears the whole history.
+        old = history.pop(0)
+        earlier = old.get("earlier_reviews", [])
+        if old.get("findings"):
+            earlier.append({"round": old["round"], "findings": old["findings"],
+                            "candidate": old.get("candidate")})
+        if earlier:
+            history[0]["earlier_reviews"] = earlier
+    flow.data.pop("test_failures", None)
+    flow.data.pop("green_correction", None)
+    flow.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
+    if tests and flow.test_route():
+        if left:
+            # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.
+            text = flow.correction_reason(item, only=left)
+            flow.data[PENDING_IMPLEMENTATION] = {"reason": f"{source}\n\n{text}" if source else text}
+        if found is not None:
+            both = f"the test writer and {WRITERS[flow.implementation_role()]} correct {{them}}"
+            flow.say_findings(found, both if left else "the test writer corrects {them}", "tests", "test_writer",
+                              mixed=bool(left))
+        flow.tests_back("The final review requires test changes.\n\n" + reason,
+                        f"Test correction {count}/{budget}: final review requires test changes"
+                        + (" (one extra round after verified progress)" if extend else ""))
+        return
+    # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
+    if (flow.test_route() and not flow.red_route() and failing
+            and all(own_test(flow.task, test) for test in failing)):
+        # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
+        flow.data["test_failures"] = failing
+    elif flow.in_updated_tests(failing):
+        flow.data["test_failures"] = failing  # an approved change may be wrong, on either route
+    # The first line says where the correction comes from: the writer reads it, and so does the owner
+    # when the correction needs a model call beyond the approved number.
+    flow.data["correction_reason"] = f"{source}\n\n{reason}" if source else reason
+    if found is not None:
+        role = flow.implementation_role()
+        flow.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
+    flow.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")

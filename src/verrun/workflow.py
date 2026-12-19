@@ -15,6 +15,9 @@ import time
 
 from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
+from . import call_budget, corrections
+from .corrections import NO_CORRECTION, WRITERS
+from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import prompts
 from .cli import cli
@@ -90,24 +93,6 @@ def refused_specification(item, content, saved):
 class Rejected(Blocked):
     """The edit contract refused a writer's proposal. Nothing was applied, so the writer can be told why."""
     proposal = None  # the refused edits, to see whether the writer sends the same again
-
-
-class Unauthorized(Blocked):
-    """A model call the owner has not said yes to. Nothing started, and the task waits at its checkpoint."""
-
-
-class LimitReached(Unauthorized):
-    """The next call would take the task past the --max-calls the owner typed. Nothing started."""
-
-    def __init__(self, made, limit):
-        super().__init__(f"Model call limit reached: {made} of {limit} used")
-        self.made, self.limit = made, limit
-
-
-# What a mixed final review leaves for the implementation writer once the test writer has corrected the tests.
-PENDING_IMPLEMENTATION = "pending_implementation"
-# The calls of a mixed round that --max-calls left no room for, and the candidate it was for.
-REFUSED_BATCH = "refused_batch"
 
 
 def scope_of(task):
@@ -191,14 +176,6 @@ def implementation_findings(task, found, guess=True, updated=frozenset()):
         if route == "implementation" or (route is None and (not guess or guessed(item))):
             kept.append(item)
     return kept
-
-
-# What each kind of model call is for, as the owner is told before it runs.
-PURPOSE = {"refine": "turns your description into a specification and proposes the scope",
-           "plan": "drafts the implementation plan", "review": "reviews the plan independently",
-           "consolidate": "revises the plan from the reviews", "rereview": "reviews the revised plan independently",
-           "tests": "writes the tests", "implement": "writes the change",
-           "correct": "corrects the change", "final-review": "reviews the verified candidate independently"}
 
 
 PLAN_NOTES = ("Notes from the plan reviews. Follow each one that concerns your files, also where the plan names or words "
@@ -421,10 +398,6 @@ def clean_native_log(path):
         if not isinstance(error, Exception):
             raise
         return True
-
-
-NO_CORRECTION, NO_CALL = "no correction is left", "no model call is left"
-WRITERS = {"developer": "the developer", "documentation": "the documentation writer"}
 
 
 def findings_summary(found, step):
@@ -845,10 +818,7 @@ class Workflow(Rules):
         return (self.state.directory / path).relative_to(self.root).as_posix()
 
     def call(self, stage, role, model=None):
-        """One model call as the owner is shown it before it runs."""
-        model = model or self.model_for(role)
-        return {"stage": stage, "role": assigned_role(self.cfg, self.pipeline, role), "provider": model["provider"],
-                "model": model["model"], "effort": effort_of(model), "purpose": PURPOSE.get(stage, stage)}
+        return call_budget.call(self, stage, role, model)
 
     def implementation_role(self):
         """The documentation writer when the approved scope is documentation only, else the developer."""
@@ -857,27 +827,10 @@ class Workflow(Rules):
         return "documentation" if documentation else "developer"
 
     def planned_calls(self):
-        """The model calls from the scope approval to the final approval when nothing has to be done twice."""
-        stages = []
-        if self.planned():
-            stages.append(("plan", "planner"))
-            stages += [("review", role) for role in self.review_roles()]
-        if self.task.get("test_files"):
-            stages.append(("tests", "test_writer"))
-        stages.append(("implement", self.implementation_role()))
-        if self.security_review():
-            stages.append(("final-review", "security_reviewer"))
-        stages.append(("final-review", "code_reviewer"))
-        return [self.call(stage, role) for stage, role in stages]
+        return call_budget.planned_calls(self)
 
     def grant(self, calls):
-        """The owner approved the scope after being shown these planned model calls: they may start, each once."""
-        planned = {}
-        for call in calls:
-            planned[call["stage"]] = planned.get(call["stage"], 0) + 1
-        self.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
-        self.data.pop("extra_calls_by", None)
-        self.state.save()
+        return call_budget.grant(self, calls)
 
     def note_intervention(self, kind, note, save=True):
         """Record that a person stepped in (or more calls were granted). Only a task that has the autonomy record."""
@@ -889,16 +842,7 @@ class Workflow(Rules):
             self.state.save()
 
     def note_limit(self):
-        """Record the --max-calls of an automatic run. A higher one than before is a person raising it, and so is a
-        first one after the scope was approved: until then the run had the default."""
-        record, limit = self.data.get("autonomy"), self.call_limit
-        if not isinstance(record, dict) or limit is None:
-            return
-        before = record.get("limit")
-        if limit > before if before else self.data["approvals"]:
-            self.note_intervention("raised_call_limit", f"--max-calls {limit}, before: {before or 'the default'}",
-                                   save=False)
-        record["limit"] = limit
+        return call_budget.note_limit(self)
 
     def close_by_hand(self, sha=None):
         """End the task as cancelled does, and record that the owner delivered it by hand. Evidence stays."""
@@ -906,48 +850,10 @@ class Workflow(Rules):
         self.state.move("CANCELLED", "Delivered by hand" + (f", commit {sha}" if sha else ""))
 
     def beyond_approved(self, calls, mixed=None, *, full_round=False):
-        """The calls among `calls` that the owner has not said yes to, with the calls they bring with them, and the
-        count of started calls per stage with `calls` in it. Nothing is changed or asked. mixed: whether the
-        implementation writer follows the test writer; None reads it from the task. A full round already
-        includes the writers and reviews, so do not append any calls to it."""
-        allowance = self.data["model_calls"]
-        planned, started, extra = allowance["planned"], dict(allowance["started"]), []
-        for call in calls:
-            started[call["stage"]] = started.get(call["stage"], 0) + 1
-            if started[call["stage"]] > planned.get(call["stage"], 0):
-                extra.append(call)
-        if extra and not full_round:
-            if mixed is None:
-                mixed = bool(self.data.get(PENDING_IMPLEMENTATION))
-            if (mixed and any(call["stage"] == "tests" for call in extra)
-                    and planned.get("correct", 0) - started.get("correct", 0) <= 0):
-                # A mixed final review: the implementation writer follows the test writer in the same question.
-                extra.append(self.call("correct", self.implementation_role()))
-            if any(call["stage"] in {"correct", "tests", "implement"} for call in extra):
-                reviews = [call for call in self.planned_calls() if call["stage"] == "final-review"]
-                left = planned.get("final-review", 0) - started.get("final-review", 0)
-                extra += reviews[:max(0, len(reviews) - left)]
-            if any(call["stage"] == "consolidate" for call in extra):
-                reviews = [self.call("rereview", role) for role in self.review_roles()]
-                left = planned.get("rereview", 0) - started.get("rereview", 0)
-                extra += reviews[:max(0, len(reviews) - left)]
-        return started, extra
+        return call_budget.beyond_approved(self, calls, mixed, full_round=full_round)
 
     def next_call(self, stage, role, mixed=False):
-        """What stands between the task and its next model call, read and never asked: "limit" when the typed
-        --max-calls leaves no room for it, "owner" when it is beyond the approved calls and a person must say yes,
-        and None when it starts by itself."""
-        if self.call_limit is not None and self.calls_made() + 1 > self.call_limit:
-            return "limit"
-        if self.data.get("model_calls") is None:
-            return None
-        extra = self.beyond_approved([self.call(stage, role)], mixed)[1]
-        if not extra:
-            return None
-        if self.auto and self.extra_allowed:
-            # An automatic run that stops here stops on its limit when it has one, and for a person when it has none.
-            return None if self.extra_allowed(len(extra)) else "limit" if self.call_limit is not None else "owner"
-        return "owner"
+        return call_budget.next_call(self, stage, role, mixed)
 
     def say_findings(self, found, step, stage=None, role=None, mixed=False):
         """The line below a review that asks for changes: how many findings it has and what happens to them. Said when
@@ -961,52 +867,10 @@ class Workflow(Rules):
         progress.say(findings_summary(found, step))
 
     def reserve_progress_calls(self, mixed, found):
-        """Approve the whole extra round up front without recording any unstarted call as made."""
-        calls = [self.call("tests", "test_writer")]
-        if mixed:
-            calls.append(self.call("correct", self.implementation_role()))
-        calls.extend(call for call in self.planned_calls() if call["stage"] == "final-review")
-        self.keep_round(len(calls), found)
-        self.spend(calls, "one extra correction after verified progress", reserve=True)
+        return call_budget.reserve_progress_calls(self, mixed, found)
 
     def spend(self, calls, because=None, *, reserve=False):
-        """Count model calls about to start against the ones the owner said yes to, stage by stage.
-
-        A call that was not among them is put to the owner first, with the reason, and without a yes it
-        does not start: a failed build, a refused proposal or a review that wants changes never buys a
-        model call by itself. A correction changes the candidate, so the final review it will need again
-        is asked about in the same question; a consolidation changes the plan, so its new reviews are too.
-        """
-        allowance = self.data.get("model_calls")
-        if allowance is None:  # the scope was approved before model calls were counted
-            return
-        planned = allowance["planned"]
-        started, extra = self.beyond_approved(calls, full_round=reserve)
-        if extra:
-            approved = sum(planned.values()) - allowance["extra"]
-            reason = because or next(
-                (text.splitlines()[0][:200] for text in (self.data.get("red_feedback") if calls[0]["stage"] == "tests"
-                                                         else None, self.data.get("correction_reason")) if text),
-                "an earlier call did not give a result that could be used")
-            if not self.timer.confirm_extra_calls(lambda: self.more_calls and self.more_calls(extra, reason, approved)):
-                names = ", ".join(f"{call['stage']} by {call['role']} on {call['provider']}/{call['model']}"
-                                  for call in extra)
-                raise Unauthorized(f"Waiting for your yes to {len(extra)} model call{'s' * (len(extra) > 1)} beyond "
-                                   f"the {approved} approved with the scope: {names}. Why: {reason}")
-            for call in extra:
-                planned[call["stage"]] = planned.get(call["stage"], 0) + 1
-            allowance["extra"] += len(extra)
-            by = self.data.setdefault("extra_calls_by", {"owner": 0, "automatic": 0})
-            who = "automatic" if self.auto else "owner"
-            by[who] = by.get(who, 0) + len(extra)
-            # The round an --auto run allows itself within the limit it was given is the engine's own; a higher limit
-            # is recorded by note_limit, and a yes typed to more calls is a person's.
-            if not self.auto:
-                self.note_intervention("raised_call_limit", f"{len(extra)} model call{'s' * (len(extra) > 1)} beyond "
-                                       f"the {approved} approved with the scope", save=False)
-        if not reserve:
-            allowance["started"] = started
-        self.state.save()
+        return call_budget.spend(self, calls, because, reserve=reserve)
 
     def approve(self, *args, **kwargs):
         approved = super().approve(*args, **kwargs)
@@ -1473,41 +1337,20 @@ class Workflow(Rules):
             return item
 
     def calls_made(self):
-        """Model calls this task has started, each recorded by its result.json. Reused results are not calls."""
-        return len(list(self.state.directory.glob("*/result.json")))
+        return call_budget.calls_made(self)
 
     def interrupted_calls(self):
-        """Calls whose record was never replaced by a result: the process ended while the model worked."""
-        return sum(1 for path in self.state.directory.glob("*/result.json")
-                   if json.loads(path.read_text()).get("unfinished"))
+        return call_budget.interrupted_calls(self)
 
     def keep_limit(self, calls):
-        """Refuse `calls` more when they would take the task past the typed --max-calls, before any of them starts."""
-        if self.call_limit is not None and self.calls_made() + calls > self.call_limit:
-            raise LimitReached(self.calls_made(), self.call_limit)
+        return call_budget.keep_limit(self, calls)
 
     def final_reviews(self):
         """The final reviews that judge a correction: the security review too when the task has one."""
         return 2 if self.security_review() else 1
 
     def keep_round(self, calls, found=None):
-        """Refuse a corrective round of `calls` model calls that does not fit under --max-calls, before any starts.
-
-        The refusal is saved with the stage and the calls, so that the stop and the status name them. Without a
-        typed limit nothing is refused, and an earlier refusal is dropped: it would name calls no round needs."""
-        if self.call_limit is None:
-            self.data.pop(REFUSED_BATCH, None)
-            return
-        try:
-            self.keep_limit(calls)
-        except LimitReached:
-            self.data[REFUSED_BATCH] = {"calls": calls, "candidate": self.candidate_hash(),
-                                        "stage": self.data["stage"]}
-            self.state.save()
-            if found is not None:
-                self.say_findings(found, NO_CALL)
-            raise
-        self.data.pop(REFUSED_BATCH, None)  # a round that goes on is not refused
+        return call_budget.keep_round(self, calls, found)
 
     def implementation_to_come(self):
         """Whether an implementation writer call is still to come after a test correction."""
@@ -2504,12 +2347,7 @@ class Workflow(Rules):
                          "status": "pending"})
 
     def review_evidence(self):
-        """Blocking findings and candidate identities survive eviction of the full reports."""
-        history = self.data.get("correction_history") or []
-        if not history:
-            return []
-        rounds = history[0].get("earlier_reviews", []) + history
-        return [entry for entry in rounds if entry.get("findings")]
+        return corrections.review_evidence(self)
 
     def history_wording(self):
         return self.history_summary()[0]
@@ -2561,20 +2399,10 @@ class Workflow(Rules):
         return "\n".join(parts), len(kept) == len(lines)
 
     def progress_tests(self):
-        """The test files and their pre-round digests. The marker lives and resets with correction history."""
-        history = self.data.get("correction_history")
-        return history[-1].get("progress_tests") if history else None
+        return corrections.progress_tests(self)
 
     def progress_field(self):
-        """Ask only the code reviewer, and only with complete evidence at the review limit."""
-        if self.progress_tests():
-            return "regressions_verified"
-        limit = self.review_corrections()
-        if not limit or limit != self.cfg["verrun"]["max_correction_iterations"] or not self.test_route():
-            return None
-        if len(self.review_evidence()) == limit and self.history_summary()[1]:
-            return "previous_findings_resolved"
-        return None
+        return corrections.progress_field(self)
 
     def can_extend_review(self, item):
         """One extra round for new, actionable findings only. Unknown provenance is not progress."""
@@ -2603,10 +2431,7 @@ class Workflow(Rules):
         return any(edits_test_writer(self.task, finding) for finding in found)
 
     def review_corrections(self):
-        """Corrections a final review asked for; 0 when correction_history is gone (new baseline or refinement)."""
-        if "correction_history" not in self.data:
-            return 0
-        return self.data.get("review_corrections", 0)
+        return corrections.review_corrections(self)
 
     def updates_may_suffice(self):
         """Whether the test writer may answer without a test: the approved changes of existing lines can be all that a
@@ -2636,130 +2461,10 @@ class Workflow(Rules):
                 f"{cli()} approve {self.task['id']} --baseline" if self.test_updates() else "")
 
     def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None):
-        updated, flagged = self.updated_paths(), bool(tests)
-        if review and item is not None:
-            blocking = blocking_findings(item)
-            # First of all, also before the budget: nothing is said, counted or called for a finding no writer may fix.
-            self.stop_outside_scope(blocking, "final security review" if "security" in str(source) else "final review")
-            tests = test_writer_first(self.task, blocking, flagged, updated)
-        budget = self.cfg["verrun"]["max_correction_iterations"]
-        reviewed = self.review_corrections()
-        # Two pots, each limited by the budget; data["corrections"] stays the total of both.
-        used = reviewed if review else self.data["corrections"] - reviewed
-        # The findings of the final review that asks for this correction: their line is said once the route is known.
-        found = (item.get("findings") or []) if review and item is not None else None
-        extend = bool(review and item and used == budget and self.can_extend_review(item))
-        if extend:
-            budget += 1
-        if found is not None and used >= budget:
-            self.say_findings(found, NO_CORRECTION)
-        require(used < budget and not self.progress_tests(), "Correction limit reached; inspect the evidence")
-        left = (implementation_findings(self.task, blocking_findings(item), guess=flagged, updated=updated)
-                if tests and self.test_route() and item else [])
-        if extend:
-            self.reserve_progress_calls(bool(left), found)
-        elif left:
-            # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
-            batch = 2 + (2 if self.security_review() else 1)
-            try:
-                self.keep_limit(batch)
-            except LimitReached:
-                # The stop and the status say how many calls the round needs. They cannot count it themselves when
-                # the security review asked for it: that review is only saved once it approves.
-                self.data[REFUSED_BATCH] = {"calls": batch, "candidate": self.candidate_hash()}
-                self.state.save()
-                if found is not None:
-                    self.say_findings(found, NO_CALL)
-                raise
-        elif self.call_limit is not None:
-            # The writer (test writer or implementation writer) and the final review(s) that judge it must all fit.
-            # The writer is counted without looking for a saved answer: its prompt is not built yet, as in the
-            # mixed round above. A writer beyond the approved calls is checked too, so the stop is the limit and
-            # nothing is counted or moved. One case keeps the question of spend(): a failed build whose final
-            # review(s) are still among the approved calls, where the owner is asked about the writer alone. That
-            # question is put here, before anything is counted or moved, and the status names the whole round.
-            calls = 1 + self.final_reviews()
-            extra = (self.beyond_approved([self.call("correct", self.implementation_role())], False)[1]
-                     if failed is not None and self.data.get("model_calls") is not None else [])
-            if not extra or any(call["stage"] == "final-review" for call in extra):
-                self.keep_round(calls, found)
-            elif self.calls_made() + calls > self.call_limit:
-                self.data[REFUSED_BATCH] = {"calls": calls, "candidate": self.candidate_hash(),
-                                            "stage": self.data["stage"]}
-                self.state.save()
-                first = str(source or reason).splitlines()
-                self.spend(extra, first[0][:200] if first and first[0] else None)  # refused: the round does not fit
-                self.keep_round(calls, found)  # a yes to a writer whose round does not fit still starts nothing
-        self.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
-        note = None
-        if failed is not None:
-            note = self.seen_before("green", self.candidate_hash(), failure_signature(failed),
-                                    "the corrected candidate is one that was checked before and it fails the same "
-                                    f"way. {reason}")
-        if note:
-            self.data.setdefault("failures_seen", []).append(note)
-        count = used + 1
-        self.data["corrections"] += 1
-        self.data["review_corrections"] = reviewed + (1 if review else 0)
-        history = self.data.setdefault("correction_history", [])
-        entry = {"round": self.data["corrections"], "source": redact_history(str(source or ""))[:200],
-                 "reason": redact_history(str(reason))[:600]}
-        if review and item is not None:
-            # Each blocking finding of the final review is kept whole, as its own text, beside the shortened report.
-            tail = "\n\nBlocking findings:\n" + "\n".join(f"- {found_item['text']}" for found_item in blocking)
-            report = str(reason)
-            if report.endswith(tail):
-                report = report[:-len(tail)]
-            entry["report"] = redact_history(report)[:600]
-            entry["findings"] = [redact_history(found_item["text"]) for found_item in blocking]
-            if self.data.get("verified_candidate"):
-                entry["candidate"] = self.data["verified_candidate"]
-        if extend:
-            before = self.tests_before_updates()
-            entry["progress_tests"] = {path: sha(before[path].encode()) if path in before else None
-                                       for finding in blocking for path in finding["edits"]
-                                       if path in self.task["test_files"]}
-        history.append(entry)
-        if len(history) > 3:
-            # Keep the archive on the oldest retained entry. A build recheck pops the newest
-            # entry, and a new baseline or refinement clears the whole history.
-            old = history.pop(0)
-            earlier = old.get("earlier_reviews", [])
-            if old.get("findings"):
-                earlier.append({"round": old["round"], "findings": old["findings"],
-                                "candidate": old.get("candidate")})
-            if earlier:
-                history[0]["earlier_reviews"] = earlier
-        self.data.pop("test_failures", None)
-        self.data.pop("green_correction", None)
-        self.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
-        if tests and self.test_route():
-            if left:
-                # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.
-                text = self.correction_reason(item, only=left)
-                self.data[PENDING_IMPLEMENTATION] = {"reason": f"{source}\n\n{text}" if source else text}
-            if found is not None:
-                both = f"the test writer and {WRITERS[self.implementation_role()]} correct {{them}}"
-                self.say_findings(found, both if left else "the test writer corrects {them}", "tests", "test_writer",
-                                  mixed=bool(left))
-            self.tests_back("The final review requires test changes.\n\n" + reason,
-                            f"Test correction {count}/{budget}: final review requires test changes"
-                            + (" (one extra round after verified progress)" if extend else ""))
-            return
-        # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
-        if (self.test_route() and not self.red_route() and failing
-                and all(own_test(self.task, test) for test in failing)):
-            # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
-            self.data["test_failures"] = failing
-        elif self.in_updated_tests(failing):
-            self.data["test_failures"] = failing  # an approved change may be wrong, on either route
-        # The first line says where the correction comes from: the writer reads it, and so does the owner
-        # when the correction needs a model call beyond the approved number.
-        self.data["correction_reason"] = f"{source}\n\n{reason}" if source else reason
-        if found is not None:
-            role = self.implementation_role()
-            self.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
-        self.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")
+        return corrections.correction(
+            self, reason, tests=tests, failing=failing, source=source, review=review, failed=failed, item=item,
+            test_writer_first=test_writer_first, implementation_findings=implementation_findings,
+            failure_signature=failure_signature, redact_history=redact_history)
 
     def advance(self, stop=None):
         interrupted = self.interrupted_calls()
