@@ -183,8 +183,7 @@ def by_hand_text(item):
 
 
 def today_of(root):
-    found = initialize.propose(root, initialize.candidates(root), lambda name: initialize.text_of(
-        root, name, initialize.LIMITS["document"]), initialize.tracked(root))
+    found = initialize.run_proposal(root, initialize.candidates(root), initialize.tracked(root))
     return found
 
 

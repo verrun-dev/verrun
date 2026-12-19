@@ -348,9 +348,17 @@ class ShapeTest(Folder):
         root = tree(self.folder / "python", {**build, "tools/gen/__init__.py": "", "tests/test_gen.py": "import unittest\n"})
         self.assertEqual(proposal(root)["shape"], "a Python project tested with unittest")
 
+    def test_pytest_gets_an_xunit2_proposal_with_file_selector(self):
+        root = tree(self.folder / "pytest", {"src/a/__init__.py": "", "tests/test_a.py": "import pytest\n"})
+        proposed = proposal(root)
+        self.assertEqual(proposed["shape"], "a Python project tested with pytest")
+        quality = self.loads(proposed["text"])["quality"]
+        self.assertEqual(quality["red"]["selector_kind"], "file_path")
+        self.assertIn("junit_family=xunit2", quality["red"]["argv"])
+        self.assertIn("{test_file}", quality["red"]["argv"])
+
     def test_what_is_not_verified_end_to_end_gets_no_proposal_and_a_reason(self):
         cases = {
-            "pytest": ({"src/a/__init__.py": "", "tests/test_a.py": "import pytest\n"}, "its tests use pytest"),
             "top": ({"a.py": "", "tests/test_a.py": "import unittest\n"}, "modules at the top of the repository"),
             "node": ({"package.json": "{}", "index.js": ""},
                      "neither a Maven project, a Gradle project with the wrapper, nor a Python project"),

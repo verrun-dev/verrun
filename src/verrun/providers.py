@@ -251,11 +251,11 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
                         seconds = int(current - started)
                         shown.note(f"Working · {seconds} s", f"[{label}] Working · {seconds} s")
                         last_progress = current
-        except BaseException:
+        except BaseException as failure:
             try:
                 stop_group(child)
             except PermissionError as cleanup_error:
-                raise Blocked(f"{label}: cannot terminate the check process group") from cleanup_error
+                raise Blocked(f"{failure}; {label}: cannot terminate the check process group") from cleanup_error
             raise
 
 

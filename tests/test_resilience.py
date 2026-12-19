@@ -258,6 +258,17 @@ class PolicyScopeTest(Fixture):
                         flow.prepare()
                         self.assertEqual(flow.data["approvals"], approvals)
 
+    def test_stale_baseline_requires_a_fresh_human_approval(self):
+        flow = self.base.approved_flow()
+        (self.root / ".verrun/policies/quality.md").write_text("A stricter rule.\n")
+        with redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(Blocked, "drifted"):
+                flow.prepare()
+            before = dict(flow.data)
+            with self.assertRaisesRegex(Blocked, "fresh human approval"):
+                flow.approve("baseline", self.base.fixture.confirm, actor="automatic")
+            self.assertEqual(flow.data, before)
+
     def test_new_approval_of_an_unchanged_task_reuses_the_deliverables(self):
         flow = self.base.flow(self.base.register())
         with redirect_stdout(StringIO()):
@@ -1020,6 +1031,14 @@ class FinalReviewEvidenceTest(Fixture):
                          "[F015 regression] a GREEN without test counts must say so once")
         self.assertEqual(summary.count("Failed, erroring and skipped tests across these checks"), 0,
                          "[F015 regression] no totals line without test counts")
+
+    def test_quality_checkpoint_is_bound_to_parent_even_with_identical_content(self):
+        flow = self.verified()
+        checkpoint = next(iter(flow.data["quality_checkpoints"].values()))
+        flow.checked_quality_records(checkpoint)
+        flow.data["baseline"]["commit"] = "0" * 40
+        with self.assertRaisesRegex(Blocked, "another baseline parent"):
+            flow.checked_quality_records(checkpoint)
 
     def test_red_checkpoint_requires_the_current_test_inputs_and_red_route(self):
         java11 = {**MAVEN_21, "gate": "MAVEN-JAVA-11", "jdk": "11.0.26"}

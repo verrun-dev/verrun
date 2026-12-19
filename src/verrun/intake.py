@@ -42,8 +42,7 @@ REFINEMENT = {
         **{k: {"type": "array", "items": {"type": "string"}} for k in
            ("paths", "test_files", "implementation_files", "findings")},
         "red_suite": {"type": ["string", "null"],
-                      "description": "For RED: the name the test report gives the suite of the new tests, "
-                                     "never a file path. Null for GREEN."},
+                      "description": "For RED: the selector required by this project's configured test runner. Null for GREEN."},
         "test_updates": {
             "type": "array",
             "items": {"type": "object", "additionalProperties": False, "required": ["path", "before", "after", "reason"],
@@ -341,15 +340,18 @@ def validate_scope(root, cfg, detail):
         raise RefusedTestUpdate(str(error)) from None
     if detail["verification"] == "red":
         suite = detail.get("red_suite")
-        require(isinstance(suite, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite) and tests
+        kind = cfg["quality"].get("red", {}).get("selector_kind", "legacy")
+        valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
+                                            else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
+        require(valid and tests
                 and len({path.split("/")[0] for path in tests}) == 1
                 and (not modules or tests[0].split("/")[0] in modules),
                 "RED requires a named test suite, and test files in one configured module or top folder")
         # The suite is bound to one approved test file: RED runs that file, and only its failures count.
-        held = red_file(tests, suite)
+        held = red_file(tests, suite, kind)
         # A file that declares a package is reported as package.Name; a bare name would only fail later, at RED.
         declared = declared_suite(root, held)
-        require(declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
+        require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
 
 
 class RefusedTestUpdate(Blocked):

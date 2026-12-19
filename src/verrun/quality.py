@@ -182,7 +182,7 @@ def read_report(path, counts, failures, module=None):
     add_report(report, counts, failures)
 
 
-def add_report(report, counts, failures):
+def add_report(report, counts, failures, selector_kind="legacy"):
     for key, value in asdict(report.counts).items():
         counts[key] += value
     for suite in report.suites:
@@ -191,7 +191,9 @@ def add_report(report, counts, failures):
             if case.status in {"failure", "error"}:
                 failures.append({"suite": identity.suite, "test": identity.name,
                                  "type": case.failure_type, "kind": case.status, "message": case.message,
-                                 **({"module": identity.module} if identity.module else {})})
+                                 **({"module": identity.module} if identity.module else {}),
+                                 **({"class": identity.classname, "origin": identity.origin}
+                                    if selector_kind != "legacy" else {})})
 
 
 def details(failure):
@@ -199,7 +201,8 @@ def details(failure):
     the module of its report when that is known and not the root. A resumed task then decides as the first run did."""
     return {"suite": failure.get("suite"), "test": failure["test"], "kind": failure.get("kind", "failure"),
             "type": failure["type"], "message": redact(failure["message"])[:300],
-            **({"module": failure["module"]} if failure.get("module") else {})}
+            **({"module": failure["module"]} if failure.get("module") else {}),
+            **({key: plain(failure[key]) for key in ("class", "origin") if failure.get(key)})}
 
 
 def belongs(suite, path, module=None):
@@ -217,9 +220,46 @@ def belongs(suite, path, module=None):
     return not module or path.startswith(module.rstrip("/") + "/")
 
 
+def selector_file(selector, path, kind="legacy"):
+    if kind == "file_path":
+        return selector == path
+    if kind == "python_module":
+        module = str(Path(path).with_suffix("")).replace("/", ".")
+        return selector in {module, Path(path).stem}
+    return belongs(selector, path)
+
+
+def failure_in_file(failure, path, kind):
+    module = failure.get("module")
+    if kind in {"legacy", "jvm_class"}:
+        return belongs(failure.get("class") or failure.get("suite"), path, module)
+    if module and not path.startswith(module + "/"):
+        return False
+    relative = path[len(module) + 1:] if module else path
+    if origin := failure.get("origin"):
+        return origin.partition("::")[0] == relative
+    dotted = str(Path(relative).with_suffix("")).replace("/", ".")
+    owner = failure.get("class") or failure.get("suite") or ""
+    return owner == dotted or owner.startswith(dotted + ".") or (
+        kind == "python_module" and owner == Path(path).stem)
+
+
 def own_test(task, failure):
-    """Whether a failed test is in a suite of one of the task's approved test files."""
-    return any(belongs(failure.get("suite"), path, failure.get("module")) for path in task.get("test_files") or [])
+    """Reported test ownership is independent from the command's RED selector."""
+    kind = task.get("red_selector_kind", "legacy")
+    return any(failure_in_file(failure, path, kind) for path in task.get("test_files") or [])
+
+
+def selected_failure(task, failure, kind):
+    if kind == "legacy":
+        return failure["suite"] == task["red_suite"]
+    paths = [path for path in task.get("test_files", []) if selector_file(task["red_suite"], path, kind)]
+    if len(paths) != 1 or not failure_in_file(failure, paths[0], kind):
+        return False
+    if kind == "jvm_class":
+        owner = failure.get("class") or failure["suite"]
+        return owner == task["red_suite"] or owner.startswith(task["red_suite"] + "$")
+    return True
 
 
 def outside(task, failures):
@@ -250,7 +290,7 @@ def expected_red(result, counts, failures, task, rule):
             and counts["errors"] == counts["skipped"] == 0
             and all(f.get("kind", "failure") == "failure" for f in failures)
             and len({f["test"] for f in failures}) == len(failures)
-            and all(f["suite"] == task["red_suite"] and (not types or f["type"] in types)
+            and all(selected_failure(task, f, rule.get("selector_kind", "legacy")) and (not types or f["type"] in types)
                     and task["red_marker"] in f["message"] for f in failures)
             and all(text in result.stdout for text in rule.get("output", [])))
 
@@ -266,10 +306,10 @@ def only_skipped(record):
                 and all(counts["tests"] for counts in record["reports"].values()))
 
 
-def red_file(test_files, suite):
+def red_file(test_files, suite, kind="legacy"):
     """The one approved test file that holds the RED suite: its name without extension is the last part of the
     suite's dotted name (belongs). RED runs that file and nothing else, whatever language it is written in."""
-    held = [path for path in test_files if belongs(suite, path)]
+    held = [path for path in test_files if selector_file(suite, path, kind)]
     require(len(held) == 1, "RED needs exactly one approved test file that holds the suite "
                             f"{suite}: its name without extension is the last part of that name")
     return held[0]
@@ -278,14 +318,14 @@ def red_file(test_files, suite):
 def red_file_new(task, manifest):
     """Whether every approved test file that holds the RED suite is new: it has no entry in the baseline manifest,
     or its entry says the file was missing there. False when there is no such file."""
-    held = [path for path in task.get("test_files") or [] if belongs(task.get("red_suite"), path)]
+    held = [path for path in task.get("test_files") or [] if selector_file(task.get("red_suite"), path, task.get("red_selector_kind", "legacy"))]
     return bool(held) and all((manifest.get(path) or {}).get("kind", "M") == "M" for path in held)
 
 
 def red_command(task, rule):
     """[quality.red] with the task's test filled in: the command and where it leaves its reports."""
     suite = task["red_suite"]
-    file = red_file(task["test_files"], suite)
+    file = red_file(task["test_files"], suite, rule.get("selector_kind", "legacy"))
     values = dict(zip(PLACEHOLDERS, (file.split("/")[0], suite, Path(file).stem, file)))
 
     def fill(text):
@@ -555,7 +595,7 @@ class Quality:
                 saved = redact(raw.decode("utf-8")).encode()
                 atomic_write(evidence / name / target, saved)
                 digests[target] = {"original_sha256": report.original_sha256, "saved_sha256": sha(saved)}
-                add_report(report, counts, failures)
+                add_report(report, counts, failures, self.cfg["quality"].get("red", {}).get("selector_kind", "legacy"))
                 cases.extend(parsed_cases(report))
                 suites.extend(report.suites)
             if digests:

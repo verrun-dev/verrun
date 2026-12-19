@@ -54,7 +54,7 @@ QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_
                 "jdk_homes", "derived"}
 DERIVED_KEYS = {"name", "argv", "paths"}
 CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
-RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example"}
+RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example", "selector_kind"}
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
 # What a RED command may be given from the task: the top folder of its test file, the test suite as the
 # report names it, the last part of that name, and the test file itself. All four are validated paths or names.
@@ -204,6 +204,8 @@ def quality_checks(quality):
     require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
             "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
     # What the models are told about this project's tests: one short line each, part of the approved policy.
+    require(red.get("selector_kind", "legacy") in {"legacy", "jvm_class", "python_module", "file_path"},
+            "red: invalid selector_kind")
     for key in ("suite", "assertion", "example"):
         text = red.get(key, "x")
         require(isinstance(text, str) and 0 < len(text) <= 200 and text.isprintable()

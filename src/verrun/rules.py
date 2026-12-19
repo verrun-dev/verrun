@@ -20,7 +20,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, derived_owner, identi
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
-from .quality import belongs
+from .quality import belongs, selector_file
 from . import progress
 
 
@@ -559,7 +559,10 @@ class Rules:
     def approved_scope(self):
         """What a scope approval says yes to: the files, how they are verified, and each existing test line that changes."""
         detail = self.data["refinement"]
+        kind = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
+                **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
+                   if kind != "legacy" and detail["verification"] == "red" else {}),
                 **({"test_updates": detail["test_updates"]} if detail.get("test_updates") else {})}
 
     def test_updates(self, path=None, before_red=None):
@@ -576,7 +579,8 @@ class Rules:
         change without the marker is made after RED, as a failure without it is never an accepted RED."""
         marker = self.task.get("red_marker")
         if (not marker or self.task.get("verification", "red") != "red"
-                or not belongs(self.task.get("red_suite"), item["path"])):
+                or not selector_file(self.task.get("red_suite"), item["path"],
+                                     self.task.get("red_selector_kind", "legacy"))):
             return False
         marked = [line for line in item["after"].split("\n") if marker in line]
         return bool(marked) and all(marker_in_message(line, marker) for line in marked)
@@ -681,6 +685,8 @@ class Rules:
                     "A person approves a change of existing test lines, never an automatic run")
 
         if kind == "baseline" and self.data.get("stale"):
+            given_by_a_person()
+            require(actor == OWNER, "A new source baseline after drift requires a fresh human approval")
             replacement = identity(self.root, self.cfg)
             require_sources_outside_build_folders(replacement["manifest"], self.cfg["quality"]["build_directories"])
             task_hash = sha(self.spec_path.read_bytes())
@@ -777,7 +783,7 @@ class Rules:
         # Changed requirements, evidence or rules: the old scope and risk must not be approved again.
         self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
         for key in ("test_files", "implementation_files", "verification", "production_changed", "consumer_required",
-                    "red_marker", "red_suite", "red", "test_updates"):
+                    "red_marker", "red_suite", "red_selector_kind", "red", "test_updates"):
             self.task.pop(key, None)
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",

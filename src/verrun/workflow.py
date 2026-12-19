@@ -30,7 +30,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
 from .check import tree_changes
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
-from .quality import Quality, belongs, own_test, red_file, red_file_new, required
+from .quality import Quality, belongs, failure_in_file, own_test, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
 from .rules import any_cut, effective_verdict, findings_record, findings_schema, shown_finding, validate_findings
@@ -811,6 +811,7 @@ class Workflow(Rules):
         self.task.pop("test_updates", None)
         if detail.get("test_updates"):
             self.task["test_updates"] = detail["test_updates"]
+        self.task["red_selector_kind"] = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         if detail["verification"] == "red":
             suite = detail["red_suite"]
             self.task.update(red_suite=suite)  # the command itself is [quality.red], filled in when it runs
@@ -1088,8 +1089,18 @@ class Workflow(Rules):
         unplanned = "".join(self.wording("refine-unplanned", name=name) + " "
                             for name in pipelines if name not in planned)
         red = self.cfg["quality"]["red"]
+        selector = red.get("selector_kind", "legacy")
+        guidance = ("the exact repository-relative path of one approved test file"
+                    if selector == "file_path" else
+                    "the Python test module name (one approved test file, dotted module or unique file stem)"
+                    if selector == "python_module" else
+                    f"the name the test report gives the suite of the new tests" +
+                    (f" ({red['suite']})" if "suite" in red else "") +
+                    ", never a file path, and the name of one test file without its extension is one of its dot-separated parts")
         return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
-                            red_suite=f" ({red['suite']})" if "suite" in red else "",
+                            red_selector=guidance,
+                            red_update_selector="the exact path of its file" if selector == "file_path"
+                                                else "the suite of its file",
                             marker=f"[{self.task['id']} regression]", **self.scope_wording())
 
     def scope_wording(self):
@@ -1755,6 +1766,8 @@ class Workflow(Rules):
         self.data.pop(REREVIEW_EARLIER, None)
 
     def checked_quality_records(self, checkpoint):
+        require(checkpoint.get("baseline_commit") == self.data["baseline"]["commit"],
+                "Cached verification evidence belongs to another baseline parent")
         for path, digest in checkpoint["evidence"].items():
             evidence = safe_path(self.state.directory, path)
             require(evidence.is_file() and sha(evidence.read_bytes()) == digest,
@@ -1783,7 +1796,7 @@ class Workflow(Rules):
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
 
         def checkpoint_key():
-            return json_sha([stage, self.candidate_hash(), options, runtime_identity, policy,
+            return json_sha([stage, self.data["baseline"]["commit"], self.candidate_hash(), options, runtime_identity, policy,
                              *([accepted] if accepted else []), *([suite] if suite else [])])
 
         key = checkpoint_key()
@@ -1904,6 +1917,7 @@ class Workflow(Rules):
         if savable:
             self.data.setdefault("quality_checkpoints", {})[key] = {
                 "policy_hash": policy,
+                "baseline_commit": self.data["baseline"]["commit"],
                 "records": records,
                 "evidence": {p.relative_to(self.state.directory).as_posix(): sha(p.read_bytes())
                              for p in evidence.rglob("*") if p.is_file()},
@@ -1942,7 +1956,8 @@ class Workflow(Rules):
                 file = safe_path(source, path)
                 if not file.is_file():
                     return None, None
-                return (declared_suite(source, path) or file.stem), "file"
+                return (path if self.task.get("red_selector_kind") == "file_path"
+                        else declared_suite(source, path) or file.stem), "file"
         except (OSError, UnicodeError, VerrunError):
             return None, None
 
@@ -1957,7 +1972,7 @@ class Workflow(Rules):
         suite, source = self.tests_first_suite()
         if suite:
             try:
-                red_file(self.task["test_files"], suite)
+                red_file(self.task["test_files"], suite, self.task.get("red_selector_kind", "legacy"))
             except VerrunError:
                 suite = None
         if not suite:
@@ -2158,7 +2173,8 @@ class Workflow(Rules):
             # A new approval clears the gate history but can reuse checkpoints of those exact inputs.
             for checkpoint in reversed(self.data.get("quality_checkpoints", {}).values()):
                 records = checkpoint["records"]
-                if not records or checkpoint.get("policy_hash") != self.data["policy_hash"]:
+                if (not records or checkpoint.get("policy_hash") != self.data["policy_hash"]
+                        or checkpoint.get("baseline_commit") != self.data["baseline"]["commit"]):
                     continue
                 key = records[0]["candidate"], records[0]["evidence"]
                 if matches(key, records, checkpoint_fingerprint) and all(
@@ -2495,7 +2511,7 @@ class Workflow(Rules):
         def existed(test, path):
             # unittest reports Class.method (subtest), and Surefire a Kotlin method with a suffix such as $shop_dsl().
             name = re.sub(r"\$\w+$", "", re.split(r"[(\[]", test["test"])[0].strip()).rsplit(".", 1)[-1]
-            if not name or not belongs(test.get("suite"), path, test.get("module")):
+            if not name or not failure_in_file(test, path, self.task.get("red_selector_kind", "legacy")):
                 return False
             whole = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
             before = safe_path(self.root, path).read_bytes().decode()

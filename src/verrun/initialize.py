@@ -18,9 +18,10 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import prompts, technologies, ui
+from . import prompts, proposal_runtime, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
+from .proposal_runtime import run_proposal
 from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
@@ -314,7 +315,7 @@ def offer_checks(root, ask, out, accept=False):
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
-    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]), tracked(root))
+    found = run_proposal(root, candidates(root), tracked(root))
     if isinstance(found, str):
         out(f"No build and test checks are proposed for this repository: {found}.\n")
         return False
@@ -400,7 +401,7 @@ def kind(name):
     if name.startswith(".github/workflows/") and base.endswith((".yml", ".yaml")) or name in {
             ".gitlab-ci.yml", "azure-pipelines.yml", ".circleci/config.yml", "Jenkinsfile"}:
         return "ci"
-    if technologies.script_language(name) is not None or (base in BUILD_FILES and name.count("/") <= 1):
+    if proposal_runtime.script_language(name) is not None or (base in BUILD_FILES and name.count("/") <= 1):
         return "build"
     suffix = Path(base).suffix
     if suffix in LANGUAGES:
@@ -518,7 +519,7 @@ def discover(root):
         for line in commands_in(name, text):
             if (line, name) not in observed:
                 observed.append((line, name))
-    languages = Counter(technologies.script_language(name) or LANGUAGES[Path(name).suffix]
+    languages = Counter(proposal_runtime.script_language(name) or LANGUAGES[Path(name).suffix]
                         for name in names if Path(name).suffix in LANGUAGES)
     # A test command the repository names itself makes a suggestion unnecessary.
     tested = any(re.search(r"\btest|pytest|unittest|\bcheck\b", line) for line, _ in observed)
@@ -706,7 +707,7 @@ def include_documents(root, written, out):
     shared = safe_path(root, SHARED)
     if not written or not shared.is_file() or context_only(root):
         return
-    found = propose(root, candidates(root), lambda name: text_of(root, name, LIMITS["document"]), tracked(root))
+    found = run_proposal(root, candidates(root), tracked(root))
     current = shared.read_text()
     if isinstance(found, str) or found["text"] == current:
         return
@@ -973,7 +974,7 @@ def offer_starter(root, ask, out, written):
     is written then), and False when no starter was written for another reason."""
     out("This repository is empty: Git tracks nothing here but documents and Verrun's own files.")
     out("Verrun can put a small working project here to start from. Choose one:")
-    _, starters = technologies.discover()
+    starters = proposal_runtime.starters()
     choices = {str(number): module for number, module in enumerate(starters, 1)}
     for number, module in choices.items():
         out(f"  {number}. {module.STARTER}")

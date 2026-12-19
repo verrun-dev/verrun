@@ -16,7 +16,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
 from verrun import proposal, proposal_common
-from verrun.technologies import gradle as proposal_gradle, maven as proposal_maven, python as proposal_python
+from verrun.technologies import gradle as proposal_gradle, maven as proposal_maven, python as proposal_python, pytest as proposal_pytest
 from verrun.proposal import propose
 
 MARKER = "[F064] one module per technology:"
@@ -26,7 +26,7 @@ DENIED = {"importlib", "subprocess", "builtins"}
 FALLBACK = ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python project tested with "
             "unittest")
 TECHNOLOGY_MODULES = {"technologies/maven.py": proposal_maven, "technologies/python.py": proposal_python,
-                      "technologies/gradle.py": proposal_gradle}
+                      "technologies/gradle.py": proposal_gradle, "technologies/pytest.py": proposal_pytest}
 
 
 def tree(root, files):
@@ -81,11 +81,11 @@ def wrong_imports(path, common_allowed):
 
 
 class TechnologyModulesTest(unittest.TestCase):
-    def test_technologies_are_maven_python_gradle_in_that_order(self):
+    def test_technologies_are_maven_python_pytest_gradle_in_that_order(self):
         self.assertIsInstance(proposal.recognisers(), tuple, f"{MARKER} discovery returns a tuple")
         self.assertEqual(proposal.recognisers(),
-                         (proposal_maven.recognise, proposal_python.recognise, proposal_gradle.recognise),
-                         f"{MARKER} discovery lists Maven, Python and Gradle, in that order")
+                         (proposal_maven.recognise, proposal_python.recognise, proposal_pytest.recognise, proposal_gradle.recognise),
+                         f"{MARKER} discovery lists Maven, Python, pytest and Gradle, in that order")
 
     def test_every_recognise_has_the_same_five_parameters(self):
         for module in TECHNOLOGY_MODULES.values():

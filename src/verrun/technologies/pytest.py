@@ -1,0 +1,52 @@
+"""Opt-in proposal for a project whose own pytest runner writes xunit2 XML."""
+import re
+
+from verrun.proposal_common import ROOT_FILES, array, classification, existing, header
+
+__all__ = ["recognise"]
+ORDER = 25
+BUILD_FILES = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
+               "requirements.txt", "requirements-dev.txt")
+
+
+def recognise(root, names, read, project, tracked):
+    tests = [name for name in names if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", name)]
+    if not tests:
+        return None
+    texts = [read(name) or "" for name in tests[:20]]
+    configs = "\n".join(read(name) or "" for name in BUILD_FILES if name in names)
+    if not (any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts)
+            or "pytest.ini" in names or re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs)):
+        return None
+    folders = sorted({name.split("/")[0] for name in tests if "/" in name})
+    if len(folders) != 1 or any("/" not in name for name in tests):
+        return "its pytest tests are not in one folder at the top of the repository"
+    folder = folders[0]
+    sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")
+               and name not in BUILD_FILES]
+    if not sources or any("/" not in name for name in sources):
+        return "its pytest project has no separate Python source folder"
+    if any(name.startswith("build/") for name in names):
+        return "it keeps files in build/, where the test reports would be written"
+    tops = sorted({name.split("/")[0] for name in sources})
+    production = ["src"] if "src" in tops else tops
+    runner = ["python3", "-B", "-m", "pytest", "-o", "junit_family=xunit2"]
+    if "src" in tops and not re.search(r"^\s*pythonpath\s*=", configs, re.M):
+        runner += ["-o", "pythonpath=src"]
+    red = [*runner, "--junitxml=build/red.xml", "{test_file}"]
+    green = [*runner, "--junitxml=build/tests.xml", folder]
+    text = header(project) + [
+        "[quality]", 'diff = ["git", "diff", "--check"]',
+        'build_directories = ["build", "__pycache__", ".pytest_cache"]', "",
+        "[quality.red]", f"argv = {array(red)}", 'reports = "build/red.xml"',
+        'selector_kind = "file_path"', 'suite = "the exact repository-relative test file"',
+        'assertion = "a Python assert statement"', 'example = \'assert actual == expected, "{marker} reason"\'', "",
+        "[[quality.checks]]", 'name = "PYTEST"', f"argv = {array(green)}",
+        'reports = { tests = "build/tests.xml" }', "",
+        "[workspace]", f"files = {array(existing(root, (*ROOT_FILES, *BUILD_FILES)))}",
+        f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
+        *classification(root, [".py"], production, [folder])]
+    return {"shape": "a Python project tested with pytest", "text": "\n".join(text) + "\n",
+            "evidence": [f"pytest is declared or imported by the project; {len(tests)} test files in {folder}/",
+                         "The project's pytest process writes xunit2 reports; configured plugins remain enabled."],
+            "commands": [" ".join(green)]}
