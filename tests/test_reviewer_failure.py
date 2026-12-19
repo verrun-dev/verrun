@@ -3,14 +3,14 @@
 The workflow runs with a cancel-aware fake provider built on the fakes of test_verrun: no model, network or CLI
 is used.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
 import re
 import sys
-from threading import Event
-import time
+from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +33,7 @@ class CancelAwareProviders(base.FakeProviders):
         super().__init__()
         self.fail = {}
         self.failed = Event()
-        self.settle = 0.5
+        self.review_start = None
         self.cancelled = []
 
     def invoke(self, role, model, prompt, cwd, schema):
@@ -41,14 +41,18 @@ class CancelAwareProviders(base.FakeProviders):
         stage = binding["stage"]
         if stage != "review":
             return super().invoke(role, model, prompt, cwd, schema)
+        if self.review_start is not None:
+            self.review_start.wait(timeout=10)
         error = self.fail.get(role)
         if error is not None:
             self.calls.append((stage, role, cwd))
             self.failed.set()
             raise error
-        if self.fail:
+        if self.review_start is not None:
+            stopped = self.cancel.wait()
+        elif self.fail:
             self.failed.wait(WAIT)
-            stopped = self.cancel.wait(self.settle)
+            stopped = self.cancel.wait(0.5)
         else:
             stopped = self.cancel.is_set()
         if stopped:
@@ -110,21 +114,41 @@ class ReviewerFailureTest(unittest.TestCase):
         self.assertEqual(resumed.data["stage"], "PLAN_APPROVAL_REQUIRED", f"{MARK} the resumed reviews complete")
 
     def test_ctrl_c_cancels_all_reviewers(self):
-        # Behaviour that stays: this test may pass before the change.
+        # Start all three reviewers before the interrupt. Their wait expires when
+        # the pool starts shutting down, so a missing cancellation cannot hang the test.
         self.providers.fail = {"tester": KeyboardInterrupt()}
-        self.providers.settle = WAIT
+        self.providers.review_start = Barrier(3)
+        released = Event()
+        expired = Event()
+
+        class ReviewCancellation(Event):
+            def set(self):
+                super().set()
+                released.set()
+
+            def wait(self, timeout=None):
+                if not released.wait(10 if timeout is None else timeout):
+                    expired.set()
+                return self.is_set()
+
+        class ReviewPool(ThreadPoolExecutor):
+            def shutdown(self, *args, **kwargs):
+                if not released.is_set():
+                    expired.set()
+                    released.set()
+                super().shutdown(*args, **kwargs)
+
+        self.providers.cancel = ReviewCancellation()
         with redirect_stdout(StringIO()):
             self.refined()
             self.flow.approve("baseline", self.confirm)
-            start = time.monotonic()
-            with self.assertRaises(KeyboardInterrupt):
+            with patch("verrun.workflow.ThreadPoolExecutor", ReviewPool), self.assertRaises(KeyboardInterrupt):
                 self.flow.advance()
-        elapsed = time.monotonic() - start
         self.assertTrue(self.providers.cancel.is_set(), "Ctrl-C sets the cancel flag")
         self.assertEqual(sorted(self.providers.cancelled), ["architect", "security_reviewer"],
                          "every other reviewer is stopped")
         self.assertEqual(self.saved(), set(), "no review of a stopped reviewer is saved")
-        self.assertLess(elapsed, 1.5, "the reviewers stop at once, not after their wait")
+        self.assertFalse(expired.is_set(), "cancellation releases the reviewers before their wait expires")
 
     def test_two_failures_name_both_roles(self):
         error = self.stopped({"architect": ProcessFailure("timeout", "fake"),
