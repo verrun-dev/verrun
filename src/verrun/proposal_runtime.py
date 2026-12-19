@@ -11,6 +11,7 @@ import tempfile
 import sys
 
 from .core import Blocked
+from . import plugin_contract
 from .providers import environment, run_process
 
 BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
@@ -30,7 +31,8 @@ def request(operation, **values):
                                     progress=False, quiescent=True)
         if completed.code:
             raise Blocked("Installed proposal extension process failed")
-        return json.loads(completed.stdout)
+        return plugin_contract.validate(operation, json.loads(completed.stdout,
+                                         object_pairs_hook=plugin_contract.object_from_pairs))
     except (OSError, ValueError) as error:
         raise Blocked("Installed proposal extension process returned no valid result") from error
 

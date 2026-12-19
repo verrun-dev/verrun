@@ -25,7 +25,10 @@ def recognise(root, names, read, project, tracked):
 - Get text from `read(name)`. Treat None as unreadable. If a complete file matters, check for the
   `[... cut at N bytes]` suffix as the Gradle module does.
 - Return a dict with `shape`, `text` (the proposed TOML), `evidence` and `commands` for a match.
-  The first dict wins. Return a sentence to explain an unsupported layout, or None for an unrelated repo.
+  The first dict wins. The calling engine rejects extra result keys, configuration outside the project,
+  quality, workspace and classification fields, malformed settings, absent GREEN JUnit XML
+  reports and displayed commands that differ from configured checks. No proposal can set a gate result.
+  Return a sentence to explain an unsupported layout, or None for an unrelated repo.
   If no module matches, init joins the reasons or uses the existing fallback sentence.
 
 ## Optional starter
@@ -33,7 +36,8 @@ def recognise(root, names, read, project, tracked):
 Provide `starter(project, about)`, a `STARTER` label and a unique integer `STARTER_ORDER`.
 The menu uses a separate order, currently Python 10 and Maven 20. The function returns the files
 it owns and a mapping of all files to their text. Include source, a passing test, any build file
-and the appropriate ignore rules. Verify that your proposal recognises the generated project.
+and the appropriate ignore rules. The engine validates the returned ownership and relative file paths;
+it refuses overlapping files or writes to .verrun. Verify that your proposal recognises the generated project.
 
 ## Review and verification
 
