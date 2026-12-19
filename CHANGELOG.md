@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The final reviewer now sees the blocking findings of the earlier correction rounds whole, newest round first and one per line, before the shortened reports. When they do not fit the 2048-byte limit, whole findings are left out from the oldest round first and one line says how many.
+
 ## 0.1.7 (preview), 2026-12-19
 
 In short: Verrun can regenerate configured files during GREEN and include them in the reviewed commit. A final review finding can reach both writers in one correction round. At an interactive terminal, an automatic run can ask you to approve exact changes to existing tests and continue after your answer.
