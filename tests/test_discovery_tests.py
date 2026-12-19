@@ -1,10 +1,11 @@
 """Refinement discovery ranks test files apart, so a test that asserts the request's text gets a place.
 
-Every case runs verrun.intake.discovery on a scratch Git repository with a src/ and tests/ layout. The search is
-the real rg, as on the development machine; one case hides it to check the fallback.
+Every case runs verrun.intake.discovery on a scratch Git repository with a src/ and tests/ layout.
+A fake rg supplies matching paths so the tests run on machines with or without rg.
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,30 @@ def test_paths(paths):
 
 
 class DiscoveryRanksTests(unittest.TestCase):
+    def setUp(self):
+        run = subprocess.run
+        which = shutil.which
+        self.search_inputs = {}
+
+        def search(command, *args, **kwargs):
+            if command[0] != "rg":
+                return run(command, *args, **kwargs)
+            pattern = re.compile(command[command.index("-e") + 1], re.IGNORECASE)
+            matches = []
+            for name in command[command.index("--") + 1:]:
+                path = kwargs["cwd"] / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                raw = self.search_inputs[path]
+                encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+                if pattern.search(raw.decode(encoding, errors="replace")):
+                    matches.append(name)
+            return subprocess.CompletedProcess(command, 0 if matches else 1, "\n".join(matches), "")
+
+        self.enterContext(patch("verrun.intake.shutil.which",
+                                side_effect=lambda name: "rg" if name == "rg" else which(name)))
+        self.enterContext(patch("verrun.intake.subprocess.run", side_effect=search))
+
     def scratch(self, files, links=()):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -45,6 +70,7 @@ class DiscoveryRanksTests(unittest.TestCase):
         for name, text in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
+            self.search_inputs[path] = text if isinstance(text, bytes) else text.encode()
             if isinstance(text, bytes):
                 path.write_bytes(text)
             else:
