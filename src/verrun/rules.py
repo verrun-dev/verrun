@@ -219,8 +219,38 @@ def findings_digest(review):
 
 
 def marker_in_message(line, marker):
-    """True when the marker sits inside a string literal, where an assertion message can carry it to the test report."""
-    return re.search(r'"[^"\n]*' + re.escape(marker) + r'[^"\n]*"', line) is not None
+    """True when the marker sits inside a quoted string literal before any comment, where an assertion message can
+    carry it to the test report. Supports both double- and single-quoted literals with backslash escapes."""
+    index, length = 0, len(line)
+    while index < length:
+        character = line[index]
+        if character == "#":
+            break
+        if character == "/" and index + 1 < length and line[index + 1] == "/":
+            break
+        if character in ('"', "'"):
+            quote = character
+            start = index + 1
+            index = start
+            parts = []
+            while index < length:
+                current = line[index]
+                if current == "\\" and index + 1 < length:
+                    parts.append(line[index + 1])
+                    index += 2
+                    continue
+                if current == quote:
+                    if marker in "".join(parts):
+                        return True
+                    index += 1
+                    break
+                parts.append(current)
+                index += 1
+            else:
+                break
+            continue
+        index += 1
+    return False
 
 
 def validate_result(data, binding, stage, allowed):
@@ -560,9 +590,11 @@ class Rules:
         """What a scope approval says yes to: the files, how they are verified, and each existing test line that changes."""
         detail = self.data["refinement"]
         kind = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
+        characterisation = detail["verification"] == "preserve" and detail.get("red_suite") is not None
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
                 **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
-                   if kind != "legacy" and detail["verification"] == "red" else {}),
+                   if kind != "legacy" and (detail["verification"] == "red" or characterisation) else {}),
+                **({"characterisation_suite": detail["red_suite"]} if characterisation else {}),
                 **({"test_updates": detail["test_updates"]} if detail.get("test_updates") else {})}
 
     def test_updates(self, path=None, before_red=None):
@@ -574,13 +606,23 @@ class Rules:
 
     def made_before_red(self, item):
         """Whether an approved change is itself a test that must fail before the fix: on the RED route, in the file
-        RED runs, with the task's marker in the failure message of its new lines. The engine makes such a change
-        before RED, so the changed test is the RED proof and no second test of the same behavior is needed. A
-        change without the marker is made after RED, as a failure without it is never an accepted RED."""
+        RED runs, with the task's marker in the failure message of its new lines. An explicit phase ("before_red" or
+        "before_green") overrides the heuristic; without one, the marker in the new lines decides."""
+        phase = item.get("phase")
+        if phase == "before_green":
+            return False
         marker = self.task.get("red_marker")
-        if (not marker or self.task.get("verification", "red") != "red"
-                or not selector_file(self.task.get("red_suite"), item["path"],
-                                     self.task.get("red_selector_kind", "legacy"))):
+        on_red_file = bool(marker and self.task.get("verification", "red") == "red"
+                           and selector_file(self.task.get("red_suite"), item["path"],
+                                             self.task.get("red_selector_kind", "legacy")))
+        if phase == "before_red":
+            require(on_red_file,
+                    f"{item['path']}: phase before_red is only allowed for the RED test file on verification red")
+            marked = [line for line in item["after"].split("\n") if marker in line]
+            require(bool(marked) and all(marker_in_message(line, marker) for line in marked),
+                    f"{item['path']}: phase before_red requires {marker} in a failure message string literal")
+            return True
+        if not on_red_file:
             return False
         marked = [line for line in item["after"].split("\n") if marker in line]
         return bool(marked) and all(marker_in_message(line, marker) for line in marked)

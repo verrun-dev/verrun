@@ -15,7 +15,7 @@ from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .providers import redact
-from .quality import red_file
+from .quality import red_file, selector_file
 
 
 KINDS = {"feature", "bug", "improvement", "security", "refactor", "docs"}
@@ -24,9 +24,13 @@ CHANGELOG = "CHANGELOG.md"
 MAX_EDIT_HUNKS = 24
 MAX_EDIT_CHARS = 16_000
 MAX_NEW_FILE_CHARS = 32_768
+MOVED_BLOCK = "<<MOVED_BLOCK>>"
+MOVE_KEYS = {"op", "source_path", "start", "end", "source_after", "path", "before", "after"}
 # Printable for Python and empty on the screen: fillers, variation selectors and the like.
 INVISIBLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 MAX_TEST_UPDATES, MAX_TEST_UPDATE_LINES, MAX_TEST_UPDATE_CHARS = 5, 40, 2_000
+PHASES = ("before_red", "before_green")
+VERIFICATIONS = ("red", "green", "preserve")
 HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Requirements",
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
@@ -38,7 +42,7 @@ REFINEMENT = {
         "title": {"type": "string"},
         "risk": {"type": "string", "enum": ["low", "normal", "security", "deep"]},
         "pipeline": {"type": "string"},
-        "verification": {"type": "string", "enum": ["red", "green"]},
+        "verification": {"type": "string", "enum": ["red", "green", "preserve"]},
         **{k: {"type": "array", "items": {"type": "string"}} for k in
            ("paths", "test_files", "implementation_files", "findings")},
         "red_suite": {"type": ["string", "null"],
@@ -253,7 +257,13 @@ def validate_refinement(root, cfg, task, detail, spec):
     require(isinstance(updates, list), "Invalid refinement test_updates")
     require(detail["outcome"] in REFINEMENT["properties"]["outcome"]["enum"]
             and detail["risk"] in RISKS
-            and detail["verification"] in {"red", "green"}, "Invalid refinement outcome, risk or gate")
+            and detail["verification"] in VERIFICATIONS, "Invalid refinement outcome, risk or gate")
+    # preserve: a refactoring that keeps what the code does. Its proof is the baseline's tests and inventory, with
+    # characterisation tests only added; no existing test line changes, since that would change what is preserved.
+    require(detail["verification"] != "preserve" or task["kind"] == "refactor",
+            "Verification preserve is for refactor tasks: a change of behaviour is verified with red or green")
+    require(detail["verification"] != "preserve" or not updates,
+            "A refactoring that preserves behaviour changes no existing test line: verify it with red or green instead")
     risk = task_risk(task, detail)
     pipeline = detail["pipeline"]
     require(pipeline in cfg["pipelines"], "Selected pipeline does not exist")
@@ -334,13 +344,19 @@ def validate_scope(root, cfg, detail):
             "Test files need a check that reports tests: no check in [[quality.checks]] has reports")
     require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
             "Test files must belong to a configured module")
+    kind = cfg["quality"].get("red", {}).get("selector_kind", "legacy")
     try:
         validate_test_updates(root, tests, detail.get("test_updates") or [])
+        for item in detail.get("test_updates") or []:
+            if isinstance(item, dict) and item.get("phase") == "before_red":
+                require(detail["verification"] == "red"
+                        and isinstance(detail.get("red_suite"), str)
+                        and selector_file(detail["red_suite"], item["path"], kind),
+                        f"{item['path']}: phase before_red is only allowed for the RED test file on verification red")
     except Blocked as error:
         raise RefusedTestUpdate(str(error)) from None
     if detail["verification"] == "red":
         suite = detail.get("red_suite")
-        kind = cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
                                             else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
         require(valid and tests
@@ -352,6 +368,18 @@ def validate_scope(root, cfg, detail):
         # A file that declares a package is reported as package.Name; a bare name would only fail later, at RED.
         declared = declared_suite(root, held)
         require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
+    elif detail["verification"] == "preserve" and detail.get("red_suite") is not None:
+        suite = detail["red_suite"]
+        valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
+                                            else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
+        require(valid and tests
+                and len({path.split("/")[0] for path in tests}) == 1
+                and (not modules or tests[0].split("/")[0] in modules),
+                "A characterisation suite requires a named test suite and test files in one configured module or top folder")
+        held = red_file(tests, suite, kind)
+        declared = declared_suite(root, held)
+        require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared,
+                f"Characterisation suite must be the full name of the test suite: {declared}")
 
 
 class RefusedTestUpdate(Blocked):
@@ -366,8 +394,12 @@ def validate_test_updates(root, tests, updates):
     require(len(updates) <= MAX_TEST_UPDATES, f"At most {MAX_TEST_UPDATES} changes of existing test lines in one task")
     files, plain = {}, lambda text: all((c.isprintable() or c == "\t") and not INVISIBLE.match(c) for c in text)
     for item in updates:
-        require(isinstance(item, dict) and set(item) == {"path", "before", "after", "reason"}
+        require(isinstance(item, dict) and {"path", "before", "after", "reason"} <= set(item)
+                <= {"path", "before", "after", "reason", "phase"}
                 and all(isinstance(value, str) for value in item.values()), "Invalid change of existing test lines")
+        if "phase" in item:
+            require(item["phase"] in PHASES,
+                    "The phase of a change of existing test lines is " + " or ".join(PHASES))
         path, before, after, reason = (item[key] for key in ("path", "before", "after", "reason"))
         require(path in tests and safe_path(root, path).is_file(),
                 "A change of existing test lines names a file that is not an existing, approved test file")
@@ -604,10 +636,39 @@ def derived_refusal(cfg, paths):
                                "Name the files it follows from instead")
 
 
+def _shown_path(path):
+    return "".join(c if c.isprintable() else "?" for c in path[:200])
+
+
 def validate_edit_changes(root, edits, changes, allowed):
     require(isinstance(changes, list) and len(changes) <= MAX_EDIT_HUNKS, "Too many edit hunks")
     require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")
     for change in changes:
+        if isinstance(change, dict) and "op" in change:
+            require(change.get("op") == "move_block" and set(change) == MOVE_KEYS,
+                    "Use op='move_block' with source_path, start, end, source_after, path, before and after")
+            require(all(isinstance(value, str) and "\0" not in value for value in change.values()),
+                    "Invalid or out-of-scope edit hunk")
+            source_path, start, end, source_after, path, before, after = (
+                change[key] for key in ("source_path", "start", "end", "source_after", "path", "before", "after"))
+            require(source_path in allowed, "Invalid or out-of-scope edit hunk: "
+                    f"{_shown_path(source_path)} is not a file approved for this stage")
+            require(path in allowed, "Invalid or out-of-scope edit hunk: "
+                    f"{_shown_path(path)} is not a file approved for this stage")
+            require(source_path != path, "move_block requires distinct source_path and path")
+            safe_path(root, source_path)
+            safe_path(root, path)
+            for label, text in (("source_after", source_after), ("after", after)):
+                for index, line in enumerate(text.splitlines(), start=1):
+                    require(redact(line) == line, f"Credential-shaped patch data: {path} ({label}, line {index})")
+            require(bool(start) and bool(end), "move_block requires non-empty start and end anchors")
+            require(after.count(MOVED_BLOCK) == 1,
+                    f"move_block destination after must contain {MOVED_BLOCK} once")
+            new_file = not before and path not in edits and not safe_path(root, path).exists()
+            limit = MAX_NEW_FILE_CHARS if new_file else MAX_EDIT_CHARS
+            size = len(start) + len(end) + len(source_after) + len(before) + len(after)
+            require(size <= limit, f"Patch for {path} has {size} characters (limit {limit})")
+            continue
         require(isinstance(change, dict) and set(change) == {"path", "before", "after"},
                 "Use exactly path, before and after for edits")
         path, before, after = (change[key] for key in ("path", "before", "after"))
@@ -615,7 +676,7 @@ def validate_edit_changes(root, edits, changes, allowed):
                 and "\0" not in before + after, "Invalid or out-of-scope edit hunk")
         # Named, so the owner sees which file the scope lacks. The path is a model's text: shown cut and plain.
         require(path in allowed, "Invalid or out-of-scope edit hunk: "
-                f"{''.join(c if c.isprintable() else '?' for c in path[:200])} is not a file approved for this stage")
+                f"{_shown_path(path)} is not a file approved for this stage")
         new_file = not before and path not in edits and not safe_path(root, path).exists()
         limit = MAX_NEW_FILE_CHARS if new_file else MAX_EDIT_CHARS
         size = len(before) + len(after)
@@ -624,21 +685,49 @@ def validate_edit_changes(root, edits, changes, allowed):
 
 def apply_edit_contract(root, edits, changes, allowed):
     validate_edit_changes(root, edits, changes, allowed)
-    grouped = {}
+    loaded = {}
+
+    def old_of(name):
+        if name not in loaded:
+            path = safe_path(root, name)
+            loaded[name] = edits.get(name, path.read_text() if path.is_file() else None)
+        return loaded[name]
+
+    grouped, resolved = {}, {}
     for change in changes:
+        if change.get("op") == "move_block":
+            source_path, start, end, source_after, path, before, after = (
+                change[key] for key in ("source_path", "start", "end", "source_after", "path", "before", "after"))
+            src_old = old_of(source_path)
+            require(src_old is not None, f"Move source file does not exist: {source_path}")
+            require(src_old.count(start) == 1, f"Expected one exact start anchor in {source_path}")
+            require(src_old.count(end) == 1, f"Expected one exact end anchor in {source_path}")
+            start_idx = src_old.index(start)
+            end_pos = src_old.index(end)
+            end_idx = end_pos + len(end)
+            require(start_idx < end_idx and (start == end or start_idx + len(start) <= end_pos),
+                    f"Invalid move_block anchor order in {source_path}")
+            moved = src_old[start_idx:end_idx]
+            prefix_len = after.index(MOVED_BLOCK)
+            expanded_after = after.replace(MOVED_BLOCK, moved, 1)
+            require(expanded_after[prefix_len:prefix_len + len(moved)].encode() == moved.encode(),
+                    "Moved block was not transferred byte-identically")
+            resolved.setdefault(source_path, []).append((start_idx, end_idx, source_after))
+            grouped.setdefault(path, []).append((before, expanded_after))
+            continue
         path, before, after = (change[key] for key in ("path", "before", "after"))
         if before == after:
             continue  # Valid and without effect: nothing to apply, and nothing worth a new model call.
         grouped.setdefault(path, []).append((before, after))
     files = []
-    for name, hunks in grouped.items():
-        path = safe_path(root, name)
-        old = edits.get(name, path.read_text() if path.is_file() else None)
+    for name in list(dict.fromkeys([*resolved, *grouped])):
+        hunks = grouped.get(name, [])
+        spans = list(resolved.get(name, []))
+        old = old_of(name)
         if old is None:
-            require(len(hunks) == 1 and hunks[0][0] == "", f"New file requires one insertion: {name}")
+            require(not spans and len(hunks) == 1 and hunks[0][0] == "", f"New file requires one insertion: {name}")
             files.append({"path": name, "content": hunks[0][1]})
             continue
-        spans = []
         for before, after in hunks:
             require(before and old.count(before) == 1, f"Expected one exact anchor in {name}")
             index = old.index(before)
