@@ -172,8 +172,12 @@ AUTO_HELP = ("ask once at the terminal to run build checks before the first mode
 # Fast covers refinement, testing, implementation, review, a retry and both writers plus a re-review.
 # Standard also covers a security plan, its revision, independent reviews and a mixed correction.
 FAST_CALLS, STANDARD_CALLS = 8, 18
-MAX_CALLS_HELP = (f"with --auto: total model calls including retries and corrections "
-                  f"(defaults: Fast {FAST_CALLS}, Standard {STANDARD_CALLS})")
+# One extra pair of writers and a review on Fast, two rounds with both reviewers on Standard.
+LARGE_SCOPE = 4
+FAST_EXTENDED, STANDARD_EXTENDED = FAST_CALLS + 3, STANDARD_CALLS + 8
+DEFAULT_BUDGET = (f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} "
+                  f"({LARGE_SCOPE}+ files or security review: Fast {FAST_EXTENDED}, Standard {STANDARD_EXTENDED})")
+MAX_CALLS_HELP = f"with --auto: total model calls including retries and corrections (defaults: {DEFAULT_BUDGET})"
 
 
 def calls_ahead(flow, planned=None):
@@ -203,7 +207,13 @@ class Auto:
         """A total over the task's history. The refiner can select either pipeline."""
         if self.limit is not None:
             return self.limit
-        return STANDARD_CALLS if not flow.data.get("refinement") or flow.planned() else FAST_CALLS
+        detail = flow.data.get("refinement")
+        if not detail:
+            return STANDARD_EXTENDED
+        files = set(detail.get("test_files") or []) | set(detail.get("implementation_files") or [])
+        if len(files) >= LARGE_SCOPE or flow.security_review():
+            return STANDARD_EXTENDED if flow.planned() else FAST_EXTENDED
+        return STANDARD_CALLS if flow.planned() else FAST_CALLS
 
     def allow_builds(self, flow):
         """Bind one terminal answer to this task and build setup across chained CLI steps."""
@@ -228,8 +238,7 @@ class Auto:
         quality = flow.cfg["quality"]
         checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
                                                      *quality["checks"]])
-        budget = (f"limit {self.limit}" if self.limit is not None else
-                  f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} (including corrections and reviews)")
+        budget = f"limit {self.limit}" if self.limit is not None else DEFAULT_BUDGET
         question = (f"\n{key} · Build checks in {progress.printable(str(flow.root))}\n"
                     f"  .verrun/verrun.toml · RED, {checks}\n"
                     f"  Total model calls · {budget} · {flow.calls_made()} already used\n"

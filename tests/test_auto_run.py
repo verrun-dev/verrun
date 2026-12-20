@@ -300,6 +300,28 @@ class StopsForAPersonTest(AutoRun):
 class DefaultBudgetTest(AutoRun):
     """The automatic budget covers corrections and their reviews within a fixed total for the task."""
 
+    def test_extra_review_and_correction_allowance_is_bounded_and_never_stacks(self):
+        auto = app.Auto("run --auto")
+        class Task:
+            data = {"refinement": {"test_files": ["tests/a.py"], "implementation_files": ["a.py", "b.py"]}}
+            def planned(self):
+                return planned
+            def security_review(self):
+                return security
+
+        flow = Task()
+        for planned, base, margin in ((False, 8, 3), (True, 18, 8)):
+            security = False
+            files = flow.data["refinement"]["implementation_files"]
+            self.assertEqual(auto.budget(flow), base)
+            files.append("c.py")
+            self.assertEqual(auto.budget(flow), base + margin)
+            security = True
+            self.assertEqual(auto.budget(flow), base + margin)
+            self.assertEqual(app.Auto("run --auto --max-calls 6", 6).budget(flow), 6)
+            files.pop()
+            self.assertEqual(auto.budget(flow), base + margin)
+
     def test_a_plan_review_that_wants_changes_gets_one_revision_and_its_new_reviews(self):
         # F001's shape: risk security, three plan reviewers, one of them required a change. Four calls beyond
         # the approved ones, which the old limit of two more did not cover, so the run would have stopped here.
@@ -309,7 +331,7 @@ class DefaultBudgetTest(AutoRun):
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual((self.asked, self.model_questions), ([], []), "nobody was asked")
         self.assertEqual(sorted(self.stages()[1:9]), ["consolidate", "plan"] + ["rereview"] * 3 + ["review"] * 3)
-        self.assertIn("4 model calls beyond the 8 approved · allowed within the limit of 18 · why: "
+        self.assertIn("4 model calls beyond the 8 approved · allowed within the limit of 26 · why: "
                       "the plan review by ", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 4)
 

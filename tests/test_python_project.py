@@ -200,7 +200,7 @@ class AutoBuildConsentTest(PythonProject):
         self.assertEqual(code, 0, output)
         (question, stages), = self.questions
         self.assertEqual(stages, [])
-        for phrase in ("model calls", "Fast 8", "Standard 18"):
+        for phrase in ("model calls", "Fast 8", "Standard 18", "4+ files", "Fast 11", "Standard 26"):
             self.assertIn(phrase, question)
         self.assertEqual(len(grants), 2)  # the two chained commands share the owner's answer
         permit = grants[0][0]
