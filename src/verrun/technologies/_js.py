@@ -8,6 +8,7 @@ from verrun.proposal_common import ROOT_FILES, array, existing, header
 SOURCE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
 TEST_PATTERN_RX = re.compile(r"\.(test|spec)\.(?:[cm]?[jt]sx?)$")
 RUNNER_CONFIG = re.compile(r"(?:vite|vitest)\.config\.[cm]?[jt]s")
+TOOL_CONFIG = re.compile(r"(?:eslint|playwright)\.config\.[cm]?[jt]s")
 INSTALL_FAILURES = ("ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED")
 
 
@@ -69,7 +70,7 @@ def vitest(root, names, project, tracked, *, variant, install, inputs, runner, c
     """The manager supplies its installation contract. File selection and reports stay identical."""
     runner_configs = [name for name in names if RUNNER_CONFIG.fullmatch(name)]
     code = [name for name in names if name.endswith(SOURCE_EXTENSIONS) and not name.startswith(".")
-            and name not in runner_configs]
+            and name not in runner_configs and not TOOL_CONFIG.fullmatch(name)]
     tests = [name for name in code if TEST_PATTERN_RX.search(name)]
     if not tests:
         return f"its {variant} and Vitest project has no *.test.* or *.spec.* files"

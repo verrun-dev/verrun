@@ -73,6 +73,54 @@ class JavaScriptProposalsTest(unittest.TestCase):
                 self.assertTrue(rules.writable_test("tests/api.spec.js"))
                 self.assertFalse(rules.writable_production("vitest.config.ts"))
 
+    def test_root_tool_configs_do_not_block_vitest_proposals(self):
+        suffixes = ("js", "cjs", "mjs", "ts", "cts", "mts")
+        for manager, lock, shape in (("npm", "package-lock.json", "npm"),
+                                     ("pnpm", "pnpm-lock.yaml", "pnpm"),
+                                     ("yarn", "yarn.lock", "Yarn Classic")):
+            files = {lock: "", "vite.config.mts": ""}
+            settings = self.root / "verrun.toml"
+            for stem in ("eslint.config", "playwright.config"):
+                for suffix in suffixes:
+                    tool_config = f"{stem}.{suffix}"
+                    with self.subTest(manager=manager, tool_config=tool_config):
+                        result = self.propose(**files, **{tool_config: ""})
+                        self.assertIsInstance(
+                            result, list, f"[F001 regression] {tool_config} blocked {manager}: {result}")
+                        self.assertEqual(len(result), 1)
+                        self.assertTrue(result[0]["shape"].endswith(f"using {shape} and Vitest"))
+                        settings.write_text(result[0]["text"])
+                        config = load_config(settings, include_local=False)
+                        workspace = config["workspace"]["files"]
+                        self.assertIn(lock, workspace)
+                        self.assertNotIn(tool_config, workspace)
+                        rules = config["file_rules"]
+                        self.assertEqual(rules.production_directories, (("src",),))
+                        self.assertTrue(rules.writable_production("src/calc.ts"))
+                        self.assertTrue(rules.writable_test("src/calc.test.ts"))
+                        for runner_config in ("vitest.config.ts", "vite.config.mts"):
+                            self.assertIn(runner_config, workspace)
+                        for path in (tool_config, "vitest.config.ts", "vite.config.mts"):
+                            self.assertFalse(rules.writable_production(path), path)
+                            self.assertFalse(rules.writable_test(path), path)
+
+            for unknown in ("app.ts", "custom-eslint.config.js", "eslint.config.jsx",
+                            "playwright.config.tsx"):
+                with self.subTest(manager=manager, unknown=unknown):
+                    reason = self.propose(**files, **{"eslint.config.js": "", unknown: ""})
+                    self.assertIsInstance(reason, str)
+                    self.assertIn("no separate source folder", reason)
+
+            with self.subTest(manager=manager, nested=True):
+                nested_configs = {"lint/eslint.config.js": "", "browser/playwright.config.ts": ""}
+                result = self.propose(**files, **nested_configs)
+                self.assertIsInstance(result, list)
+                self.assertEqual(len(result), 1)
+                settings.write_text(result[0]["text"])
+                rules = load_config(settings, include_local=False)["file_rules"]
+                for path in nested_configs:
+                    self.assertTrue(rules.writable_production(path), path)
+
     def test_multiple_locks_require_choice_unless_the_project_declares_a_manager(self):
         locks = {"package-lock.json": "", "pnpm-lock.yaml": "", "yarn.lock": ""}
         items = self.propose(**locks)
