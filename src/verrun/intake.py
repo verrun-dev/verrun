@@ -751,7 +751,8 @@ def apply_edit_contract(root, edits, changes, allowed):
     def old_of(name):
         if name not in loaded:
             path = safe_path(root, name)
-            loaded[name] = edits.get(name, path.read_text() if path.is_file() else None)
+            # Text mode translates CRLF, including the original bytes selected by move_block.
+            loaded[name] = edits[name] if name in edits else (path.read_bytes().decode() if path.is_file() else None)
         return loaded[name]
 
     grouped, resolved = {}, {}

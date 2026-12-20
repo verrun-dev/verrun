@@ -253,6 +253,17 @@ class MoveBlockTest(unittest.TestCase):
         new_by_path = {item["path"]: item["content"] for item in new_result}
         self.assertEqual(new_by_path["src/new_mod.py"], f'"""Moved."""\n{self.moved_block}', MARK)
 
+    def test_mixed_line_endings_and_unicode_survive_a_large_move_byte_for_byte(self):
+        body = ("# blåbær\r\n" + self.big_body.replace("\n", "\r\n") + "# 終わり\n").encode()
+        prefix, suffix = b"# keep\r\n", b"# tail\r\n"
+        (self.root / "src/source.py").write_bytes(prefix + body + suffix)
+        move = self.move_change(start="# blåbær", end="# 終わり\n", source_after="",
+                                path="src/new.py", before="", after=MOVED_BLOCK)
+        edits = apply_edit_contract(self.root, {}, [move], ["src/source.py", "src/new.py"])
+        files = {edit["path"]: edit["content"].encode() for edit in edits}
+        self.assertTrue(files["src/new.py"] == body)
+        self.assertEqual(files["src/source.py"], prefix + suffix)
+
     def test_rejects_invalid_and_adversarial_move_blocks(self):
         allowed = ["src/source.py", "src/dest.py"]
         cases = [
