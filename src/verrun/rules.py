@@ -14,9 +14,9 @@ import unicodedata
 import warnings
 
 from .cli import cli
-from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, derived_owner, identity, json_sha, now, profile,
-                   project_document, require, require_sources_outside_build_folders, relative_path, safe_path, sha,
-                   writer_edits)  # noqa: F401 (writer_edits is re-exported)
+from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity, json_sha, now,
+                   profile, project_document, require, require_sources_outside_build_folders, relative_path, safe_path,
+                   selected, sha, writer_edits)  # noqa: F401 (writer_edits is re-exported)
 from .intake import only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
@@ -71,6 +71,228 @@ FINDINGS_ACCEPTED, FINDING_ACCEPTED = 50, 2000  # what is accepted, kept and cou
 SEVERITIES = {"blocking", "note"}
 EDITS_MAX = 8  # the repository paths a finding may name as the files that must change
 ORIGINS = ("introduced", "missed", "unresolved", "decision")  # where a plan review finding comes from
+FINDING_PREFIXES = {"code_reviewer": "CR", "security_reviewer": "SR", "architect": "AR", "tester": "TR"}
+PREVIOUS_FINDING_STATUSES = ("resolved", "unresolved")
+LATE_BLOCKING_ORIGINS = ("introduced", "missed")
+SCOPE_OPERATIONS = ("read_context", "create_file", "modify_file", "add_tests", "update_existing_test")
+MAX_SCOPE_REQUESTS = 8
+SCOPE_REQUEST_SCHEMA = {
+    "type": "array",
+    "maxItems": MAX_SCOPE_REQUESTS,
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["path", "operation", "reason"],
+        "properties": {
+            "path": {"type": "string"},
+            "operation": {"type": "string", "enum": list(SCOPE_OPERATIONS)},
+            "reason": {"type": "string"},
+        },
+    },
+}
+
+
+def finding_prefix(role):
+    """Engine-owned finding ID prefix for a reviewer role."""
+    require(role in FINDING_PREFIXES, f"Unknown reviewer role for finding registry: {role!r}")
+    return FINDING_PREFIXES[role]
+
+
+def previous_findings_schema():
+    """Strict schema requiring explicit closure evidence for open findings in review round 2+."""
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["id", "status", "evidence"],
+            "properties": {
+                "id": {"type": "string"},
+                "status": {"type": "string", "enum": list(PREVIOUS_FINDING_STATUSES)},
+                "evidence": {"type": "string"},
+            },
+        },
+    }
+
+
+def tracked_review_properties(security=False, *, round_number=1):
+    """Schema properties for tracked review rounds (round 2+ also requires previous_findings)."""
+    require(type(round_number) is int and round_number >= 1, "Review round must be a positive integer")
+    properties = {"findings": findings_schema(security)}
+    if round_number >= 2:
+        properties["previous_findings"] = previous_findings_schema()
+    return properties
+
+
+def _clean_review_text(text, label):
+    require(isinstance(text, str), f"{label} must be text")
+    require(len(text) <= 3 * FINDING_ACCEPTED and len(text.replace("[redacted]", "")) <= FINDING_ACCEPTED,
+            f"{label} must be 1 to {FINDING_ACCEPTED} characters")
+    cleaned = " ".join(redact_broken(text).split())
+    require(cleaned, f"{label} must be 1 to {FINDING_ACCEPTED} characters")
+    require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in cleaned),
+            f"{label} must be plain text")
+    cleaned = redact(cleaned)
+    require(any(c.isalnum() for c in cleaned.replace("[redacted]", "")),
+            f"Credential-shaped {label}: nothing is left of it without the credential")
+    return cleaned
+
+
+def validate_previous_findings(value, open_ids):
+    """Validate explicit round-2+ disposition of every open finding ID."""
+    expected = set(open_ids)
+    if value is None:
+        require(not expected, f"Open findings must be addressed: {', '.join(sorted(expected))}")
+        return []
+    require(isinstance(value, list), "previous_findings must be a list")
+    seen, kept = set(), []
+    for item in value:
+        require(isinstance(item, dict) and set(item) == {"id", "status", "evidence"},
+                "Invalid previous_findings entry")
+        finding_id, status = item["id"], item["status"]
+        require(isinstance(finding_id, str) and finding_id in expected and finding_id not in seen,
+                f"Unexpected or duplicate previous finding ID: {finding_id!r}")
+        require(isinstance(status, str) and status in PREVIOUS_FINDING_STATUSES,
+                f"Invalid previous finding status for {finding_id}: {status!r}")
+        evidence = _clean_review_text(item["evidence"], f"previous finding evidence ({finding_id})")
+        seen.add(finding_id)
+        kept.append({"id": finding_id, "status": status, "evidence": evidence})
+    missing = sorted(expected - seen)
+    require(not missing, f"Open findings must be addressed: {', '.join(missing)}")
+    return kept
+
+
+def validate_round_findings(findings, *, security=False, round_number=1, previous_findings=None, open_ids=()):
+    """Validate findings for one review round, enforcing explicit closure and late origin rules in round 2+."""
+    require(type(round_number) is int and round_number >= 1, "Review round must be a positive integer")
+    kept = validate_findings(findings, security=security)
+    if round_number == 1:
+        require(not previous_findings, "Round 1 reviews cannot contain previous_findings")
+        return kept, []
+    prev = validate_previous_findings(previous_findings, open_ids)
+    for entry in kept:
+        if entry["severity"] == "blocking":
+            require(entry.get("origin") in LATE_BLOCKING_ORIGINS,
+                    "New blocking findings in round 2+ must declare origin 'introduced' or 'missed'")
+    return kept, prev
+
+
+def update_finding_registry(registry, *, role, round_number, candidate, findings, previous_findings=None,
+                            security=False):
+    """Apply round closures and assign engine-generated IDs (CR-001, SR-001, AR-001, TR-001) to blocking findings."""
+    prefix = finding_prefix(role)
+    require(isinstance(candidate, str) and bool(candidate), "Finding registry requires a candidate identifier")
+    updated = [dict(item) for item in (registry or ())]
+    open_for_role = [item["id"] for item in updated if item["role"] == role and item["status"] == "open"]
+    kept, prev = validate_round_findings(
+        findings, security=security, round_number=round_number,
+        previous_findings=previous_findings, open_ids=open_for_role,
+    )
+    by_id = {item["id"]: item for item in updated}
+    for closure in prev:
+        target = by_id[closure["id"]]
+        target["status"] = closure["status"] == "resolved" and "resolved" or "open"
+        target["last_evidence"] = closure["evidence"]
+        target["last_round"] = round_number
+        target["last_candidate"] = candidate
+    existing_nums = [
+        int(item["id"].split("-", 1)[1])
+        for item in updated
+        if item["id"].startswith(f"{prefix}-") and item["id"].split("-", 1)[1].isdigit()
+    ]
+    next_num = max(existing_nums, default=0) + 1
+    for entry in kept:
+        if entry["severity"] != "blocking":
+            continue
+        record = {
+            "id": f"{prefix}-{next_num:03d}",
+            "role": role,
+            "first_round": round_number,
+            "candidate": candidate,
+            "severity": "blocking",
+            "status": "open",
+            "text": entry["text"],
+        }
+        if "origin" in entry:
+            record["origin"] = entry["origin"]
+        if "edits" in entry:
+            record["edits"] = list(entry["edits"])
+        if entry.get("security"):
+            record["security"] = True
+        updated.append(record)
+        next_num += 1
+    return updated, kept
+
+
+def open_findings(registry, *, role=None):
+    """Open blocking findings, optionally filtered to one reviewer role."""
+    return [item for item in (registry or ())
+            if item.get("status") == "open" and (role is None or item.get("role") == role)]
+
+
+def finding_registry_digest(registry):
+    """Stable SHA-256 digest binding the full review finding registry."""
+    return json_sha(list(registry or ()))
+
+
+def stage_verdicts_with_scope(stage):
+    """Stage verdicts extended with SCOPE_REQUIRED for non-refine stages."""
+    verdicts = stage_verdicts(stage)
+    return verdicts | ({"SCOPE_REQUIRED"} if stage != "refine" else set())
+
+
+def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), root=None):
+    """Validate structured SCOPE_REQUIRED requests, strictly mutually exclusive with changes."""
+    if verdict != "SCOPE_REQUIRED":
+        require(not value, "scope_request is only allowed with verdict SCOPE_REQUIRED")
+        return []
+    require(not changes, "SCOPE_REQUIRED cannot be combined with file changes")
+    require(isinstance(value, list) and 1 <= len(value) <= MAX_SCOPE_REQUESTS,
+            f"scope_request must be a list of 1 to {MAX_SCOPE_REQUESTS} entries")
+    folders = cfg["quality"]["build_directories"]
+    file_rules = cfg["file_rules"]
+    seen, kept = set(), []
+    for item in value:
+        require(isinstance(item, dict) and set(item) == {"path", "operation", "reason"}
+                and all(isinstance(field, str) for field in item.values()),
+                "Each scope_request entry must have string keys path, operation and reason")
+        path, operation, reason = item["path"], item["operation"], item["reason"]
+        require(operation in SCOPE_OPERATIONS, f"Invalid scope_request operation: {operation!r}")
+        require(path and path != "." and path.isprintable() and redact(path) == path,
+                f"Invalid scope_request path: {path!r}")
+        relative_path(path)
+        require(path not in seen, f"Duplicate path in scope_request: {path}")
+        resolved = safe_path(Path(root), path) if root is not None else None
+        require(not build_output(path, folders), f"scope_request path is inside build output: {path}")
+        owner = derived_owner(cfg, path)
+        require(owner is None, f"scope_request path {path} is written by derived {owner}")
+        require(selected(cfg, path), f"scope_request path is outside workspace: {path}")
+        if operation == "add_tests":
+            require(file_rules.writable_test(path), f"scope_request add_tests requires a test file: {path}")
+        elif operation == "update_existing_test":
+            require(file_rules.writable_test(path), f"scope_request update_existing_test requires a test file: {path}")
+            require(resolved is None or resolved.is_file(),
+                    f"scope_request update_existing_test requires an existing file: {path}")
+        elif operation == "read_context":
+            require(resolved is None or resolved.is_file(),
+                    f"scope_request read_context requires an existing file: {path}")
+        elif operation == "create_file":
+            require(file_rules.writable_production(path) or file_rules.writable_documentation(path)
+                    or file_rules.writable_test(path),
+                    f"scope_request create_file path is not writable: {path}")
+            require(resolved is None or not resolved.exists(),
+                    f"scope_request create_file path already exists: {path}")
+        elif operation == "modify_file":
+            require(file_rules.writable_production(path) or file_rules.writable_documentation(path),
+                    f"scope_request modify_file requires production or documentation file: {path}")
+        require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in reason),
+                "scope_request reason must be a single line of plain text")
+        reason = reason.strip()
+        require(0 < len(reason) <= 300 and redact(reason) == reason,
+                "scope_request reason must be 1 to 300 characters without credential-shaped text")
+        seen.add(path)
+        kept.append({"path": path, "operation": operation, "reason": reason})
+    return kept
 
 
 def findings_schema(security):
