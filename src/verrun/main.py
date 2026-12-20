@@ -875,8 +875,8 @@ def build_parser():
     machine = "print one JSON document instead of text"
     sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
     sub.add_argument("--accept-proposal", action="store_true",
-                     help="write the build and test settings init proposes without the question, for where nobody "
-                          "can answer one. The proposal is printed first; nothing it names is run")
+                     help="write a single proposed build configuration without asking. Multiple matches require "
+                          "a choice in a terminal. The proposal is printed first and no check runs")
     sub.add_argument("--review-checks", action="store_true",
                      help="show how the accepted checks in .verrun/verrun.toml differ from what init proposes today, "
                           "and change them only with a yes. Runs no command of the project and calls no model")
@@ -932,6 +932,8 @@ def build_parser():
             sub.add_argument("--authorize-claude", action="store_true",
                              help="for this command only: authorize this Claude account (setup saves it for the project)")
             sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            sub.add_argument("--non-interactive", dest="interactive", action="store_false", default=None,
+                             help="register only. With --auto, unattended builds require enforced OS isolation")
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
             sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
             sub.add_argument("--check", action="store_true", help=CHECK_HELP)
@@ -1238,18 +1240,57 @@ def worktree_command(flow, screen, args):
 STOPPED = 2  # the exit code of an automatic run that stopped for a person; 0 is a commit, 1 a failed command
 
 
+def unattended_execution_available():
+    """The local executor has no enforced OS isolation for unattended candidates."""
+    return False
+
+
+def verified_delivery(flow):
+    """Read the archived approval and prove the exact commit still heads this task's local branch."""
+    data = flow.data
+    if data["stage"] != "COMPLETED":
+        return None
+    flow.prepare(write=False)
+    candidate = flow.candidate_hash()
+    review = data["final_review"]
+    flow.read_artifact(review["artifact"])
+    if (not flow.has_approval("final") or review["binding"] != flow.binding(diff=True)
+            or review["verdict"] != "APPROVED"):
+        return None
+    saved = data.get("engine_commit", {})
+    tip = commit.text(flow.root, "show-ref", "--verify", "--hash", "refs/heads/" + commit.branch(flow.task["id"]),
+                      local_only=True)
+    if "sha" in saved:
+        if saved["sha"] != tip:
+            return None
+    else:
+        # Recording the SHA can fail after the branch has been created. A copied trailer elsewhere
+        # must never select a different commit, even when it is the newest hit in the log.
+        hint = commit.recorded(flow.root, candidate)
+        if not hint or (hint[0] != tip and commit.trailer(candidate) not in
+                        commit.text(flow.root, "log", "-1", "--format=%B", tip, local_only=True).splitlines()):
+            return None
+    result = commit.compare(flow.root, data, tip)
+    if (result["content"] == "match" and result["candidate"] == candidate and result["green"] == "recorded"
+            and result["final_review"] == "APPROVED" and result["final_approval"] == "recorded"):
+        return tip
+    return None
+
+
 def auto_result(flow):
     """How an automatic run ended: 0 with the candidate committed on its branch, otherwise STOPPED."""
     key = flow.task["id"]
     try:
-        made = flow.data["stage"] == "COMPLETED" and commit.recorded(flow.root, flow.candidate_hash())
-    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
+        made = verified_delivery(flow)
+    except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         made = None
     if made:
-        progress.say(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[0][:10]} on {commit.branch(key)}. "
+        progress.say(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
                      "Nothing was merged or pushed: read it, then merge it yourself.")
         return 0
-    progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. See Next above.")
+    detail = (f"Could not verify the approved commit on {commit.branch(key)}. Inspect it with {views.command(flow, 'report')}."
+              if flow.data["stage"] == "COMPLETED" else "See Next above.")
+    progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}")
     return STOPPED
 
 
@@ -1473,6 +1514,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False))
     local = safe_path(root, cfg["verrun"]["local_directory"])
+    if command == "new" and auto and not auto.person and not unattended_execution_available():
+        progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
+                     "No task registered. Run new --auto in an interactive terminal.")
+        return STOPPED
     if command in {"new", "intake"}:
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
@@ -1500,7 +1545,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                          f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
             return STOPPED
         if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
-                auto or (cfg["verrun"].get("interactive", True) and at_terminal())):
+                auto or (interactive_enabled(cfg, args) and at_terminal())):
             _subject[:] = [(root, cfg, task, args)]
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
@@ -1566,6 +1611,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
                              + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
             return 0
+        if pending and not unattended_execution_available():
+            progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
+                         "OS isolation. Run individual tasks in an interactive terminal.")
+            return STOPPED
         while pending:
             eligible = next(((key, task) for key, task in pending
                              if set(task.get("dependencies", [])) <= completed), None)
@@ -1675,6 +1724,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         flow = flow_for(root, cfg, task, state, args)
         if command == "report":
             return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
+        if auto and flow.data["stage"] == "COMPLETED":
+            return auto_result(flow)
         flow.on_stage = lambda: mirror(flow, screen)
         flow.verbose, flow.session = verbose, session
         if auto:
@@ -1753,7 +1804,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 # provider remembered from an earlier command is not: a consent taken back stays taken back.
                 if args.provider == "claude":
                     flow.providers.claude = True
-            if flow.data["stage"] == "COMPLETED":
+            if not auto and flow.data["stage"] == "COMPLETED":
                 describe(flow, verbose=verbose)
                 return 0
             for dependency in task.get("dependencies", []):

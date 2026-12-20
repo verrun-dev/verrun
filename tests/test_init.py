@@ -512,7 +512,7 @@ class DocumentsTest(Repositories):
         self.assertEqual(len(models), 1)
         prompt = models[0]["prompt"]
         self.assertIn("Documents to write: README.md and AGENTS.md", prompt)
-        for evidence in ("===== pyproject.toml =====", "def add(a, b)", "class AddTest", "python -m pytest"):
+        for evidence in ("===== pyproject.toml =====", "def add(a, b)", "class AddTest", "python -m unittest"):
             self.assertIn(evidence, prompt)
         self.assertNotIn("do-not-send-this-value", prompt)
         self.assertNotIn(str(self.folder), prompt, "the prompt names the repository, not the owner's folders")

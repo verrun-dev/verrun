@@ -21,7 +21,7 @@ import tomllib
 from . import prompts, proposal_runtime, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
-from .proposal_runtime import run_proposal
+from .proposal_runtime import run_proposal, run_proposals
 from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
                    write_json)
@@ -315,10 +315,28 @@ def offer_checks(root, ask, out, accept=False):
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
-    found = run_proposal(root, candidates(root), tracked(root))
-    if isinstance(found, str):
-        out(f"No build and test checks are proposed for this repository: {found}.\n")
+    matches = run_proposals(root, candidates(root), tracked(root))
+    if isinstance(matches, str):
+        out(f"No build and test checks are proposed for this repository: {matches}.\n")
         return False
+    found = matches[0]
+    if len(matches) > 1:
+        out(ui.heading("Multiple build and test configurations match"))
+        for number, item in enumerate(matches, 1):
+            out(f"  {number}. {item['shape']}")
+            for line in item["commands"]:
+                out(ui.command(line))
+        if ask is None:
+            message = f"Run {command(root)} init in a terminal to choose a configuration."
+            if accept:
+                raise Blocked("--accept-proposal cannot choose between multiple proposals. " + message)
+            out(message)
+            return False
+        answer = ask(f"Choose a proposal [1-{len(matches)}, Enter to skip]: ").strip()
+        if answer not in {str(number) for number in range(1, len(matches) + 1)}:
+            out("No proposal selected. No build or test commands were accepted.")
+            return False
+        found = matches[int(answer) - 1]
     load_config_text(found["text"])  # before anyone is asked
     out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
     for line in found["evidence"]:
@@ -456,7 +474,8 @@ def suggestions(names, texts):
     if built & {"pyproject.toml", "setup.py", "setup.cfg"} or any(name.endswith(".py") for name in tests):
         if "pytest" in joined:
             found.append(("python -m pytest", "pytest is named in a build file"))
-        elif tests and any("import unittest" in texts.get(name, "") or "from unittest" in texts.get(name, "")
+        elif tests and any(re.search(r"^\s*(?:import\s+unittest\b(?!\.)|from\s+unittest\s+import\s+TestCase\b)",
+                                    texts.get(name, ""), re.M)
                            for name in tests):
             folder = tests[0].split("/")[0] if "/" in tests[0] else "."
             found.append((f"python -m unittest discover -s {folder}", "the tests import unittest"))
@@ -707,15 +726,20 @@ def include_documents(root, written, out):
     shared = safe_path(root, SHARED)
     if not written or not shared.is_file() or context_only(root):
         return
-    found = run_proposal(root, candidates(root), tracked(root))
+    matches = run_proposals(root, candidates(root), tracked(root))
     current = shared.read_text()
-    if isinstance(found, str) or found["text"] == current:
+    if isinstance(matches, str) or any(item["text"] == current for item in matches):
         return
     lists = lambda line: line.startswith(("files = ", "documentation_files = "))
-    now, new = current.splitlines(), found["text"].splitlines()
-    if len(now) == len(new) and all(a == b or (lists(a) and lists(b)) for a, b in zip(now, new)):
-        load_config_text(found["text"])
-        atomic_write(shared, found["text"].encode(), 0o644)
+    now = current.splitlines()
+    compatible = []
+    for item in matches:
+        new = item["text"].splitlines()
+        if len(now) == len(new) and all(a == b or (lists(a) and lists(b)) for a, b in zip(now, new)):
+            compatible.append(item["text"])
+    if len(compatible) == 1:
+        load_config_text(compatible[0])
+        atomic_write(shared, compatible[0].encode(), 0o644)
         out(f"Updated {SHARED}: {' and '.join(written)} added to [workspace].files and "
             "[classification].documentation_files.")
     else:

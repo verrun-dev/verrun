@@ -234,6 +234,7 @@ class AutoBuildConsentTest(PythonProject):
         self.assertIn("OS isolation", output)
         self.assertEqual(self.questions, [])
         self.assertEqual(self.models.stages, [])
+        self.assertFalse((self.root / ".verrun/local/tasks").exists(), "no task was registered")
         preflight.assert_not_called()
 
 
