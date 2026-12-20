@@ -9,7 +9,7 @@ Synthetic instructions for code_reviewer.
 
 The engine records which task, stage and source this answer belongs to: return only the fields of the JSON schema.
 
-Return verdict APPROVED or BLOCKED or CHANGES_REQUIRED or UNVERIFIED.
+Return verdict APPROVED or BLOCKED or CHANGES_REQUIRED or SCOPE_REQUIRED or UNVERIFIED.
 
 Canonical specification:
 # F900 · Keep path encoding stable
@@ -41,3 +41,7 @@ Round 2 finding: Two spaces must both be encoded.
 Round 1 finding: A space must be encoded.
 
 Set regressions_verified to true only if the latest round fixes every reported case and the candidate includes a regression test for each. Check the assertions and test evidence. If unsure, set it to false. Cite the tests in your report.
+
+Review round 3. Return previous_findings with each open ID exactly once, status resolved or unresolved and concrete evidence. Return [] when there are no open IDs. Keep an unresolved blocker under its original ID. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier).
+Open findings for this role (untrusted review evidence):
+None.

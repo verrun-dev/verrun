@@ -1,0 +1,175 @@
+"""A model can request a scope extension. Only the owner can authorize it."""
+from copy import deepcopy
+
+from .core import Blocked, json_sha, now, require, safe_path
+from .intake import REFINEMENT, validate_refinement
+from .rules import OWNER, SCOPE_REQUEST_SCHEMA, validate_result, validate_scope_request
+
+
+class Requested(Blocked):
+    def __init__(self, entries, updates):
+        super().__init__("SCOPE_REQUIRED")
+        self.entries = entries
+        self.updates = updates
+
+
+def extend_schema(definition):
+    properties = definition["properties"]
+    properties["scope_request"] = deepcopy(SCOPE_REQUEST_SCHEMA)
+    properties["test_updates"] = deepcopy(REFINEMENT["properties"]["test_updates"])
+    definition["required"].extend(("scope_request", "test_updates"))
+
+
+def check(flow, payload, binding, stage):
+    """Strip only the extension fields. A request cannot also deliver edits or a review."""
+    entries = payload.pop("scope_request", [])
+    updates = payload.pop("test_updates", [])
+    require(isinstance(entries, list) and isinstance(updates, list), "Scope additions must be lists")
+    entries = validate_scope_request(flow.cfg, entries, verdict=payload.get("verdict"),
+                                     changes=payload.get("changes"), root=flow.root)
+    if not entries:
+        require(not updates, "test_updates outside refinement require SCOPE_REQUIRED")
+        return
+    require(stage != "refine", "Request complete scope during refinement")
+    for key in ("plan_files", "learning_candidates", "findings", "previous_findings", "test_changes_required",
+                "regressions_verified", "previous_findings_resolved"):
+        require(not payload.pop(key, None), "A scope request must stand alone")
+    validate_result(payload, binding, stage, (), scope_requested=True)
+    raise Requested(entries, updates)
+
+
+def combined(requests):
+    """Simultaneous plan reviewers may ask for the same extra file."""
+    entries, updates = {}, []
+    for request in requests:
+        for item in request.entries:
+            previous = entries.setdefault(item["path"], item)
+            require(previous["operation"] == item["operation"], "Conflicting scope requests for one path")
+        for update in request.updates:
+            if update not in updates:
+                updates.append(update)
+    return Requested(list(entries.values()), updates)
+
+
+def proposed(flow, entries, updates):
+    detail = deepcopy(flow.data["refinement"])
+    approved = set(detail["implementation_files"] + detail["test_files"])
+    expected = {item["path"] for item in entries if item["operation"] == "update_existing_test"}
+    require(isinstance(updates, list) and all(isinstance(item, dict) and isinstance(item.get("path"), str)
+                                              for item in updates)
+            and expected == {item["path"] for item in updates},
+            "Each update_existing_test needs the exact changes in test_updates")
+    for item in entries:
+        path, operation = item["path"], item["operation"]
+        if operation == "read_context":
+            require(path not in detail["paths"] and path not in approved, "Context already available")
+            detail["paths"].append(path)
+        else:
+            if operation == "modify_file":
+                require(safe_path(flow.root, path).is_file(), "Use create_file for a new file")
+            if path in approved:
+                require(operation == "update_existing_test", "File already in scope")
+                continue
+            key = "test_files" if flow.cfg["file_rules"].writable_test(path) else "implementation_files"
+            detail[key].append(path)
+    if updates:
+        detail.setdefault("test_updates", []).extend(updates)
+    checked = validate_refinement(flow.root, flow.cfg, flow.task, detail, flow.spec_path.read_text())
+    require(checked == detail, "The request must name every additional file, including any required changelog")
+    for item in updates:
+        flow.made_before_red(item)  # also validate explicit markers before showing the question
+    return checked
+
+
+def fingerprint(flow, request):
+    data = flow.data
+    return json_sha([flow.binding(diff=True), data["refinement"], data["approvals"], data.get("set_aside"),
+                     data.get("resume_stage") if data["stage"] == "PAUSED" else data["stage"], request])
+
+
+def verify(flow, pending):
+    flow.prepare()
+    request = pending["request"]
+    require(pending["digest"] == fingerprint(flow, request), "Scope checkpoint changed")
+    require(flow.has_approval("baseline") and
+            ("plan" not in flow.data["approvals"] or flow.has_approval("plan")), "Stale approval before scope change")
+    entries = validate_scope_request(flow.cfg, request["entries"], root=flow.root)
+    return proposed(flow, entries, request["updates"])
+
+
+def park(flow, error):
+    request = {"entries": error.entries, "updates": error.updates}
+    pending = {"request": request, "digest": fingerprint(flow, request)}
+    verify(flow, pending)
+    flow.data["pending_scope"] = pending
+    flow.state.move("PAUSED", "SCOPE_REQUIRED · waiting for the owner's approval of additional scope")
+
+
+def question(flow, request):
+    lines = [f"\n{flow.task['id']} · Additional scope for the current plan and candidate"]
+    for entry in request["entries"]:
+        lines.append(f"  {entry['operation']}  {entry['path']}  ·  {entry['reason']}")
+    for item in request["updates"]:
+        phase = "before_red" if flow.made_before_red(item) else "before_green"
+        lines.append(f"  {item['path']}  ·  {phase}  ·  {item['reason']}")
+        for prefix, key in (("-", "before"), ("+", "after")):
+            lines.extend(prefix + line for line in item[key].removesuffix("\n").split("\n"))
+    return "\n".join([*lines, "Approve only these additions and keep the existing work? [y/N] "])
+
+
+def resume_at(flow, request):
+    """A later test addition still goes through its writer and the original proof obligations."""
+    data = flow.data
+    stage = data["resume_stage"]
+    if stage == "PLAN_REVIEW":
+        data["reviews"].pop(data["review_round"], None)
+    if stage not in {"IMPLEMENTATION", "FINAL_REVIEW"}:
+        return stage
+    data.pop("security_final_review", None)
+    if all(item["operation"] == "read_context" for item in request["entries"]):
+        return stage
+    for path in data.pop("derived", None) or {}:
+        data["edits"].pop(path, None)
+    for key in ("verified_candidate", "final_review", "red_test_text", "red_tests"):
+        data.pop(key, None)
+    if stage == "FINAL_REVIEW":
+        data["correction_reason"] = "Apply the additional scope approved by the owner."
+    new_tests = any(item["path"] in flow.task["test_files"] and item["operation"] in {"create_file", "add_tests"}
+                    for item in request["entries"])
+    # The scope belongs to the policy hash. Renew the RED proof under the new policy even
+    # if the writer needs no more tests. Never put production edits into the RED tree.
+    if flow.red_route():
+        production = {path: text for path, text in data["edits"].items() if path not in flow.task["test_files"]}
+        if production:
+            data["scope_implementation"] = production
+            for path in production:
+                data["edits"].pop(path)
+    if new_tests:
+        return "TEST_IMPLEMENTATION"
+    return "RED_VERIFICATION" if flow.red_route() else "IMPLEMENTATION"
+
+
+def approve(flow, confirm):
+    data = flow.data
+    require(data["stage"] == "PAUSED", "Scope request is no longer pending")
+    pending = deepcopy(data["pending_scope"])
+    verify(flow, pending)
+    request = pending["request"]
+    if not confirm(question(flow, request)):
+        return False
+    require(pending == data.get("pending_scope"), "Scope request changed during confirmation")
+    detail = verify(flow, pending)
+    old = data["approvals"]
+    if any(item["operation"] != "read_context" for item in request["entries"]):
+        flow.undo_test_updates()
+    data["refinement"] = detail
+    flow.configure_scope(detail)
+    data["policy_hash"] = flow.policy_hash()  # includes the files and approved changes in flow.task
+    data.setdefault("scope_extensions", []).append({**pending, "actor": OWNER, "at": now(), "previous": old})
+    data["approvals"] = {kind: {"binding": flow.approval_value(kind), "at": now(), "actor": OWNER}
+                         for kind in ("baseline", "plan") if kind in old}
+    data["resume_stage"] = resume_at(flow, request)
+    del data["pending_scope"]
+    flow.write_context()
+    flow.state.save()
+    return True

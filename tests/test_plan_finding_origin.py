@@ -70,6 +70,20 @@ class OriginFixture(EditsFixture):
         self.assertEqual(self.providers.count("consolidate"), 1, "fixture: one consolidation")
         return flow
 
+    def repeated_finding(self):
+        """The same blocker remains open under its original ID."""
+        inner = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = inner(role, model, prompt, cwd, schema)
+            if role == "architect" and result.data["stage"] == "rereview" and "Review round 2." in prompt:
+                result.data["previous_findings"] = [{"id": "AR-001", "status": "unresolved",
+                                                     "evidence": "Step 3 still contradicts the schema."}]
+            return result
+
+        self.providers.invoke = invoke
+        return self.revised_once(architect=[[finding(REPEATED)]])
+
     def next_steps(self, message):
         self.assertIn("refine F001", message, f"{MARK} the next step settles it and refines: {message}")
         self.assertIn("close F001", message, f"{MARK} or closes the task: {message}")
@@ -122,13 +136,15 @@ class DecisionStopTest(OriginFixture):
         return self.revised_once(architect=[[finding(FIRST_A)], [decided(DECIDE_C)]],
                                  tester=[[finding(FIRST_B)], [decided(DECIDE_D)]])
 
-    def test_a_rereview_whose_blocking_findings_are_all_decisions_stops_before_the_consolidation(self):
+    def test_new_decisions_are_invalid_origins_on_rereview(self):
         flow = self.rereview_all_decisions()
-        self.decision_stopped(flow, "PLAN_REVIEW", ("architect", DECIDE_C), ("tester", DECIDE_D))
+        self.assertIn("origin 'introduced' or 'missed'", str(self.step(flow)))
+        self.assertEqual(self.providers.count("consolidate"), 1)
 
-    def test_the_decision_stop_wins_over_the_plan_revision_limit(self):
+    def test_late_decisions_are_refused_even_at_the_plan_revision_limit(self):
         flow = self.at_limit(self.rereview_all_decisions())
-        self.decision_stopped(flow, "PLAN_REVIEW", ("architect", DECIDE_C), ("tester", DECIDE_D))
+        self.assertIn("origin 'introduced' or 'missed'", str(self.step(flow)))
+        self.assertEqual(self.providers.count("consolidate"), 1)
 
     def test_a_first_review_may_give_decisions_and_stops(self):
         flow = self.planned_flow(architect=[[decided(DECIDE_C)]], tester=[[decided(DECIDE_D)]])
@@ -164,10 +180,11 @@ class RevisedAsTodayTest(OriginFixture):
         self.assertEqual(flow.data["plan_revisions"], revisions, f"{MARK} the revision is counted")
         self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED", f"{MARK} the revised plan is approved")
 
-    def test_a_decision_with_an_unresolved_finding_is_revised(self):
+    def test_unresolved_is_not_a_valid_origin_for_a_new_blocker(self):
         flow = self.revised_once(architect=[[finding(FIRST_A)], [decided(DECIDE_C)]],
                                  tester=[[finding(FIRST_B)], [decided(OPEN_D, "unresolved")]])
-        self.revised(flow, 2, 2)
+        self.assertIn("origin 'introduced' or 'missed'", str(self.step(flow)))
+        self.assertEqual(self.providers.count("consolidate"), 1)
 
     def test_a_decision_with_a_rejecting_reviewer_without_findings_is_revised(self):
         flow = self.planned_flow(architect=[[decided(DECIDE_C)]], tester=[[]])
@@ -184,7 +201,7 @@ class RevisedAsTodayTest(OriginFixture):
             return result
 
         self.providers.invoke = invoke
-        flow = self.revised_once(architect=[[finding(REPEATED)], [finding(REPEATED)]])
+        flow = self.repeated_finding()
         earlier = flow.data.get(REREVIEW_EARLIER) or {}
         self.assertNotEqual((earlier.get("plan") or {}).get("sha256"), flow.data["plan"]["sha256"],
                             "fixture: the consolidation changed the plan")
@@ -192,14 +209,15 @@ class RevisedAsTodayTest(OriginFixture):
 
     def test_another_reviewers_earlier_text_is_no_contradiction(self):
         # Behaviour that stays: this test may pass before the change.
-        flow = self.revised_once(architect=[[finding(REPEATED)]], tester=[[finding(FIRST_B)], [finding(REPEATED)]])
+        flow = self.revised_once(architect=[[finding(REPEATED)]],
+                                 tester=[[finding(FIRST_B)], [finding(REPEATED, origin="missed")]])
         self.same_plan(flow)
         self.revised(flow, 2, 2)
 
 
 class ContradictionStopTest(OriginFixture):
     def test_the_same_text_on_an_identical_plan_stops_as_a_contradiction(self):
-        flow = self.revised_once(architect=[[finding(REPEATED)], [finding(REPEATED)]])
+        flow = self.repeated_finding()
         self.same_plan(flow)
         self.contradiction(self.step(flow), "architect", REPEATED)
         self.assertEqual(self.providers.count("consolidate"), 1, f"{MARK} no second consolidation call is made")

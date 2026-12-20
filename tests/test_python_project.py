@@ -182,6 +182,24 @@ class AutoBuildConsentTest(PythonProject):
         self.assertTrue(all(item["actor"].startswith("automatic") for item in state["approvals"].values()))
         self.assertIn(FIX, self.git("show", f"verrun/F001:{PRODUCTION}") + "\n")
 
+    def test_extension_after_red_verifies_again_under_the_new_scope_without_another_build_question(self):
+        original = self.models.invoke
+        def invoke(role, model, prompt, cwd, schema):
+            answer = original(role, model, prompt, cwd, schema)
+            if answer.data["stage"] == "implement" and self.models.stages.count("implement") == 1:
+                answer.data.update(verdict="SCOPE_REQUIRED", changes=[], scope_request=[
+                    {"path": "src/helper.py", "operation": "create_file", "reason": "Share arithmetic"}])
+            return answer
+
+        self.models.invoke = invoke
+        code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--no-check")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.questions), 2)
+        self.assertIn("src/helper.py", self.questions[1][0])
+        self.assertEqual(self.models.stages, ["refine", "tests", "implement", "implement", "final-review"])
+        self.assertIn("RED before the fix", self.models.prompts["final-review"])
+        self.assertTrue(self.state()["gates"][-1]["negative_red"]["accepted"])
+
     def test_default_budget_and_one_permit_cover_refinement_run_and_secondary_checks(self):
         grants, processes = [], []
         allow, process = app.Auto.allow_builds, Quality.process

@@ -52,11 +52,11 @@ def validate_lesson(entry):
     task_number(task_id)
     checked = validate_learning([{"title": entry["title"], "rule": entry["rule"]}])[0]
     roles = entry["roles"]
-    require(isinstance(roles, list) and roles and len(set(roles)) == len(roles)
-            and all(isinstance(role, str) and role in VALID_ROLES for role in roles),
+    require(isinstance(roles, list) and roles and all(isinstance(role, str) and role in VALID_ROLES for role in roles)
+            and len(set(roles)) == len(roles),
             f"Lesson {lesson_id}: roles must be a non-empty list of unique known roles")
     paths = entry["paths"]
-    require(isinstance(paths, list) and len(set(paths)) == len(paths),
+    require(isinstance(paths, list) and all(isinstance(path, str) for path in paths) and len(set(paths)) == len(paths),
             f"Lesson {lesson_id}: paths must be a list of unique repository paths")
     norm_paths = [_validate_path(path) for path in paths]
     status = entry["status"]
@@ -156,9 +156,9 @@ def _next_id(lessons):
     return f"L{max(numbers, default=0) + 1:03d}"
 
 
-def record_lesson(root, *, task_id, title, rule, roles, paths=()):
-    """Append and persist a new active lesson in .verrun/lessons.toml."""
-    lessons = load_lessons(root)
+def record_lesson(root, *, task_id, title, rule, roles, paths=(), draft=None):
+    """Append a new lesson. With a draft, stage it in memory for the owner's review before a single save."""
+    lessons = load_lessons(root) if draft is None else draft
     number = task_number(task_id)
     entry = validate_lesson({
         "id": _next_id(lessons),
@@ -172,8 +172,10 @@ def record_lesson(root, *, task_id, title, rule, roles, paths=()):
         "last_used_task": number,
         "uses": 0,
     })
+    _validate_collection([*lessons, entry])
     lessons.append(entry)
-    save_lessons(root, lessons)
+    if draft is None:
+        save_lessons(root, lessons)
     return entry
 
 
@@ -252,13 +254,14 @@ def stale_lessons(lessons, *, current_task, window=STALE_TASK_WINDOW):
             if entry["status"] == "active" and current - entry["last_used_task"] >= window]
 
 
-def retire_lesson(root, lesson_id):
-    """Retire one lesson by ID without deleting its history from .verrun/lessons.toml."""
-    lessons = load_lessons(root)
+def retire_lesson(root, lesson_id, *, draft=None):
+    """Retire a lesson without deleting its history. A draft defers the write until the owner confirms."""
+    lessons = load_lessons(root) if draft is None else draft
     for index, entry in enumerate(lessons):
         if entry["id"] == lesson_id:
             retired = {**entry, "status": "retired"}
             lessons[index] = retired
-            save_lessons(root, lessons)
+            if draft is None:
+                save_lessons(root, lessons)
             return retired
     raise Blocked(f"Unknown lesson ID: {lesson_id}")

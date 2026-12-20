@@ -64,7 +64,15 @@ class MixedFixture(Fixture):
                 if "test_changes_required" in data:
                     data["test_changes_required"] = required
                 if findings is not None:
-                    data["findings"] = [blocking(text) for text in findings]
+                    new = list(findings)
+                    for item in data.get("previous_findings", []):
+                        for text in new:
+                            if f"- {item['id']} · {text}" in prompt:
+                                item.update(status="unresolved", evidence="The previous mismatch remains.")
+                                new.remove(text)
+                                break
+                    late = {"origin": "introduced"} if "previous_findings" in data else {}
+                    data["findings"] = [{**blocking(text), **late} for text in new]
             elif stage == "tests" and TEST_CORRECTION in prompt:
                 self.key_before_test_writer.append(KEY in self.saved())
                 change = data["changes"][0]
@@ -421,10 +429,89 @@ class OneQuestionTest(MixedFixture):
         stages = [stage for stage, _ in self.asks[0]["calls"]]
         self.assertEqual(stages[:2], ["tests", "correct"], f"{MARK} both writers are in the question")
         self.assertTrue(stages[2:] and set(stages[2:]) == {"final-review"}, f"{MARK} then the final review(s): {stages}")
-        self.assertEqual(self.after_first_review(), ROUND + ["final-review"],
-                         f"{MARK} both writers, then the security and the code review")
+        self.assertEqual(self.after_first_review(), ["final-review", *ROUND, "final-review"],
+                         f"{MARK} collect the code review, run both writers, then repeat both reviews")
         correct = self.prompts("correct")
         self.assertIn(PRODUCTION, correct[0], f"{MARK} the security review's production finding is corrected")
+
+
+class CombinedReviewTest(MixedFixture):
+    def candidate(self):
+        flow = self.start(code=[("CHANGES_REQUIRED", False, [PRODUCTION]), ("APPROVED", False, None)],
+                          security=mixed(TEST_ONLY), risk="security")
+        _, error = self.drive(flow, "FINAL_REVIEW")
+        self.assertIsNone(error)
+        return flow
+
+    def test_both_reports_drive_one_correction_after_a_limit_stop_and_resume(self):
+        flow = self.candidate()
+        before = flow.calls_made()
+        flow.call_limit = before + 2
+        original = flow.invoke
+        reviews = []
+
+        def invoke(stage, role, *args, **kwargs):
+            if stage == "final-review":
+                reviews.append((role, flow.candidate_hash(), kwargs["context"]["Candidate diff"]))
+            return original(stage, role, *args, **kwargs)
+
+        flow.invoke = invoke
+        _, error = self.drive(flow)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual([entry[0] for entry in reviews], ["security_reviewer", "code_reviewer"])
+        self.assertEqual(reviews[0][1:], reviews[1][1:])
+        self.assertEqual(reviews[0][1], flow.data["verified_candidate"])
+        self.assertEqual(self.counters(flow), (0, 0))
+        self.assertNotIn("security_final_review", flow.data)
+        saved = self.saved()["blocking_review"]["review"]
+        self.assertEqual([entry["text"] for entry in saved["findings"]], [TEST_ONLY, PRODUCTION])
+        self.assertEqual(saved["open_finding_ids"], ["SR-001", "CR-001"])
+        self.assertTrue(saved["test_changes"])
+        self.assertEqual(flow.read_artifact(saved["artifact"]).count("MIXED-SENTINEL"), 2)
+        self.assertEqual(flow.calls_made(), before + 2)
+        flow = self.base.flow("F001")
+        flow.call_limit = before + 6
+        _, error = self.drive(flow)
+        self.finished(flow, error)
+        self.assertEqual(flow.calls_made(), before + 6)
+        self.assertEqual(self.after_first_review(), ["final-review", *ROUND, "final-review"])
+        self.assertEqual(self.counters(flow), (1, 1))
+        self.assertEqual(self.gates.calls.count("green"), 2)
+        for role in ("security_reviewer", "code_reviewer"):
+            entries = flow.data["finding_registry"]["final"][role]["entries"]
+            self.assertEqual([entry["status"] for entry in entries], ["resolved"])
+        self.assertIn(TEST_ONLY, self.prompts("tests")[-1])
+        self.assertIn(PRODUCTION, self.prompts("correct")[-1])
+        self.assertNotIn(TEST_ONLY, self.prompts("correct")[-1])
+        self.assertNotEqual(flow.data["verified_candidate"], reviews[0][1])
+
+    def test_a_single_remaining_call_cannot_buy_the_second_review(self):
+        flow = self.candidate()
+        flow.call_limit = flow.calls_made() + 1
+        _, error = self.drive(flow)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual(self.after_first_review(), [])
+        self.assertEqual(flow.calls_made(), flow.call_limit)
+        self.assertEqual(self.counters(flow), (0, 0))
+        self.assertTrue(flow.data["blocking_review"]["security"])
+
+    def test_drift_during_the_first_review_stops_before_the_second(self):
+        flow = self.candidate()
+        flow.call_limit = flow.calls_made() + 2
+        original = flow.invoke
+
+        def invoke(*args, **kwargs):
+            review = original(*args, **kwargs)
+            flow.data["edits"][legacy.PROD_PATH] += "stale\n"
+            return review
+
+        flow.invoke = invoke
+        _, error = self.drive(flow)
+        self.assertIsInstance(error, Blocked)
+        self.assertIn("Verified candidate changed", str(error))
+        self.assertEqual(self.providers.count("final-review"), 1)
+        self.assertEqual(self.counters(flow), (0, 0))
+        self.assertNotIn("security_final_review", flow.data)
 
 
 class CallLimitTest(MixedFixture):
@@ -477,19 +564,19 @@ class CallLimitTest(MixedFixture):
         _, error = self.drive(flow, "FINAL_REVIEW")
         self.assertIsNone(error, f"{MARK} fixture: the first final review is reached: {error}")
         made = flow.calls_made()
-        # The security review itself, then both writers and both reviews: one call short.
-        flow.auto, flow.call_limit = True, made + 1 + 3
+        # Both reviews, then both writers and both reviews again: one call short.
+        flow.auto, flow.call_limit = True, made + 2 + 3
         _, error = self.drive(flow)
         self.assertIsInstance(error, LimitReached, f"{MARK} both writers and both reviews do not fit: {error}")
-        self.assertEqual(flow.calls_made(), made + 1, f"{MARK} only the security review was made")
+        self.assertEqual(flow.calls_made(), made + 2, f"{MARK} both reviewers saw the verified candidate")
         self.assertEqual(flow.data["stage"], "FINAL_REVIEW", f"{MARK} the task stays at the final review")
         self.assertEqual(self.needed(flow, error), 4,
                          f"{MARK} the resume needs both writers, the security review and the code review")
         self.assertEqual(views.calls_needed(flow), 4, f"{MARK} the status counts the same round")
-        flow.call_limit = made + 1 + 4
+        flow.call_limit = made + 2 + 4
         _, error = self.drive(flow)
         self.finished(flow, error)
-        self.assertEqual(flow.calls_made(), made + 1 + 4, f"{MARK} the round was made within the higher limit")
+        self.assertEqual(flow.calls_made(), made + 2 + 4, f"{MARK} the round was made within the higher limit")
         self.assertNotIn("refused_batch", self.saved(), f"{MARK} nothing is left of the refused round")
 
 

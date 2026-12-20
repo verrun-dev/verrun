@@ -283,7 +283,9 @@ class PlanReviewLineTest(Shown):
     def test_the_last_plan_revision_says_that_no_correction_is_left(self):
         self.cfg["verrun"]["max_correction_iterations"] = 0
         rejected = ("CHANGES_REQUIRED", REPORT, [BLOCKING])
-        output, error = self.plan({TESTER: [rejected], ("rereview", "tester"): [rejected]}, stop=None)
+        open_item = {"id": "TR-001", "status": "unresolved", "evidence": "The same plan defect remains."}
+        repeated = ("CHANGES_REQUIRED", REPORT, [], {"previous_findings": [open_item]})
+        output, error = self.plan({TESTER: [rejected], ("rereview", "tester"): [repeated]}, stop=None)
         self.assertIn("Plan revision limit reached", str(error), f"{MARK} the stop is today's")
         first, second = self.summaries(output)
         self.assertEqual(first, f"[VERRUN] 1 blocking finding · the orchestrator revises the plan now · {UNNEEDED}", MARK)

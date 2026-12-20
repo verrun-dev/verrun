@@ -23,6 +23,8 @@ from uuid import uuid4
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
                scope_mentions, suggest, ui, views, worktree, reverify)
+from . import lesson_review
+from . import scope_requests
 from .build_execution import BuildPermit, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
@@ -292,7 +294,7 @@ class Auto:
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
             return "the source, the specification or the Verrun rules changed since the last approval"
-        if label == "baseline" and (warning := flow.scope_warning()):
+        if label == "baseline" and not self.person and (warning := flow.scope_warning()):
             return warning
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
@@ -740,6 +742,15 @@ def retire_worktree(flow):
         progress.say(f"[VERRUN] IDE worktree · removed: {place}")
 
 
+def confirm_scope(question):
+    if not at_terminal():
+        return False
+    try:
+        return affirmative(terminal_answer(question)) and at_terminal()
+    except Blocked:
+        return False
+
+
 def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None):
     """Explain the pending approval, ask for it, and confirm what was stored.
 
@@ -751,7 +762,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
         # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
         lines = bool(auto and not risk and name == "baseline" and auto.asks_lines(flow))
-        own = bool(risk) or lines
+        large = flow.scope_warning() if auto and auto.person and name == "baseline" else None
+        own = bool(risk) or lines or bool(large)
 
         def confirm(label, binding):
             asked.append(label)
@@ -779,6 +791,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
                                                                  lines=lines and label == "baseline")] if reason]
+            if large and summary is not False:
+                summary = f"{summary or ''}\n\n{large}."
             if auto and risk and not refused:
                 progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                              "You are asked here; nothing is approved without your answer.")
@@ -787,7 +801,11 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 notice = ("\n\n[VERRUN] Automatic run · the specification changes existing test lines, which a person "
                           "approves. You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, f"{summary or ''}{notice}", commit=offer)
+            elif large and not refused and summary:
+                answer = terminal_confirm(label, binding, summary, commit=offer)
             elif auto:
+                if large and not summary:
+                    refused[:] = ["the large scope could not be displayed"]
                 progress.say("\n" + (summary or f"Approve {label} for this exact identity?\n"
                                      f"{json.dumps(binding, indent=2)}"))
                 answer = False if refused else "commit"
@@ -1048,7 +1066,10 @@ def build_parser():
             sub.add_argument("--recheck", action="store_true",
                              help="after failed build checks, build the same candidate again without a model call")
         if name == "approve":
-            sub.add_argument("--baseline", action="store_true")
+            approval = sub.add_mutually_exclusive_group()
+            approval.add_argument("--baseline", action="store_true")
+            approval.add_argument("--lessons", action="store_true",
+                                  help="review and confirm repository lessons from a completed task")
     return parser
 
 
@@ -1831,11 +1852,18 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         flow = flow_for(root, cfg, task, state, args)
         if command == "report":
             return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
+        if command == "approve" and args.lessons:
+            require(at_terminal(), "Approving repository lessons requires a human terminal")
+            lesson_review.publish(flow, lambda question: terminal_answer(question).strip().lower() in {"y", "yes"})
+            return 0
         if auto and flow.data["stage"] == "COMPLETED":
             return auto_result(flow)
         flow.on_stage = lambda: mirror(flow, screen)
         flow.verbose, flow.session = verbose, session
         if auto:
+            if auto.person:
+                flow.confirm_scope = confirm_scope
+                flow.scope_budget = auto.budget
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
             flow.call_limit = auto.budget(flow)
             if auto.limit is not None:
@@ -1915,6 +1943,14 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
                 print(f"[VERRUN] {refusal}", file=sys.stderr)
                 return 1
+            if flow.data.get("pending_scope"):
+                if command == "approve" and not args.baseline:
+                    if not scope_requests.approve(flow, confirm_scope):
+                        return 1
+                    print(f"Scope approved. Continue with {views.command(flow, 'resume', '--auto')}")
+                    return 0
+                print(f"Additional scope requires {views.command(flow, 'approve')} before resuming.")
+                return STOPPED if auto else 1
             if command == "approve":
                 if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
                                          screen=screen):

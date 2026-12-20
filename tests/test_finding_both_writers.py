@@ -97,11 +97,11 @@ class CallLimitTest(EditsFixture):
         made, gates = flow.calls_made(), list(self.gates.calls)
         writers = (self.providers.count("tests"), self.providers.count("correct"))
         reviews = 2 if risk else 1
-        first = 1  # the final review that asks for the changes
+        first = reviews  # collect both independent reviews when the budget covers them
         flow.auto, flow.call_limit = True, made + first + reviews + 1
         _, error = self.drive(flow)
         self.assertIsInstance(error, LimitReached, f"{MARK} both writers and the review(s) do not fit: {error}")
-        self.assertEqual(flow.calls_made(), made + first, f"{MARK} only the asking final review was made")
+        self.assertEqual(flow.calls_made(), made + first, f"{MARK} only the first review round was made")
         self.assertEqual((self.providers.count("tests"), self.providers.count("correct")), writers,
                          f"{MARK} no writer was called")
         self.assertEqual(self.gates.calls, gates, f"{MARK} no RED or GREEN ran")

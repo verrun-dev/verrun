@@ -63,8 +63,13 @@ class ReviewExtensionTest(unittest.TestCase):
         flow.data["verified_candidate"] = flow.candidate_hash()
         review = {"verdict": "CHANGES_REQUIRED", "binding": {**flow.binding(diff=True), "stage": "final-review"},
                   "artifact": flow.artifact("review.md", "Check the example.\n"),
-                  "findings": [{"severity": "blocking", "text": "Correct the sum.", "edits": ["README.md"]}]}
-        flow.invoke = Mock(return_value=review)
+                  "findings": [{"severity": "blocking", "text": "Correct the sum.", "edits": ["README.md"],
+                                "origin": "missed"}]}
+        def assess(stage, role, **kwargs):
+            if security and role == "code_reviewer":
+                return {**review, "verdict": "APPROVED", "findings": []}
+            return review
+        flow.invoke = assess
         with self.assertRaisesRegex(Blocked, "Correction limit reached") as stop:
             flow.implement("FINAL_REVIEW")
         flow.state.move("BLOCKED", str(stop.exception))
@@ -86,7 +91,10 @@ class ReviewExtensionTest(unittest.TestCase):
                     self.assertIn("Correct the sum.", reason)
                     return {"changes": [{"path": "README.md", "content": "1 + 2 = 3\n"}]}
                 self.assertEqual(stage, "final-review")
+                prior = [{"id": entry["id"], "status": "resolved", "evidence": "The example now adds up."}
+                         for entry in flow.review_round(stage, role).open]
                 return {"binding": {**flow.binding(diff=True), "stage": stage}, "verdict": "APPROVED",
+                        "previous_findings": prior,
                         "artifact": flow.artifact(f"{role}.md", "Reviewed.\n")}
 
             flow.invoke = invoke

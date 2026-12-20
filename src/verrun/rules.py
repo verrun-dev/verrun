@@ -475,14 +475,15 @@ def marker_in_message(line, marker):
     return False
 
 
-def validate_result(data, binding, stage, allowed):
+def validate_result(data, binding, stage, allowed, *, scope_requested=False):
     require(isinstance(data, dict) and set(data) == {*SCHEMA["required"], *BINDING_FIELDS},
             "Missing or invalid agent deliverable")
     require(all(data.get(k) == v for k, v in binding.items()), "Agent deliverable identifies stale inputs")
     require(isinstance(data["report"], str) and data["report"].strip() and len(data["report"]) < 150_000,
             "Deliverable requires a bounded report")
     verdict = data["verdict"]
-    require(isinstance(verdict, str) and verdict in stage_verdicts(stage), "Invalid agent verdict for this assignment")
+    valid = stage_verdicts_with_scope(stage) if scope_requested else stage_verdicts(stage)
+    require(isinstance(verdict, str) and verdict in valid, "Invalid agent verdict for this assignment")
     changes = data["changes"]
     require(isinstance(changes, list) and len(changes) <= len(allowed), "Unexpected file changes in deliverable")
     seen = set()
@@ -500,7 +501,7 @@ OWNER = "terminal owner"  # the actor of an approval a person gave at the termin
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
 GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py",
-           "reverify.py", "checkpoints.py", "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
+           "reverify.py", "checkpoints.py", "scope_requests.py", "review_tracking.py", "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
 CONTROLLER = Path(__file__).resolve().parent
 
 
@@ -752,6 +753,7 @@ class Rules:
                 self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
                 self.data["approvals"] = {}
                 self.data["reviews"] = {}
+                self.data.pop("pending_scope", None)
                 self.data["stale"] = True
                 self.state.move("BLOCKED", "Identity drift invalidated reviews and approvals")
             raise
@@ -817,6 +819,8 @@ class Rules:
                 **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
                    if kind != "legacy" and (detail["verification"] == "red" or characterisation) else {}),
                 **({"characterisation_suite": detail["red_suite"]} if characterisation else {}),
+                **({"extensions": json_sha(self.data["scope_extensions"]), "paths": detail["paths"]}
+                   if self.data.get("scope_extensions") else {}),
                 **({"test_updates": detail["test_updates"]} if detail.get("test_updates") else {})}
 
     def test_updates(self, path=None, before_red=None):
@@ -978,7 +982,7 @@ class Rules:
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
-                        "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
+                        "dropped_tests", "failures_seen", "red_tests", "set_aside", "scope_implementation", "learning_candidates",
                         "correction_history", "before_updates", "updates_made", "red_test_text", "derived"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
@@ -1052,8 +1056,8 @@ class Rules:
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
-                    "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
-                    "red_test_text", "derived"):
+                    "set_aside", "scope_implementation", "learning_candidates", "correction_history", "before_updates", "updates_made",
+                    "red_test_text", "derived", "pending_scope", "scope_extensions"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)

@@ -388,6 +388,9 @@ def following(flow, attention):
                     "commands": [command(flow, "refine", live=True)]}
         return {"text": "See what changed and approve the new baseline. No model is called.",
                 "commands": [command(flow, "approve", "--baseline")]}
+    if data.get("pending_scope"):
+        return {"text": "Review the additional scope, then resume the saved work.",
+                "commands": [command(flow, "approve"), command(flow, "resume", live=True)]}
     if attention:
         return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
     if stage in INTERRUPTED:

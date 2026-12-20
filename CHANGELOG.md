@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Approve additional files and exact test updates during an automatic run. Unattended requests pause at the current checkpoint without spending a correction.
+- Independent reviews track open findings by ID and must explain new blockers on later rounds. Security and code reviewers can share one correction.
+- Project lessons inform each role within a five-item, 1 KiB limit. Use `approve ID --lessons` after completion to review and explicitly accept changes.
+
 - One attended `--auto` consent covers the task's build checks, including preflight, baseline and negative RED, under the same execution settings.
 - `--auto` shows its total call budget up front. Fast defaults to 8 calls and Standard to 18, including corrections. With four or more files or a security review the limits rise to 11 and 26. Override either with `--max-calls`.
 - Interactive `suggest` offers to start the chosen task with `--auto`. Enter keeps the usual approval flow.

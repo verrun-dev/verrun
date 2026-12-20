@@ -50,6 +50,11 @@ def sample_result(binding, verdict="APPROVED", changes=None):
             "changes": changes or []}
 
 
+def resolved_findings(prompt):
+    return [{"id": key, "status": "resolved", "evidence": "Checked the revised example and regression."}
+            for key in re.findall(r"^- ([A-Z]R-\d+) · ", prompt, re.MULTILINE)]
+
+
 class FakeProviders:
     def __init__(self):
         self.cancel = Event()
@@ -95,7 +100,10 @@ class FakeProviders:
         if isinstance(status, Exception):
             raise status
         result = {**sample_result(binding, status or verdict, changes), **extra}
-        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+        required = json.loads(schema.read_text())["required"]
+        if "previous_findings" in required:
+            result["previous_findings"] = resolved_findings(prompt)
+        if "test_changes_required" in required:
             result["test_changes_required"] = False  # the answer a final review owes when the task has tests
         return AgentResult(ProcessResult(["fake"], 0, 0.01, "", ""), result,
                            self.observed_model or model["model"], {}, "fake-session")

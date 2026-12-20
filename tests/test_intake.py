@@ -63,7 +63,10 @@ class FakeStages:
             path = self.detail["implementation_files"][0]
             item["changes"] = [{"path": path, "before": (cwd / path).read_text(),
                                 "after": "implemented\n"}]
-        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+        required = json.loads(schema.read_text())["required"]
+        if "previous_findings" in required:
+            item["previous_findings"] = legacy.resolved_findings(prompt)
+        if "test_changes_required" in required:
             item["test_changes_required"] = False
         return AgentResult(ProcessResult(["fake"], 0, 1.0, json.dumps(item), ""), item, model["model"], {}, "fake")
 
@@ -759,8 +762,8 @@ class PhaseThreeTest(unittest.TestCase):
             flow.approve("baseline", self.fixture.confirm)
             flow.advance()
         self.assertEqual(self.providers.verdict_enums["review"],
-                         ["APPROVED", "BLOCKED", "CHANGES_REQUIRED", "UNVERIFIED"])
-        self.assertEqual(self.providers.verdict_enums["plan"], ["DELIVERED"])
+                         ["APPROVED", "BLOCKED", "CHANGES_REQUIRED", "SCOPE_REQUIRED", "UNVERIFIED"])
+        self.assertEqual(self.providers.verdict_enums["plan"], ["DELIVERED", "SCOPE_REQUIRED"])
 
     def test_refinement_rejects_a_missing_title(self):
         flow = self.flow(self.register())

@@ -34,7 +34,7 @@ PLAN_V2 = "# Plan\n\nPlan text PLAN-V2.\n"
 PLAN_V3 = "# Plan\n\nPlan text PLAN-V3.\n"
 REPORT = "Plan review report REVIEW-SENTINEL.\n"
 CART = {"text": "Add a case for an empty cart", "severity": "blocking"}
-HELPER = {"text": "Name the helper total in step 2", "severity": "blocking"}
+HELPER = {"text": "Name the helper total in step 2", "severity": "blocking", "origin": "introduced"}
 WORDING = {"text": "Keep the wording of step 3 short", "severity": "note"}
 SESSION = {"text": "State the timeout of the session check", "severity": "blocking", "security": False}
 

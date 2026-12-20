@@ -1,0 +1,136 @@
+"""Repository lessons are hints from an earlier task. Publishing them is a separate owner decision."""
+from difflib import unified_diff
+import json
+
+from . import lessons, progress
+from .cli import cli
+from .core import Blocked, STAGE_ROLES, json_sha, require, safe_path
+from .intake import intake_lock
+from .providers import redact
+from .rules import validate_learning
+
+
+def read(root):
+    try:
+        return lessons.load_lessons(root)
+    except (Blocked, TypeError, ValueError, OSError) as error:
+        # The diagnostic from the reader can contain untrusted file contents.
+        raise Blocked(f"Cannot read valid {lessons.LESSONS_PATH}. Check the file before continuing.") from error
+
+
+def active(root):
+    """Pin validated active lessons alongside the initial source snapshot. Never include pending suggestions."""
+    return [item for item in read(root) if item["status"] == "active"]
+
+
+def fingerprint(entry):
+    """Usage counts can change between selection and publication. The rule and its applicability must match."""
+    return json_sha({k: v for k, v in entry.items() if k not in {"uses", "last_used_task"}})
+
+
+def context(flow, role, evidence, used):
+    pinned = flow.data.get("lesson_context")
+    if pinned is None:
+        # Older approvals never acquire instructions that were absent when given.
+        pinned = [] if "baseline" in flow.data or flow.data["approvals"] else active(flow.root)
+    if not pinned:
+        return ""
+    detail = flow.data.get("refinement") or flow.task
+    paths = [path for key in ("paths", "test_files", "implementation_files") for path in detail.get(key, ())]
+    if role == "refiner":
+        for key in ("Existing tests to inspect (unapproved)", "Suggested context paths"):
+            paths.extend(evidence.get(key, "").splitlines())
+    selected, text = lessons.select_lessons([lessons.validate_lesson(item) for item in pinned],
+                                            role=role, paths=paths, max_items=5, max_bytes=1024)
+    if used is not None:
+        used.update({item["id"]: fingerprint(item) for item in selected})
+    return text
+
+
+def usage(data, entries):
+    """Count an active rule once per completed task, even if several roles or retries received it."""
+    seen = {(key, value) for run in data["runs"] for key, value in run.get("lessons", {}).items()}
+    return [entry["id"] for entry in entries if entry["status"] == "active"
+            and (entry["id"], fingerprint(entry)) in seen and entry["id"] not in data.get("lessons_counted", [])]
+
+
+def announce(flow):
+    """Completion leaves the repository unchanged. Point the owner at the optional review."""
+    data = flow.data
+    pinned = data.get("lesson_context", [])
+    if not (pinned or data.get("learning_candidates")):
+        return
+    key = flow.task["id"]
+    used = usage(data, pinned)
+    stale = [item["id"] for item in lessons.stale_lessons(pinned, current_task=key) if item["id"] not in used]
+    if stale:
+        progress.say(f"[VERRUN] No recorded use in {lessons.STALE_TASK_WINDOW} tasks · {', '.join(stale)}")
+    if stale or used or data.get("learning_candidates"):
+        progress.say(f"[VERRUN] Review repository lessons with {cli()} approve {key} --lessons")
+
+
+def read_source(root):
+    path = safe_path(root, lessons.LESSONS_PATH)
+    require(not path.exists() or path.is_file(), f"Expected a file at {lessons.LESSONS_PATH}")
+    return path.read_bytes() if path.exists() else None
+
+
+def publish(flow, confirm):
+    """Review the exact file change, then serialize the final check and atomic write across tasks."""
+    data, key = flow.data, flow.task["id"]
+    require(data["stage"] == "COMPLETED", "Only a completed task can publish repository lessons")
+    flow.prepare(write=False)
+    require(flow.has_approval("final") and data.get("verified_candidate") == flow.candidate_hash(),
+            "The final approval no longer matches this candidate")
+    before_state = flow.state.file.read_bytes()
+    require(json.loads(before_state) == data, "The task changed before review. Start again.")
+    before = read_source(flow.root)
+    entries = read(flow.root)
+    used = usage(data, entries)
+    draft = lessons.mark_lessons_used(entries, used, task_id=key)
+    stale = lessons.stale_lessons(draft, current_task=key)
+    if stale:
+        listed = "\n".join(f"  {item['id']} · {item['title']} · {item['rule']}" for item in stale)
+        if confirm(f"\nNo recorded use in {lessons.STALE_TASK_WINDOW} tasks\n{listed}\n"
+                   "Include retirement of these lessons in the proposed change? [y/N] "):
+            for item in stale:
+                lessons.retire_lesson(flow.root, item["id"], draft=draft)
+
+    pending = [item for item in data.get("learning_candidates", []) if item.get("status") == "pending"]
+    require(all(item.get("task_id") == key for item in pending), "A learning candidate belongs to another task")
+    proposals = validate_learning([{"title": item.get("title"), "rule": item.get("rule")} for item in pending])
+    paths = sorted(set(flow.task["test_files"] + flow.task["implementation_files"]))
+    accepted = []
+    for item, proposal in zip(pending, proposals):
+        if any(old["status"] == "active" and old["title"].casefold() == proposal["title"].casefold()
+               and old["rule"].casefold() == proposal["rule"].casefold() for old in draft):
+            continue
+        lessons.record_lesson(flow.root, task_id=key, **proposal, roles=STAGE_ROLES, paths=paths, draft=draft)
+        accepted.append(item)
+    if draft == entries:
+        progress.say("[VERRUN] No lesson changes to publish.")
+        return False
+
+    original = (before or b"").decode("utf-8")
+    rendered = lessons.format_lessons_toml(draft)
+    diff = "\n".join(unified_diff(original.splitlines(), rendered.splitlines(),
+                                  "a/" + lessons.LESSONS_PATH, "b/" + lessons.LESSONS_PATH, lineterm=""))
+    require(redact(diff) == diff and all(c.isprintable() or c in "\n\t" for c in diff),
+            "Cannot safely display the proposed lesson change")
+    if not confirm(f"\n{key} · Repository lessons for future model calls\n{diff}\n"
+                   f"Write exactly this change to {lessons.LESSONS_PATH}? [y/N] "):
+        progress.say("[VERRUN] Repository lessons unchanged.")
+        return False
+
+    # Other tasks can publish too. Keep the shared lock only for the write, never while waiting for input.
+    with intake_lock(flow.state.directory.parent):
+        require(before_state == flow.state.file.read_bytes() and before == read_source(flow.root),
+                "The task or repository lessons changed during confirmation. Review the changes again.")
+        lessons.save_lessons(flow.root, draft)
+        if used:
+            data.setdefault("lessons_counted", []).extend(used)
+        for item in accepted:
+            item["status"] = "accepted"
+        flow.state.save()
+    progress.say(f"[VERRUN] Updated {lessons.LESSONS_PATH}. Review and commit this file separately.")
+    return True

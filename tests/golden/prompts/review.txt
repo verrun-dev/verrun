@@ -9,7 +9,7 @@ Synthetic instructions for architect.
 
 The engine records which task, stage and source this answer belongs to: return only the fields of the JSON schema.
 
-Return verdict APPROVED or BLOCKED or CHANGES_REQUIRED or UNVERIFIED.
+Return verdict APPROVED or BLOCKED or CHANGES_REQUIRED or SCOPE_REQUIRED or UNVERIFIED.
 
 Canonical specification:
 # F900 · Keep path encoding stable
