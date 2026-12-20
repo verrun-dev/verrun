@@ -213,7 +213,8 @@ def context_report(root, engine=ENGINE):
             "quality": {"java_versions": [], "checks": [], "red": {"argv": ["/not-configured"]}}}
 
 
-NO_CHECKS = ("To run tasks here, replace .verrun/verrun.toml with one that has [quality], [workspace] and "
+NO_CHECKS = ("After adding the missing build files, run verrun init again. "
+             "To run tasks here, replace .verrun/verrun.toml with one that has [quality], [workspace] and "
              "[classification], as the Python example in Verrun's guide, docs/guide.md, shows.")
 
 
@@ -1127,8 +1128,14 @@ def summary(root, engine, found, settings, cfg, *, chain=False):
                              "Build and test verification is not configured."))
     complete = not missing or chain
     detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
-    lines += ["", ui.footer("ok", "Init complete", detail) if complete else
-              ui.footer("warn", "Init incomplete", "documentation still missing")]
+    if not full:
+        lines += ["", ui.footer("warn", "Context only", "build checks missing"),
+                  ui.wrap("After adding the missing build files, run init again to configure checks."),
+                  ui.command(f"{cmd} init")]
+    elif complete:
+        lines += ["", ui.footer("ok", "Init complete", detail)]
+    else:
+        lines += ["", ui.footer("warn", "Init incomplete", "documentation still missing")]
     if not chain:
         lines.append(ui.next_steps([f"{cmd} setup"]))
     return lines, complete

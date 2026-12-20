@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Distinguish context-only setup from a verified project and explain how to retry init or restore a trusted plugin.
 - Monitor tasks, inspect diffs and confirm hash-bound owner decisions over JSON-RPC with `verrun serve --stdio`.
 - Run an unattended queue with `verrun run-all --isolated` using offline build sandboxes on supported macOS and Linux systems.
 - Skip cancelled tasks in a queue while keeping their dependants blocked. Preserve pipeline and retry options during automatic refinement.

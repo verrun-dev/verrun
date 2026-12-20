@@ -572,10 +572,13 @@ class NewUserOnboardingObservationsTest(PluginSandboxBase):
         first_lines = []
         code = initialize.init(self.repo, ENGINE, ask=lambda _: "n", out=first_lines.append)
         first_output = "\n".join(first_lines)
-        # Current behavior: exits 0 with "Init complete" even though build verification is "unsupported".
+        # Context setup succeeds and explicitly identifies the missing checks.
         self.assertEqual(code, 0)
         self.assertTrue(initialize.context_only(self.repo))
-        self.assertIn("Init complete", first_output)
+        self.assertIn("Context only", first_output)
+        self.assertNotIn("✓ Init complete", first_output)
+        self.assertIn("run init again", first_output)
+        self.assertIn(f"{initialize.command(self.repo, ENGINE)} init", first_output)
 
         # Running `verrun check` while context_only points to `docs/guide.md` via NO_CHECKS.
         with self.assertRaises(Blocked) as ctx:
@@ -583,6 +586,7 @@ class NewUserOnboardingObservationsTest(PluginSandboxBase):
             with redirect_stdout(buf):
                 app.main(["check"], root=self.repo)
         self.assertIn("docs/guide.md", str(ctx.exception))
+        self.assertIn("run verrun init again", str(ctx.exception))
 
         # Once the user creates `package-lock.json`, re-running `verrun init` CAN replace context_only automatically.
         self.write_repo("package-lock.json", '{"name": "web", "lockfileVersion": 3}\n')
@@ -674,6 +678,7 @@ class NewUserOnboardingObservationsTest(PluginSandboxBase):
                 self.assertEqual(review_checks.run(self.repo, ENGINE, out=without_var.append), 0)
             self.assertIn("no installed technology recognises this project's build and tests", "\n".join(without_var))
 
+            self.assertIn("VERRUN_TECHNOLOGIES", "\n".join(without_var))
             # Day 2 shell with VERRUN_TECHNOLOGIES restored -> review-checks compares cleanly.
             with_var = []
             with patch.dict(os.environ, {**env, "VERRUN_TECHNOLOGIES": "acme-cmake:ctest"}, clear=True):

@@ -269,6 +269,9 @@ def _review(root, engine, ask, as_json, out):
     today = today_of(root)
     if isinstance(today, str):
         message = f"No build and test checks are proposed for this repository: {today}."
+        if today.startswith("no installed technology recognises"):
+            message += ("\nIf you used a trusted external plugin, restore VERRUN_TECHNOLOGIES "
+                        "in this shell and run init --review-checks again.")
         out(json.dumps({"proposal": None, "reason": today, "differences": []}) if as_json else message)
         return 0
     try:
