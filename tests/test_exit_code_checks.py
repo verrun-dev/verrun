@@ -67,23 +67,23 @@ class CheckCommandTest(test_check.Check):
         self.add_lint("print('clean')")
         code, output, _ = self.check()
         self.assertEqual(code, 0, output)
-        for part in ("UNITTEST  passed · exit 0 · ", "tests: 2 tests · 0 failed · 0 skipped · 1 report file",
-                     "LINT  passed · exit 0 · ", "    no test report asked for: the exit code decides",
-                     "Result: PASSED"):
+        for part in ("UNITTEST  ✓ passed · exit 0 · ", "tests: 2 tests · 0 failed · 0 skipped · 1 report file",
+                     "LINT  ✓ passed · exit 0 · ", "    no test report asked for: the exit code decides",
+                     "✓ Check passed · 2 tests"):
             self.assertIn(part, output)
 
     def test_another_exit_code_fails_the_check(self):
         self.add_lint("import sys; print('calc.py:1: unused name'); sys.exit(3)")
         code, output, _ = self.check()
         self.assertNotEqual(code, 0, output)
-        for part in ("LINT  FAILED · exit 3 · ", "Result: FAILED"):
+        for part in ("LINT  ✗ FAILED · exit 3 · ", "✗ Check failed"):
             self.assertIn(part, output)
 
     def test_a_text_the_check_must_print_is_still_required(self):
         self.add_lint("print('3 files checked')", 'output = ["0 problems"]\n')
         code, output, _ = self.check()
         self.assertNotEqual(code, 0, output)
-        for part in ("LINT  FAILED · exit 0 · ", "the command did not print the text its output setting requires"):
+        for part in ("LINT  ✗ FAILED · exit 0 · ", "the command did not print the text its output setting requires"):
             self.assertIn(part, output)
 
     def test_it_may_write_only_in_a_build_folder_like_any_check(self):
@@ -91,7 +91,7 @@ class CheckCommandTest(test_check.Check):
         code, output, _ = self.check()
         self.assertNotEqual(code, 0, output)
         self.assertIn("lint-cache.txt", output)
-        self.assertIn("Result: FAILED", output)
+        self.assertIn("✗ Check failed", output)
 
 
 class EvidenceTest(unittest.TestCase):

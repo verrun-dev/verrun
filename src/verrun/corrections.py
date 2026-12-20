@@ -44,10 +44,15 @@ def review_corrections(flow):
 
 
 def correction(flow, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
+               owner_extra=False,
                test_writer_first, implementation_findings, failure_signature, redact_history):
     updated, flagged = flow.updated_paths(), bool(tests)
     if review and item is not None:
         blocking = blocking_findings(item)
+        # A security review asking for changes is never an approval. Keep it separately for the owner,
+        # including when the only fix is outside the approved scope.
+        flow.data["blocking_review"] = {"candidate": flow.data.get("verified_candidate"),
+                                        "security": "security" in str(source), "review": item, "at_limit": False}
         # First of all, also before the budget: nothing is said, counted or called for a finding no writer may fix.
         flow.stop_outside_scope(blocking, "final security review" if "security" in str(source) else "final review")
         tests = test_writer_first(flow.task, blocking, flagged, updated)
@@ -58,9 +63,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     # The findings of the final review that asks for this correction: their line is said once the route is known.
     found = (item.get("findings") or []) if review and item is not None else None
     extend = bool(review and item and used == budget and flow.can_extend_review(item))
-    if extend:
+    if extend or (owner_extra and review and item and used == budget):
         budget += 1
     if found is not None and used >= budget:
+        flow.data["blocking_review"]["at_limit"] = True
         flow.say_findings(found, NO_CORRECTION)
     require(used < budget and not flow.progress_tests(), "Correction limit reached; inspect the evidence")
     left = (implementation_findings(flow.task, blocking_findings(item), guess=flagged, updated=updated)
@@ -107,6 +113,8 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
                                 f"way. {reason}")
     if note:
         flow.data.setdefault("failures_seen", []).append(note)
+    if owner_extra:
+        flow.note_intervention("person_correction", "Approved one extra correction for the final review", save=False)
     count = used + 1
     flow.data["corrections"] += 1
     flow.data["review_corrections"] = reviewed + (1 if review else 0)

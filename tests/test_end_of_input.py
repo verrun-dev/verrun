@@ -134,6 +134,19 @@ class InitEndOfInput(Folder):
 
 
 class SetupEndOfInput(Folder):
+    def test_command_marks_interrupt_and_eof_visibly_before_the_next_command(self):
+        repo = self.folder / "shop"
+        shutil.copytree(PROJECT, repo)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        for error in (EOFError, KeyboardInterrupt):
+            output = StringIO()
+            with self.subTest(error=error), patch.object(main, "at_terminal", return_value=True), \
+                    patch.object(main, "setup", side_effect=error), redirect_stdout(output):
+                self.assertEqual(main.main(["setup"], repo), 130)
+                self.assertIn("✗ Setup aborted", output.getvalue())
+                self.assertTrue(output.getvalue().endswith("─\n\n"))
+                self.assertNotIn("\x1b", output.getvalue())
+
     def test_end_of_input_at_a_consent_question_saves_no_consent(self):
         repo = self.folder / "shop"
         shutil.copytree(PROJECT, repo)

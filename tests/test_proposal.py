@@ -399,6 +399,17 @@ class InitTest(Folder):
         self.assertIn("No tasks yet", out)
         self.assertEqual(calls(self.bin, "model"), [])
 
+    def test_an_invalid_answer_repeats_the_build_consent_before_setup(self):
+        question = "? Write this to .verrun/verrun.toml? [y/N]:"
+        code, out = converse([str(VERRUN), "init"], self.repo, {**self.env, "NO_COLOR": "1"},
+                             [(question, "maybe"), (question, "yes"), STOP])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count(question), 2)
+        self.assertIn("↳ Answer y or n (Enter = no).", out)
+        self.assertLess(out.index("✓ Init complete"), out.index("Continue to setup now?"))
+        self.assertEqual(load_config(self.repo / SHARED)["quality"]["checks"][0]["name"], "UNITTEST")
+        self.assertEqual(calls(self.bin), [])
+
     def test_where_nobody_can_answer_the_flag_in_the_command_is_the_yes(self):
         code, out = self.verrun("init", "--accept-proposal")
         self.assertEqual(code, 0, out)

@@ -10,7 +10,7 @@ import re
 import tomllib
 from typing import NamedTuple
 
-from . import initialize
+from . import initialize, ui
 from .cli import cli
 from .core import atomic_write
 
@@ -19,7 +19,6 @@ TABLES = ("quality.red", "workspace", "classification")
 CHECKS = "quality.checks"
 HEADER = re.compile(r"^\s*(\[\[?)\s*([^\[\]#]+?)\s*\]\]?\s*(#.*)?$")
 UNTESTED = re.compile(r"no test files under src/test in (.+?):")
-ASK = f"Change these lines in {SHARED}? [y/N] "
 
 
 def dig(document, dotted):
@@ -233,6 +232,15 @@ def write(root, engine, expected, found, today_text, out):
 
 
 def run(root, engine, *, ask=None, as_json=False, out=print):
+    if not as_json:
+        out(ui.header("init --review-checks", root, "Compare accepted checks with today's proposal. Nothing is run."))
+    code = _review(root, engine, ask, as_json, out)
+    if not as_json:
+        out(ui.footer("error", "Review aborted", rule=True) if code else ui.footer("ok", "Review complete"))
+    return code
+
+
+def _review(root, engine, ask, as_json, out):
     path = root / SHARED
     if (root / ".verrun").is_symlink() or path.is_symlink():
         message = f"{SHARED} is a link: Verrun does not change a file through a link."
@@ -266,8 +274,7 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
     if not found and not added:
         out("The accepted checks are what init proposes today." + "".join(f"\nYours, kept: {name}" for name in kept))
         return 0
-    out(f"Verrun init --review-checks · {root}\n"
-        f"Compared {SHARED} with what init proposes for this repository today ({today['shape']}). Nothing was run.\n")
+    out(ui.wrap(f"Compared {SHARED} with the proposal for {today['shape']}.") + "\n")
     out("\n\n".join(text_of_difference(item) for item in found))
     for name in kept:
         out(f"\n{CHECKS}[{name}] · yours, kept: today's proposal has no check by that name, and it is never "
@@ -285,7 +292,8 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
     if ask is None:
         out(f"\nNothing was written: nobody can answer here. Run {cli()} init --review-checks in a terminal to change them.")
         return 0
-    if ask(f"\n{ASK}").strip().lower() not in {"y", "yes"}:
+    out("")
+    if not ui.ask_yes_no(ask, f"Change these lines in {SHARED}?", out=out):
         out("Nothing was written.")
         return 0
     code = write(root, engine, expected, found, today["text"], out)

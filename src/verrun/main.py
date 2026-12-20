@@ -113,7 +113,7 @@ def terminal_confirm(kind, binding, summary=None, commit=None):
     """
     text = summary or f"Approve {kind} for this exact identity?\n{json.dumps(binding, indent=2)}"
     offer = f"c approves and commits it locally on {commit}, " if commit else ""
-    answer = terminal_answer(f"\n{text}\n\nApprove? y or yes approves, {offer}Enter or n declines: ")
+    answer = terminal_answer(f"\n{text}\n\n? Approve? y or yes approves, {offer}Enter or n declines: ")
     return "commit" if commit and answer.strip().lower() in {"c", "commit"} else affirmative(answer)
 
 
@@ -156,7 +156,7 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a change of existing test lines "
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, scope over 6 files, risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
@@ -258,6 +258,8 @@ class Auto:
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
             return "the source, the specification or the Verrun rules changed since the last approval"
+        if label == "baseline" and (warning := flow.scope_warning()):
+            return warning
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
         if label == "baseline" and flow.test_updates() and not asked and not lines:
@@ -302,6 +304,17 @@ class Auto:
                          f"{approved} approved · {rule} · why: {reason}")
             return allowed
         return answer
+
+
+def confirm_revision(number, reviews):
+    return affirmative(terminal_answer(
+        f"Start plan revision {number} and {reviews} independent reviews ({reviews + 1} model calls)? [y/N] "))
+
+
+def confirm_correction(review):
+    return affirmative(terminal_answer(
+        f"GREEN passed. The {review} reached the correction limit. "
+        "Allow one extra correction with the usual model budget, GREEN and independent review? [y/N] "))
 
 
 def ask_for_more(flow):
@@ -737,6 +750,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 progress.say("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
                              "run the command again.")
                 return False
+            if not auto and label in {"baseline", "new source baseline"} and (warning := flow.scope_warning()):
+                progress.say(f"[VERRUN] {warning}.")
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
                                                                  lines=lines and label == "baseline")] if reason]
@@ -777,6 +792,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                          f"A person decides from here: {views.command(flow, 'approve')}")
         elif asked:
             progress.say("\nNot approved. Nothing was changed.")
+            if at_terminal():
+                progress.say("✗ Approval declined\n" + "─" * ui.width(78) + "\n")
         return done
 
     stage = flow.data["stage"]
@@ -887,6 +904,7 @@ def build_parser():
                               help="use one signed-in provider for every role, with separate review sessions")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
+    doctor.add_argument("--verbose", action="store_true", help="show full paths to installed tools")
     doctor.add_argument("--auth", action="store_true",
                         help="also ask each configured provider's CLI whether it is signed in (no model call)")
     commands.add_parser(
@@ -953,6 +971,7 @@ def build_parser():
             sub.add_argument("--from-commit", required=True, metavar="SHA",
                              help="verify a local commit without changing the historical task")
         if name == "report":
+            sub.add_argument("--last", type=int, metavar="N", help="with --stats, count the N most recently active tasks")
             report_mode = sub.add_mutually_exclusive_group()
             report_mode.add_argument("--stats", action="store_true",
                                      help="totals over every saved task, from the saved state only; takes no task ID")
@@ -1000,6 +1019,8 @@ def build_parser():
                                   "remembered for the task, and for claude it also authorizes Claude")
             sub.add_argument("--model", help="model for --provider instead of its default_model")
         if name == "resume":
+            sub.add_argument("--from-commit", metavar="SHA",
+                             help="review a local commit on the approved baseline and verify it as a manual proposal")
             sub.add_argument("--recheck", action="store_true",
                              help="after failed build checks, build the same candidate again without a model call")
         if name == "approve":
@@ -1078,6 +1099,7 @@ def report(flow, screen, args):
     saved = (flow.state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(flow.root).as_posix()
     if args.json:
         emit({**info, "chosen_for_you": views.chosen_for_you(flow), "technical": views.technical(flow),
+              **({"adoption": flow.data["adoption"]} if flow.data.get("adoption") else {}),
               "benchmark": views.measurements(flow, info),
               "runs": flow.data["runs"], "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
     else:
@@ -1233,6 +1255,8 @@ def worktree_command(flow, screen, args):
               else f"Could not start {VIEWERS[viewer]}. Open the folder yourself.")
     elif args.open:
         print(f"Open the folder in your editor, or choose one with {cli()} config diff-viewer intellij|vscode.")
+    head = worktree.proposal_head(shown["path"], flow.data["baseline"]["commit"]) if shown["moved"] else None
+    print("\n".join(views.worktree_lines(flow, shown["path"], head)))
     print(f"Remove it with {views.command(flow, 'worktree', '--remove')}")
     return 0
 
@@ -1413,6 +1437,15 @@ def print_stop_block():
         pass
 
 
+def onboarding_step(label, action):
+    """An unanswered prompt stops the current command, including an init that continued to setup."""
+    try:
+        return action()
+    except (KeyboardInterrupt, EOFError):
+        print("\n" + ui.footer("error", f"{label} aborted", "No answer was given.", rule=True))
+        return 130
+
+
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
     """Run one command with colour and air on for its duration (they apply on an interactive terminal only).
     The setting of the caller is restored when the command ends, so a chained command nests correctly."""
@@ -1448,8 +1481,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     args = parser.parse_args(argv)
     if args.command in {"run", "resume"} and args.auto and args.interactive is True:
         parser.error("argument --auto: not allowed with argument --interactive")
+    importing = args.command == "resume" and args.from_commit is not None
+    if importing and (args.recheck or args.auto or args.dry_run or args.interactive is False):
+        parser.error("resume --from-commit requires interactive verification without --auto, --recheck or --dry-run")
     if args.command == "report" and bool(args.task) == args.stats:
         parser.error("report takes a task ID, or --stats for the totals of all tasks, but not both")
+    if args.command == "report" and args.last is not None and (not args.stats or args.last < 1):
+        parser.error("--last N requires report --stats and a positive integer")
     if getattr(args, "json", False):
         progress.style(False)
     direct = typed is None
@@ -1469,21 +1507,30 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     require(standing is not None or Path.cwd().resolve().is_relative_to(ROOT.resolve()),
             f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
-    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    interactive = at_terminal()
+    initializing = args.command == "init"
     if args.command in {"init", "setup"} and sys.stdout.isatty() and not getattr(args, "json", False):  # once per typed command: init going on to setup is this same call
-        print(progress.banner(sys.stdout), end="")
+        print(progress.banner(sys.stdout) if ui.enabled() else progress.WORDMARK + "\n\n", end="")
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
         require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
         if args.review_checks:
-            return review_checks.run(root, ROOT, ask=input if interactive else None, as_json=args.json)
+            if args.json:
+                return review_checks.run(root, ROOT, as_json=True)
+            return onboarding_step("Init", lambda: review_checks.run(root, ROOT, ask=input if interactive else None))
         require(not args.json, "--json belongs to --review-checks")
-        code = initialize.init(root, ROOT, ask=input if interactive else None, accept=args.accept_proposal)
-        # Documents and settings are ready and someone can answer: offer the setup that comes next anyway.
-        if code != 0 or not interactive:
+        def start_project():
+            code = initialize.init(root, ROOT, ask=input if interactive else None,
+                                   accept=args.accept_proposal, chain=interactive)
+            if code != 0 or not interactive:
+                return code
+            if not initialize.continue_to_setup(root, ROOT, input):
+                return 1 if initialize.setup_needed(root, ROOT) else 0
+            return None
+
+        code = onboarding_step("Init", start_project)
+        if code is not None:
             return code
-        if not initialize.continue_to_setup(root, ROOT, input):
-            return 1 if initialize.setup_needed(root, ROOT) else 0
         args.command = "setup"
     if not (root / ".verrun/verrun.toml").is_file():
         require(not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
@@ -1492,12 +1539,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if args.command == "setup":
             require(getattr(args, "provider", None) is None,
                     f"{initialize.NO_CHECKS} Configure the checks before choosing one provider for all task roles.")
-            return initialize.context_setup(root, ROOT, ask=input if interactive else None)
+            return onboarding_step("Setup", lambda: initialize.context_setup(root, ROOT, ask=input if interactive else None))
         cmd = initialize.command(root, ROOT)
         if args.command == "doctor":  # reads the machine: what is installed counts before the project has checks
             found = survey(root, initialize.context_report(root, ROOT), auth=args.auth)
-            emit(found) if args.json else print("\n".join([doctor_text(root, found, next_step=False), "", "Next",
-                                                            "  " + initialize.NO_CHECKS + f" Then: {cmd} doctor"]))
+            emit(found) if args.json else print("\n".join([doctor_text(root, found, next_step=False, verbose=args.verbose),
+                                                            "", ui.heading("Next"), "  " + initialize.NO_CHECKS,
+                                                            ui.command(f"{cmd} doctor")]))
             return 1
         if args.command == "models":
             code = show_models(root, initialize.context_report(root, ROOT), args)
@@ -1512,7 +1560,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if wants_auto and auto is None:
         auto = Auto(typed, limit, person=interactive_enabled(cfg, args) and at_terminal())
     command = args.command
-    screen = Display(cfg.get("display"), plain=getattr(args, "json", False))
+    screen = Display(cfg.get("display"), plain=getattr(args, "json", False) or "NO_COLOR" in os.environ)
     local = safe_path(root, cfg["verrun"]["local_directory"])
     if command == "new" and auto and not auto.person and not unattended_execution_available():
         progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
@@ -1554,7 +1602,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
         verdict = ready(found)
-        emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local)))
+        emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local),
+                                                       verbose=args.verbose))
         return 0 if verdict else 1
     if command == "check":  # the checks of [quality] on the working tree: no provider, no consent, no task
         if not args.json:
@@ -1562,23 +1611,50 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)
         emit(found) if args.json else print(check.text(found))
         return 0 if found["passed"] else 1
-    if command == "suggest":  # one model call under the same consent as a task; no task is made or changed
+    if command == "suggest":
         scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
         subscription, claude = permissions(cfg, args)
         reason = (SUBSCRIPTION_REASON if not subscription else
                   claude_reason([suggest.ROLE]) if not claude and profile(cfg, suggest.ROLE)["provider"] == "claude"
                   else None)
+        if not args.json:
+            print(ui.header("suggest", root), flush=True)
         if reason:
-            setup_required(reason, typed)
+            if args.json:
+                emit({"type": args.type, "path": scope[0], "failure": reason, "calls": 0,
+                      "suggestions": [], "dropped": [], "next": f"{cli()} setup"})
+            else:
+                with contextlib.redirect_stdout(ui.progress_stream()):
+                    setup_required(reason, typed)
+                print(ui.footer("warn", "Suggest incomplete", "Setup required", rule=True))
             return STOPPED
         # With --json standard output is the one document: what a call says while it runs goes to standard error.
-        with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+        with contextlib.redirect_stdout(ui.progress_stream(args.json)):
             found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
                                    args.type, scope)
-        emit(found) if args.json else print(suggest.text(found))
-        return 1 if found["failure"] else 0
+        choose = not args.json and interactive and not ui.in_ci() and interactive_enabled(cfg, args)
+        emit(found) if args.json else print(suggest.text(found, choosing=choose))
+        if found["failure"] or not choose or not found["suggestions"]:
+            return 1 if found["failure"] else 0
+        selected = onboarding_step("Suggest", lambda: suggest.choose(found, input))
+        if not isinstance(selected, dict):
+            return selected
+        # The checked request is one positional argument. Even a leading option stays task text.
+        flags = [flag for flag, value in (("--subscription-only", args.subscription_only),
+                                          ("--authorize-claude", args.authorize_claude)) if value]
+        return main(["new", *flags, "--", selected["kind"], selected["request"]], root, session=session, chained=True)
     if command == "setup":
-        return setup(root, cfg, ask=input if interactive else None, provider=getattr(args, "provider", None))
+        code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
+                                                     provider=getattr(args, "provider", None)))
+        if code or not initializing or not interactive:
+            return code
+        def offer_check():
+            if ui.ask_yes_no(input, f"Run {cli()} check now?"):
+                return main(["check"], root, session=session, chained=True)
+            print(ui.command(f"{cli()} check"))
+            return 0
+
+        return onboarding_step("Check", offer_check)
     if command == "config":
         return configure(root, cfg, args.words)
     if command == "models":
@@ -1588,7 +1664,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit({"tasks": entries}) if args.json else print(views.list_text(entries))
         return 0
     if command == "report" and args.stats:
-        result = metrics.stats(local)  # the saved state.json files only: no lock, flow, model, network or Git
+        result = metrics.stats(local, last=args.last)  # local history only, no network, model or Git
         emit(result) if args.json else print("\n".join(metrics.stats_lines(result)))
         return 0
     if command == "backlog":
@@ -1735,6 +1811,30 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
         if command == "close":
             return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
+        if importing:
+            # A refused import, including a stale baseline, must leave the previous attempt untouched.
+            def confirm_import(sha, diff):
+                print(f"Manual proposal {sha} on {flow.data['baseline']['commit']}", flush=True)
+                print("\n".join(progress.printable(line) for line in diff.splitlines()), flush=True)
+                return affirmative(terminal_answer(
+                    "\nArchive this attempt and check the proposed code? This can run project commands, "
+                    "corrections and independent review. Final approval comes later. [y/N] "))
+
+            try:
+                require(interactive_enabled(cfg, args) and at_terminal(),
+                        "resume --from-commit requires an interactive terminal")
+                if not flow.providers.subscription:
+                    setup_required(SUBSCRIPTION_REASON, typed)
+                    return 1
+                flow.choose_provider(args.provider, args.model)
+                if not flow.adopt(args.from_commit, confirm_import):
+                    print("Manual proposal declined. The current attempt is unchanged.")
+                    return 1
+            except KeyboardInterrupt:
+                return 130
+            except (VerrunError, OSError, subprocess.SubprocessError) as error:
+                print(f"[VERRUN] Cannot import this commit. {error}", file=sys.stderr)
+                return 1
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
@@ -1817,7 +1917,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.build_terminal = at_terminal
             if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
                 was = flow.data["stage"]
-                state.move(flow.data["resume_stage"], "Explicit resume")
+                extra = None
+                if command == "resume" and not auto and not getattr(args, "recheck", False):
+                    attended = interactive_enabled(cfg, args) and at_terminal()
+                    extra = flow.resume_review(lambda review: attended and confirm_correction(review))
+                    if extra is False:
+                        progress.say("[VERRUN] No extra correction approved. The review checkpoint is saved.")
+                        return 1
+                if extra is None:
+                    state.move(flow.data["resume_stage"], "Explicit resume")
                 # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
                 if not auto:
                     flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
@@ -1859,6 +1967,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.extra_allowed = lambda calls: auto.allows(flow, calls)
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
+            if interactive and at_terminal():
+                flow.confirm_revision = confirm_revision
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
                 if not interactive:
                     describe(flow, verbose=verbose)

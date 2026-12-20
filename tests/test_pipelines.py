@@ -81,7 +81,8 @@ class ShownApartTest(fast.FastFlow):
         self.assertIn("Choose a pipeline for a task: ./verrun refine ID --pipeline fast|standard", config)
         doctor = onboarding.doctor_text(self.root, presentation.machine())
         self.assertIn("Pipelines, the steps a task goes through: fast, standard", doctor)
-        self.assertIn("Models, who runs each role (provider, model, effort), the same in every pipeline", doctor)
+        self.assertIn("Models, who runs each role (provider, model, effort), the same in every pipeline",
+                      " ".join(doctor.split()))
 
     def test_a_run_names_effort_as_effort_on_every_model_line(self):
         self.registered()

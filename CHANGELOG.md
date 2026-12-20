@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `init` now leads through setup to an optional first build check, including on a starter before its first commit.
+- Setup shows provider roles in a table and retries invalid choices. Doctor, check and suggest have distinct headings, outcomes and plain-text fallbacks.
+- Passing `check` runs can warm the verified baseline inventory for matching tasks.
+- Interactive `suggest` can start a numbered task with the usual approvals. Enter finishes without registering one.
+- `report --stats --last N` summarizes recent activity, stop reasons, completion by scope, calls by stage and adopted or verified deliveries.
+
+- Refinement suggests test and documentation files that often changed with the proposed source files in local Git history.
+- Scopes over six files stop for an owner decision. Interactive plan revisions ask before the second and later rounds.
+- Follow-up reviews show changes since the previous review alongside the full candidate diff.
+- After GREEN and a review correction limit, interactive `resume ID` offers one more targeted correction under the usual model budget and checks.
+- `worktree ID` shows local check commands and open blocking findings.
+- `resume ID --from-commit SHA` archives the old attempt and verifies a local proposal through fresh checks, review and final approval.
+
 - GREEN checks the original test inventory alongside the candidate on a cold run and reuses matching, hash-verified baseline evidence on later runs. Each GREEN keeps its own evidence.
 
 - `--auto` verifies the approved commit, its parent and contents on the local task branch before reporting success, including when resuming a completed task.

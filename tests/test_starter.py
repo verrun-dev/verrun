@@ -98,10 +98,8 @@ class Starter(unittest.TestCase):
 
     def after_header(self, text):
         lines = text.splitlines()
-        start = next(index for index, line in enumerate(lines) if line.startswith("Reads the repository")) + 1
+        start = next(index for index, line in enumerate(lines) if line.startswith("Repository · "))
         rest = lines[start:]
-        while rest and not rest[0].strip():
-            rest.pop(0)
         # The overview names the repository root, which differs between the run and its baseline.
         return ["Repository · <root>" if line.startswith("Repository · ") else line for line in rest]
 
@@ -146,10 +144,10 @@ class AcceptanceTest(Starter):
         lines = [line.strip() for line in text.splitlines()]
         self.assertIn("git add -A", lines, f"{MARK} the add command is shown without a commit\n{text}")
         self.assertIn(COMMIT_LINE, lines, f"{MARK} the commit command is shown without a commit\n{text}")
-        self.assertIn("before verrun check or the first task", text, f"{MARK} why the files must be committed")
+        self.assertIn("before the first task", text, f"{MARK} why the files must be committed")
         status = lines.index("Status")
-        self.assertGreater(lines.index("git add -A"), status, f"{MARK} the commit lines end init\n{text}")
-        self.assertGreater(lines.index(COMMIT_LINE), status, f"{MARK} the commit lines end init\n{text}")
+        self.assertIn("You can check this starter now.", text)
+        self.assertLess(lines.index(COMMIT_LINE), status, f"{MARK} status and footer end init\n{text}")
         self.commit(repo, "Start the project")
         done = subprocess.run([str(VERRUN), "check"], cwd=repo, env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=300)
@@ -257,7 +255,7 @@ class ConfirmationTest(Starter):
             with self.subTest(answer=answer):
                 repo = self.repository(parent=self.folder / f"no-{answer or 'enter'}", files=files)
                 before = self.files(repo)
-                _, text, asked = self.run_init(repo, ["1", "", answer])
+                _, text, asked = self.run_init(repo, ["1", "", *([answer] * (3 if answer == "yep" else 1))])
                 self.assertTrue(any(CONFIRM in question for question in asked), f"{MARK} confirmation asked")
                 self.assertEqual(self.files(repo), before,
                                  f"{MARK} {answer!r} writes nothing, settings included\n{text}")
@@ -317,7 +315,7 @@ class WhenOfferedTest(Starter):
         _, text, _ = self.run_init(repo)
         self.assertNotIn(proposal_python.STARTER, text, f"{MARK} no offer without a terminal")
         self.assertNotIn(CONFIRM, text, f"{MARK} no confirmation without a terminal")
-        self.assertIn("Not ready: README.md and AGENTS.md", text, f"{MARK} the summary is today's\n{text}")
+        self.assertIn("README.md and AGENTS.md are missing or empty", text)
         self.assertEqual(self.outside_verrun(repo), [], f"{MARK} no starter file without a terminal")
         self.assertEqual(self.after_header(text), self.after_header(self.baseline(repo.name, {}, None)),
                          f"{MARK} the output is today's")

@@ -29,25 +29,25 @@ class ProviderChoiceTest(unittest.TestCase):
         selected = onboarding.ask_providers(cfg, available, lambda q: said.append(q) or next(script), said.append)
         return selected, "\n".join(said)
 
-    def test_enter_all_and_confirmed_yes_select_everyone(self):
-        for answers in [("",), ("ALL",), ("*",), ("y", ""), (" Yes ", "y")]:
+    def test_enter_all_and_yes_followed_by_a_selection(self):
+        for answers in [("",), ("ALL",), ("*",), ("y", ""), (" Yes ", "all")]:
             with self.subTest(answers=answers):
                 selected, text = self.choose(*answers)
                 self.assertEqual(selected, ["codex", "claude", "gemini"])
                 self.assertIn("Enter = all", text)
-                self.assertEqual("Use all signed-in providers? [Y/n]" in text, len(answers) == 2)
+                self.assertEqual("Did you mean all signed-in providers" in text, len(answers) == 2)
 
     def test_priority_and_deduplication_survive_corrections(self):
         selected, text = self.choose("yes", "n", "cluade", "2, Codex 2,CLAUDE")
         self.assertEqual(selected, ["claude", "codex"])
         self.assertIn("Unknown provider 'cluade'", text)
-        self.assertEqual(text.count("Which signed-in providers"), 3)
+        self.assertEqual(text.count("Providers to use"), 4)
 
     def test_unknown_names_and_empty_lists_stop_after_two_retries(self):
         selected, text = self.choose("0", ", ,", "codex,missing")
         self.assertIsNone(selected)
-        self.assertEqual(text.count("Which signed-in providers"), 3)
-        self.assertIn("Setup aborted", text)
+        self.assertEqual(text.count("Providers to use"), 3)
+        self.assertIn("Too many invalid answers (3/3)", text)
 
 
 class GradleOverviewTest(unittest.TestCase):

@@ -294,74 +294,95 @@ def next_steps(found):
     return [new]
 
 
-def doctor_text(root, found, next_step=True, checks=None):
-    def line(name, value, missing):
-        return f"  {name.ljust(8)} {value if value else 'MISSING · ' + missing}"
+def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
+    """The human-readable survey. Formatting never changes the raw paths or sign-in facts in JSON."""
+    def binary(path):
+        return ui.fmt_path(path, max_dir=None if verbose else 36) if path else None
 
-    lines = [ui.title("doctor", root), "Version and help probes only: no model call, no account usage check.", "",
-             "Required",
-             line("python", found["python"], ""),
-             line("git", found["required"]["git"], "install Git")]
-    lines += ["", "AI providers (at least one signed-in official CLI)"]
+    def line(name, value, missing=""):
+        prefix = f"  {name:<8} "
+        if value:
+            return prefix + value
+        message = ui.wrap("MISSING · " + progress.printable(missing), indent=" " * len(prefix))
+        return prefix + ui.style(message[len(prefix):], progress.RED)
+
+    lines = [ui.header("doctor", root, "Version and help probes only. No model call or account usage check."),
+             "", ui.heading("Required"), line("python", found["python"]),
+             line("git", binary(found["required"]["git"]), "install Git"),
+             "", ui.heading("AI providers (at least one signed-in official CLI)")]
     for name, item in found["providers"].items():
-        lines.append(line(name, f"{item['version']} · {item['path']}" if item["ok"] else None,
-                          item.get("detail", "")) + sign_in_text(item))
-    working = [name for name, item in found["providers"].items() if item["ok"]]
-    if working and len(working) < len(found["providers"]):
-        lines.append(f"  Not every provider is installed. `{cli()} setup` moves their roles to one you have.")
-    lines += ["", "Build checks (needed for RED and GREEN)"]
+        value = f"{item['version']} · {binary(item['path'])}" if item["ok"] else None
+        row = line(name, value, item.get("detail", ""))
+        if item["ok"]:
+            sign_in = item.get("sign_in")
+            if sign_in:
+                state = sign_in["state"]
+                colour = progress.GREEN if state in {SIGNED_IN, CATALOG} else progress.YELLOW
+                status = ui.style(progress.printable(f"{state} ({sign_in['detail']})"), colour)
+            else:
+                status = ui.muted("sign-in not checked")
+            row += (" · " if ui.visible_length(row + status) + 3 <= ui.width()
+                    else "\n           ") + status
+        lines.append(row)
+    if not found.get("auth_checked"):
+        lines += ["  Check sign-ins with", ui.command(f"{cli()} doctor --auth")]
+    lines += ["", ui.heading("Build checks (needed for RED and GREEN)")]
     if not found["build"]["java"] and len(found["build"]) == 1:
-        lines.append("  none configured: this project's verrun.toml does not say how to build and test it")
-    lines += [line(name, path, INSTALL.get(name, f"install {name}; a configured check starts it"))
+        lines.append(ui.wrap("none configured: this project's verrun.toml does not say how to build and test it",
+                             indent="  "))
+    lines += [line(name, binary(path), INSTALL.get(name, f"install {name} for the configured check"))
               for name, path in found["build"].items() if name != "java"]
-    lines += [line(f"java {version}", detail, "install this JDK; a candidate cannot complete without it")
+    lines += [line(f"java {version}", detail, "install this JDK to verify candidates")
               for version, detail in found["build"]["java"].items()]
     if found.get("source_problem"):
-        lines.append("  NOT USABLE · " + found["source_problem"])
+        lines.append(ui.style(ui.wrap("NOT USABLE · " + found["source_problem"], indent="  "), progress.RED))
     if checks:
-        lines.append(line("Checks", checks, ""))
-    lines += ["", "Recommended (Verrun works without them, output is then plain text)"]
-    lines += [line(name, found["recommended"][name], PURPOSE[name]) for name in TOOLS]
-    lines.append(line("rg", found["recommended"]["rg"], "faster, better targeted refinement context"))
-    if found["install_hint"]:
-        lines.append(f"  Install: {found['install_hint']}")
-    lines += ["", "Project authorization",
-              "  Subscription use confirmed: " + ("yes" if found["subscription_confirmed"]
-                                                    else f"no · {cli()} setup saves it for this project"),
-              "  Claude authorized for this project: " + ("yes" if found["claude_authorized"]
-                                                            else f"no · {cli()} setup saves it, if Claude runs a role"),
-              "  A sign-in is not a consent, and a consent is not an approval.",
-              "", "Configuration",
-              f"  Personal settings: {LOCAL_FILE} " + ("(present)" if found["local_configuration"]
-                                                        else f"(none yet · {cli()} setup creates it)")]
-    lines += [f"  Display setting ignored: {problem}" for problem in found["display_problems"]]
-    lines += [f"  Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}",
-              f"  Models, who runs each role (provider, model, effort), the same in every pipeline: {cli()} models"]
-    lines.append("  Credential variables kept away from agents: "
-                 + (", ".join(found["credential_names_excluded"]) or "none detected"))
+        action = f"{cli()} check"
+        lines.append(line("Checks", checks.removesuffix(": " + action)))
+        if checks.endswith(": " + action):
+            lines.append(ui.command(action))
+    lines += ["", ui.heading("Recommended (Verrun works without them, output is then plain text)")]
+    lines += [line(name, binary(found["recommended"][name]), PURPOSE[name]) for name in TOOLS]
+    lines.append(line("rg", binary(found["recommended"]["rg"]), "faster, better targeted refinement context"))
+    if hint := found["install_hint"]:
+        lines.append(ui.command(hint) if hint.startswith("brew install ") else ui.wrap(hint, indent="  "))
+    lines += ["", ui.heading("Project authorization"),
+              "  Subscription use    " + (ui.badge("ok", "confirmed") if found["subscription_confirmed"]
+                                        else ui.badge("warn", "not confirmed")),
+              "  Claude              " + (ui.badge("ok", "authorized") if found["claude_authorized"]
+                                        else ui.badge("warn", "not authorized")),
+              "  Sign-in, account consent and task approval are separate decisions."]
+    if missing_consents(found, found.get("used", ())):
+        lines.append(ui.command(f"{cli()} setup"))
+    lines += ["", ui.heading("Configuration"),
+              f"  Personal settings: {ui.path(LOCAL_FILE)} " + ("(present)" if found["local_configuration"]
+                                                               else "(none yet)")]
+    lines += [ui.wrap(f"Display setting ignored: {problem}", indent="  ") for problem in found["display_problems"]]
+    lines += [ui.wrap(f"Pipelines, the steps a task goes through: {', '.join(found['pipelines'])}", indent="  "),
+              ui.wrap("Models, who runs each role (provider, model, effort), the same in every pipeline", indent="  "),
+              ui.command(f"{cli()} models"),
+              ui.wrap("Credential variables kept away from agents: "
+                      + (", ".join(found["credential_names_excluded"]) or "none detected"), indent="  ")]
+    problems = setup_problems(found)
+    if found.get("source_problem"):
+        problems = [*problems, "a source file is inside a build folder"]
+    # The normal command has evaluated ready() on this very survey. A context-only checkout still
+    # needs build configuration before doctor can succeed, even with every tool installed.
+    complete = found.get("ready", healthy(found) and not problems and next_step)
     if found.get("auth_checked"):
-        problems = setup_problems(found)
-        if found.get("source_problem"):
-            problems = [*problems, "a source file is inside a build folder"]
-        status = "SETUP REQUIRED" if problems else "READY"
-        if ui.terminal():
-            status = ui.status(status, level="warning" if problems else "ok")
-        lines += ["", "Status: " + status + (" · " + "; ".join(problems) if problems else ""),
-                  "  A valid sign-in does not show that paid overages, purchased credits and extra usage are off; that is checked in each account."]
-    else:
-        lines += ["", "Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + "."
-                  if not healthy(found) else "Not ready: a source file is inside a build folder, see Build checks."
-                  if found.get("source_problem") else "Ready.",
-                  f"Sign-ins were not checked: {cli()} doctor --auth asks each configured CLI."]
-    return "\n".join([*lines, *(["", "Next", *("  " + line for line in next_steps(found))] if next_step else [])])
-
-
-def sign_in_text(item):
-    if not item["ok"]:
-        return ""
-    if "sign_in" not in item:
-        return f" · sign-in not checked ({cli()} doctor --auth)"
-    return f" · {item['sign_in']['state']} ({item['sign_in']['detail']})"
+        status = "READY" if complete else "SETUP REQUIRED"
+        lines += ["", ui.heading("Status: " + status)]
+        lines += [ui.wrap(problem, indent="  ") for problem in problems]
+        lines.append(ui.wrap("A valid sign-in does not show that paid overages, purchased credits and extra usage "
+                             "are off. Check each account.", indent="  "))
+    elif not healthy(found):
+        lines += ["", ui.wrap("Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + ".")]
+    elif found.get("source_problem"):
+        lines += ["", "Not ready: a source file is inside a build folder, see Build checks."]
+    lines += ["", ui.footer("ok", "Doctor complete") if complete else ui.footer("warn", "Doctor incomplete")]
+    if next_step:
+        lines.append(ui.next_steps(next_steps(found)))
+    return "\n".join(lines)
 
 
 ROLE_ORDER = ("refiner", "planner", "architect", "tester", "orchestrator", "security_reviewer", "test_writer",
@@ -614,8 +635,8 @@ def offer_sign_in(root, found, yes, run, out, then=None, provider=None):
             continue
         login = ADAPTERS[name].login
         if login is None:
-            out(f"{NAMES[name]}: run `agy` in a terminal and sign in with Google OAuth, using your personal Google "
-                f"account. Then run {then or cli() + ' setup'} again.")
+            out(ui.wrap(f"{NAMES[name]} uses Google OAuth. Sign in with your personal Google account, then retry.")
+                + "\n" + ui.cmd_block([("agy", ""), (then or cli() + " setup", "")]))
         elif yes(f"Sign in to {NAMES[name]} using your browser?"):
             try:  # the terminal stays the owner's; only the environment is narrowed to what a sign-in needs
                 done = run([item["path"], *login], env=sign_in_environment())
@@ -635,59 +656,37 @@ def environment_text(found):
     for name, item in found["providers"].items():
         state = item.get("sign_in", {}).get("state", "not checked") if item["ok"] else "MISSING"
         level = "ok" if state in {SIGNED_IN, CATALOG} else "warning" if item["ok"] else "error"
-        detail = ui.path(item["path"]) if item["ok"] else item.get("detail", "")
         label = "catalog ready" if state == CATALOG else state
-        lines.append(f"  {name:<10} {item.get('version', ''):<10} {ui.status(label, level=level, width=16)}  {detail}")
+        detail = ui.fmt_path(item["path"]) if item["ok"] else ""
+        row = f"  {ui.heading(name.ljust(8))} {ui.muted(item.get('version', '').ljust(9))} "
+        row += ui.status(label, level=level, width=14)
+        if detail:
+            row += ("  " if ui.visible_length(row + detail) + 2 <= ui.width() else "\n    ") + detail
+        lines.append(row.rstrip())
     for name, path in {**found["required"], **found["build"]}.items():
         if name != "java" and not path:
-            lines.append(f"  {name:<21} " + ui.status("MISSING", level="error"))
+            lines.append(f"  {name:<18} " + ui.badge("error", "MISSING"))
     for version, detail in found["build"]["java"].items():
-        state = ui.status("available") if detail else ui.status("MISSING", level="error")
-        lines.append(f"  java {version:<16} {state}  {detail or ''}".rstrip())
+        state = ui.badge("ok", "available") if detail else ui.badge("error", "MISSING")
+        short = re.search(r"\d+(?:\.\d+)+", detail or "")
+        lines.append(f"  java {version:<3}  {short.group() if short else '':<9} {state}")
     if found.get("source_problem"):
-        lines.append("  " + ui.status("NOT USABLE", level="error") + " · " + found["source_problem"])
-    lines += ["  No build or model call. For full diagnostics run", ui.command(f"{cli()} doctor --auth")]
+        lines.append(ui.style(ui.wrap("NOT USABLE · " + found["source_problem"], indent="  "), progress.RED))
+    lines += [ui.muted("  For full diagnostics run"), ui.command(f"{cli()} doctor --auth")]
     return "\n".join(lines)
 
 
-def ask_providers(cfg, working, ask, out):
+def ask_providers(cfg, working, ask, out, statuses=None):
     """Only select providers here. Subscription and Claude consent need their own explicit yes."""
-    numbers = {str(i): name for i, name in enumerate(working, 1)}
-    out(ui.heading("Providers & roles"))
-    out("  #  Provider   Assigned roles")
-    for number, name in numbers.items():
-        roles = sorted(role for role, item in cfg["roles"].items() if item["provider"] == name)
-        prefix = f"  {number}  {name:<9} "
-        out(ui.wrap(prefix + (", ".join(roles) or "no assigned roles"), " " * len(prefix)))
-    out("  Type names or numbers in priority order, separated by commas or spaces.\n"
-        "  Unselected roles move to your first choice. Reviews on the same provider\n"
-        "  use separate sessions.")
-    for attempt in range(3):
-        answer = ask("Which signed-in providers do you want to use? (Enter = all) ").strip().lower()
-        if answer in {"", "all", "*"}:
-            return working
-        if answer in {"y", "yes"}:
-            if ask("Use all signed-in providers? [Y/n] ").strip().lower() in {"", "y", "yes"}:
-                return working
-        else:
-            tokens = re.split(r"[,\s]+", answer)
-            names = list(dict.fromkeys(numbers.get(word, word) for word in tokens if word))
-            if names and all(name in working for name in names):
-                return names
-            unknown = next((name for name in names if name not in working), "")
-            reason = (f"{unknown} is not signed in here." if unknown in cfg["providers"]
-                      else f"Unknown provider {unknown!r}." if unknown else "No provider selected.")
-            out("  " + ui.status(reason, level="warning"))
-        if attempt < 2:
-            out("  Choose " + ", ".join(f"{i}={name}" for i, name in numbers.items()) + " or press Enter for all.")
-    out(ui.status("Setup aborted", level="error") + " · Nothing was written.\n")
-    return None
+    roles = {name: [role for role, item in cfg["roles"].items() if item["provider"] == name] for name in working}
+    return ui.ask_providers(ask, working, cfg["providers"], roles, statuses or {}, out=out)
 
 
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
     require(provider is None or ask is not None, f"Run {cli()} setup --provider {provider} in a terminal.")
-    out(ui.title("setup", root))
+    out(ui.header("setup", root, "Check sign-in, assign roles and save your consents. No model call."))
+    out("")
     local = root / LOCAL_FILE
     existing = local.read_text() if local.is_file() else None
     starter = existing is not None and untouched(root, existing)
@@ -699,19 +698,32 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             check_sign_in(root, name, item)
     out(environment_text(found))
     out("")
-    yes = lambda question: ui.confirm(ask, question)
+    yes = lambda question: ui.ask_yes_no(ask, question, out=out)
+
+    def abort(code=1):
+        ready(found)
+        detail = "nothing written to " + ui.path(LOCAL_FILE) + ui.next_steps([f"{cli()} setup"])
+        out("\n" + ui.footer("error", "Setup aborted", detail, rule=True))
+        return code
+
+    def consents(settings):
+        out("\n" + ui.heading("Consents"))
+        out(ui.wrap("Verify in each account that paid overages, purchased credits and extra usage are off. "
+                    "Enter always answers no.", indent="  "))
+        return consent_changes(settings, yes)
+
     try:
         offer_sign_in(root, found, yes, run, out, provider=provider)
     except KeyboardInterrupt:
-        out(f"\nSign-in interrupted. Nothing was saved. Run {cli()} setup again when you are ready.")
-        return 130
+        out("\nSign-in interrupted. Nothing was saved.")
+        return abort(130)
     working = [name for name, item in found["providers"].items() if item["ok"] and
                (not found.get("auth_checked") or item.get("sign_in", {}).get("state") in {SIGNED_IN, CATALOG})]
     if provider is not None:
         item = found["providers"][provider]
         if not item["ok"] or item.get("sign_in", {}).get("state") not in {SIGNED_IN, CATALOG}:
             out(f"{provider} needs a usable, signed-in CLI before setup can select it.")
-            return 1
+            return abort()
         base = existing if existing is not None else "\n".join(LOCAL_HEADER) + "\n"
         current = validated(root, base)
         sections, _ = local_sections(current, [provider])
@@ -725,60 +737,59 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                     text = with_setting(text, f"{section}.{name}", key, value)
         proposed = validated(root, text)
         out(f"Proposed provider for this project: {provider}.")
-        out("\n".join(models_text(proposed, sorted(proposed["pipelines"]))))
-        text = with_consents(text, consent_changes(proposed, yes))
+        out("\n".join(ui.wrap(line, "    ") for line in models_text(proposed, sorted(proposed["pipelines"]))))
+        text = with_consents(text, consents(proposed))
         if text != existing:
             if not yes(f"Write {LOCAL_FILE}?"):
-                out(ui.status("Setup aborted", level="error") + " · Nothing was written.")
-                return 1
+                return abort()
             save_local(root, existing, text)
             out(ui.file_status("written", LOCAL_FILE))
     elif existing is not None and not starter and ask is not None:
         before = local.read_text()
-        out(f"Personal settings: {ui.path(LOCAL_FILE)} exists. Only changed consents will be saved.")
+        out(f"Personal settings · {ui.path(LOCAL_FILE)}")
         own = override_lines(before)
         if own:
             out("  Your settings, kept as they are:\n" + "\n".join(own))
         current = validated(root, before)  # what the file says now, not what this command started with
         out("  " + consent_text(current["verrun"]))
-        changes = consent_changes(current, yes)
+        changes = consents(current)
         if changes:
-            out("Saving in " + ui.path(LOCAL_FILE) + (" · " if ui.terminal() else ": ")
-                + ", ".join(f"{name} = {str(value).lower()}" for name, value in changes.items()))
+            out("Saving in " + ui.path(LOCAL_FILE))
+            for name, value in changes.items():
+                out(f"  {name:<22} = {str(value).lower()}")
             save_local(root, before, with_consents(before, changes))
             out("Saved.")
         else:
             out("Consents unchanged. Nothing was written.")
     elif existing is not None and not starter:
-        out(f"Personal settings: {LOCAL_FILE} exists. Run {cli()} setup in a terminal to change its consents.")
+        out("To change consents in your personal settings, run in a terminal")
+        out(ui.command(f"{cli()} setup"))
     elif not working:
-        out("Install and sign in to at least one of the official CLIs (codex, claude, agy), then run setup again.")
+        out(ui.wrap("Install and sign in to at least one of the official CLIs (codex, claude, agy)."))
         ready(found)
+        out(ui.footer("warn", "Setup incomplete", "no available provider"))
         out(ui.next_steps(next_steps(found)))
         return 1
     elif ask is None:
-        out(f"No personal settings yet. Run {cli()} setup in a terminal to "
-            + (f"fill in the {LOCAL_FILE} init created." if starter else f"create {LOCAL_FILE}."))
+        out(f"To {'complete' if starter else 'create'} {ui.path(LOCAL_FILE)}, run in a terminal")
+        out(ui.command(f"{cli()} setup"))
     else:
-        usable = ask_providers(cfg, working, ask, out)
+        statuses = {name: found["providers"][name].get("sign_in", {}).get("state", "not checked") for name in working}
+        usable = ask_providers(cfg, working, ask, out, statuses)
         if not usable:
-            return 1
+            return abort()
         sections, reduced = local_sections(cfg, usable)
         # A starter keeps every line init wrote; the moved roles follow it, the consents change in place.
         base = existing.rstrip("\n") if starter else "\n".join(LOCAL_HEADER)
         text = "\n".join([base, *sections]) + "\n"
         proposed = validated(root, text)
-        if len(usable) == 1:
-            out(f"Proposed provider for this project: {usable[0]}.")
-            out("\n".join(models_text(proposed, sorted(proposed["pipelines"]))))
-        out("\n" + ui.heading("Consents"))
-        out("  Check that paid overages, credits and extra usage are off in each account.")
-        changes = consent_changes(proposed, yes)
+        out("  " + ui.badge("ok", "Selected " + ", ".join(usable)))
+        changes = consents(proposed)
         text = with_consents(text, changes)
         if text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
                 starter and tomllib.loads(text) == tomllib.loads(existing)):
-            out("The shared defaults fit this machine. No personal settings are needed."
-                + (f" {LOCAL_FILE} stays as init wrote it." if starter else ""))
+            out(ui.wrap("The shared defaults fit this machine. No personal settings are needed."
+                        + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
         else:
             out("\n" + ui.heading("Proposed changes") + " · " + ui.path(LOCAL_FILE))
             for name, value in changes.items():
@@ -786,16 +797,13 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             if sections:
                 out("\n".join(sections))
             if reduced:
-                out("Review independence is reduced to separate sessions on one provider in: "
-                    + ", ".join(reduced) + ". Every scope approval shows this.")
+                out(ui.style(ui.wrap("⚠ Review independence is reduced to separate sessions on one provider in "
+                                     + ", ".join(reduced) + ". Every scope approval shows this.", "  "), progress.YELLOW))
             if yes(f"Write {LOCAL_FILE}?"):
                 save_local(root, existing, text)
                 out(ui.file_status("written", LOCAL_FILE))
             else:
-                out(ui.status("Setup aborted", level="error") + " · Nothing was written.")
-                ready(found)
-                out(ui.next_steps(next_steps(found)))
-                return 1
+                return abort()
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]
@@ -809,14 +817,17 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out("Installed." if done.returncode == 0 else "The installation failed. Try the command above manually.")
     chosen = tomllib.loads(local.read_text()).get("display", {}) if local.is_file() else {}
     if ask is not None and ("diff_viewer" not in chosen or starter):  # init's example line is not a choice
-        names = [name for name in VIEWERS if name != "custom"]
+        options = [(name, detail) for name, detail in VIEWERS.items() if name != "custom"]
         out("\n" + ui.heading("Diff viewer"))
-        prompt = f"Where do you want to review a candidate's changes? {', '.join(names)} [terminal]"
-        answer = ask((ui.wrap(prompt, "  ") if ui.terminal() else prompt) + " ").strip().lower()
-        if answer in names and answer != "terminal":
+        answer = ui.ask_choice(ask, "Where should candidate diffs open?", options, out=out)
+        if answer is None:
+            out(ui.footer("warn", "Setup incomplete", "diff viewer unchanged"))
+            out(ui.next_steps([f"{cli()} setup"]))
+            return 1
+        if answer != "terminal":
             configure(root, cfg, ["diff-viewer", answer], out)
         else:
-            out("Kept the terminal." if answer and answer != "terminal" else "Reviewing in the terminal.")
+            out("  " + ui.badge("ok", "Reviewing in the terminal."))
             out("  To see how to change the viewer later, run")
             out(ui.command(f"{cli()} config"))
     saved = load_config(root / ".verrun/verrun.toml")  # what setup saved, not what it started with
@@ -828,13 +839,15 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             check_sign_in(root, name, item)  # it runs a role now, and nobody had asked it
     # Setup that ends by naming itself as the next step says why: the last question asked is not the reason.
     open_points = setup_problems(found) or missing_consents(found, found["used"])
-    if open_points:
-        out("\n" + ui.status("SETUP REQUIRED", level="warning") + " · Setup is not finished: " + "; ".join(open_points) + ".")
-        if not found["subscription_confirmed"]:
-            out("Run setup again and answer y to the subscription question, or add --subscription-only to each "
-                "live command.")
     complete = ready(found) and not open_points
     if complete:
-        out("\n" + ui.status("Setup complete"))
+        out("\n" + ui.footer("ok", "Setup complete", "ready to verify build checks and start a task"))
+    else:
+        out("\n" + ui.footer("warn", "Setup incomplete"))
+        for problem in open_points:
+            out(ui.wrap(problem, indent="  "))
+        if not found["subscription_confirmed"]:
+            out(ui.wrap("Run setup again and answer y to the subscription question, or add --subscription-only "
+                        "to each live command.", indent="  "))
     out(ui.next_steps(next_steps(found)))
     return 0 if complete else 1

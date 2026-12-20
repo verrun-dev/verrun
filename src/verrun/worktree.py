@@ -81,6 +81,17 @@ def displaced(tree, record):
     return f"{what}. git -C {tree} reset {record['head'][:10]} puts HEAD and the index back and keeps every file."
 
 
+def proposal_head(tree, baseline):
+    """Offer the exact local SHA only when HEAD is a direct child of the task baseline."""
+    try:
+        head, *parents = git(tree, "--no-replace-objects", "rev-list", "-1", "--parents", "HEAD").decode().split()
+        if parents == [baseline] and len(head) in {40, 64} and all(c in "0123456789abcdef" for c in head):
+            return head
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def generated(name, build=()):
     """Editor output, or a file in one of the project's build folders (build_directories)."""
     return any(part in EDITOR or part in build or part.endswith(".iml") for part in PurePosixPath(name).parts)
