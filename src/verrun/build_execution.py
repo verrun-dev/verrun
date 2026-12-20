@@ -11,10 +11,13 @@ environment behind the same contract.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
+import re
+import sys
 import tempfile
 
-from .core import Blocked, json_sha, require
+from .core import ENGINE, ENGINE_FILES, Blocked, check_programs, json_sha, require
 
 # The kinds of process a check starts. A permit names the ones it allows.
 OPERATIONS = frozenset({"red", "check", "diff", "baseline", "derive", "prepare", "probe"})
@@ -96,3 +99,150 @@ class LocalExecution(BuildExecution):
 
     def runtime_identity(self, quality, cwd):
         return quality.local_runtime_identity(cwd)
+
+
+_BACKENDS = {"darwin": "/usr/bin/sandbox-exec", "linux": "/usr/bin/bwrap"}
+_COMMANDS = ("/usr/bin", "/bin")
+_APPLE_COMMANDS = ("/opt/homebrew/bin", "/Library/Developer/CommandLineTools/usr/bin")
+_APPLE_LIBRARIES = ("/System/Library", "/usr/lib", "/usr/share", "/opt/homebrew/Cellar",
+                    "/opt/homebrew/lib", "/opt/homebrew/opt", "/Library/Developer/CommandLineTools/usr",
+                    "/Library/Developer/CommandLineTools/Library")
+_LINUX_LIBRARIES = ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share", "/etc/ld.so.cache")
+
+
+def _mac_command(program, roots, readonly):
+    # User-controlled paths are sandbox parameters, never fragments of profile code.
+    args = [program]
+    profile = ['(version 1)', '(deny default)', '(import "dyld-support.sb")',
+               '(allow process-fork)',
+               '(allow file-read* (literal "/dev/null") (literal "/dev/zero")'
+               ' (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime"))',
+               '(allow file-write-data (literal "/dev/null"))',
+               '(allow file-read-metadata (literal "/") (literal "/dev") (literal "/private"))']
+    for path in _COMMANDS + _APPLE_COMMANDS + _APPLE_LIBRARIES:
+        profile.append(f'(allow file-read* process-exec (subpath "{path}"))')
+        profile.append(f'(allow file-read-metadata (path-ancestors "{path}"))')
+    for name, path in roots.items():
+        args += ["-D", f"{name}={path}"]
+        profile.append(f'(allow file-read* file-write* process-exec (subpath (param "{name}")))')
+        profile.append(f'(allow file-read-metadata (path-ancestors (param "{name}")))')
+    for index, path in enumerate(readonly):
+        args += ["-D", f"INPUT{index}={path}"]
+        profile.append(f'(allow file-read* (literal (param "INPUT{index}")))')
+        profile.append(f'(allow file-read-metadata (path-ancestors (param "INPUT{index}")))')
+    return [*args, "-p", "\n".join(profile)]
+
+
+def _linux_command(program, roots, readonly):
+    # Bubblewrap starts with an empty tmpfs. Only these mounts exist in the new namespaces.
+    args = [program, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+            "--proc", "/proc", "--dev", "/dev"]
+    for path in _COMMANDS + _LINUX_LIBRARIES:
+        if Path(path).exists():
+            args += ["--ro-bind", path, path]
+    for path in readonly:
+        args += ["--ro-bind", str(path), str(path)]
+    for path in roots.values():
+        args += ["--bind", str(path), str(path)]
+    return [*args, "--remount-ro", "/dev", "--remount-ro", "/proc", "--remount-ro", "/",
+            "--chdir", str(roots["WORK"]), "--"]
+
+
+class IsolatedExecution(BuildExecution):
+    """Offline, including preparation. One private dependency cache per invocation."""
+
+    isolated = True
+    mode = "isolated"
+
+    @staticmethod
+    def available():
+        name = _BACKENDS.get(sys.platform)
+        if not name:
+            return False
+        binary = Path(name)
+        try:
+            info = binary.stat()
+            return (binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK)
+                    and info.st_uid == 0 and not info.st_mode & 0o022)
+        except OSError:
+            return False
+
+    def __init__(self, scratch_root="/tmp"):
+        require(self.available(), "No supported OS sandbox is available for isolated checks")
+        self.system = sys.platform
+        self.program = _BACKENDS[self.system]
+        self.commands = (_APPLE_COMMANDS if self.system == "darwin" else ()) + _COMMANDS
+        self._private = tempfile.TemporaryDirectory(prefix="verrun-isolated-", dir=scratch_root)
+        super().__init__(Path(self._private.name).resolve())
+        self.cache = self.scratch_root / "cache"
+        self.cache.mkdir(mode=0o700)
+
+    def cleanup(self):
+        self._private.cleanup()
+
+    def _program(self, name, cwd):
+        if "/" in name:
+            candidate = (cwd / name).resolve()
+            if not Path(name).is_absolute() and candidate.is_relative_to(cwd):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+            raise Blocked(f"Isolated check requires an executable in the workspace: {name}")
+        for directory in self.commands:
+            path = Path(directory) / name
+            if not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            locations = self.commands + (_APPLE_LIBRARIES if self.system == "darwin" else ())
+            if any(path.resolve().is_relative_to(root) for root in locations):
+                return str(path)
+        raise Blocked(f"No {name} in the isolated command path")
+
+    def runtime_identity(self, quality, cwd):
+        # Do not run even a version probe on the host.
+        programs = {"isolated": [self.program, Path(self.program).stat().st_mtime_ns]}
+        for name in check_programs(quality.cfg["quality"]):
+            path = self._program(name, Path(cwd).resolve())
+            programs[name] = [path, Path(path).stat().st_mtime_ns]
+        return [programs, {}]
+
+    def _environment(self, env, work):
+        require(env and "HOME" in env and "TMPDIR" in env, "Missing private command environment")
+        home, tmp = Path(env["HOME"]), Path(env["TMPDIR"])
+        scratch = home.parent
+        require(scratch.parent == self.scratch_root and scratch != self.cache
+                and home == scratch / "home" and tmp == scratch / "tmp"
+                and all(path.is_dir() and path.resolve() == path for path in (home, tmp, self.cache)),
+                "Isolated commands require private scratch and cache folders")
+        clean = {"PATH": os.pathsep.join(self.commands), "HOME": str(home), "TMPDIR": str(tmp),
+                 "PYTHONNOUSERSITE": "1", "LANG": "C", "PYTHONUTF8": "1", "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
+                 "GIT_CEILING_DIRECTORIES": str(work.parent)}
+        for key, value in env.items():
+            if key in clean or not re.fullmatch(r"[A-Z][A-Z0-9_]*(?:CACHE|HOME|DIR|FOLDER|PACKAGES)", key):
+                continue
+            path = Path(value)
+            if path.is_relative_to(self.cache):
+                require(path.resolve() == path and path.is_dir(), "Invalid isolated dependency cache")
+                clean[key] = str(path)
+        return clean, scratch
+
+    def run(self, argv, cwd, *, runner, **options):
+        require(self.available() and self.system == sys.platform and self.cache.is_dir(),
+                "The isolated execution environment is unavailable")
+        work = Path(cwd).resolve()
+        require(work.is_dir() and not Path(cwd).is_symlink() and work != Path(work.anchor)
+                and not Path.home().resolve().is_relative_to(work)
+                and not self.scratch_root.is_relative_to(work), "Unsafe isolated workspace")
+        options["env"], scratch = self._environment(options.get("env"), work)
+        options["quiescent"] = True
+        command = [self._program(argv[0], work), *argv[1:]]
+        readonly = [ENGINE / name for name in ENGINE_FILES.values() if str(ENGINE / name) in argv]
+        if options.get("label", "").startswith("DIFF-"):
+            require(argv[:-2] == ["git", "diff", "--check", "--no-index", "--no-ext-diff", "--"]
+                    and Path(argv[-1]).resolve().is_relative_to(work), "Invalid isolated diff command")
+            if argv[-2] != "/dev/null":
+                source = Path(argv[-2])
+                require(source.is_file() and not source.is_symlink(), "Invalid isolated diff source")
+                readonly.append(source.resolve())
+        roots = {"WORK": work, "SCRATCH": scratch, "CACHE": self.cache}
+        wrap = _mac_command if self.system == "darwin" else _linux_command
+        return runner([*wrap(self.program, roots, readonly), *command], work, **options)
