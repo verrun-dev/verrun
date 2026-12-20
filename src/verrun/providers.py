@@ -10,11 +10,12 @@ from threading import Event, Lock
 import time
 
 from .cli import cli
-from .provider_adapters import structured, tool_activity
+from .provider_adapters import ProcessFailure, structured, tool_activity
 from .provider_adapters.claude import ClaudeCli
 from .provider_adapters.codex import CodexCli
 from .provider_adapters.gemini import AntigravityCli
-from .provider_contract import AgentResult, ProcessResult, requested_effort
+from .provider_adapters.local import LocalHttpProvider
+from .provider_contract import AgentResult, ProcessResult, CATALOG, requested_effort, valid_local
 from .core import Blocked, VerrunError, require
 from . import progress as ticker
 
@@ -67,10 +68,10 @@ def failure_kind(message):
 
 
 # What a sign-in check found. A model catalog shows that agy can reach the account, not every term of the plan.
-SIGNED_IN, CATALOG = "signed in", "model catalog available"
+SIGNED_IN = "signed in"
 SIGN_IN_REQUIRED, INVALID_MODE, UNVERIFIED = "sign-in required", "invalid sign-in mode", "could not verify"
 NETWORK = re.compile(r"network|connection|timed? ?out|dns|unreachable|offline|getaddrinfo|ENOTFOUND|ECONN", re.I)
-NAMES = {"codex": "Codex", "claude": "Claude", "gemini": "Gemini"}
+NAMES = {"codex": "Codex", "claude": "Claude", "gemini": "Gemini", "local": "Local model"}
 
 
 class SignInRequired(Blocked):
@@ -103,13 +104,6 @@ def require_signed_in(name, state, detail, invalid):
     require(state != INVALID_MODE, invalid)
     require(state in {SIGNED_IN, CATALOG}, f"Could not verify the {NAMES[name]} sign-in ({detail}). "
                                            "No model call was started; try again.")
-
-
-class ProcessFailure(VerrunError):
-    def __init__(self, kind, label, result=None):
-        super().__init__(f"{label}: {kind}")
-        self.kind = kind
-        self.result = result
 
 
 def stop_group(child):
@@ -334,7 +328,8 @@ class AntigravityProvider(AntigravityCli):
                 if (m := re.match(r"^\s*([a-z][a-z0-9.-]*-[a-z0-9.-]+)\s+", line))}
 
 
-ADAPTERS = {"codex": CodexProvider(), "claude": ClaudeProvider(), "gemini": AntigravityProvider()}
+ADAPTERS = {"codex": CodexProvider(), "claude": ClaudeProvider(), "gemini": AntigravityProvider(),
+            "local": LocalHttpProvider()}
 
 
 def effort_of(profile, adapter=None):
@@ -360,17 +355,23 @@ CLAUDE_MISSING = ("Verrun setup required: Claude is configured for this task, bu
 
 
 class Providers:
-    """The official CLIs for one command. subscription and claude: the consents this command has, from its
+    """The provider sessions for one command. subscription and claude: the consents this command has, from its
     flags or from ./verrun setup. A signed-in CLI alone is never taken as either."""
 
     REUSE = 60  # seconds a passed check serves this command again: two reviews in parallel, not a cache
 
-    def __init__(self, cfg, *, subscription=False, claude=False):
+    def __init__(self, cfg, *, subscription=False, claude=False, local_transport=None):
         self.cfg = cfg
-        self.subscription = subscription
+        self.cloud_consent = subscription
+        self.local = LocalHttpProvider(local_transport) if local_transport else ADAPTERS["local"]
         self.claude = claude
         self.cancel = Event()
         self.checked, self.checking = {}, Lock()
+
+    @property
+    def subscription(self):
+        """Startup needs no subscription if every role is local. An override still goes through ready()."""
+        return self.cloud_consent or {role["provider"] for role in self.cfg.get("roles", {}).values()} == {"local"}
 
     def ready(self, model, cwd):
         """Consent, sign-in, mode and model for one call, checked before the call is counted.
@@ -379,14 +380,24 @@ class Providers:
         process for REUSE seconds and is never stored.
         """
         provider = model["provider"]
-        require(self.subscription, SUBSCRIPTION_MISSING)
+        require(provider == "local" or self.cloud_consent, SUBSCRIPTION_MISSING)
         require(provider != "claude" or self.claude, CLAUDE_MISSING)
+        endpoint = None
+        if provider == "local":
+            spec = self.cfg["providers"].get(provider)
+            require(valid_local(spec), "Configure a read-only local-loopback model in verrun.local.toml first")
+            endpoint = spec["endpoint"]
         key = (provider, model["model"], model.get("effort"))
+        if endpoint:
+            key += (endpoint,)
         with self.checking:
             passed = self.checked.get(key)
         if passed and time.monotonic() - passed[0] < self.REUSE:
             return passed[1]
-        detail = ADAPTERS[provider].check(executable_for(self.cfg["providers"][provider]), cwd, model)
+        if provider == "local":
+            detail = self.local.check(endpoint, cwd, model)
+        else:
+            detail = ADAPTERS[provider].check(executable_for(self.cfg["providers"][provider]), cwd, model)
         with self.checking:
             self.checked[key] = (time.monotonic(), detail)
         return detail
@@ -395,14 +406,17 @@ class Providers:
         provider = model["provider"]
         detail = self.ready(model, cwd)
         spec = self.cfg["providers"][provider]
-        executable = executable_for(spec)
         adapter = ADAPTERS[provider]
         label = f"{provider.upper()}/{role}"
         effort = effort_of(model, adapter)
         ticker.say(f"[{label}] {model['model']} · {'effort ' + effort if effort else 'model preset'} · starting")
         ticker.say(f"[{label}] {detail}")
-        argv = adapter.command(executable, spec["arguments"], model, schema)
         settings = self.cfg["verrun"]
+        if provider == "local":
+            with ticker.track(label):
+                return self.local.invoke(spec["endpoint"], model["model"], prompt, cwd, schema,
+                                         settings["timeout_seconds"], self.cancel)
+        argv = adapter.command(executable_for(spec), spec["arguments"], model, schema)
         result = run_streaming(argv, cwd, label, settings["timeout_seconds"], settings["heartbeat_seconds"],
                                adapter.prompt(prompt), environment(), self.cancel)
         if "requires approval" in result.stderr.lower() or "permission denied" in result.stderr.lower():

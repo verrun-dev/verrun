@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from ..core import Blocked, require
+from ..core import Blocked, VerrunError, require
 
 FORMAT_FILE = Path(__file__).resolve().parents[1] / "defaults/provider-flags.toml"
 
@@ -68,3 +68,10 @@ def structured(value):
         except json.JSONDecodeError:
             return None
     return value if isinstance(value, dict) else None
+
+
+class ProcessFailure(VerrunError):
+    def __init__(self, kind, label, result=None):
+        super().__init__(f"{label}: {kind}")
+        self.kind = kind
+        self.result = result

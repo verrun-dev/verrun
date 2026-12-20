@@ -639,6 +639,8 @@ def evidence(found, checks=()):
 def installed(root, cfg):
     found = {}
     for name in cfg["providers"]:
+        if name == "local":
+            continue  # Document drafting uses the separate, subscription-only [init] choice.
         try:
             found[name] = capabilities(root, cfg, name)[0]
         except VerrunError:

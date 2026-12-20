@@ -79,9 +79,11 @@ def starter_text(root):
     if not example.is_file() or example.is_symlink():
         return GENERIC_STARTER
     lines = example.read_text().splitlines()
-    return "\n".join(["# Personal Verrun settings for this checkout, created by init from verrun.local.example.toml.",
-                      "# Git ignores this file. Never store tokens, keys or account identifiers here.",
-                      *lines[1:]]) + "\n"
+    proposed = "\n".join(["# Personal Verrun settings for this checkout, created by init from verrun.local.example.toml.",
+                          "# Git ignores this file. Never store tokens, keys or account identifiers here.",
+                          *lines[1:]]) + "\n"
+    # A repository example cannot opt this machine into a loopback service.
+    return GENERIC_STARTER if "local" in tomllib.loads(proposed).get("providers", {}) else proposed
 
 
 def untouched(root, text):
@@ -121,6 +123,11 @@ def consent_text(settings):
 
 def capabilities(root, cfg, name):
     spec = cfg["providers"][name]
+    if name == "local":
+        models = ADAPTERS[name].catalog(spec["endpoint"], root)
+        requested = {role["model"] for role in cfg["roles"].values() if role["provider"] == name}
+        require((requested or {spec["default_model"]}) <= models, "Requested model missing from the local catalog")
+        return spec["endpoint"], "local API"
     executable = executable_for(spec)
     version = metadata([executable, "--version"], root)
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", version.stdout)
@@ -216,7 +223,9 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
             providers[name] = {"ok": True, "version": version, "path": path}
         except VerrunError as error:
             providers[name] = {"ok": False, "detail": str(error)}
-        if auth and providers[name]["ok"] and name in used:
+        if name == "local" and providers[name]["ok"]:
+            providers[name]["sign_in"] = {"state": CATALOG, "detail": "local loopback"}
+        elif auth and providers[name]["ok"] and name in used:
             check_sign_in(root, name, providers[name])
     required = cfg["quality"]["java_versions"]
     runtimes = java_runtimes(root, required, cfg["quality"].get("jdk_homes"))
@@ -258,6 +267,7 @@ def check_sign_in(root, name, item):
 
 def healthy(found):
     return bool(found["required"]["git"] and all(path for name, path in found["build"].items() if name != "java")
+                and ("local" not in found.get("used", []) or found["providers"]["local"]["ok"])
                 and any(item["ok"] for item in found["providers"].values()))
 
 
@@ -271,7 +281,7 @@ def missing_sections(found):
 
 def missing_consents(settings, providers):
     problems = []
-    if not settings.get("subscription_confirmed"):
+    if not settings.get("subscription_confirmed") and set(providers) != {"local"}:
         problems.append("subscription use not confirmed")
     if "claude" in providers and not settings.get("claude_authorized"):
         problems.append("Claude not authorized for this project")
@@ -342,7 +352,8 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
     lines = [ui.header("doctor", root, "Version, help and module checks only. No model call or account usage check."),
              "", ui.heading("Required"), line("python", found["python"]),
              line("git", binary(found["required"]["git"]), "install Git"),
-             "", ui.heading("AI providers (at least one signed-in official CLI)")]
+             "", ui.heading("AI providers" if "local" in found["providers"]
+                            else "AI providers (at least one signed-in official CLI)")]
     for name, item in found["providers"].items():
         value = f"{item['version']} · {binary(item['path'])}" if item["ok"] else None
         row = line(name, value, item.get("detail", ""))
@@ -357,7 +368,7 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
             row += (" · " if ui.visible_length(row + status) + 3 <= ui.width()
                     else "\n           ") + status
         lines.append(row)
-    if not found.get("auth_checked"):
+    if not found.get("auth_checked") and found.get("used") != ["local"]:
         lines += ["  Check sign-ins with", ui.command(f"{cli()} doctor --auth")]
     lines += ["", ui.heading("Build checks (needed for RED and GREEN)")]
     if not found["build"]["java"] and len(found["build"]) == 1:
@@ -382,12 +393,15 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
     lines.append(line("rg", binary(found["recommended"]["rg"]), "faster, better targeted refinement context"))
     if hint := found["install_hint"]:
         lines.append(ui.command(hint) if hint.startswith("brew install ") else ui.wrap(hint, indent="  "))
-    lines += ["", ui.heading("Project authorization"),
-              "  Subscription use    " + (ui.badge("ok", "confirmed") if found["subscription_confirmed"]
-                                        else ui.badge("warn", "not confirmed")),
-              "  Claude              " + (ui.badge("ok", "authorized") if found["claude_authorized"]
-                                        else ui.badge("warn", "not authorized")),
-              "  Sign-in, account consent and task approval are separate decisions."]
+    if found.get("used") == ["local"]:
+        lines += ["", ui.heading("Project authorization"), "  Local models only. No cloud subscription required."]
+    else:
+        lines += ["", ui.heading("Project authorization"),
+                  "  Subscription use    " + (ui.badge("ok", "confirmed") if found["subscription_confirmed"]
+                                            else ui.badge("warn", "not confirmed")),
+                  "  Claude              " + (ui.badge("ok", "authorized") if found["claude_authorized"]
+                                            else ui.badge("warn", "not authorized")),
+                  "  Sign-in, account consent and task approval are separate decisions."]
     if missing_consents(found, found.get("used", ())):
         lines.append(ui.command(f"{cli()} setup"))
     lines += ["", ui.heading("Configuration"),
@@ -409,8 +423,9 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
         status = "READY" if complete else "SETUP REQUIRED"
         lines += ["", ui.heading("Status: " + status)]
         lines += [ui.wrap(problem, indent="  ") for problem in problems]
-        lines.append(ui.wrap("A valid sign-in does not show that paid overages, purchased credits and extra usage "
-                             "are off. Check each account.", indent="  "))
+        if found.get("used") != ["local"]:
+            lines.append(ui.wrap("A valid sign-in does not show that paid overages, purchased credits and extra usage "
+                                 "are off. Check each account.", indent="  "))
     elif not healthy(found):
         lines += ["", ui.wrap("Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + ".")]
     elif found.get("source_problem"):
@@ -577,6 +592,8 @@ def consent_changes(cfg, yes):
     changes = {}
     for name, (give, take_back) in CONSENTS.items():
         current = cfg["verrun"].get(name, False)
+        if name == "subscription_confirmed" and not current and used_providers(cfg) == ["local"]:
+            continue
         if name == "claude_authorized" and not (claude or current):
             continue
         if yes(take_back if current else give):
@@ -726,6 +743,13 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     local = root / LOCAL_FILE
     existing = local.read_text() if local.is_file() else None
     starter = existing is not None and untouched(root, existing)
+    if provider == "local":
+        require(provider in cfg["providers"], f"Configure [providers.local] in {LOCAL_FILE} before selecting local")
+        # Selecting an entirely local setup never needs a cloud account or a cloud sign-in probe.
+        default = cfg["providers"][provider]["default_model"]
+        roles = {key: (role if role["provider"] == provider else {"provider": provider, "model": default})
+                 for key, role in cfg["roles"].items()}
+        cfg = {**cfg, "roles": roles}
     found = survey(root, cfg, which, auth=ask is not None)
     # The first setup can select an installed CLI that runs no shared role yet.
     for name, item in found["providers"].items():
@@ -743,6 +767,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         return code
 
     def consents(settings):
+        if used_providers(settings) == ["local"] and not any(settings["verrun"].get(c) for c in CONSENTS):
+            return {}
         out("\n" + ui.heading("Consents"))
         out(ui.wrap("Verify in each account that paid overages, purchased credits and extra usage are off. "
                     "Enter always answers no.", indent="  "))
@@ -758,7 +784,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     if provider is not None:
         item = found["providers"][provider]
         if not item["ok"] or item.get("sign_in", {}).get("state") not in {SIGNED_IN, CATALOG}:
-            out(f"{provider} needs a usable, signed-in CLI before setup can select it.")
+            out(item.get("detail", "Start the local model server and retry.") if provider == "local" else
+                f"{provider} needs a usable, signed-in CLI before setup can select it.")
             return abort()
         base = existing if existing is not None else "\n".join(LOCAL_HEADER) + "\n"
         current = validated(root, base)
@@ -767,7 +794,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         text = base
         for section, group in settings.items():
             for name, values in group.items():
-                if section == "roles" and values.get("provider") == "gemini":
+                if section == "roles" and values.get("provider") in {"gemini", "local"}:
                     text = with_setting(text, f"roles.{name}", "effort", None)
                 for key, value in values.items():
                     text = with_setting(text, f"{section}.{name}", key, value)
@@ -882,7 +909,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out("\n" + ui.footer("warn", "Setup incomplete"))
         for problem in open_points:
             out(ui.wrap(problem, indent="  "))
-        if not found["subscription_confirmed"]:
+        if not found["subscription_confirmed"] and found["used"] != ["local"]:
             out(ui.wrap("Run setup again and answer y to the subscription question, or add --subscription-only "
                         "to each live command.", indent="  "))
     out(ui.next_steps(next_steps(found)))

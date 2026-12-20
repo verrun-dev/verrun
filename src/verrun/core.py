@@ -16,7 +16,7 @@ from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .build_profiles import BUILD_TOOLS
-from .provider_contract import CLI_INTERFACES
+from .provider_contract import CLI_INTERFACES, valid_local, valid_model
 
 
 class VerrunError(Exception):
@@ -509,6 +509,14 @@ def local_overrides(cfg, root):
         require(set(changes) <= keys, f"Unsupported local {section} options")
         cfg[section].update(changes)
     for name, changes in overrides.get("providers", {}).items():
+        if name == "local":
+            if root.name == ".verrun" and (root.parent / ".git").exists():
+                require(not git_read(root.parent, "ls-files", "--cached", "--", ".verrun/verrun.local.toml"),
+                        "Only untracked personal settings can select a local model server")
+            require(valid_local(changes), "Invalid [providers.local]: set a read-only local-loopback endpoint "
+                    "(http://127.0.0.1:PORT/v1) and default_model only")
+            cfg["providers"][name] = changes
+            continue
         require(name in cfg["providers"] and set(changes) <= {"executable", "default_model"},
                 "Invalid local provider override")
         cfg["providers"][name].update(changes)
@@ -517,8 +525,8 @@ def local_overrides(cfg, root):
         require(name in cfg["roles"], unknown_section(local, "roles", name, cfg["roles"]))
         require(set(changes) <= role_keys, "Invalid local role override")
         role = cfg["roles"][name]
-        if changes.get("provider") == "gemini" and role["provider"] != "gemini":
-            role.pop("effort", None)  # Gemini uses its model preset unless the owner selects an effort.
+        if changes.get("provider") in ("gemini", "local") and role["provider"] != changes["provider"]:
+            role.pop("effort", None)  # Start with the new model preset.
         role.update(changes)
     for name, changes in overrides.get("pipelines", {}).items():
         # The shared configuration says which pipelines there are. Personal settings adjust one, never add one.
@@ -576,6 +584,8 @@ def load_config(path, *, include_local=True):
                          "project's checks or for the files a task may read and change.")
     with SETTINGS.open("rb") as source:
         cfg = merged(tomllib.load(source), project)
+    require("local" not in cfg["providers"] and all(role.get("provider") != "local" for role in cfg["roles"].values()),
+            "Local endpoints and roles are personal. Configure them only in verrun.local.toml.")
     cfg["tasks"] = {}
     cfg["init"] = {}
     if include_local:
@@ -600,12 +610,15 @@ def load_config(path, *, include_local=True):
             and all(type(n) is int and 2048 <= n <= 100000 for n in settings.get("context_budgets", {}).values()),
             "Invalid local consent, interactive setting or context budget")
     require(settings["local_directory"] == ".verrun/local", "State must stay in the ignored local area")
-    require(set(cfg["providers"]) == set(CLI_INTERFACES), "Unsupported provider set")
+    require(CLI_INTERFACES.keys() <= cfg["providers"].keys() <= CLI_INTERFACES.keys() | {"local"},
+            "Unsupported provider set")
     for name, provider in cfg["providers"].items():
+        if name == "local":
+            continue  # The personal override was already checked in full.
         require((provider["arguments"], provider["permissions"], provider["authentication"]) == CLI_INTERFACES[name]
                 and isinstance(provider["executable"], str) and provider["executable"]
                 and not provider["executable"].startswith("-"), f"Unsupported {name} CLI or permissions")
-        require(re.fullmatch(r"[A-Za-z0-9._-]+", provider.get("default_model", "unset")),
+        require(valid_model(name, provider.get("default_model", "unset")),
                 f"Invalid default model for {name}")
     require(cfg["providers"]["claude"]["requires_explicit_authorization"] is True,
             "Claude requires explicit authorization")
@@ -677,7 +690,8 @@ def assigned_role(cfg, pipeline, role):
 
 def profile(cfg, role):
     result = dict(cfg["roles"][role])
-    require(result["provider"] in cfg["providers"] and re.fullmatch(r"[A-Za-z0-9._-]+", result["model"])
+    require(result["provider"] in cfg["providers"] and valid_model(result["provider"], result["model"])
+            and (result["provider"] != "local" or "effort" not in result)
             and result.get("effort") in {None, "low", "medium", "high", "xhigh", "max", "ultra"},
             f"Invalid provider, model or effort for {role}")
     require(str(relative_path(result["instructions"])).startswith("agents/"), f"Invalid role path for {role}")
