@@ -441,6 +441,94 @@ class CheckLastLineTest(unittest.TestCase):
         self.assertTrue(text.splitlines()[-2].startswith("✗ Check failed"))
 
 
+class MultipleProposalsReviewTest(Repository):
+    def dual_python(self):
+        self.put("pyproject.toml", '[project]\nname = "dual"\n\n[tool.pytest.ini_options]\npythonpath = ["src"]\n')
+        self.put("src/calc.py", "def add(a, b):\n    return a + b\n")
+        self.put("tests/test_calc.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+        self.put("README.md", "# dual\n")
+        self.put("AGENTS.md", "# agents\n")
+        self.commit()
+
+    def test_unambiguous_accepted_choice_among_multiple_proposals_is_selected_automatically(self):
+        self.dual_python()
+        answers = iter(["2", "y"])
+        self.assertEqual(initialize.init(self.root, ENGINE, ask=lambda _: next(answers), out=lambda _: None), 0)
+        code, output = self.review(ask=None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("The accepted checks are what init proposes today.", output)
+
+        self.put("CHANGELOG.md", "# Changelog\n")
+        self.commit()
+        code, json_out = self.review(as_json=True)
+        self.assertEqual(code, 0, json_out)
+        doc = json.loads(json_out)
+        self.assertEqual(doc["proposal"], "a Python project tested with pytest")
+        self.assertTrue(any(d["key"] == "documentation_files" for d in doc["differences"]))
+
+    def test_ambiguous_proposals_prompt_in_terminal_explain_in_json_and_leave_files_unchanged_on_no_or_enter(self):
+        self.dual_python()
+        answers = iter(["2", "y"])
+        self.assertEqual(initialize.init(self.root, ENGINE, ask=lambda _: next(answers), out=lambda _: None), 0)
+        pytest_text = (self.root / SHARED).read_text()
+        self.put("CHANGELOG.md", "# Changelog\n")
+        self.commit()
+
+        # Shape 1: custom check name (zero matching proposal entry sets).
+        custom = pytest_text.replace('name = "PYTEST"', 'name = "CUSTOM"')
+        # Shape 2: both UNITTEST and PYTEST present (two matching proposal entry sets).
+        both = pytest_text + (
+            '\n[[quality.checks]]\nname = "UNITTEST"\n'
+            'argv = ["python3", "-B", "{engine_unittest_junit}", "--path", "src", "--output", "build/tests.xml", "--discover", "tests"]\n'
+            'reports = { tests = "build/tests.xml" }\n'
+        )
+        for label, accepted_text in (("custom", custom), ("both", both)):
+            with self.subTest(shape=label):
+                self.put(SHARED, accepted_text)
+                before = self.shared()
+
+                # Non-interactive text explains the choices without writing.
+                code, non_tty = self.review(ask=None)
+                self.assertEqual((code, self.shared()), (0, before))
+                self.assertIn("Multiple build and test configurations match .verrun/verrun.toml", non_tty)
+                self.assertNotIn("No build and test checks are proposed", non_tty)
+
+                # --json explains the matching choices and commands without writing.
+                code, json_out = self.review(ask=YES, as_json=True)
+                self.assertEqual((code, self.shared()), (0, before))
+                doc = json.loads(json_out)
+                self.assertIsNone(doc["proposal"])
+                self.assertEqual(doc["differences"], [])
+                self.assertIn("multiple build configurations match", doc["reason"])
+                self.assertEqual([item["shape"] for item in doc["choices"]],
+                                 ["a Python project tested with unittest", "a Python project tested with pytest"])
+                self.assertTrue(all(item["commands"] for item in doc["choices"]))
+
+                # Enter or "n" at the proposal choice prompt leaves .verrun/verrun.toml untouched.
+                for skip in ("", "n"):
+                    code, skipped = self.review(ask=lambda _: skip)
+                    self.assertEqual((code, self.shared()), (0, before))
+                    self.assertIn("No proposal selected. Nothing was written.", skipped)
+
+                # Choosing a proposal then answering "n" or Enter at the write prompt also leaves the file untouched.
+                for decline in ("n", ""):
+                    picked = iter(["2", decline])
+                    code, chosen = self.review(ask=lambda _: next(picked))
+                    self.assertEqual((code, self.shared()), (0, before))
+                    self.assertIn("Compared .verrun/verrun.toml with the proposal for a Python project tested with pytest.",
+                                  " ".join(chosen.split()))
+                    self.assertIn("Nothing was written.", chosen)
+
+        # Choosing a proposal and confirming "y" applies the writable difference (CHANGELOG.md) while keeping CUSTOM.
+        self.put(SHARED, custom)
+        approved = iter(["2", "y"])
+        code, written = self.review(ask=lambda _: next(approved))
+        self.assertEqual(code, 0, written)
+        updated = (self.root / SHARED).read_text()
+        self.assertIn("CHANGELOG.md", updated)
+        self.assertIn('name = "CUSTOM"', updated)
+
+
 class CommandLineTest(Repository):
     def test_the_flag_reaches_the_command_and_json_alone_is_refused(self):
         self.maven()

@@ -195,9 +195,51 @@ def by_hand_text(item):
     return f"  in [{where}]: remove the line that sets {item['key']}"
 
 
-def today_of(root):
-    found = initialize.run_proposal(root, initialize.candidates(root), initialize.tracked(root))
-    return found
+def _match_accepted(matches, accepted):
+    """Select the unique matching proposal whose named commands match accepted settings."""
+    if not isinstance(accepted, dict):
+        return None
+    accepted_entries = set(entries_of(accepted))
+    by_entries = [item for item in matches
+                  if (wanted := set(entries_of(tomllib.loads(item["text"])))) and wanted <= accepted_entries]
+    return by_entries[0] if len(by_entries) == 1 else None
+
+
+def _ask_proposal(matches, ask, out):
+    out(ui.heading("Multiple build and test configurations match"))
+    for number, item in enumerate(matches, 1):
+        out(f"  {number}. {item['shape']}")
+        for line in item["commands"]:
+            out(ui.command(line))
+    names = [item["shape"].casefold() for item in matches]
+    choices = {str(i): item for i, item in enumerate(matches, 1)}
+    choices.update({name: item for name, item in zip(names, matches)
+                    if names.count(name) == 1 and not name.isdigit()})
+    for attempt in range(3):
+        answer = ask(ui.heading(f"› Choose a proposal to compare against (1-{len(matches)} or name, Enter to skip):") + " ")
+        answer = answer.strip().casefold()
+        if answer in choices:
+            return choices[answer]
+        if answer in {"", "n", "no", "skip"}:
+            break
+        if attempt < 2:
+            out(ui.badge("warn", "Choose a listed proposal or press Enter to skip."))
+    return ("skipped", "No proposal selected. Nothing was written.", matches)
+
+
+def today_of(root, accepted=None, *, ask=None, as_json=False, out=print):
+    matches = initialize.run_proposals(root, initialize.candidates(root), initialize.tracked(root))
+    if isinstance(matches, str):
+        return matches
+    if len(matches) == 1:
+        return matches[0]
+    matched = _match_accepted(matches, accepted)
+    if matched is not None:
+        return matched
+    if ask is not None and not as_json:
+        return _ask_proposal(matches, ask, out)
+    shapes = ", ".join(item["shape"] for item in matches)
+    return ("ambiguous", f"multiple build configurations match ({shapes})", matches)
 
 
 def open_tasks(root, cfg):
@@ -266,7 +308,29 @@ def _review(root, engine, ask, as_json, out):
         out(json.dumps({"error": message}) if as_json else message)
         return 1
     expected = path.read_bytes()
-    today = today_of(root)
+    try:
+        accepted = tomllib.loads(expected.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        message = f"{SHARED} could not be read: {error}"
+        out(json.dumps({"error": message}) if as_json else message)
+        return 1
+    today = today_of(root, accepted, ask=ask, as_json=as_json, out=out)
+    if isinstance(today, tuple):
+        kind, reason, matches = today
+        if as_json:
+            out(json.dumps({
+                "proposal": None,
+                "reason": reason,
+                "choices": [{"shape": item["shape"], "commands": item["commands"]} for item in matches],
+                "differences": [],
+            }, indent=2))
+        elif kind == "skipped":
+            out(reason)
+        else:
+            shapes = ", ".join(item["shape"] for item in matches)
+            out(f"Multiple build and test configurations match {SHARED}: ({shapes}). "
+                f"Run {initialize.command(root, engine)} init --review-checks in a terminal to choose one.")
+        return 0
     if isinstance(today, str):
         message = f"No build and test checks are proposed for this repository: {today}."
         if today.startswith("no installed technology recognises"):
@@ -274,11 +338,6 @@ def _review(root, engine, ask, as_json, out):
                         "in this shell and run init --review-checks again.")
         out(json.dumps({"proposal": None, "reason": today, "differences": []}) if as_json else message)
         return 0
-    try:
-        accepted = tomllib.loads(expected.decode())
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        out(f"{SHARED} could not be read: {error}")
-        return 1
     todays = tomllib.loads(today["text"])
     found, kept, added = compare(accepted, todays, today["evidence"])
     plan(found, expected.decode(), today["text"])
