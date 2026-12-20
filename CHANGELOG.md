@@ -6,6 +6,7 @@
 
 ### Getting started and build tools
 
+- Yarn Berry treats Plug’n’Play files as root outputs and preserves versioned Zero-Installs archives in build copies.
 - `init` finds root build files and all tested Maven and Gradle modules beyond the 5,000-path overview.
 - `init --review-checks` now compares build settings and preparation steps, including module lists and Yarn lockfile changes.
 - `verrun init` guides you through setup and offers a first build check, even before a starter's first commit.

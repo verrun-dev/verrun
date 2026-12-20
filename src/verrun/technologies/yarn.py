@@ -15,7 +15,9 @@ SOURCE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs
 TEST_PATTERN_RX = re.compile(r"\.(test|spec)\.(?:[cm]?[jt]sx?)$")
 RUNNER_CONFIG = re.compile(r"(?:vite|vitest)\.config\.[cm]?[jt]s")
 DEFAULT_BUILD_DIRS = ("node_modules", "coverage")
-BUILD_PATHS = (".yarn/cache/", ".yarn/install-state.gz", ".yarn/unplugged/", "reports/")
+CACHE = ".yarn/cache/"
+BUILD_PATHS = (".yarn/install-state.gz", ".yarn/unplugged/", "reports/")
+PNP_FILES = (".pnp.cjs", ".pnp.loader.mjs", ".pnp.data.json")
 YARN_CONFIG_FILES = ("package.json", "tsconfig.json", ".yarnrc.yml")
 INSTALL_FAILURE_OUTPUT = ("ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "YN0028")
 
@@ -127,7 +129,7 @@ def recognise(root, names, read, project, tracked):
         return "it uses Yarn, and so far Verrun verifies Yarn projects tested with Vitest"
     runner_configs = [name for name in names if RUNNER_CONFIG.fullmatch(name)]
     code = [name for name in names if name.endswith(SOURCE_EXTENSIONS) and not name.startswith(".yarn/")
-            and name not in runner_configs]
+            and name not in runner_configs and name not in PNP_FILES]
     tests = [name for name in code if TEST_PATTERN_RX.search(name)]
     if not tests:
         return "its Yarn and Vitest project has no *.test.* or *.spec.* files"
@@ -146,8 +148,13 @@ def recognise(root, names, read, project, tracked):
     patterns = _test_patterns(tests)
     extensions = [ext for ext in SOURCE_EXTENSIONS if any(name.endswith(ext) for name in code)]
     berry = _is_berry(package, tracked)
+    # Zero-Installs stores its dependencies in Git. Keep those archives in the
+    # verified workspace and let the project choose its own cache location.
+    zero_install = berry and any(path.startswith(CACHE) and path.endswith(".zip") for path in tracked)
+    cache_output = [] if zero_install else [CACHE]
+    build_paths = [*cache_output, *BUILD_PATHS]
     if berry:
-        build_dirs.extend([".pnp.cjs", ".pnp.loader.mjs", ".pnp.data.json"])
+        build_paths.extend("./" + name for name in PNP_FILES)
     install_flag = "--immutable" if berry else "--frozen-lockfile" if locked else "--pure-lockfile"
     install_argv = ["yarn", "install", install_flag]
     red_argv = ["yarn", "vitest", "run", "{test_file}", "--reporter=junit", "--outputFile=reports/red.xml"]
@@ -161,20 +168,23 @@ def recognise(root, names, read, project, tracked):
     prefixes = [top + "/" for top in dict.fromkeys([*production, *test_dirs])]
     if any(path.startswith(".yarn/releases/") for path in tracked):
         prefixes.append(".yarn/releases/")
+    if zero_install:
+        prefixes.append(CACHE)
     docs = ["README.md", *existing(root, ("AGENTS.md", "CHANGELOG.md"))]
     lines = header(project) + [
         "[quality]",
         'diff = ["git", "diff", "--check"]',
         f"build_directories = {array(build_dirs)}",
-        f"build_paths = {array(list(BUILD_PATHS))}",
+        f"build_paths = {array(build_paths)}",
         'runtime_programs = ["node", "yarn"]',
-        'cache_env = { YARN_CACHE_FOLDER = "yarn", COREPACK_HOME = "corepack" }',
+        ('cache_env = { COREPACK_HOME = "corepack" }' if zero_install else
+         'cache_env = { YARN_CACHE_FOLDER = "yarn", COREPACK_HOME = "corepack" }'),
         "",
         "[[quality.prepare]]",
         'name = "YARN-INSTALL"',
         f"argv = {array(install_argv)}",
         f"inputs = {array(inputs)}",
-        'outputs = ["node_modules/", ".yarn/cache/"]',
+        f"outputs = {array(['node_modules/', *cache_output])}",
         f"failure_output = {array(list(INSTALL_FAILURE_OUTPUT))}",
         "",
         "[quality.red]",

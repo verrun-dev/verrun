@@ -78,11 +78,13 @@ BUILD_TOOLS = {"maven": "mvn"}
 
 def build_entry(name, folders):
     """The entry of the build output list that holds this path, or None. A plain name is a folder at any depth;
-    an entry with a / is a path from the repository root: a folder when it ends in /, else one file."""
+    an entry with a / is a path from the repository root: a folder when it ends in /, else one file.
+    A single file at the root uses ./ to distinguish it from a folder name."""
     parts = set(PurePosixPath(name).parts)
     for folder in folders:
         if "/" in folder:
-            if name == folder.removesuffix("/") or (folder.endswith("/") and name.startswith(folder)):
+            if (name == folder.removeprefix("./").removesuffix("/")
+                    or (folder.endswith("/") and name.startswith(folder))):
                 return folder
         elif folder in parts:
             return folder
@@ -194,8 +196,7 @@ def quality_checks(quality):
     # build_paths: folders (ending in /) or files from the repository root, for output that shares a folder with
     # sources, such as .yarn/cache/ beside the tracked .yarn/releases/. They count as build output like the others.
     paths = quality.get("build_paths", [])
-    require(strings(paths) and len(set(paths)) == len(paths) and all("/" in path and anchored_build_path(path)
-                                                                    for path in paths),
+    require(strings(paths) and len(set(paths)) == len(paths) and all(valid_build_path(path) for path in paths),
             "build_paths lists folders ending in / or files, each a plain path from the repository root")
     folders.extend(path for path in paths if path not in folders)
     programs = quality.get("runtime_programs", [])
@@ -267,6 +268,14 @@ def quality_checks(quality):
                 and cache not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
     prepare_entries(quality, {check["name"] for check in checks})
     return checks
+
+
+def valid_build_path(path):
+    """A slash distinguishes an anchored output from a plain directory name."""
+    if path.startswith("./"):
+        name = path[2:]
+        return "/" not in name and name != "." and anchored_build_path(name)
+    return "/" in path and anchored_build_path(path)
 
 
 def anchored_build_path(path):

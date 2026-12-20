@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import check, initialize, plugin_contract, proposal, proposal_runtime, readiness, technologies
 from verrun.technologies import yarn
-from verrun.core import load_config
+from verrun.core import build_output, load_config
 from verrun.providers import ProcessResult
 
 MARK = "[yarn plugin]"
@@ -108,6 +108,61 @@ class YarnPluginTest(unittest.TestCase):
             self.assertIn("--immutable", berry["text"])
             self.assertIn('".yarn/releases/"', berry["text"], MARK)
             plugin_contract.validate("proposal", berry)
+
+    def berry_repository(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+        (root / "src").mkdir()
+        (root / "src/lib.ts").write_text("export const x = 1;\n")
+        (root / "src/lib.test.ts").write_text("import { it } from 'vitest';\n")
+        (root / "package.json").write_text('{"packageManager":"yarn@4.5.0","devDependencies":{"vitest":"2.1.9"}}')
+        (root / "yarn.lock").write_text("# lock\n")
+        return root
+
+    def test_berry_pnp_outputs_are_root_files_not_ignored_directory_names(self):
+        root = self.berry_repository()
+        shown = []
+        self.assertTrue(initialize.offer_checks(root, None, shown.append, accept=True))
+        cfg = load_config(root / initialize.SHARED)
+        folders = cfg["quality"]["build_directories"]
+        for name in (".pnp.cjs", ".pnp.loader.mjs", ".pnp.data.json"):
+            self.assertNotIn(name + "/", "\n".join(shown))
+            self.assertTrue(build_output(name, folders))
+            self.assertFalse(build_output("src/" + name, folders))
+            self.assertFalse(build_output(name + "/file", folders))
+        self.assertTrue(build_output(".yarn/cache/generated.zip", folders))
+        self.assertIn("YARN_CACHE_FOLDER", cfg["quality"]["cache_env"])
+
+    def test_berry_zero_install_copies_and_protects_versioned_archives(self):
+        root = self.berry_repository()
+        archive = ".yarn/cache/vitest.zip"
+        (root / archive).parent.mkdir(parents=True)
+        (root / archive).write_bytes(b"PK\x03\x04\x00")
+        (root / ".yarnrc.yml").write_text("enableGlobalCache: false\n")
+        (root / ".gitignore").write_text(".yarn/cache/*.zip\n")
+        subprocess.run(["git", "add", "-f", archive], cwd=root, check=True)
+        (root / ".yarn/cache/local.zip").write_bytes(b"ignored")
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        cfg = load_config(root / initialize.SHARED)
+        local = root / cfg["verrun"]["local_directory"]
+
+        def install(argv, cwd, *, label, env, **options):
+            self.assertEqual(label, "YARN-INSTALL")
+            self.assertNotEqual(cwd.resolve(), root)
+            self.assertTrue((cwd / archive).is_file(), "versioned archive missing from the workspace")
+            self.assertEqual((cwd / archive).read_bytes(), (root / archive).read_bytes())
+            self.assertFalse((cwd / ".yarn/cache/local.zip").exists())
+            self.assertNotIn("YARN_CACHE_FOLDER", env)
+            (cwd / archive).write_bytes(b"replaced")
+            return ProcessResult(argv, 0, 0.01, "", "")
+
+        with patch("verrun.quality.run_process", side_effect=install):
+            result = check.run(root, cfg, local, local / "cache")
+        self.assertFalse(result["passed"])
+        self.assertIn(archive, result["changed_source_files"])
+        self.assertEqual((root / archive).read_bytes(), b"PK\x03\x04\x00")
 
     def test_empty_repository_can_check_the_starter_and_a_later_lock_invalidates_readiness(self):
         with tempfile.TemporaryDirectory() as folder:
