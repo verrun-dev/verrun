@@ -44,12 +44,10 @@ def snapshot(directory, task_id):
         event = next((e for e in reversed(events) if e.get("to") == stage), {})
         resume = data.get("resume_stage")
         verification = (data.get("refinement") or {}).get("verification")
-        # A pause can precede collect_runs(). Count the same per-call records as the budget
-        # and inspect only the latest one. Historical tasks may have just the stored list.
-        results = sorted(folder / "result.json" for folder in directory.iterdir()
-                         if not folder.is_symlink() and folder.is_dir()
-                         and not (folder / "result.json").is_symlink() and (folder / "result.json").is_file())
-        latest = metrics.read_state(results[-1]) if results else (runs[-1] if runs else {})
+        # A pause can precede collect_runs(). Older tasks may only have the saved list.
+        results = metrics.chronological_runs(directory)
+        ordered = results or sorted(runs, key=metrics.call_time)
+        latest = ordered[-1] if ordered else {}
         engine = latest.get("engine")
         calls = len(results) if results else (len(runs) if "runs" in data else None)
         pipeline = data.get("pipeline")

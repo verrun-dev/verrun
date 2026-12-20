@@ -57,6 +57,7 @@
 
 ### Diagnosing engine tasks
 
+- Debug reports and saved run histories identify the last model call by time, including calls in the same second.
 - `verrun report ID --debug [--json]` shows saved task progress, stop category, test counts, engine digests and open finding IDs without writing files or exposing raw notes.
 - A contract test checks that each discovered starter includes its build inputs, writable source and tests in the first workspace.
 

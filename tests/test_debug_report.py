@@ -2,16 +2,19 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from verrun import main as app
 from verrun.core import Blocked
+from verrun.workflow import Workflow
 
 
 class DebugReportTest(unittest.TestCase):
@@ -66,14 +69,36 @@ class DebugReportTest(unittest.TestCase):
     def test_paused_task_counts_new_calls_before_the_next_status_refresh(self):
         self.saved.update(stage="PAUSED", runs=[])
         self.state.write_text(json.dumps(self.saved))
-        for i in (1, 2):
-            path = self.state.parent / f"00{i}-refine"
+        for i, name in enumerate(("tests-tester-093bcf04", "implement-developer-912ab3f4",
+                                  "final-review-code_reviewer-111abc12"), 1):
+            path = self.state.parent / name
             path.mkdir()
-            (path / "result.json").write_text(json.dumps(dict(engine=str(i) * 12, error="PRIVATE")))
-        (self.state.parent / "003-symlink").symlink_to(path)
+            result = path / "result.json"
+            result.write_text(json.dumps(dict(engine=str(i) * 12, error="PRIVATE", at=f"2026-01-01T00:00:0{i}Z")))
+            os.utime(result, (10 - i, 10 - i))
+        (self.state.parent / "zzz-symlink").symlink_to(path)
         data = json.loads(self.call("--json"))
-        self.assertEqual(data["model_calls"], 2)
-        self.assertEqual(data["last_call_engine"], "2" * 12)
+        self.assertEqual(data["model_calls"], 3)
+        self.assertEqual(data["last_call_engine"], "3" * 12)
+        self.assertIn("last call " + "3" * 12, self.call())
+
+    def test_collect_runs_uses_completion_time_then_mtime_and_name(self):
+        for label, second, stamp in (("tests-tester-b0000000", 1, 50), ("implement-developer-c0000000", 2, 10),
+                                    ("review-reviewer-a0000000", 2, 9), ("final-review-reviewer-a0000000", 2, 10)):
+            folder = self.state.parent / label
+            folder.mkdir()
+            result = folder / "result.json"
+            result.write_text(json.dumps(dict(stage=label.split("-")[0], finished_at=f"2026-01-01T00:00:0{second}Z")))
+            os.utime(result, (stamp, stamp))
+        flow = SimpleNamespace(state=SimpleNamespace(directory=self.state.parent), data={})
+        Workflow.collect_runs(flow)
+        self.assertEqual([row["stage"] for row in flow.data["runs"]], ["tests", "review", "final", "implement"])
+
+    def test_historical_saved_runs_may_be_in_directory_order(self):
+        self.saved.update(runs=[dict(engine="b" * 12, started_at="2026-01-01T10:00:00Z"),
+                                dict(engine="a" * 12, started_at="2026-01-01T10:30:00+01:00")])
+        self.state.write_text(json.dumps(self.saved))
+        self.assertEqual(json.loads(self.call("--json"))["last_call_engine"], "b" * 12)
 
     def test_current_scope_request_is_distinct_from_a_past_stop(self):
         self.saved.update(pending_scope={"reason": "PRIVATE"}, runs=[], gates=[])

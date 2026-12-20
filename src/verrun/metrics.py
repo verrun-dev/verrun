@@ -336,6 +336,31 @@ def read_state(path):
     return data
 
 
+def call_time(record, fallback=0):
+    for key in ("at", "finished_at", "started_at"):
+        value = record.get(key)
+        if isinstance(value, str):
+            try:
+                when = datetime.fromisoformat(value)
+                return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+    return fallback
+
+
+def chronological_runs(directory):
+    """Call directory names start with stage names. Times can tie within one second."""
+    runs = []
+    for folder in directory.iterdir():
+        path = folder / "result.json"
+        if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
+            continue
+        record = read_state(path)
+        stat = path.stat()
+        runs.append((call_time(record, stat.st_mtime), stat.st_mtime_ns, folder.name, record))
+    return [record for _, _, _, record in sorted(runs)]
+
+
 def verified_attempts(directory, unreadable):
     """Both reverify routes save VERIFIED without final approval. An archived task is neither route."""
     if directory.is_symlink():

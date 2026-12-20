@@ -22,7 +22,8 @@ from . import progress
 from . import prompts, scope_requests
 from .cli import cli
 from .display import effort_text
-from .metrics import AUTONOMY_KINDS, engine_identity, exhausted, latest_quota, plain_lines, reported_quota
+from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
+                      plain_lines, reported_quota)
 from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
@@ -1645,7 +1646,7 @@ class Workflow(Rules):
                    else {})}
 
     def collect_runs(self):
-        self.data["runs"] = [json.loads(p.read_text()) for p in sorted(self.state.directory.glob("*/result.json"))]
+        self.data["runs"] = chronological_runs(self.state.directory)
 
     def current_reviews(self, stage):
         result = {}
