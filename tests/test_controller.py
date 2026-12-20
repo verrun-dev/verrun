@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from verrun.controller import Controller, serve
 from verrun.core import Blocked, State
-from verrun import main
+from verrun import call_budget, main
+from verrun.rules import Rules
 
 
 class ControllerTest(unittest.TestCase):
@@ -24,13 +25,15 @@ class ControllerTest(unittest.TestCase):
         state.data.update(stage='REFINED', events=[{'to': 'REFINED'}])
         state.directory.mkdir(parents=True)
         state.save()
-        self.flow = Mock(task=self.task, data=state.data)
+        self.flow = Mock(task=self.task, data=state.data, state=state)
+        self.calls = [{'stage': 'implement', 'model': 'writer'}, {'stage': 'final-review', 'model': 'reviewer'}]
+        self.flow.planned_calls.return_value = self.calls
         self.flow.approval_value.return_value = {'scope': {}, 'policy_hash': 'a'}
         self.flow.approve.side_effect = lambda kind, cb: cb(kind, self.flow.approval_value(kind))
         self.confirm = Mock(return_value=True)
         self.client = Controller(self.root, Mock(return_value=self.flow), Mock(), self.confirm)
         self.client.project = Mock(return_value=({'tasks': {'F001': self.task}}, self.local))
-        self.enterContext(patch('verrun.views.approval_summary', return_value='Summary'))
+        self.summary = self.enterContext(patch('verrun.views.approval_summary', return_value='Summary'))
 
     def test_click_requires_the_same_approval_and_host_confirmation(self):
         request = {'task': 'F001'}
@@ -44,6 +47,46 @@ class ControllerTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'subject changed'):
             self.client.call('approve', request)
         self.assertEqual(self.confirm.call_count, 2)
+
+    def test_baseline_grants_only_the_previewed_calls_once(self):
+        self.flow.approve.side_effect = lambda kind, cb: Rules.approve(self.flow, kind, cb)
+        self.flow.grant.side_effect = lambda calls: call_budget.grant(self.flow, calls)
+        request = {'task': 'F001'}
+        shown = self.client.call('approval', request)
+        self.assertEqual(shown['calls'], self.calls)
+        self.assertEqual(self.summary.call_args.kwargs['calls'], self.calls)
+        request.update(kind='baseline', digest=shown['digest'], decision='approve')
+        self.confirm.return_value = False
+        self.assertFalse(self.client.call('approve', request)['approved'])
+        self.flow.grant.assert_not_called()
+        self.confirm.return_value = True
+        self.assertTrue(self.client.call('approve', request)['approved'])
+        saved = State(self.local / 'F001', self.task).data
+        self.assertIn('baseline', saved['approvals'])
+        self.assertEqual(saved['model_calls'], {'planned': {'implement': 1, 'final-review': 1},
+                                                'started': {}, 'extra': 0})
+        with self.assertRaises(Blocked):
+            self.client.call('approve', request)
+        self.flow.grant.assert_called_once_with(self.calls)
+        self.assertEqual(self.confirm.call_count, 2)
+
+    def test_changed_model_invalidates_the_preview_even_when_the_scope_matches(self):
+        request = {'task': 'F001'}
+        shown = self.client.call('approval', request)
+        self.flow.planned_calls.return_value = [dict(call, model='other') for call in self.calls]
+        request.update(kind='baseline', digest=shown['digest'], decision='approve')
+        with self.assertRaisesRegex(Blocked, 'subject changed'):
+            self.client.call('approve', request)
+        self.confirm.assert_not_called()
+        self.flow.grant.assert_not_called()
+
+    def test_plan_does_not_reset_the_model_budget(self):
+        self.flow.data['stage'] = 'PLAN_APPROVAL_REQUIRED'
+        request = {'task': 'F001'}
+        shown = self.client.call('approval', request)
+        request.update(kind='plan', digest=shown['digest'], decision='approve')
+        self.assertTrue(self.client.call('approve', request)['approved'])
+        self.flow.grant.assert_not_called()
 
     def test_no_callback_no_approval(self):
         self.client.confirm = None

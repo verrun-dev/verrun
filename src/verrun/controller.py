@@ -73,15 +73,22 @@ class Controller:
                 return self.confirm(kind, binding, shown["summary"])
 
             approved = flow.approve(shown["kind"], confirm)
+            if approved and shown["kind"] == "baseline":
+                flow.grant(shown["calls"])
             return {"task": key, "approved": approved, "digest": shown["digest"], "stage": flow.data["stage"]}
 
     def subject(self, flow):
         kind = APPROVALS.get(flow.data["stage"])
         require(kind and not flow.data.get("stale"), "No current approval at this stage")
+        # Baseline approval leaves the stage at REFINED. Replaying it would reset the call budget.
+        require(kind not in flow.data["approvals"], "This approval is already recorded")
         binding = flow.approval_value(kind)
-        summary = views.approval_summary(flow, kind, binding, verbose=True)
-        require(isinstance(summary, str) and summary, "Approval preview unavailable")
         subject = {"root": str(self.root), "task": flow.task["id"], "kind": kind, "binding": binding}
+        if kind == "baseline":
+            # Role assignments can change independently of the source and policy hashes.
+            subject["calls"] = flow.planned_calls()
+        summary = views.approval_summary(flow, kind, binding, verbose=True, calls=subject.get("calls"))
+        require(isinstance(summary, str) and summary, "Approval preview unavailable")
         return {**subject, "digest": json_sha(subject), "summary": summary}
 
 
