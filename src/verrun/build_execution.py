@@ -30,13 +30,15 @@ def setup_digest(cfg):
 class BuildPermit:
     """The owner's yes to run project commands for one command, in memory only."""
     root: Path
-    task_id: str | None
+    task_id: str
     setup_digest: str
     run_id: str
     execution_mode: str = "local"
     allowed_operations: frozenset = field(default=OPERATIONS)
 
     def __post_init__(self):
+        require(isinstance(self.root, (Path, str)) and bool(self.root), "A build permit names its repository")
+        require(isinstance(self.task_id, str) and self.task_id.strip(), "A build permit names its task")
         object.__setattr__(self, "root", Path(self.root).resolve())
         object.__setattr__(self, "allowed_operations", frozenset(self.allowed_operations))
         require(isinstance(self.setup_digest, str) and self.setup_digest, "A build permit names its build setup")
@@ -47,15 +49,17 @@ class BuildPermit:
 
     def validate(self, *, setup=None, operation=None, root=None, task_id=None, mode=None):
         """Refuse, before a process starts, anything this permit does not cover."""
-        if setup is not None and setup != self.setup_digest:
+        require(all(value is not None for value in (setup, operation, root, task_id, mode)),
+                "Build permission requires repository, task, build setup, operation and execution mode")
+        if setup != self.setup_digest:
             raise Blocked("The build setup changed after the permission to run checks was given; ask again")
-        if operation is not None and operation not in self.allowed_operations:
+        if operation not in self.allowed_operations:
             raise Blocked(f"The permission to run checks does not cover {operation}")
-        if root is not None and Path(root).resolve() != self.root:
+        if not isinstance(root, (Path, str)) or not root or Path(root).resolve() != self.root:
             raise Blocked("The permission to run checks was given for another repository")
-        if task_id is not None and task_id != self.task_id:
+        if task_id != self.task_id:
             raise Blocked("The permission to run checks was given for another task")
-        if mode is not None and mode != self.execution_mode:
+        if mode != self.execution_mode:
             raise Blocked(f"The permission to run checks was given for {self.execution_mode} execution")
         return True
 
