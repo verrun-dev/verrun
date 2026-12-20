@@ -383,6 +383,9 @@ def offer_checks(root, ask, out, accept=False):
 # ---------------------------------------------------------------- discovery
 
 def readable(name):
+    # Only this project test configuration is readable inside the hidden folder.
+    if name == ".config/nextest.toml":
+        return True
     parts = name.split("/")
     # Verrun's own files are not what the project is about, and init writes some of them itself.
     return not (any(part in SKIPPED_FOLDERS for part in parts[:-1]) or any(SECRET.search(part) for part in parts)
