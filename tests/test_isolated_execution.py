@@ -21,11 +21,19 @@ class IsolationTest(unittest.TestCase):
         self.old = self.base / "original.py"
         self.old.write_text("before")
         self.runner = Mock()
+        # Resolve test commands without assuming how the host packages coreutils or Git.
+        self.bin = self.base / "tools"
+        self.bin.mkdir()
+        for name in ("echo", "git"):
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\nexit 1\n")
+            tool.chmod(0o700)
 
     def create(self, system):
         self.enterContext(patch.object(execution.sys, "platform", system))
         self.enterContext(patch.object(execution.IsolatedExecution, "available", return_value=True))
         backend = execution.IsolatedExecution(self.base)
+        backend.commands = (str(self.bin),)
         self.addCleanup(backend.cleanup)
         temporary = self.enterContext(backend.scratch("verrun-check-"))
         home, tmp = temporary / "home", temporary / "tmp"
@@ -111,6 +119,9 @@ class IsolationTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "cannot start"):
             self.command(backend)
         self.runner.assert_called_once()
+        command = self.runner.call_args.args[0]
+        self.assertEqual(command[0], "/usr/bin/bwrap")
+        self.assertEqual(command[-2], str(self.base / "tools/echo"))
         backend.cleanup()
         self.assertFalse(backend.cache.exists())
         with self.assertRaises(Blocked):
