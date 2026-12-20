@@ -8,7 +8,9 @@
 
 ### Getting started and build tools
 
-- Yarn Berry projects without Zero-Installs keep the global cache between installation and Vitest runs. Update existing settings with `verrun init --review-checks`.
+- Preparation steps check their declared input files and limit writes to the specific outputs of each step.
+- Flat packages can name their production files explicitly without opening the whole repository root.
+- Yarn Berry keeps the global cache between steps even when Git stores the archives. Include tracked patches and plugins in the snapshot. Update existing settings with `verrun init --review-checks`.
 - A preparation step can create missing parent directories for declared build outputs. Unlisted files beside them still stop the check.
 - `doctor` checks whether the configured Python interpreter can find modules such as pytest before a build.
 - Yarn Berry treats Plug’n’Play files as root outputs and preserves versioned Zero-Installs archives in build copies.

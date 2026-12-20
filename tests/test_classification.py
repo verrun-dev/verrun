@@ -214,6 +214,10 @@ class ConfigurationTest(unittest.TestCase):
     def test_explicit_root_sources_allow_a_flat_package_without_opening_the_whole_root(self):
         flat = {**PYTHON, "production_directories": [], "test_directories": [], "test_patterns": ["*_test.py"]}
         rules = file_rules({**flat, "production_files": ["app.py"]})
+        from verrun.workflow import Workflow
+        from types import SimpleNamespace
+        flow = SimpleNamespace(cfg={"file_rules": rules, "quality": {}})
+        self.assertIn("app.py", Workflow.scope_wording(flow)["implementation_scope"])
         self.assertTrue(rules.writable_production("app.py"))
         self.assertTrue(rules.writable_test("app_test.py"))
         for path in ("other.py", "dir/app.py", "app_test.py", ".env", "README.md"):

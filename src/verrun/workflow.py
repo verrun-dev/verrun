@@ -1194,12 +1194,15 @@ class Workflow(Rules):
         locations = [f"under {folders(rules.test_directories)}"] if rules.test_directories else []
         if rules.test_patterns:
             locations.append(f"matching {listed(rules.test_patterns)}")
+        production = ([f"{source} files under {folders(rules.production_directories)}"]
+                      if rules.production_directories else [])
+        production.extend(getattr(rules, "production_files", ()))
         test_scope = f"{source} files {listed(locations)}"
         if not allows_multiple_test_folders(self.cfg["quality"]):
             test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
         return {
             "test_scope": test_scope,
-            "implementation_scope": f"{source} files under {folders(rules.production_directories)}"
+            "implementation_scope": listed(production)
                                     + (f", or the documentation {listed(documents)}" if documents else ""),
         }
 
