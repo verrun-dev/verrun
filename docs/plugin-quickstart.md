@@ -8,7 +8,10 @@ For the full engine contract and evidence rules, see [TECHNOLOGIES.md](TECHNOLOG
 
 ## 1. Option A — Add an in-tree technology module (one file)
 
-Drop a single Python module into `src/verrun/technologies/` (standard library and `verrun.proposal_common` or private `_family.py` helpers only; no registration list):
+Add one Python module to `src/verrun/technologies/`. Import the standard library,
+`verrun.proposal_common` or private family helpers. The example assumes a custom
+`zig-junit-runner` that implements the commands below and emits JUnit XML. The
+offline demonstration supplies a fake runner. Verrun does not ship a Zig adapter.
 
 ```python
 """src/verrun/technologies/zig.py"""
@@ -83,7 +86,7 @@ Enable it explicitly from your shell as `distribution:entry`:
 VERRUN_TECHNOLOGIES=acme-cmake:ctest verrun init
 ```
 
-**Security rules enforced by the engine:**
+Only enable packages you trust. The worker runs with your OS permissions.
 - **Never auto-loaded:** Installed distributions that are omitted from `VERRUN_TECHNOLOGIES` are never imported. A repository's `.verrun/verrun.toml` cannot enable plugins.
 - **Process & path isolation:** Entry points load only inside the `-I` isolated proposal worker, never in the controller process. Packages, symlinks, or shadow modules inside the target repository are rejected before import.
 - **Same contract check:** `plugin_contract.validate()` verifies that the returned TOML configures only `project`, `quality`, `workspace`, and `classification`, with matching `GREEN` commands and valid `RED`/`GREEN` report paths.
@@ -97,7 +100,9 @@ VERRUN_TECHNOLOGIES=acme-cmake:ctest verrun init
 verrun init
 
 # 2. If you generated a starter in a fresh repo, make the initial commit first
-git add -A && git commit -m "Start the project"
+git status --short
+# Review and stage the intended files, then commit them
+git commit -m "Start the project"
 
 # 3. Verify provider CLIs, assign roles, and save local account consents
 verrun setup
@@ -111,7 +116,7 @@ verrun new "Describe a small change" --auto
 ```
 
 - **Multiple matches:** When more than one technology matches (for example `unittest` and `pytest`, or a built-in plus an allowlisted `VERRUN_TECHNOLOGIES` entry), `verrun init` lists each shape and command and asks you to choose (`--accept-proposal` refuses to guess).
-- **Saying no:** Declining a proposal writes no build commands; `.verrun/verrun.toml` records `build_verification = "unsupported"` for reading and document drafting only until you run `verrun init` again and accept checks.
+- **Saying no.** Declining a proposal leaves build commands unset. The **Context only** message means `.verrun/verrun.toml` records `build_verification = "unsupported"` for reading and document drafting only until you run `verrun init` again and accept checks.
 
 ---
 

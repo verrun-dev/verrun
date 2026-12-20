@@ -34,7 +34,7 @@ verrun new bug "Treat a line containing only tabs as empty" --auto
 **Existing projects.** Verrun recognises Python unittest and pytest, Maven and Gradle,
 JavaScript and TypeScript with Vitest (npm, pnpm or Yarn), Go modules, C# test projects
 and Rust integration tests with nextest. See [supported layouts and proof formats](docs/evidence-formats.md)
-and the [plugin guide](docs/TECHNOLOGIES.md).
+and the [offline plugin walkthrough](docs/plugin-quickstart.md).
 
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
