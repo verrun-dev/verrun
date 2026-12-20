@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
                scope_mentions, suggest, ui, views, worktree, reverify)
-from . import diagnostics, lesson_review
+from . import controller, diagnostics, lesson_review
 from . import scope_requests
 from .build_execution import BuildPermit, setup_digest
 from .cli import INSTALLED, cli, started_as, use
@@ -934,6 +934,8 @@ def build_parser():
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
     machine = "print one JSON document instead of text"
+    server = commands.add_parser("serve", help="serve task status, events, diffs and approval previews")
+    server.add_argument("--stdio", action="store_true", required=True)
     sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
     sub.add_argument("--accept-proposal", action="store_true",
                      help="write a single proposed build configuration without asking. Multiple matches require "
@@ -1576,6 +1578,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     require(standing is not None or Path.cwd().resolve().is_relative_to(ROOT.resolve()),
             f"{args.command} works on a Git repository. Run it from inside one, or run git init first.")
     root = standing or ROOT
+    if args.command == "serve":
+        progress.style(False)
+        interface = controller.Controller(root, lambda *parts: flow_for(*parts, args), look, terminal_confirm)
+        return controller.serve(interface, sys.stdin, sys.stdout)
     interactive = at_terminal()
     initializing = args.command == "init"
     if args.command in {"init", "setup"} and sys.stdout.isatty() and not getattr(args, "json", False):  # once per typed command: init going on to setup is this same call

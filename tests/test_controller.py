@@ -1,0 +1,74 @@
+"""The IDE protocol can inspect task state and request a decision, never supply one by itself."""
+from io import StringIO
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from verrun.controller import Controller, serve
+from verrun.core import Blocked, State
+from verrun import main
+
+
+class ControllerTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.local = self.root / 'local'
+        self.task = {'id': 'F001'}
+        state = State(self.local / 'F001', self.task)
+        state.data.update(stage='REFINED', events=[{'to': 'REFINED'}])
+        state.directory.mkdir(parents=True)
+        state.save()
+        self.flow = Mock(task=self.task, data=state.data)
+        self.flow.approval_value.return_value = {'scope': {}, 'policy_hash': 'a'}
+        self.flow.approve.side_effect = lambda kind, cb: cb(kind, self.flow.approval_value(kind))
+        self.confirm = Mock(return_value=True)
+        self.client = Controller(self.root, Mock(return_value=self.flow), Mock(), self.confirm)
+        self.client.project = Mock(return_value=({'tasks': {'F001': self.task}}, self.local))
+        self.enterContext(patch('verrun.views.approval_summary', return_value='Summary'))
+
+    def test_click_requires_the_same_approval_and_host_confirmation(self):
+        request = {'task': 'F001'}
+        shown = self.client.call('approval', request)
+        request.update(kind='baseline', digest=shown['digest'], decision='approve')
+        self.assertTrue(self.client.call('approve', request)['approved'])
+        self.confirm.assert_called_once_with('baseline', shown['binding'], 'Summary')
+        self.confirm.return_value = False
+        self.assertFalse(self.client.call('approve', request)['approved'])
+        self.flow.approval_value.return_value = {'policy_hash': 'changed'}
+        with self.assertRaisesRegex(Blocked, 'subject changed'):
+            self.client.call('approve', request)
+        self.assertEqual(self.confirm.call_count, 2)
+
+    def test_no_callback_no_approval(self):
+        self.client.confirm = None
+        with self.assertRaises(Blocked):
+            self.client.call('approve', {'task': 'F001', 'decision': 'approve'})
+        self.flow.approve.assert_not_called()
+
+    def test_stdio_is_json_only_and_events_can_be_polled(self):
+        line = json.dumps({'jsonrpc':'2.0', 'method':'events', 'params':{'task':'F001'}, 'id':2})
+        output = StringIO()
+        serve(self.client, StringIO('oops\n' + line + '\n'), output)
+        bad, ok = map(json.loads, output.getvalue().splitlines())
+        self.assertIn('error', bad)
+        self.assertEqual(ok['result']['events'], [{'to':'REFINED'}])
+        self.assertEqual(self.client.call('events', {'task':'F001', 'cursor':1})['events'], [])
+        self.assertTrue(main.build_parser().parse_args(['serve','--stdio']).stdio)
+
+    def test_invalid_task_or_cursor_does_not_read_arbitrary_files(self):
+        for request in [{'task':'../F001'}, {'task':'F001', 'cursor':-1}]:
+            with self.assertRaises(Blocked):
+                self.client.call('events', request)
+
+    def test_diff_uses_engine_candidate(self):
+        self.flow.diff_text.return_value = 'diff'
+        self.flow.candidate_hash.return_value = 'hash'
+        self.assertEqual(self.client.call('diff', {'task':'F001'}),
+                         {'task':'F001', 'diff':'diff', 'candidate':'hash'})
+        self.flow.prepare.assert_called_once_with(write=False)
