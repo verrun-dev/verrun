@@ -799,7 +799,7 @@ def status_text(info, detail=None, *, full=False, colour=False):
             pairs.append(("Left", ", ".join(info["left"])))
     usage = info["model_calls"]
     if usage["total"] or usage["reused_results"] or usage["reused_checks"]:
-        split = ", ".join(f"{stage} {count}" for stage, count in usage["by_stage"].items())
+        split = ", ".join(f"{stage} {count}" for stage, count in sorted(usage["by_stage"].items()))
         text = f"{usage['total']} call{'s' * (usage['total'] != 1)} so far" + (f" ({split})" if split else "")
         if usage.get("this_run"):
             earlier = usage["total"] - usage["this_run"]
