@@ -19,6 +19,7 @@ from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
                    identity, read_manifest, require, safe_path, snapshot)
 from .quality import Quality
+from .build_profiles import fetcher
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
 RED = "not tried: verrun check runs the checks of [[quality.checks]], and [quality.red] needs the test file of a task"
@@ -227,12 +228,6 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
 
 def listed(names):
     return ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
-
-
-def fetcher(item):
-    """Maven is named only for a check that starts Maven; any other build says "The build"."""
-    program = (item.get("command") or [""])[0]
-    return "Maven" if Path(str(program)).name in {"mvn", "mvnw"} else "The build"
 
 
 def header(root, cfg):

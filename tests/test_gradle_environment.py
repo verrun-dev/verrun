@@ -12,7 +12,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun.quality import Quality, gradle_could_not_fetch
+from verrun.quality import Quality
+from verrun.build_profiles import gradle_could_not_fetch
 
 
 def failed(text):

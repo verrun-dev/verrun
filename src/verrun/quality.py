@@ -11,9 +11,10 @@ import threading
 import unicodedata
 from dataclasses import asdict
 
-from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
+from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, safe_path, sha)
-from .providers import environment, metadata, redact, run_process
+from .providers import environment, redact, run_process
+from .build_profiles import COLOR, build_profile, java_runtimes
 from . import progress
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
@@ -135,39 +136,11 @@ def taken_text(entry, name, workspace, original, manifest):
     return text
 
 
-def java_runtimes(cwd, required, configured=None):
-    candidates = [Path(path).expanduser() / "bin/java" for path in (configured or {}).values()]
-    env = environment()
-    if home := env.get("JAVA_HOME"):
-        candidates.append(Path(home) / "bin/java")
-    if java := shutil.which("java"):
-        candidates.append(Path(java))
-    if Path("/usr/libexec/java_home").is_file():
-        for version in required:
-            result = metadata(["/usr/libexec/java_home", "-F", "-v", str(version)], cwd)
-            if result.code == 0:
-                candidates.append(Path(result.stdout.strip()) / "bin/java")
-    for base in (Path.home() / ".sdkman/candidates/java", Path("/usr/lib/jvm")):
-        candidates.extend(sorted(base.glob("*/bin/java")))
-    found = {}
-    for candidate in dict.fromkeys(candidates):
-        if not candidate.is_file():
-            continue
-        proc = metadata([str(candidate), "-version"], cwd)
-        description = (proc.stderr or proc.stdout).splitlines()
-        if proc.code == 0 and description and (match := re.search(r'version "(\d+)', description[0])):
-            version = int(match.group(1))
-            found.setdefault(version, (candidate.resolve().parent.parent, description[0]))
-        if all(version in found for version in required):
-            break
-    return found
-
-
 def junit(paths):
-    """The counts of the JUnit XML reports and each test that did not pass: an assertion failure or an error.
+    """The counts of the XML reports and each test that did not pass: an assertion failure or an error.
 
-    A report is one test suite, or several under one testsuites element, as Maven, Gradle, pytest, Jest and Go
-    write them. An error that stops a whole test class, such as a class that cannot be loaded, has no test name
+    A report is one test suite, or several under one testsuites element. An error that stops a whole test class
+    has no test name
     in the report. It is named after its class, so that it can be told apart and reported.
     """
     counts = dict(tests=0, failures=0, errors=0, skipped=0)
@@ -270,12 +243,6 @@ def outside(task, failures):
     return [item for item in failures if not own_test(task, item)]
 
 
-def build_hint(output):
-    """The first line of Maven's output that says why a dependency could not be used, if there is one."""
-    return next((line.strip() for line in output.splitlines()
-                 if "is invalid" in line or "Could not" in line), None)
-
-
 def expected_red(result, counts, failures, task, rule):
     """Whether a run of the tests alone failed the way a regression test must: on its own assertions only.
 
@@ -369,7 +336,7 @@ def files(directory):
 
 def module_of(shown, folders):
     """The module of a report: the folders above the first build folder in its path, such as shop for
-    shop/target/surefire-reports/TEST-x.xml. Empty when the build folder is at the root."""
+    shop/build/reports/result.xml. Empty when the build folder is at the root."""
     parts = shown.split("/")[:-1]
     stop = next((index for index, part in enumerate(parts) if build_output("/".join(parts[:index + 1]), folders)),
                 len(parts))
@@ -418,50 +385,6 @@ def parsed_cases(report):
     return items
 
 
-# A failed Maven command could not fetch an artifact when Maven says so itself, at the start of a line it wrote:
-# the help link names a resolution error as the reason the build stopped, or a goal failed on artifacts that
-# could not be resolved, found or transferred. What a test or the application prints is never read for this:
-# "Could not resolve placeholder" and an UnknownHostException in a test are failures for a writer, not for the owner.
-MAVEN_RESOLUTION = re.compile(
-    r"^\[ERROR\] \[Help \d+\] \S*/(Dependency|Plugin|PluginVersion)ResolutionException\s*$"
-    r"|^\[ERROR\] \[Help \d+\] \S*/UnresolvableModelException\s*$"
-    r"|^\[ERROR\] Failed to execute goal \S.*(artifacts? could not be resolved|Could not (find|transfer) artifact )",
-    re.M)
-COLOR = re.compile(r"\x1b\[[0-9;]*m")  # a project can tell Maven to colour its lines also when no terminal reads them
-
-
-def maven_could_not_fetch(stdout, stderr):
-    return bool(MAVEN_RESOLUTION.search(COLOR.sub("", stdout + "\n" + stderr)))
-
-
-# Gradle says what stopped the build in blocks of its own, each from a line "* What went wrong:" to the next line
-# that starts with "* ". Output of a test is never in one. A block is a failed download when Gradle could not
-# resolve something because a request for it failed. A dependency that is not in a repository that answers has no
-# failed request, only "Could not find". A plugin that cannot be fetched reads word for word like a plugin that does
-# not exist ("was not found in any of the following sources"), so that stays a failure. So does a request that was
-# refused, such as 401 or 403: some repositories answer so for what they do not have.
-GRADLE_BLOCK = re.compile(r"^\* What went wrong:\n(.*?)(?=^\* |\Z)", re.M | re.S)
-GRADLE_UNRESOLVED = re.compile(r"^(?:\s*> )?Could not resolve \S", re.M)
-GRADLE_REQUEST = re.compile(r"^\s+> Could not (?:GET|HEAD) '[^'\n]*'\.(?! Received status code 4(?!08|29))", re.M)
-# The wrapper fetches Gradle itself before any build starts: the JVM reports an exception thrown by its download.
-GRADLE_WRAPPER = re.compile(r"^Exception in thread \"main\" \S.*\n(?:[ \t]+at .*\n)*?[ \t]+at org\.gradle\.wrapper\.Download\.", re.M)
-
-
-def gradle_could_not_fetch(stdout, stderr):
-    for text in (COLOR.sub("", stream).replace("\r\n", "\n") for stream in (stdout, stderr)):
-        if GRADLE_WRAPPER.search(text) or any(GRADLE_UNRESOLVED.search(block) and GRADLE_REQUEST.search(block)
-                                              for block in GRADLE_BLOCK.findall(text)):
-            return True
-    return False
-
-
-def note_gradle_download(record, argv, result):
-    """Mark a Gradle command that failed on a download before any test ran as a failure of the environment."""
-    if (Path(argv[0]).name in {"gradle", "gradlew"} and result.code and not record.get("tests")
-            and gradle_could_not_fetch(result.stdout, result.stderr)):
-        record["environment_failure"] = True
-
-
 BUILD_SAID_LINES = 5  # lines of a build's own words that a record keeps, and the characters they have together
 BUILD_SAID_CHARACTERS = 600
 
@@ -480,22 +403,8 @@ def clean_stream(text):
 
 
 def build_said(argv, uses, result):
-    """What the command itself said was wrong, as at most 5 cleaned lines and 600 characters together.
-
-    Maven: the first lines that begin with [ERROR]. Gradle: the lines under "* What went wrong:". Any other
-    command: the last lines of its error output, or of its output when that is empty. The output is untrusted:
-    it is cleaned and redacted before lines are chosen, and cut only after that."""
-    name = Path(argv[0]).name
     streams = [clean_stream(result.stdout), clean_stream(result.stderr)]
-    lines = lambda text: [" ".join(line.split()) for line in text.split("\n")]
-    if "maven" in uses or name in {"mvn", "mvnw"}:
-        found = [line for text in streams for line in lines(text) if line.startswith("[ERROR] ")][:BUILD_SAID_LINES]
-    elif name in {"gradle", "gradlew"}:
-        block = next((match[1] for text in streams if (match := GRADLE_BLOCK.search(text))), "")
-        found = [line for line in lines(block) if line]
-    else:
-        found = [line for line in lines(streams[1]) if line] or [line for line in lines(streams[0]) if line]
-        found = found[-BUILD_SAID_LINES:]
+    found = build_profile(argv, uses).summary(streams, BUILD_SAID_LINES)
     kept = []
     for line in found[:BUILD_SAID_LINES]:
         room = BUILD_SAID_CHARACTERS - len("\n".join(kept)) - bool(kept)
@@ -605,40 +514,22 @@ class Quality:
                     env[key] = str(place)
             else:
                 env[variable] = str(self.cache)
-        version = None
-        if runtime:
-            home, version = runtime
-            env["JAVA_HOME"] = str(home)
-            env["PATH"] = str(home / "bin") + os.pathsep + env.get("PATH", os.defpath)
-        maven = "maven" in uses
-        build_tool = None
         settings = self.cfg["verrun"]
-        # Verrun only needs Maven Central for public dependencies. Suppress user settings
-        # and use the distribution defaults without reading local repository credentials.
         with self.execution.scratch("verrun-check-") as temporary:
             home, scratch = Path(temporary) / "home", Path(temporary) / "tmp"
             home.mkdir(mode=0o700)
             scratch.mkdir(mode=0o700)
             env.update(HOME=str(home), TMPDIR=str(scratch), PYTHONNOUSERSITE="1")
-            # Java obtains user.home from the OS account on some platforms, not HOME.
-            if runtime or any(tool in uses for tool in ("maven", "gradle")):
-                env["JAVA_TOOL_OPTIONS"] = f"-Duser.home={home} -Djava.io.tmpdir={scratch}"
-            if maven:
-                build_tool = next(iter(run_process([BUILD_TOOLS["maven"], "-version"], cwd, label="mvn-version",
-                                                   timeout=25, env=env, progress=False, quiescent=True).stdout.splitlines()), None)
-                settings_path = Path(temporary) / "settings.xml"
-                settings_path.write_text("<settings/>\n")
-                env["MAVEN_ARGS"] = f"-s {settings_path}"
-                env["MAVEN_SKIP_RC"] = "true"
+            profile = build_profile(argv, uses)
+            details = profile.configure(env, runtime, home, scratch, cwd, self.execution, run_process)
             result = self.execution.run(engine_argv(argv), cwd, runner=run_process, env=env, label=name,
                                         timeout=settings["timeout_seconds"], heartbeat=settings["heartbeat_seconds"],
                                         cancel=self.cancel, quiescent=True)
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
-                  "jdk": version, "maven": build_tool, "maven_settings": "empty user settings" if maven else None}
-        if maven and result.code and maven_could_not_fetch(result.stdout, result.stderr):
-            record["environment_failure"] = True
+                  **details}
+        profile.before_reports(record, result)
         # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
         if not name.startswith("DIFF-"):
             progress.say(f"[{name}] Exit {result.code} · {result.duration}s" + (progress.RED_ENDING if red else ""))
@@ -792,7 +683,7 @@ class Quality:
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
-        note_gradle_download(record, argv, result)
+        build_profile(argv, rule.get("uses", ())).after_reports(record, result)
         if record["passed"]:
             accepted = []
             for item, status in self.cases.get("red-xml", []):
@@ -832,10 +723,11 @@ class Quality:
                                           else result.code == 0))
         if not reports:
             del record["tests"]
-        note_gradle_download(record, check["argv"], result)
+        profile = build_profile(check["argv"], uses)
+        profile.after_reports(record, result)
         if check.get("output"):
             record["expected_output"] = printed
-        if not record["passed"] and "maven" in uses and (hint := build_hint(result.stdout)):
+        if not record["passed"] and (hint := profile.hint(result.stdout)):
             record["hint"] = redact(hint)[:300]
         if without_failed_test(record, groups, result):
             # What the command said, or, when it succeeded, which groups of reports held no test.

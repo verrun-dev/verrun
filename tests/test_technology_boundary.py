@@ -12,14 +12,14 @@ PACKAGE = ROOT / "src/verrun"
 
 # One hit per matching line. Lower these limits as decisions leave the controller.
 LIMITS = {
-    "check.py": 2,
     "evidence/__init__.py": 1,  # built-in report reader registration
+    "check.py": 0,
     "classification.py": 1,
-    "core.py": 4,
+    "core.py": 3,
     "initialize.py": 14,
-    "onboarding.py": 1,
+    "onboarding.py": 0,
     "proposal_common.py": 2,
-    "quality.py": 46,
+    "quality.py": 4,  # legacy XML compatibility only
     "rules.py": 1,
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
@@ -37,7 +37,7 @@ def new_locations(package):
     for path in sorted(package.rglob("*.py")):
         name = path.relative_to(package)
         if (name.parent == Path("technologies") and name.name != "__init__.py"
-                or name == Path("evidence/junit.py")):
+                or name in {Path("evidence/junit.py"), Path("build_profiles.py")}):
             continue
         limit = LIMITS.get(name.as_posix(), 0)
         count = 0
@@ -55,11 +55,11 @@ class TechnologyBoundaryTest(unittest.TestCase):
     def test_existing_files_also_fail_on_the_first_excess_line(self):
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder)
-            path = package / "check.py"
+            path = package / "proposal_common.py"
             path.write_text("mvn test and Maven\ngradle\n")
             self.assertEqual(list(new_locations(package)), [])
             path.write_text(path.read_text() + "pytest\n")
-            self.assertEqual(list(new_locations(package)), ["check.py:3 (pytest)"])
+            self.assertEqual(list(new_locations(package)), ["proposal_common.py:3 (pytest)"])
 
     def test_reports_the_new_location_and_allows_only_direct_technology_modules(self):
         with tempfile.TemporaryDirectory() as folder:

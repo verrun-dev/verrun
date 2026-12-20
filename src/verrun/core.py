@@ -15,6 +15,7 @@ from . import progress
 from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
+from .build_profiles import BUILD_TOOLS
 
 
 class VerrunError(Exception):
@@ -75,7 +76,6 @@ ENGINE = Path(__file__).resolve().parent
 ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py"}
 # A build tool a check can say it uses. The controller then looks for the program, records its version
 # and keeps the owner's personal settings for it out of the run.
-BUILD_TOOLS = {"maven": "mvn"}
 
 
 def build_entry(name, folders):

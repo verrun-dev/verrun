@@ -20,7 +20,7 @@ from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import build_folder_problem, check_programs, enumerate_source, git_read
-from .quality import java_runtimes
+from .build_profiles import INSTALL, java_runtimes
 from . import progress, ui
 
 
@@ -29,7 +29,6 @@ EXPECTED_FLAGS = {
     "claude": ["--restricted", "--tools", "--strict-mcp-config", "--json-schema", "--effort", "--permission-prompts"],
     "gemini": ["--sandbox", "--input-format", "--output-format", "--settings", "--json-schema", "--model"],
 }
-INSTALL = {"mvn": "install Maven"}  # what to do about a missing program a check starts
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".verrun/verrun.local.toml"
 EXAMPLE_FILE = ".verrun/verrun.local.example.toml"
