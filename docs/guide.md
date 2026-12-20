@@ -8,32 +8,27 @@ Verrun runs on your machine and orchestrates the official command-line tools of 
 
 ## Quick start
 
-Stand in the Git repository you want to work on and run init in your terminal. When init is done it offers to go straight on to setup; Enter says yes. You need Python 3.11+, Git, the tools your project builds with, and at least one signed-in provider CLI.
+Use Python 3.11+, Git, your project's build tools and a signed-in provider CLI. Follow [the installation instructions](../README.md#get-started) and use the version on `main` for the features in this guide. Run these commands from your Git repository or a linked worktree.
 
 ```sh
-verrun init     # ends with: Continue to setup now? [Y/n]
-verrun setup    # only if you answered no, or to change your choices later
+verrun init      # 1. Review the build settings and continue to provider setup
+verrun check     # 2. Run the project checks if you didn't already accept the offer
+verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
-Init reads the repository without running any of its commands and creates your personal settings file, which Git ignores. In a Maven project, in a Java or Kotlin project built with the Gradle wrapper and in a Python project tested with `unittest` it proposes the build and test settings and writes them only after your yes. Setup checks your tools, guides you through sign-in when needed and saves your consents. It makes no model call.
+**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, or TypeScript with Yarn and Vitest. Review the generated files and make a first commit between steps 2 and 3.
 
-Every command works on the Git repository you stand in, a linked worktree included, and refuses to run outside one. From a clone of Verrun, `./verrun` at its top does the same as the installed command, and hints show the command as you started it. [Install](../README.md#get-started) has the ways to get the command.
+**Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.
 
-Start with a small change whose outcome you can describe in one sentence. This example starts an automatic run and can use your model subscription.
+If you already have a task in mind, replace step 3 with one of the following.
 
 ```sh
-verrun new docs "Add a README example showing how to read all Set-Cookie values with headerValues" --auto
+verrun new feature "Accept a batch of invoices and report each validation error" --auto
+verrun new refactor "Move invoice parsing to its own module without changing behaviour" --auto
+verrun new bug "Reject duplicate invoice numbers within a batch" --auto
 ```
 
-Verrun prints a task ID, such as `F001`. Use your actual ID in the commands below. You can check progress from a second terminal. If the run pauses, `status` gives the reason and the next command.
-
-```sh
-verrun status F001
-verrun diff F001       # inspect the candidate once available
-git show verrun/F001     # inspect the local commit after a successful automatic run
-```
-
-To set a hard limit on model usage, add `--max-calls N` alongside `--auto`, replacing `N` with the total calls you allow for the task. See [automatic approvals and stopping conditions](#letting-one-command-answer-the-approvals).
+Use the printed task ID in `verrun status F001` to see what happens next. Read the candidate with `verrun diff F001` or inspect the finished commit with `git show verrun/F001`. The [automatic run settings](#letting-one-command-answer-the-approvals) control spending and when Verrun asks for help.
 
 ## How a request becomes a commit
 
@@ -60,9 +55,11 @@ flowchart TD
 
 ### Standard
 
-Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. If either has a blocking finding, Verrun revises the plan and submits it for review again. Smaller points are notes: they cost no new round and go to the writers with the plan. A finding may name in `edits` the files that must change. A blocking finding that names only files outside the approved scope stops the task before any correction, plan revision or model call: add the files to the scope and run `verrun approve ID --baseline`, or cancel. For a blocking final or final security review finding, approved test files that a test writer may change go to that writer, and approved implementation files go to the implementation writer. When the finding names files for both writers, the test writer goes first in the same correction round. Test files with approved test updates are excluded from this routing. Security-sensitive work can add a security reviewer at both plan and final review.
+Usually **seven model calls** with new tests. The architect and tester review the plan independently and can work in parallel. Notes travel with the plan to the writers. A blocker can trigger a revised plan. If every blocker needs an owner decision, Verrun stops before spending a revision. Clarify the request and run `verrun refine ID`, or close it with `verrun close ID`. An identical plan with a repeated blocking finding also calls for a decision.
 
-A plan review finding may also carry an `origin`: introduced, missed, unresolved or decision, or null. A reviewer gives decision only when no plan can resolve the finding because the owner must settle it. When every blocking finding of a round is a decision, the task stops for the owner before any plan revision is called or counted, even at the revision limit, and lists each finding with its reviewer. Settle them in the request or specification and run `verrun refine ID`, or run `verrun close ID`. The same stop, shown as a contradiction, happens when the plan is byte for byte the plan of the round before and a reviewer repeats one of their blocking findings. The revision limit and its setting do not change, and findings without an origin are handled as before.
+Security-sensitive work adds independent security reviews. When the budget covers both final reviews, the security and code reviewers assess the same verified candidate. Their findings go into one correction round. The `edits` list identifies the affected files. When both writers are needed, the test writer goes first. Only the engine applies exact approved test replacements.
+
+Plan and final reviews track blockers separately by reviewer and ID, such as `CR-001`. From round two, each reviewer must report every open ID exactly once in `previous_findings`, with evidence and a status of `resolved` or `unresolved`. An omitted finding stays open. A new blocker must identify its `origin` as `introduced` by a change or `missed` in a previous round. Reviewers must cite evidence of a defect, a violated requirement, a security problem or missing test proof. Style preferences and equivalent designs belong in a `note`.
 
 ```mermaid
 flowchart TD
@@ -101,7 +98,7 @@ Lines that start with `[MODEL]` are model calls on your subscriptions. Lines tha
 
 A model call that was not in the group you approved asks first, with the reason: a correction after a failed build, a proposal the controller refused, a review that wants changes. A correction and the new final review it leads to are one question. When a final review asks for test changes and also has a blocking finding that is not about the approved test files alone, a finding that names no file included, the test writer and then the implementation writer correct them in one correction, under one question, before one GREEN check and one new final review. A task with a security review gets both final reviews again, and a security review that asks for the changes starts the same round. If you say no, or there is no terminal to ask at, the task pauses and `verrun resume ID` asks again. `max_correction_iterations` limits the corrections after failed checks and, separately, the corrections a final review asks for.
 
-With `--auto --max-calls N`, one extra review correction is possible after the configured rounds. A limit of zero disables corrections. The code reviewer must have the full list of earlier blocking findings, confirm they are resolved, and identify one or two distinct new defects. Every required edit must be in scope and at least one must name a test file the writer can change. Missing evidence, a recurring defect or an owner decision ends the run at the usual limit.
+With `--auto`, one extra review correction is possible within the default or explicit call limit after the configured rounds. A limit of zero disables corrections. The code reviewer must have the full list of earlier blocking findings, confirm they are resolved, and identify one or two distinct new defects. Every required edit must be in scope and at least one must name a test file the writer can change. Missing evidence, a recurring defect or an owner decision ends the run at the usual limit.
 
 Verrun reserves the writers and all required final reviews before starting, within the same call limit. It requires changed tests, repeats RED when applicable, runs GREEN and repeats all required reviews. The code reviewer must confirm regression coverage for each case. A rejected proposal, failed check or further rejection stops the extra round. Existing approvals still apply.
 
@@ -114,37 +111,54 @@ verrun resume F001 --auto
 
 In an interactive terminal, `new`, `run` and `resume` with `--auto` ask once for permission to run the project's build checks. Answer `y` before the first check or model call. Project commands can run generated code with your account's permissions. Enter or a refusal stops the command with exit code 2 and keeps the task for a later `resume`.
 
-The permission covers the source check, RED, GREEN, derived files and repeated checks for this task and build setup. It expires when the command ends. A new `resume --auto` asks again. `--no-check` skips only the preliminary source check. A cached source check also leaves the permission question in place.
+Permission covers this repository, task, build configuration, execution mode and the allowed operations for this command. Preflight, RED, GREEN, generated files, baseline runs and repeat checks share it. Even a cached preflight requires permission for later builds. `--no-check` skips only the preliminary check. A new `resume --auto` asks again. Unattended execution requires enforced OS isolation and stops before model calls if it is unavailable.
 
-Verrun then handles the first model call, scope approval, planned calls, plan approval in Standard and final approval. A successful run creates one local commit on `verrun/F001`. You decide when to merge it.
+The startup question shows the task's total model call limits. The route and scope determine the default after refinement.
 
-The approvals go through the same checks as yours and are stored as automatic, with the command. `--auto` is a flag only: no settings file can turn it on.
+| Route | Usual limit | At least four distinct writable files or a security review |
+| --- | ---: | ---: |
+| Fast | 8 | 11 |
+| Standard | 18 | 26 |
 
-It stops and leaves the task for you when:
+The increases do not stack. An explicit `--max-calls N` sets the total instead. Prior calls on the same task, retries and corrections count toward it. Reused results cost no calls. Verrun reserves the calls for a revision or correction and its required reviews before starting that round. If they do not fit, it saves the task. To allow more calls, run `verrun resume ID --auto --max-calls N` with a higher total. A local commit can still finish at the limit.
 
-- the refinement is not `ready`;
-- the proposed scope exceeds six files. Review the list with `verrun show ID` and approve it yourself or narrow the task.
-- the task's risk is `deep`, which `--auto` never approves. A task registered as kind `security` that the refinement rates `deep` keeps risk `deep` and every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests. Risk `security` is approved automatically; its independent security review of the plan and of the candidate still runs and has to end in `APPROVED`. At a terminal, with interactive use on, each approval of a `deep` task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `verrun approve`;
-- the specification [changes existing test lines](#changing-existing-tests) and nobody can be asked: you approve the exact lines yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there. At a terminal with interactive use on, Verrun shows the diff and asks you to approve it. Your yes is recorded as your approval and the run continues. Plan and final approvals stay automatic for tasks below deep risk. A deep-risk task still asks you at each approval. Without a terminal, with `--non-interactive` or with `interactive = false`, the run stops and names `verrun approve`;
-- the task changes production code and names no test file, and `--auto` would approve the scope itself: you approve the scope yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there. Where you answer that approval at a terminal, you are asked right there and the run goes on;
-- the source, the specification or the Verrun rules changed after an approval;
-- the build is blocked, or fails without the change, which also holds when the build fails and no test did;
-- a review needs more evidence, or the correction limit is reached;
-- no local commit can be made of the candidate;
-- the task needs a second round of model calls beyond the approved ones. One round goes by itself, whatever its number of calls: a plan revision or a correction, with the reviews it needs. `--max-calls N` replaces that rule with a total for the task.
+`--auto` applies only to the command you type. Verrun records automatic approvals separately from your own. It can take a ready specification through planning, checks, review and a local commit. You control the merge.
 
-Apart from those questions, nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `verrun setup` and the command that continues. No setting turns `--auto` on: it holds for the command you typed, and the commands it prints to continue repeat it. A `--max-calls N` you typed is repeated unchanged, never raised or dropped, and it is a hard total: no model call starts that would take the task past it, approved or not. When the next step needs a call beyond it, the run stops with `[VERRUN] Model call limit reached`, the task and candidate saved and nothing started. To go on, type the command again with a higher `--max-calls` yourself. Steps that need no model call, such as the final approval and the local commit, still run within a used-up limit. A result Verrun reuses is not a call. A round of a correction or a plan revision and the reviews after it starts only when all of it fits under `--max-calls`; otherwise nothing of it starts, and the Next line says how many calls the round needs.
+- Review scopes above six files, deep-risk tasks and [changes to existing test lines](#changing-existing-tests) yourself. Production work without a test file also needs your approval unless the refactor uses `preserve`. At an interactive prompt you can decide directly. Otherwise use `verrun approve ID` and `verrun resume ID --auto`.
+- A missing provider consent, incomplete specification, changed baseline or rules, failed original build, missing review evidence, exhausted corrections or a blocked commit can stop the run. Follow `verrun status ID` for the next step.
 
 The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `verrun status` shows why it stopped and the command that continues. Both end with STOPPED (YOUR DECISION when an approval waits for you), SAFE and NEXT.
 
-Refinement can suggest tests and documents from the last 100 local commits. Only files you approve enter scope.
+Refinement can suggest tests and documents from the last 100 local commits. It ranks matching tests for excerpts and supplies further paths to inspect, up to 16 matching tests in all. If ripgrep is unavailable, Verrun uses Python to find matching test paths. The refiner also searches for callers, fixtures and assertions about the old rule. Only files you approve enter scope.
 At an interactive terminal, plan revision 2 and later revisions ask before spending calls. Each follow-up final
 review receives the complete candidate diff and a short summary of changes since the previous review.
 If GREEN passed and a final review reached the correction limit, run `verrun resume ID` at a terminal to
 choose one additional correction. Enter leaves the task stopped. A yes counts as a personal intervention.
 Normal call limits, GREEN and independent review still apply. This option does not extend RED or plan limits.
 
-**Required:** Python 3.11+, Git, Maven, JDK 11 and 21, and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly; Windows contributors can use WSL.
+### Scope extensions and large features
+
+Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.
+
+When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
+
+### Refactoring without changing behaviour
+
+For `verrun new refactor "..." --auto`, describe what must stay the same. A specification with `verification = "preserve"` skips the failing RED stage. Optional additive characterisation tests must run and pass against the original source before implementation. Full GREEN must retain the baseline test inventory and pass the added tests too. If the refactor deliberately changes an interface or business rule, describe the new result explicitly. Choose RED for a reproducible failure, or GREEN when the tests need a new declaration. Both routes allow exact approved `test_updates` on Standard.
+
+For a transfer larger than 16,000 characters, the writer can use `op = "move_block"`. Both files must be approved. Unique inclusive `start` and `end` anchors select the original span in `source_path`. The engine replaces it with `source_after` and inserts its original bytes at the single `<<MOVED_BLOCK>>` in the destination's `after`. The destination `path` needs a unique `before` anchor, or an empty one for a new file.
+
+### Repository lessons
+
+The refiner, planner, tester, developer and reviewers receive relevant lessons from `.verrun/lessons.toml` by role and file path. Each selection is limited to five lessons and 1,024 bytes.
+
+After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
+
+To review later or manage existing lessons, run `verrun approve ID --lessons` at a terminal. Review the proposed rules and usage updates in the diff. Lessons unused for 30 tasks can be retired with your consent. Only a confirmed change writes the file. Commit it separately to share it with others.
+
+### Tools
+
+Use Python 3.11+, Git, the build tools for your project and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly. Windows contributors can use WSL.
 
 **Recommended:** [Glow](https://github.com/charmbracelet/glow) for Markdown, [Delta](https://github.com/dandavison/delta) for diffs, [Bat](https://github.com/sharkdp/bat) for highlighting. Verrun works without them and never installs anything unasked.
 
@@ -160,13 +174,13 @@ brew install glow git-delta bat
 | --- | --- |
 | `setup`, `doctor [--auth] [--verbose] [--json]` | Check tools, providers and configuration. `setup` asks each configured CLI whether it is signed in, offers its official browser sign-in, saves your consents and offers to install the display tools, each only after a yes. `doctor` is quick and checks no sign-in unless you add `--auth`. Use `--verbose` to see full tool paths. |
 | `check [--json]` | Run the checks of `[[quality.checks]]` on a copy of the working tree as it stands, the way a GREEN runs them: the same environment, JDK, cache and report reading. For each check: passed or not, exit code and time, and for each group of reports its tests, failures and skipped tests, the suite names as the reports write them, and in plain words when a pattern matched no file or the reports ran no test. Every file a check left outside `build_directories` and every source file it changed is named. No model is called, nothing is asked, and no task is started or changed. One run at a time per repository: the logs are in `.verrun/local/check/logs` and the next run replaces them. Exit `0` only when everything passed. `[quality.red]` is not tried. |
-| `suggest [TYPE] [--path FOLDER] [--json]` | Propose up to three small tasks, each with the `verrun new` command that starts it. One model call, by the refiner's provider, model and effort, under the same consent as a task (`--subscription-only` and `--authorize-claude` give it for this one command) and stopped by the same reported quota. `TYPE` is one of the task kinds and keeps only that kind; `--path` keeps only tasks inside one folder, while the model still reads the whole workspace. The model reads a read-only copy of the workspace as it stands and gets the recent commits from the controller. A suggestion is shown only when the controller found its evidence: a quote that is in a workspace file exactly once, shown with its line, or a commit that exists; at least one must be code, a test or a commit. What does not hold is dropped and counted with the reason. A `bug` is marked as a possible defect until it is reproduced, and a suggestion that matches a registered task shows its ID and status. No suggestions is a valid answer. A wrong `TYPE` or folder is refused before any call. An answer that cannot be used, a provider error and a timeout all end the command with an error after that one call: it is not asked again. The search leaves its record, logs and answer in `.verrun/local/suggest/`. At a terminal, type a displayed number to pass that request to the normal `new` flow. Enter ends the search without registration. CI, redirected output and JSON output never prompt or start a task. |
+| `suggest [TYPE] [--path FOLDER] [--json]` | Propose up to three small tasks, each with the `verrun new` command that starts it. One model call, by the refiner's provider, model and effort, under the same consent as a task (`--subscription-only` and `--authorize-claude` give it for this one command) and stopped by the same reported quota. `TYPE` is one of the task kinds and keeps only that kind; `--path` keeps only tasks inside one folder, while the model still reads the whole workspace. The model reads a read-only copy of the workspace as it stands and gets the recent commits from the controller. A suggestion is shown only when the controller found its evidence: a quote that is in a workspace file exactly once, shown with its line, or a commit that exists; at least one must be code, a test or a commit. What does not hold is dropped and counted with the reason. A `bug` is marked as a possible defect until it is reproduced, and a suggestion that matches a registered task shows its ID and status. No suggestions is a valid answer. A wrong `TYPE` or folder is refused before any call. An answer that cannot be used, a provider error and a timeout all end the command with an error after that one call: it is not asked again. The search leaves its record, logs and answer in `.verrun/local/suggest/`. At a terminal, choose a number and answer `y` to start with `--auto`, or keep the usual approvals. Enter at the number prompt ends the search without registration. CI, redirected output and JSON output never prompt or start a task. |
 | `list [--json]` | All tasks, one line each, generated from the task registrations and their saved state. |
 | `status [ID] [--verbose] [--json]` | Your open tasks, those that wait for you first; finished ones are only counted. With an ID, that task in full, and with `--json` every task. Where each one is, why it stopped, what is waiting for your approval, and the exact next command. |
 | `new [KIND] "description"`, `intake FILE [--kind KIND]` | Register a feature, or with `KIND` a bug, improvement, security task, refactor or docs task. Optional `--priority P0`–`P3` and repeatable `--depends-on ID`. `intake` calls no model. At a terminal `new` goes on to the refinement, the scope approval and the run, asking before the first model call; `--subscription-only` and `--authorize-claude` give a missing consent for that one command. `--check` first runs the project's checks, as `verrun check` does, and stops with no model call and the task still unrefined when they fail (the next step is `verrun init --review-checks` for a report group that holds no test, otherwise `verrun check`); a record that `verrun check` left is trusted instead of a new run only when it passed and is of this exact source and setup; any change to the source or setup since then means one new run. `--no-check` skips that and is remembered for the task. Neither applies to a docs task or to a project without `[[quality.checks]]`. |
 | `refine ID [--provider NAME] [--pipeline NAME]` | Check the request against the repository and write the canonical specification. `--pipeline` is your choice and replaces the refiner's recommendation; the risk rule applies to what you chose. |
 | `show ID [--plan] [--verbose] [--json]` | The task's status and its specification, or with `--plan` the current plan. |
-| `approve ID [--baseline] [--verbose]` | Explain what is being approved and why, then ask. `y`, `yes` or `approve` typed at the terminal approves; Enter, `n` and anything else decline. |
+| `approve ID [--baseline]`, `approve ID --lessons` | Review a pending approval or scope extension. Use `--baseline` for a changed baseline or `--lessons` for the lesson diff after completion. Add `--verbose` for details. `y`, `yes` or `approve` typed at the terminal approves; Enter, `n` and anything else decline. |
 | `run ID`, `resume ID` | Execute or continue the pipeline. `--provider NAME [--model NAME]` moves the remaining model stages to another signed-in provider, `--dry-run` only looks, `--non-interactive` stops at approval boundaries, `--retry-agent` asks for a fresh result. |
 | `diff ID [--side-by-side] [--stat] [--json]` | The candidate's actual changes with files and line counts. Redirected, it prints exactly the patch. |
 | `diff ID --open`, `diff ID --viewer NAME` | The same changes in your preferred diff viewer, or in the named one for this command. See [Reviewing a candidate](#reviewing-a-candidate). |
@@ -175,6 +189,7 @@ brew install glow git-delta bat
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
 | `resume ID --from-commit SHA` | Inspect a local proposal and start fresh checks under the task's approved scope and plan. |
 | `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
+| `report ID --debug [--json]` | Read the saved checkpoint, recent stages, call count, last test counts, pending scope and open finding IDs. No lock, report file, build or model call. See [diagnosing a stop](DOGFOODING.md#diagnosing-a-stop). |
 | `report --stats [--last N] [--json]` | Summarize local tasks, model calls, stops and deliveries. See [Task statistics](#task-statistics). |
 | `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
 | `reverify ID --from-commit SHA [--json]` | Create a new recorded verification attempt for a local commit. Exit 0 means VERIFIED, not APPROVED; exit 1 means parked. The original task and its approval are not overwritten. |
@@ -224,10 +239,12 @@ At the final approval, `c` or `commit` approves and makes the local commit descr
 A test writer only adds lines to an existing test file, so a failing test can never be made to pass by editing it. In a Python test file an added line can still take a test away, so Verrun also refuses a proposal that defines a name a second time in the same class or module, or that assigns, imports or deletes the name of an existing test: Python would stop running the earlier test without a message. When a request changes behavior that a current test checks, the refinement lists the test lines that have to change: the exact old lines, the exact new lines and the requirement behind them. At most five places, each at most 40 lines.
 
 - **You approve the lines.** The scope approval shows each change as a diff with its reason, whole, and so do a new baseline approval and `verrun show ID`. `--auto` never approves them by itself: at a terminal, with interactive use on, an automatic run asks you at the scope approval and stores your yes as yours; anywhere else it stops and names `verrun approve ID`. Such a task always gets a pipeline with a reviewed plan.
-- **The engine makes the change**, exactly as approved, after the new tests have run without the change (RED) and before the build checks (GREEN). No model gets write access to an existing test line, and before GREEN and at the final approval Verrun checks that every other existing line of the test files is still there.
+- **The engine applies the approved replacement.** Set `test_updates.phase` to `before_red` only in the selected RED test file, with the regression marker in a failure message string literal. Use `before_green` for replacements that should wait until after RED. Without a phase, Verrun looks for the marker in the selected file. No model gets write access to an existing test line, and before GREEN and at the final approval Verrun checks that every other existing line of the test files is still there.
 - **The reviewers judge it.** They see the list and are asked whether each change follows from a requirement and still checks what stays. If one is wrong, the task stops for you: correct the specification and run `verrun approve ID --baseline`.
 
-Verrun cannot judge what an assertion is worth, so read the diff: it makes sure that what you read is what is written. Files with Windows line breaks, lines with credential-shaped text and expected-output files that are not source files cannot be changed this way.
+For example, suppose orders now earn three points per euro instead of two. The refiner can propose changing the one-euro expectation from 2 to 3 with `before_red` and the twenty-euro expectation from 40 to 60 with `before_green`. A single approval covers both exact changes. The negative control replays the original RED test text against the old code. GREEN runs both new expectations and the unchanged zero-value case. Any additional unapproved edit invalidates the proof.
+
+Verrun cannot judge what an assertion is worth, so read the diff carefully. It makes sure that what you read is what is written. Files with Windows line breaks, lines with credential-shaped text and expected-output files that are not source files cannot be changed this way.
 
 ### Reviewing a candidate
 
@@ -354,40 +371,83 @@ The check before the first call runs by default when standard input and standard
 
 ## Starting in a repository: init
 
-`verrun init` reads the Git repository you stand in and gets it ready for Verrun. It never works on the folder Verrun itself is installed in or runs from, and `setup` afterwards works on the same repository.
+Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
 
-It lists what the repository holds and which files show it: languages, build files, CI, tests and source, with commands written in the repository kept apart from commands it only suggests. It reads files Git tracks or would track, so a new repository counts before its first commit. It skips Verrun's own files, `.env` files, anything that looks like a credential, build output and caches, and runs nothing it finds. It reads at most 16 KB of README.md and of AGENTS.md, 8 KB of any other file and 48 KB in all, and a model call gets no more than that. A document longer than 16 KB counts as present, whatever its first part holds, and is never offered for replacement. A folder where README.md or AGENTS.md belongs stops init with a message that names it. It then creates `.verrun/verrun.local.toml` from the example, with both consents set to no, after making sure Git ignores it. A file that exists is kept byte for byte, so init can be run again at any time.
-
-When README.md and AGENTS.md exist, that is all: no provider, model or sign-in is involved. In a terminal, init then asks `Continue to setup now? [Y/n]`: Enter or `y` starts the same setup as `verrun setup` in that repository, and anything else stops there with the command for later. You can continue to setup with documents still outstanding. A non-interactive run reports what remains. When one is missing or empty, init offers two ways on, drafting it now or writing it yourself and running init again. Drafting means one model call for both documents. You choose the provider when more than one supported CLI is installed (with one, init names it and goes on) and the model, from the CLI's own model list where it has one (Codex, agy) or as a model ID (Claude), sign in with the official CLI if needed, and see the provider, the model, the files sent and that it uses your subscription before you answer. That yes covers this call only. The drafts are shown before anything is written, rendered as Verrun shows other Markdown (Glow on a terminal that has it, the source otherwise), and a document someone wrote in the meantime is kept. Ctrl-C during the call stops the provider's process and writes nothing; the next init asks for your yes again before any new call. A draft you did not save is offered again by the next init, without a new call, as long as the repository is unchanged. Without a terminal, init only reports what is missing.
-
-In a repository without Verrun settings, init also writes a minimal shared `.verrun/verrun.toml` that belongs in version control and says that build and test verification is not set up there yet. Such a repository gets documentation and personal setup (`setup` chooses your provider and model and saves your consents), and no complete task: Verrun says so rather than offering one.
+1. **Run `verrun init`.** Choose a starter if the repository is empty. Review the proposed commands, paths and reports before accepting the shared settings. Continue to setup to select providers and save your personal consents. If you defer setup, run `verrun setup` before asking for a model call.
+2. **Run `verrun check`.** You can accept this step at the end of setup or run it separately. It runs the configured build and tests in a temporary copy. It makes no model call. Review project commands before running them because the copy uses your account's permissions.
+3. **Run `verrun suggest` or `verrun new`.** Start from a Git commit. In a terminal, pick a numbered suggestion and answer `y` to start it with `--auto`, or press Enter at the selection prompt to finish without registering anything. For a request you already know, try `verrun new "Add a line counter beside the word counter" --auto`. The command shows its call limit and asks for permission to run project checks.
 
 ### Starting from an empty repository
 
-In a terminal, in a repository where Git tracks or would track nothing but `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`, init first offers a small working project to start from: `1` Python with unittest or `2` Maven with Java 21. Gradle and other projects you bring yourself. Enter goes on without a starter, and an answer init does not understand is asked once more and then counts as Enter. If AGENTS.md is missing, init asks what agents should know about the project, and the answer goes into AGENTS.md as typed. It then shows the full text of every file it would write and asks `Create these files? [y/N]`. Only `y` or `yes` writes the starter files. With no, or any other answer, init stops there and writes nothing: no starter file and no Verrun settings. Ctrl-C or end of input at any question also stops init before anything is written. Enter at the choice, or an answer init does not understand twice, goes on as for any repository, which may write Verrun's own settings. A file that exists is kept and left out of the list. An existing source, test or build file of the starter, also an ignored one, or one that a Git ignore rule would leave out of `git add`, stops the starter and is named; this is checked again just before writing, and a file that appears while the starter is written stops it and removes what this run created. Init does not offer a model draft of README.md or AGENTS.md after it wrote a starter. Nothing is run, downloaded or committed, and no model is called. Init then goes on as for any repository: it recognises the project, shows the proposed settings and asks before writing them. Only when the starter files were created and the repository has no commit yet, init ends with the `git add` and `git commit` commands: the first task requires a commit. You can already check the starter on a temporary copy. A repository that already has a commit, or where no starter was written, gets no such lines. Without a terminal, or in any other repository, init does what it did before.
+Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The five built-in choices each include a small word counter and a passing test.
 
-After accepting a build configuration and completing setup in the same terminal, you can run the project
-checks immediately. Press Enter to defer. Before the first commit this is a diagnostic run. Once HEAD exists,
-a complete passing check with a known runtime also saves a verified baseline inventory. GREEN reuses it only
-when the source, policy, runtime and required checks still match.
+| Starter | What you need for the first check |
+| --- | --- |
+| Python with unittest | Python 3.11+ with its standard library. Verrun supplies the JUnit XML runner. |
+| Maven with Java 21 | `mvn` on PATH and JDK 21. Maven resolves the test dependencies. |
+| Python with pytest | Python 3.11+ with pytest 7 or later available to `python3 -m pytest`. Activate the intended environment first. |
+| Gradle with Java 17 | An installed `gradle` on PATH and JDK 17. The starter supplies the build scripts and uses the installed command. |
+| TypeScript with Yarn and Vitest | Node.js and Yarn Classic 1.22.22. The check installs the declared dependencies in the copy before running Vitest. |
 
-The provider table accepts a list of names or numbers in priority order. Enter, `all` or `*` keeps all
-available providers. A first `y` or `yes` shows help and leaves the three attempts available. Subscription use,
-Claude access and the proposed settings each have their own questions.
+Press Enter to skip the starter. If `AGENTS.md` is missing, init asks what agents should know about the project. Review the files it displays and answer `y` to create them. Declining stops before settings are written. Existing documents are kept. A conflicting or ignored source, test or build file stops creation. Init checks again before writing and removes files it created if a conflict appears during the write. Creating the starter runs no build, downloads nothing and calls no model.
+
+You can check a starter before its first commit. This diagnostic run saves no readiness record or reusable baseline inventory. Inspect `git status` and the generated files, including `.verrun/verrun.toml`. Once you are happy with them, make the initial commit before step 3.
+
+```sh
+git add -A
+git commit -m "Start the project"
+```
+
+The Yarn starter pins direct dependencies and uses `yarn install --pure-lockfile` so the first check can run without a lockfile. For reproducible installs, run `yarn install` in the checkout and commit `yarn.lock`. In `[[quality.prepare]]`, change the install flag to `--frozen-lockfile` and include `"yarn.lock"` in `inputs`. Commit the updated settings and run `verrun check` again.
+
+### Starting in an existing codebase
+
+Init lists languages, build files, CI, source and tests. It distinguishes commands found in files from suggestions and runs neither during discovery. It considers tracked files and new files Git would add, skipping build output, caches, Verrun state and likely secrets. The overview considers up to 5,000 candidate paths. Its text budget is 16 KiB per README or agent document, 8 KiB per other file and 48 KiB total.
+
+If several build configurations match, select the one you want by number. A project can use both unittest and pytest, for example. Even `--accept-proposal` needs an explicit choice when several match. Init preserves an existing build configuration. If you decline a proposal or none matches, a new shared file enables reading and drafting. Configure [the build checks](#the-build-checks-are-configuration) before running a complete task.
+
+For a large checkout, compare `[workspace]` with the files your build reads, including shared libraries, build logic and fixtures. Check the test report groups for every module you expect to run. Verify those settings with `verrun check`, then narrow the first request to one area.
+
+```sh
+verrun suggest --path src
+```
+
+Or start a refactoring task directly with a specific behavior to preserve.
+
+```sh
+verrun new refactor "Extract the invoice parser and preserve all accepted input formats" --auto
+```
+
+Once HEAD exists, a passing check can record readiness for this source and setup. With a known runtime and complete test evidence it can also supply the unchanged baseline inventory for a later GREEN. Reuse requires the same source, policy, runtime and required checks. The candidate still has to pass its own checks.
+
+### Documentation and setup
+
+When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself or request one model call to draft both missing documents. Init shows the provider, model, files to send and subscription use before asking for that call. Review the drafts before saving. A document written in the meantime is kept. An unsaved draft can be reused while the repository is unchanged. Ctrl-C during the call stops the provider. A later call needs a fresh yes.
+
+You can continue to setup with documents outstanding. Press Enter at `Continue to setup now?` or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
+
+In setup, enter provider names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Subscription use, Claude access and writing the proposed settings each have their own questions.
 
 ### Without a terminal
 
-You can prepare the project and register a task without a terminal.
+You can prepare an existing project and register a task without a terminal.
 
 ```sh
-verrun init --accept-proposal                                              # prints the proposed build and test settings, then writes them
-verrun new "What you want"                                                # registers the task
-verrun status                                                              # where it stopped, and the command that continues
+verrun init --accept-proposal
+verrun check
+verrun new "What you want"
+verrun status
 ```
 
-`--accept-proposal` writes a single matching configuration. If several match, run `verrun init` in a terminal and choose one by number. Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `new --auto` stops before registration without an interactive terminal, with `--non-interactive`, or with `interactive = false`. For a task already registered with `new`, continue in a terminal with `verrun resume F001 --auto`, using the ID printed by `new`. Automatic success requires the local task branch to point to the verified, approved commit with the exact baseline parent, paths, modes and contents.
+The first command accepts a single matching configuration. With several matches, run `verrun init` in a terminal to choose. No starter or model draft is offered without a terminal. Run the check only if the project has configured checks and you trust its build commands.
 
-`verrun init --review-checks` shows how the accepted checks in `.verrun/verrun.toml` differ from what init would propose for the repository today, for a project that accepted an older proposal. It runs today's proposal exactly as init does, runs no command of the project and calls no model, and compares only the keys of each `[[quality.checks]]` entry (matched by name), `[quality.red]`, `[workspace]` and `[classification]`. Each difference is shown with `-` for your value and `+` for today's, and a sentence of why where the proposal carries evidence, for example `m2 has no test`. A check that only your file has is listed as `yours, kept` and is never proposed for removal. At a terminal it then asks once, `Change these lines in .verrun/verrun.toml? [y/N]`; on yes it replaces each differing value in the text of the file, where the value stands on one line as `key = value`, and every other line, comment and blank line stays as it was. A difference it cannot change that way is listed under `Change by hand:` with the line to write. The file is checked to be a regular file that still holds what was compared, written through a temporary file, loaded by Verrun's own loader, and put back if it does not load. Afterwards it names the open tasks, which need `verrun approve ID --baseline` once. It approves nothing. Without a terminal, or on no, nothing is written and the exit code is 0; `--json` prints the differences as one document and never asks. `verrun check` points to it when a group of reports matched no file or held no test.
+Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `new --auto` stops before registration without an interactive terminal, with `--non-interactive`, or with `interactive = false`. To continue a registered task in a terminal, run `verrun resume F001 --auto` with the ID printed by `new`. Automatic success requires a verified local task commit with the exact baseline parent, paths, modes and contents.
+
+### Reviewing an existing configuration
+
+`verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches `[[quality.checks]]` entries by name and also compares `[quality.red]`, `[workspace]` and `[classification]`. Review `[[quality.prepare]]` and other settings separately. This command runs no project code and calls no model.
+
+The display uses `-` for your value and `+` for the proposed value. It keeps custom checks and shows additions or complex changes for manual editing. Answer `y` in a terminal to apply the proposed single-line replacements. Verrun checks the file for concurrent changes, validates the result and restores the original if loading fails. The command lists open tasks that need `verrun approve ID --baseline`. It grants no approvals. Without a terminal, on a refusal or with `--json`, the file stays unchanged.
 
 ## Personal settings
 
@@ -401,7 +461,7 @@ the provider's configured default for roles that move. For a single model across
 
 From Codex Remote on a phone, ask Codex to run setup in an interactive terminal in the target
 repository and show the proposal. Confirm the choices and the write there. Then ask Codex to run
-`verrun new "Describe the change" --auto --max-calls 8` in the same repository or to resume an existing
+`verrun new "Describe the change" --auto` in the same repository or to resume an existing
 task with its current call limit. Changing the pipeline's independence mode can require a new
 baseline approval for an open task. `verrun status ID` shows the next command.
 
@@ -428,7 +488,7 @@ java = 21
 reports = { shop-dsl = "shop-dsl/target/surefire-reports/TEST-*.xml" }
 ```
 
-A module appears under `reports` only when it has tests: init asks for reports from modules that have tests, and `verrun init --review-checks` shows where an older accepted file asks for more.
+Init asks for reports only from modules that have tests. Run `verrun init --review-checks` to see where an older accepted configuration asks for more.
 
 A project can also name the files one of its own commands writes, such as a lock file written by its package manager command or source written by its formatter. Each is a `[[quality.derived]]` entry with a `name`, an `argv` and the `paths` it writes. Whenever the candidate is built for GREEN, every entry runs in the candidate's folder, in the order written, before the whitespace checks and the first check, and what it changed or created below its paths becomes part of the candidate. The hash, diff and local commit cover the derived files. The final approval, `verrun show` and the report group them by entry. No model and no person types these files, and no writer may name one in a scope, a plan or an edit. A command may write only below its paths and in build folders; a file left anywhere else, a removed file, a file that is not UTF-8 text and a credential-shaped added line stop the task. A command that ends with another exit code than 0 is a failed GREEN check under its name. Derived files are stored as text, so a file mode or executable bit is not carried. RED runs none of them.
 
@@ -442,12 +502,21 @@ A project can also name the files one of its own commands writes, such as a lock
 | `output` | Texts the command must print. Its exit code alone is then not enough. |
 | `needs` | An earlier check whose build output this one uses. It starts when that check passed, and the checks after it build a copy of the candidate meanwhile. One level only. |
 | `when = "production"` | Only for a task that changes production code. |
-| `build_directories` | In `[quality]`: the folder names a check may write in, at any depth, such as `target` for Maven or `build` and `__pycache__` for Python. A file a check leaves anywhere else stops the task, and a copy made for a check leaves these folders out. Every report is inside one, and no file a task reads or changes may be. Before a command starts, files matching its report patterns are removed there, so a report is always the command's own; a report that is a link, or is reached through one, stops the task. A source file with one of these names in its path stops a task where it starts, before a model is called, and `verrun doctor` names the file. |
-| `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]` only: the top folder of the task's test file, the test suite as the report names it, the test file's name without its extension, and the test file. The suite belongs to exactly one approved test file: that file's name without extension is the last part of the suite's dotted name. |
+| `[[quality.prepare]]` | Run a named command once per fresh working copy before checks such as RED and GREEN. Use `inputs` for files it reads and `outputs` for build output such as `node_modules/`. A failure blocks the build until the environment is fixed. |
+| `build_directories` | Folder names for build output at any depth, such as `target` or `__pycache__`. Verrun omits these from fresh copies and stops before a model call if a source file lies inside one. `verrun doctor` names the file. |
+| `build_paths` | Individual files or folders relative to the repository root. End a folder name with `/`. Checks may leave files only in declared build locations. Old reports are removed before each command. Links in a report path stop the task. |
+| `runtime_programs` | Additional programs on PATH that the build needs, such as `node` for a command started by Yarn. |
+| `cache_env` | An environment variable for a private dependency cache, or a table that maps each variable to its own cache folder. |
+| `{module}`, `{suite}`, `{class}`, `{test_file}` | In `[quality.red]`, the test file's top folder, the test selector, the file name without its extension and the full repository-relative file path. |
+| `selector_kind` | The selector must identify exactly one approved test file. Use `file_path` for an exact path, `python_module` for a module or `jvm_class` for a class. The default `legacy` matches a dotted suite name to the file name. |
 | `{engine_unittest_junit}` | As one whole argument of any command: the path of the engine's unittest runner, a single standard-library file that runs `unittest` tests with the project's own Python and writes JUnit XML. No test at all ends with exit code 5. With `--discover DIR`, `--jobs N` runs each test file in a process of its own, N at a time (`0`: one per processor): the report names the same tests, a test file can no longer lean on what another left behind, and a suite of many slow files finishes sooner. |
 | `suite`, `assertion`, `example` | In `[quality.red]`, optional: one line each that tells the models how this project's test report names a suite, what counts as an assertion, and what an assertion with the marker looks like (`{marker}` stands for it). |
 
-RED passes only when the command ends with exit code 1 (`exit_code` changes that), at least one test passed (or, when the RED test file did not exist in the approved baseline, every test in it failed), every failure is an assertion failure in the task's suite that carries the task's marker, and nothing is in error or skipped. Each test that failed there must pass in GREEN: the same module (the folder above the build folder of its report), suite, class and name, in any check. When one was not run or was skipped, the task stops for you with a failed `RED-IN-GREEN` check that names it, and no writer is asked for a correction. So RED and the checks must report a test under the same names, which they do when both use the same build tool or test runner. `failure_types` narrows which failure types count and `output` adds texts the build tool must print; A Maven project typically uses both.
+On the RED route the command must exit with code 1 unless `exit_code` specifies another value. At least one test must pass, except when the selected file is new in this task. At least one assertion must fail. Every failure must come from the selected tests and carry the task's marker. Errors and skips stop the run. Use `failure_types` to narrow which types count, and `output` to require specific text in the command's output.
+
+Each failing test must pass in GREEN under the same reported identity. Use compatible module, suite, class and test names across both runs. A missing or skipped test stops the task with a `RED-IN-GREEN` check that names it. The writer gets no correction attempt for missing evidence.
+
+On the `preserve` route the task keeps the existing behavior. Any new characterization tests have to pass against the original code as well as the changed code. The candidate still runs GREEN and must retain the original test inventory.
 
 A check without `reports` is for a command that judges the source and runs no tests: a linter, a type check, a formatter in its check mode, a validation of configuration files.
 
@@ -496,7 +565,9 @@ documentation_files = ["README.md"]
 documentation_directories = []
 ```
 
-Such a project brings `verrun.toml`, and in it only what the engine cannot know: `[quality]` (its checks), `[workspace]` (the files a task may read and change; a candidate is built from these files alone, so the build files belong there too) and `[classification]`. Providers, roles, pipelines, `[budget]` and `[verrun]` come from the engine's `verrun/src/verrun/defaults/verrun.toml`; the project's file is laid over them table by table, so `[roles.developer]` with only `model = "..."` changes that one value, and `verrun.local.toml` is laid over both as before. Its role instructions (`agents/`), `PROJECT.md`, `WORKFLOW.md` and `policies/` are optional: the engine has a generic default of each in `verrun/src/verrun/defaults/`, and a project file with the same path under `.verrun/` replaces the default of that one file. The defaults name no language or build tool; they send the agents to the project's own `AGENTS.md` and `README.md` for its facts. An approval records which documents came from the project and which from the engine, so adding, changing or removing a project document, or changing a default the project uses, asks for a new approval. A project brings no prompt file and no Verrun code. The `verrun.toml` that `init` writes prepares a repository for reading and drafting only; replace it with one like the example above to run tasks.
+The shared file defines the project's checks, workspace and file classification. Include all the files the build needs in `[workspace]`, since each check runs in a copy of those files. Providers, roles, pipelines, `[budget]` and `[verrun]` inherit defaults from the installed engine. Settings are merged table by table. For example, setting just `model` in `[roles.developer]` keeps the other defaults. Personal overrides in `.verrun/verrun.local.toml` apply last.
+
+A project can supply role instructions under `.verrun/agents/`, as well as `.verrun/PROJECT.md`, `.verrun/WORKFLOW.md` and policy documents under `.verrun/policies/`. Each overrides the default at the corresponding path. An approval records which documents came from the project and which from the engine. Adding, changing or removing a document in use requires fresh approval. Init can write a complete build configuration when you accept a proposal. If it wrote reading and drafting settings only, add the missing checks, workspace and classification before starting tasks.
 
 Verrun's own repository is such a project too. For developing Verrun with Verrun, its `.verrun/` holds the settings, and [Developing Verrun with Verrun](DOGFOODING.md) says how an installed release runs a task there without the code under change ever being the code that runs it.
 
@@ -526,7 +597,9 @@ A sign-in and a consent are different things. The sign-in is the provider's: the
 
 `verrun setup` asks each CLI that one of your roles uses for its sign-in status, with the CLI's own status or catalog command and no model call. For one that is not signed in, or is signed in a mode Verrun refuses (an API key, a gateway, an unknown plan), it asks `Sign in to Codex using your browser? [y/N]` and on `y` starts the official sign-in, `codex login` or `claude auth login --claudeai`, then asks the CLI again. `agy` has no sign-in command: setup tells you to run `agy` and sign in with Google OAuth. Declining leaves that provider signed out, and Ctrl-C ends setup with nothing saved. No other command starts a sign-in, `--auto` included. API keys and alternative endpoints in your shell stay out of a sign-in: the sign-in command gets the same short list of variables a model call gets (home, path, locale, terminal), plus the desktop session a browser needs on Linux (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `BROWSER`, `COLORTERM`). Setup reports a sign-in that failed or could not start, and calls one successful only when the CLI's status says so afterwards. It ends with one `Next`, from what it actually saved: `verrun setup` while a consent or sign-in is missing, `verrun doctor --auth` when a status was unclear, `agy` and then `verrun setup` when Gemini is signed out, and the Quick Start command when everything is in place.
 
-Plain `verrun doctor` is quick: it checks tools and configuration, asks no CLI about sign-ins and says so, and exits `1` only when Git, a program a build check starts (Maven here) or every provider CLI is missing, or when a source file lies inside a folder that `build_directories` lists. `verrun doctor --auth` also asks each CLI that a role uses, with no model call, and exits `0` only when that is enough to run a task: required tools and both JDKs present, each used provider signed in (for Gemini, a catalog that lists models), subscription use confirmed and, when Claude runs a role, Claude authorized. Anything else is `Status: SETUP REQUIRED` with the reasons and exit `1`. A provider no role uses does not count. In a repository with `[[quality.checks]]` plain `doctor` also prints one `Checks` line under the build tools, from that record: `passed on this source, 12 min ago`, `failed on this source, 12 min ago`, `last run on another source or setup`, or `never run here`, each but the first followed by `verrun check`. It changes neither the verdict nor the exit code. `--json` gives the same verdict as `ready` and `problems`. A source file inside a build folder is in `source_problem` and makes `ready` false. `status`, `list`, `show` and `diff` ask no CLI about sign-ins.
+Plain `verrun doctor` checks tools and configuration without asking provider CLIs about sign-ins. Use `verrun doctor --auth` to check each assigned provider's sign-in, required tools and JDKs, and your saved consents. It makes no model call. If setup is incomplete, the command explains what is missing and exits with code 1.
+
+For projects with configured checks, the `Checks` line shows whether the last run passed on this source and setup. It can recommend `verrun check` without changing the doctor's verdict. Use `--json` for `ready` and `problems`. A source file inside a build folder is reported in `source_problem` and makes `ready` false. The commands `status`, `list`, `show` and `diff` ask no CLI about sign-ins.
 
 The status is checked again before each model call, without counting that call: a refused check uses none of the approved calls and records no run. A passed check is reused for a minute within one command, for reviews running in parallel, and never stored. When a sign-in has ended, the task stops where it is with its approvals, candidate and build results, and says so:
 
@@ -645,6 +718,7 @@ Start with a pilot: the Fast scenario once per version. That is 2 task runs and 
 | `source_extensions` | Extensions of code files. Refinement reads them as context, and only they can be written as code or tests |
 | `production_directories` | Folders with production code. A change there also runs the checks marked for production changes and adds `CHANGELOG.md` to the scope |
 | `test_directories` | Folders with tests. A test folder inside a production folder counts as tests |
+| `test_patterns` | Optional file name patterns for tests that live beside production code, such as `*.test.ts` |
 | `documentation_extensions` | Extensions of documentation files |
 | `documentation_files` | Documentation files the writers may change, from the repository root |
 | `documentation_directories` | Folders whose documentation files the writers may change |
@@ -677,11 +751,21 @@ documentation_directories = ["docs"]
 
 A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed, and `CHANGELOG.md` joins a change to production code only when these rules allow it. The rules are shared: `verrun.local.toml` cannot change them, and a contradiction is refused with the setting to correct: one folder named as both production and tests, `.` or a blank folder name, or a source extension and a documentation extension where one is the ending of the other (`.ts` and `.test.ts`). A change to them or to `classification.py` invalidates approvals like any other scope change. `approve --baseline` then reuses the saved refinement only while every file in its scope is still allowed by the current rules and `[workspace]`; otherwise it says which file and why, approves nothing and the task needs `verrun refine ID` again.
 
-The checks themselves are configuration too: a Maven project runs Maven, a Gradle project runs its wrapper, and a Python project runs `unittest`. Node projects have no tested example yet.
+### How built-in proposals recognise a project
 
-To add a technology to init's proposals, see [TECHNOLOGIES.md](TECHNOLOGIES.md).
+**Python.** Both runners expect one top-level test folder and a separate source folder. Init looks for `test_*.py` and signs of unittest use, such as a `TestCase` subclass. Importing `unittest.mock` alone does not select unittest. The pytest proposal also recognises `*_test.py` and looks for pytest configuration, imports or top-level test functions. It runs `python3 -B -m pytest` with the project's plugins and requests xunit2 XML. RED selects the exact test file. GREEN runs the test folder. Both proposals write reports under `build/`.
 
-For Gradle, init proposes `./gradlew --no-daemon --console=plain clean build` as the check and `./gradlew --no-daemon --console=plain test --tests {suite}` as the RED run, both reading the JUnit XML Gradle writes to `build/test-results/test/`. It needs the wrapper in the repository (`gradlew`, executable, and `gradle/wrapper/` with its jar, none of them ignored by Git), reads the projects from `include("name")` in the settings script and the JDK from `jvmToolchain(N)` or `JavaLanguageVersion.of(N)` where the number is written out in the build script of the root or of a project. A toolchain set by a variable, a version catalog or a convention plugin is not read. The JDK is named in the settings only from Java 17, the oldest a current Gradle starts on; with an older or no toolchain the checks run on the JDK of your shell and Gradle finds the toolchain itself. Init does not check that the wrapper's Gradle version starts on that JDK, and a JDK that Gradle downloaded into your own Gradle home is not found from the checks' own. The checks get a Gradle home of their own through `cache_env = "GRADLE_USER_HOME"`: your personal `gradle.properties` and init scripts stay out, the first run downloads Gradle and the dependencies again, and a private repository that needs your credentials is not reached. No Gradle program is required on PATH, so the settings have no `uses`. There is no proposal, and a reason instead, for a build without a usable wrapper, nested projects such as `:libs:core`, projects that the settings script computes, includes inside a block or after a condition, a settings script that applies another, moves or renames, composite builds, a second build or a `pom.xml` beside it, Kotlin Multiplatform, Android, a root project with source beside its projects, a script too long for init to read whole, and a source file in a folder named `build`. The checks run in a copy that holds the files of `[workspace]` only, and `clean build` runs every verification the build has: a file it reads from another place, such as `config/checkstyle/` or `lombok.config`, must be added to `[workspace]`. `gradlew.bat` is left out of `[workspace]`: no check runs it. A failed download is not recognised as a blocked build environment the way Maven's is; it is a failed check. Tried so far: one Java project with one Gradle project, through `verrun check` and the RED run. Kotlin and several projects follow the same rules and are not yet tried on a real build, so run `verrun check` before the first task.
+**Maven.** Init reads the root `pom.xml` and looks for Java or Kotlin tests under `src/test`. It supports a single module or modules in immediate subfolders with their own POMs. GREEN runs `mvn -B -ntp clean verify`. RED selects the test class and, where relevant, its module. Verrun reads Surefire XML under `target/surefire-reports/` for modules with tests.
+
+**Gradle.** An existing Java or Kotlin build needs an executable `gradlew` and its wrapper JAR and properties under `gradle/wrapper/`, all visible to Git. Only the unchanged Gradle starter scripts in a clean wrapper-free layout qualify for the installed `gradle` command. For a wrapper project, GREEN runs `./gradlew --no-daemon --console=plain clean build`. RED selects the class with `--tests` in the relevant project's test task. The reports live in `build/test-results/test/`.
+
+Init understands literal top-level project includes and a single numeric toolchain declaration such as `jvmToolchain(17)` or `JavaLanguageVersion.of(17)`. It pins the JDK only for a single detected version of 17 or higher. Otherwise Gradle starts with the shell's JDK. Check compatibility with your wrapper version. Nested projects, computed includes, composite builds, Android, Kotlin Multiplatform and a root with its own source beside subprojects can require manual settings. The separate `GRADLE_USER_HOME` keeps personal init scripts and credentials out of the build. The first check may need to download Gradle and dependencies. Add external project files such as `config/checkstyle/` to `[workspace]` if the build reads them.
+
+**Yarn and Vitest.** Existing TypeScript and JavaScript projects need a root `package.json` that declares Vitest, a Git-visible `yarn.lock`, source in a folder and at least one `*.test.*` or `*.spec.*` file. Keep `reports/` and `node_modules/` free of tracked files. The proposal preserves a tracked Yarn release under `.yarn/releases/`. It selects `yarn install --immutable` for Berry and `yarn install --frozen-lockfile` for Classic. Only the generated starter can omit the lockfile. RED passes the selected file to Vitest and writes `reports/red.xml`. GREEN runs the suite and writes `reports/junit.xml`. An npm lockfile alone does not select Yarn.
+
+### Adding a technology
+
+Add one Python module to the installed engine's `src/verrun/technologies/` package. Give it a unique integer `ORDER` and a `recognise(root, names, read, project, tracked)` function. A match proposes settings, evidence and commands. A module can also provide a starter with its own menu order. No registration list needs editing. The engine validates each proposal and controls execution and verification. Install only reviewed modules. See the [one-file plugin contract and tests](TECHNOLOGIES.md).
 
 ## Where things are
 
@@ -689,9 +773,11 @@ For Gradle, init proposes `./gradlew --no-daemon --console=plain clean build` as
 | --- | --- | --- |
 | `.verrun/verrun.toml`, `README.md`, `policies/`, `agents/`, `PROJECT.md`, `WORKFLOW.md` | The project's shared configuration, rules and role instructions. Each document replaces the engine's default of the same name | yes |
 | `.verrun/verrun.local.toml` | Your personal settings | no |
+| `.verrun/lessons.toml` | Shared project lessons, selected by role and file path | yes |
 | `.verrun/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
 | `.verrun/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |
 | `.verrun/local/cache/consumers/` | Dependencies a check downloads, kept between tasks when `cache_env` names the variable. Safe to delete | no |
+| `.verrun/local/cache/baseline/` | Reusable baseline test inventories and evidence. Safe to delete | no |
 | `../<repository>-verrun/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |
 
 The engine itself is not in your repository. In the Verrun installation, `src/verrun/prompts/` holds the prompt wording, `src/verrun/defaults/` the default settings and the generic project documents used where a project says nothing of its own, and `src/verrun/unittest_junit.py` the unittest runner.

@@ -2,83 +2,81 @@
 
 ## Unreleased
 
-- Refactor with `preserve` to keep the baseline test inventory, verify optional characterisation tests and transfer large blocks using `move_block`.
-- Choose `before_red` or `before_green` for each approved test update. Later scope extensions keep open findings and route additions to the appropriate writers.
-- Discover Yarn and Vitest alongside other one-file technology plugins. Empty repositories now also offer pytest, Gradle and TypeScript starters.
+**Upgrading** — Run `verrun approve ID --baseline` once for each open task after upgrading. Guarded modules and model prompts changed. Approval hashes now cover verification dependencies, including commit comparison and the active test report readers.
 
-- Approve additional files and exact test updates during an automatic run. Unattended requests pause at the current checkpoint without spending a correction.
-- Independent reviews track open findings by ID and must explain new blockers on later rounds. Security and code reviewers can share one correction.
-- Project lessons inform each role within a five-item, 1 KiB limit. Use `approve ID --lessons` after completion to review and explicitly accept changes.
+### Getting started and build tools
 
-- One attended `--auto` consent covers the task's build checks, including preflight, baseline and negative RED, under the same execution settings.
-- `--auto` shows its total call budget up front. Fast defaults to 8 calls and Standard to 18, including corrections. With four or more files or a security review the limits rise to 11 and 26. Override either with `--max-calls`.
-- Interactive `suggest` offers to start the chosen task with `--auto`. Enter keeps the usual approval flow.
+- `verrun init` guides you through setup and offers a first build check, even before a starter's first commit.
+- Empty repositories now offer starters for Python with unittest or pytest, Java with Maven or Gradle, and TypeScript with Yarn and Vitest.
+- `init` asks which technology to use when several match, even with `--accept-proposal`. Importing `unittest.mock` alone no longer selects unittest.
+- `setup` shows provider roles in a table, accepts names or numbers and retries invalid choices. Incomplete setup stops chained commands.
+- `init`, `setup` and `check` distinguish provider sign-in from workspace builds, highlight paths and commands, and summarize multi-module projects and Kotlin DSL scripts.
+- `doctor`, `check` and `suggest` show distinct headings and outcomes, with plain text for pipes and CI.
+- Verrun discovers proposals and starters from individual files in `src/verrun/technologies/` and orders each list independently.
+- Verrun runs installed technology modules in a separate Python process and validates their proposals, metadata and starter output. It rejects policy overrides, ambiguous JSON, missing JUnit evidence and unsafe starter paths.
+- Build settings can specify preparation steps, output paths, test patterns and report identities for external tools.
+- The pytest proposal requests xunit2 reports and uses explicit RED selectors.
+- Yarn projects can use Vitest for RED and GREEN with JUnit reports.
+- Gradle and Maven proposals use TOML dotted keys for large report maps. `init --review-checks` can update contiguous generated report rows.
 
-- Build permissions now require a matching repository, task, setup, operation and execution mode for every process and runtime probe, including subruns.
-- Build configurations can define preparation steps, output paths, test patterns and report identities for external tools.
-- Refactoring contracts support preserved behaviour, exact block moves and explicit timing for approved test updates.
+### Automatic runs and scope
 
-- `init` now leads through setup to an optional first build check, including on a starter before its first commit.
-- Setup shows provider roles in a table and retries invalid choices. Doctor, check and suggest have distinct headings, outcomes and plain-text fallbacks.
-- Passing `check` runs can warm the verified baseline inventory for matching tasks.
-- Interactive `suggest` can start a numbered task with the usual approvals. Enter finishes without registering one.
-- `report --stats --last N` summarizes recent activity, stop reasons, completion by scope, calls by stage and adopted or verified deliveries.
+- In interactive `verrun suggest`, choose a number to start a task or press Enter to finish without registering one. The next question offers `--auto` and defaults to the usual approvals.
+- At a terminal, `--auto` asks once before the first model call for permission to run the command's build checks, including preflight, baseline checks and the negative RED control.
+- Every build process and runtime probe, including subruns, checks that permission covers the repository, task, setup, operation and execution mode.
+- `--auto` shows its total model call budget up front, including corrections. Fast allows 8 calls and Standard 18. Four or more files or a security review raise these limits to 11 and 26. Set your own limit with `--max-calls N`.
+- Without enforced OS isolation, unattended runs stop before spending model calls. `new --auto` stops before registration and `run-all` before starting a task. Batch previews remain available.
+- `run-all` returns a nonzero exit status if any selected task remains incomplete, even when its individual command returned zero.
+- Scopes over six files require an owner decision. Interactive plan revisions also ask before the second and each later round.
+- When a model returns `SCOPE_REQUIRED`, interactive `--auto` shows the additional files or exact test updates for approval. It keeps existing work and open findings and sends additions to the appropriate writers. Unattended requests pause without spending a correction.
+- Refinement reserves up to four of eight context slots for existing tests that match the request, giving rarer words more weight. It also lists further test paths and falls back to Python when ripgrep is unavailable.
+- Refinement suggests tests and documentation that frequently changed alongside the proposed source files in local Git history.
+- For large changes, the refiner can name up to 16 production or documentation files and 16 test files. Plans distinguish read-only tests, new files, additions and exact updates, including relevant edge cases.
+- Verrun's own project roles now ask for all affected tests, exact test updates and verification of behaviour-preserving refactors.
 
-- Refinement suggests test and documentation files that often changed with the proposed source files in local Git history.
-- Scopes over six files stop for an owner decision. Interactive plan revisions ask before the second and later rounds.
-- Follow-up reviews show changes since the previous review alongside the full candidate diff.
-- After GREEN and a review correction limit, interactive `resume ID` offers one more targeted correction under the usual model budget and checks.
-- `worktree ID` shows local check commands and open blocking findings.
-- `resume ID --from-commit SHA` archives the old attempt and verifies a local proposal through fresh checks, review and final approval.
+### Refactoring and test updates
 
-- GREEN checks the original test inventory alongside the candidate on a cold run and reuses matching, hash-verified baseline evidence on later runs. Each GREEN keeps its own evidence.
+- The refiner sees the registered task kind and looks for assertions affected by changed business rules. Interactive `--auto` presents the exact replacements for a single approval.
+- `verrun new refactor` can use `preserve` without a failing RED test. Optional additive characterisation tests must pass on the original code and again in full GREEN, which must retain the complete baseline test inventory.
+- `move_block` transfers code blocks larger than 16,000 characters verbatim using the `<<MOVED_BLOCK>>` placeholder, including mixed line endings.
+- Each approved change to existing test lines can specify `test_updates.phase` as `before_red` or `before_green`. An explicit phase takes precedence over marker detection. The negative control replays the locked RED tests after checking that GREEN contains exactly the approved updates.
 
-- `--auto` verifies the approved commit, its parent and contents on the local task branch before reporting success, including when resuming a completed task.
+### Reviews and project lessons
 
-- Unattended `new --auto` stops before registration and `run-all` stops before starting a task without enforced isolation. Batch previews remain available.
+- Reviewers reserve blockers for concrete defects, requirement violations, security issues and missing test evidence. Style preferences are notes.
+- Plan and final reviewers track open findings by ID, such as `CR-001`. Later reviews must close them explicitly and mark new blockers as `introduced` or `missed`.
+- When the budget covers both reviews, security and code reviewers assess the same verified candidate and their findings go to the writers in one correction round.
+- Follow-up reviews show the changes since the last review alongside the full candidate diff.
+- Final reviewers explain the rule behind a failure. Writers check related cases and correct the cause within the approved scope.
+- Final reviewers see complete earlier blocking findings, newest first, before shortened reports. When the 2,048-byte limit is reached, a count replaces the oldest omitted findings.
+- `--auto` can reserve one extra correction within the call limit when all earlier findings are resolved and one or two new findings need regression tests. Earlier findings still count across build fixes and longer reviews, and all must fit the evidence limit.
+- After GREEN and the review correction limit, interactive `verrun resume ID` offers one more targeted correction under the usual call budget, checks and independent review.
+- Each model call can use up to five relevant lessons from `.verrun/lessons.toml`, selected by role and file path within a total of 1 KiB.
+- Interactive `--auto` offers to save new lessons with one confirmation after verifying the local commit. Declining leaves the lessons file untouched.
+- After a task completes, `verrun approve ID --lessons` shows the proposed lesson and usage changes for owner approval. Lessons unused for 30 tasks can be retired. The file changes only after confirmation.
 
-- `init` asks which checks to use when several technologies match, including with `--accept-proposal`. Importing `unittest.mock` alone no longer selects unittest.
+### Diagnosing engine tasks
 
-- Align Verrun’s project roles on all affected test files, exact test updates and verification of behavior-preserving refactors. Open tasks in this repository need fresh baseline approval.
+- `verrun report ID --debug [--json]` shows saved task progress, stop category, test counts, engine digests and open finding IDs without writing files or exposing raw notes.
+- A contract test checks that each discovered starter includes its build inputs, writable source and tests in the first workspace.
 
-- In a terminal, `--auto` asks once per command to run build checks before the first model call. Unattended runs stop before spending calls when enforced OS isolation is unavailable.
+### Verification, delivery and reports
 
-- Validate installed technology proposals, metadata and starter output at the engine process boundary; refuse policy overrides, ambiguous JSON, missing JUnit evidence and unsafe starter paths.
-
-- Workflow and reverify now validate the same checkpoint bindings and complete evidence manifests before reuse. A changed, extra or linked file blocks review. This policy change requires fresh baseline approval.
-
-- Reverify changed tests or a rebased candidate on an unplanned RED route with fresh human binding, RED, GREEN, baseline inventory and independent review; park changed scope, stale refinement and unsupported routes. Guard reverify and its comparison dependency in approval hashes; existing approvals require renewal. Match historical commits by exact content and parent rather than a copied candidate trailer.
-
-- `verrun reverify ID --from-commit SHA` records separate immutable attempts, reuses checked same-parent evidence, and runs new GREEN and independent review for production-only edits. Changed tests or parent park for fresh approval and verification; VERIFIED is not final approval.
-
-- Propose pytest xunit2 checks with explicit RED selectors and isolate installed proposal extensions in a child interpreter; require fresh human approval and new evidence after baseline-parent drift.
-
-- Compare logical baseline test inventories, repeat negative RED after GREEN, and harden check environments and process cleanup. Unattended candidate checks are blocked without OS isolation; guarded check changes require fresh approvals.
-
-- Test evidence is read once, checked against each suite and aggregate counter, and bound to original and redacted SHA-256 digests. Inconsistent reports stop verification. Approval hashes include enforcement imports and active evidence readers; open tasks need fresh baseline approval.
-
-- `run-all` returns a nonzero exit status when any selected task remains incomplete, even if the individual command returned zero.
-
-- Gradle and Maven proposals render larger report maps as TOML dotted keys; review-checks safely updates contiguous generated report rows.
-
-- `init`, `setup` and `check` now distinguish sign-in from workspace builds, highlight commands and paths, and summarize multi-module projects and Kotlin DSL scripts. Provider selection accepts names or numbers and retries mistakes. Incomplete setup stops chained commands.
-
-- Test copies preserve the executable bit of edited files, so `--compare-commit` accepts the mode kept by `verrun commit`.
-
+- GREEN checks the original test inventory alongside the candidate on a cold run. Later runs can reuse matching, hash-verified baseline results and keep their own evidence copies.
+- A passing `verrun check` can supply the baseline test inventory for matching tasks.
+- GREEN compares logical test methods with the baseline and repeats the negative RED control on the original production code for accepted RED tests.
+- Build checks use a restricted environment and clean up child processes on interruption.
+- Verrun reads each test report once, checks suite and aggregate counts, and records SHA-256 digests of both the original and redacted reports. Inconsistent counts stop verification.
+- The workflow and `verrun reverify` check the same checkpoint bindings and complete evidence manifests before reuse. Changed, extra or linked evidence files block review.
+- `verrun worktree ID` shows local check commands and open blocking findings.
+- `verrun resume ID --from-commit SHA` archives the previous attempt and takes a local proposal through fresh checks, independent review and final approval.
+- `verrun reverify ID --from-commit SHA` records an immutable attempt. Identical content and parent allow reuse of checked evidence. Production-only edits trigger fresh GREEN and independent review. Final approval remains separate from a `VERIFIED` result.
+- For changed tests or a new parent, re-verification on a RED route without a plan requires fresh owner approval, RED, GREEN, baseline inventory and independent review. Changed scope, stale refinement and unsupported routes pause for a decision.
+- Historical commit comparisons check exact content and parent, so a copied candidate trailer cannot establish a match.
+- Test copies preserve executable permissions on edited files, matching the mode kept by `verrun commit`.
+- `--auto` verifies the approved commit, parent and contents on the local task branch before reporting success, including when resuming a completed task.
 - `verrun report ID --compare-commit SHA` compares a local commit with the saved candidate and shows GREEN and final approval separately.
-
-- Add a proposal or starter in one installed technology module. Verrun checks the module contract and orders proposals and starters independently.
-
-- Earlier review findings now count toward the extra correction even after intervening build fixes or more than three review rounds. All findings must still fit the reviewer's evidence limit.
-
-- With `--auto --max-calls N`, Verrun can reserve one extra review correction when all earlier findings are resolved and one or two new findings need regression coverage. The call limit stays fixed. Open tasks need fresh baseline approval after this change to review prompts and approval rules.
-
-- Refinement highlights existing tests to inspect before scope approval. Plans distinguish read-only tests, new files, additions and exact approved updates, and consider relevant edge cases. Open tasks need a new baseline approval after this prompt change.
-
-- Final reviewers now describe the rule behind a failure. During correction, writers look for a related case and address the cause within the approved scope. The new prompts require a fresh baseline approval for open tasks after upgrade.
-
-- Refinement discovery now reserves up to four of its eight context places for test files whose text holds the request's words, rarer words counting more, so the refiner sees the existing tests that assert the behaviour a request changes; the excerpts are made as before and no prompt changes. Guarded modules changed, so every open task needs `verrun approve ID --baseline` once.
-- The final reviewer now sees the blocking findings of the earlier correction rounds whole, newest round first and one per line, before the shortened reports. When they do not fit the 2048-byte limit, whole findings are left out from the oldest round first and one line says how many.
+- `verrun report --stats --last N` summarizes recent activity, stop reasons, completion by scope, calls by stage and adopted or verified deliveries.
 
 ## 0.1.7 (preview), 2026-12-19
 

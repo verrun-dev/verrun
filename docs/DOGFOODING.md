@@ -47,6 +47,37 @@ approval, a scope, a test requirement or a model-call limit, and a task cannot b
 RED and GREEN run in a copy made from the workspace files alone. Your working tree, your index and the branch you
 are on are not touched, and nothing is merged or pushed. Read `verrun/ID`, then merge it yourself.
 
+## Diagnosing a stop
+
+With a controller that supports `--debug`, substitute the actual task ID and run these from the target repository.
+
+```sh
+verrun report F001 --debug
+verrun report F001 --debug --json
+verrun status F001
+```
+
+The debug view reads saved state and local call records, so it also works while a task holds the lock.
+It writes no report, starts no model and runs no build. It shows the current controller digest and the
+last recorded call's digest, up to eight recent stages, the stop category, the stage to resume, corrections,
+test counts and open findings by phase. A changed digest is a reason to check which controller ran the task.
+The latest test counts can come from RED. They do not certify a complete GREEN. Missing values are
+`unknown` in the terminal and `null` in JSON. Review the metadata before sharing it.
+
+To reproduce a problem, start with a small synthetic fixture. Capture the observed stage, expected transition
+and a regression test. For example, while developing this controller, run the following targeted tests.
+
+```sh
+python3 -B tests/test_debug_report.py -v
+python3 -B tests/test_starter_contract.py -v
+```
+
+The second command checks each discovered starter's first workspace, preparation inputs and classification
+without installing dependencies. A failing subtest names its module. Run actual technology builds separately
+in disposable projects with `verrun check`. Turn a reproduced defect into a small `verrun new bug` request
+for the installed controller. Include the test file, intended engine files and any user-visible changelog entry.
+Check the resulting branch against the original reproduction before merging.
+
 ## Checking it afterwards
 
 Every model call stores a digest of the controller code that made it.
