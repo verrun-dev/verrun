@@ -10,7 +10,10 @@ from threading import Event, Lock
 import time
 
 from .cli import cli
-from .provider_cli import AntigravityCli, ClaudeCli, CodexCli, structured, tool_activity
+from .provider_adapters import structured, tool_activity
+from .provider_adapters.claude import ClaudeCli
+from .provider_adapters.codex import CodexCli
+from .provider_adapters.gemini import AntigravityCli
 from .provider_contract import AgentResult, ProcessResult, requested_effort
 from .core import Blocked, VerrunError, require
 from . import progress as ticker

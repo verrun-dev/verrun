@@ -1,0 +1,13 @@
+# Transport spellings only, read from the installed package. No account or sandbox settings.
+[codex]
+output = "--json"
+schema = "--output-schema"
+
+[claude]
+output = "--output-format"
+schema = "--json-schema"
+
+[gemini]
+input = "--input-format"
+output = "--output-format"
+schema = "--json-schema"

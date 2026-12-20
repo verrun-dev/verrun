@@ -1,6 +1,7 @@
 """Adapters may change their wire format without owning authorization, or running project code."""
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,8 +19,22 @@ class ProviderBoundaryTest(unittest.TestCase):
         for name in ("codex", "claude", "gemini"):
             adapter = providers.ADAPTERS[name]
             for operation in ("command", "parse", "prompt"):
-                self.assertEqual(getattr(adapter, operation).__module__, "verrun.provider_cli")
-        self.assertIn("provider_cli.py", guarded_sources())
+                self.assertEqual(getattr(adapter, operation).__module__, f"verrun.provider_adapters.{name}")
+            self.assertIn(f"provider_adapters/{name}.py", guarded_sources())
+
+    def test_transport_flags_are_data_and_cannot_change_the_permission_mode(self):
+        from verrun.provider_adapters import FORMAT_FILE, format_flags
+        normal = tomllib.loads(FORMAT_FILE.read_text())
+        self.assertEqual(format_flags("claude")["schema"], "--json-schema")
+        with patch("verrun.provider_adapters.FORMAT_FILE", Path(self.enterContext(
+                tempfile.TemporaryDirectory())) / "cli.toml") as path:
+            for value in ("--dangerously-skip-permissions", "--model", "--schema --allow", "--output"):
+                path.write_text('[claude]\noutput = "--output-format"\nschema = "' + value + '"\n')
+                with self.assertRaises(Blocked):
+                    format_flags("claude")
+            path.write_text('[claude]\noutput = "--output-format"\nschema = "--output-schema"\n')
+            self.assertEqual(format_flags("claude")["schema"], "--output-schema")
+        self.assertEqual(normal["claude"], format_flags("claude"))
 
     def test_an_adapter_alone_cannot_register_a_project_selected_provider(self):
         source = (ROOT / ".verrun/verrun.toml").read_text()

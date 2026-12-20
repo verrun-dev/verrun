@@ -17,6 +17,7 @@ from .cli import cli
 from .core import (STAGE_ROLES, Blocked, VerrunError, assigned_role, atomic_write, cross_provider,
                    independent_reviewers, load_config, profile, require, safe_path)
 from .display import PURPOSE, TOOLS, VIEWERS, find_tool, install_hint, settings
+from .provider_adapters import format_flags
 from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED, SIGNED_IN, UNVERIFIED,
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import build_folder_problem, check_programs, enumerate_source, git_read
@@ -25,9 +26,9 @@ from . import progress, ui
 
 
 EXPECTED_FLAGS = {
-    "codex": ["--ignore-user-config", "--sandbox", "--output-schema", "--json", "--ephemeral", "--model"],
-    "claude": ["--restricted", "--tools", "--strict-mcp-config", "--json-schema", "--effort", "--permission-prompts"],
-    "gemini": ["--sandbox", "--input-format", "--output-format", "--settings", "--json-schema", "--model"],
+    "codex": ["--ignore-user-config", "--sandbox", *format_flags("codex").values(), "--ephemeral", "--model"],
+    "claude": ["--restricted", "--tools", "--strict-mcp-config", format_flags("claude")["schema"], "--effort", "--permission-prompts"],
+    "gemini": ["--sandbox", *format_flags("gemini").values(), "--settings", "--model"],
 }
 MINIMUM = {"codex": (0, 173, 0), "claude": (2, 1, 321), "gemini": (1, 5, 23)}
 LOCAL_FILE = ".verrun/verrun.local.toml"
