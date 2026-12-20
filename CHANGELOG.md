@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Assign roles to an opt-in loopback model server with bounded read-only snapshot tools and schema-checked replies.
+
 - Validate nested XML suites, Go test event streams and TRX results, including the totals and the exact failed test.
 
 **Upgrading** — Run `verrun approve ID --baseline` once for each open task after upgrading. Guarded modules and model prompts changed. Approval hashes now cover verification dependencies, including commit comparison and the active test report readers.

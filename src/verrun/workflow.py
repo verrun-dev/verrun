@@ -28,6 +28,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      allows_multiple_test_folders, plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
+from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -778,7 +779,7 @@ class Workflow(Rules):
         name = choice.get("model") or self.cfg["providers"][provider].get("default_model")
         require(name, f"Set default_model for {provider} in verrun.toml or pass --model")
         moved = {**model, "provider": provider, "model": name}
-        if provider == "gemini":
+        if provider in {"gemini", "local"}:
             moved.pop("effort", None)
         elif moved.get("effort") == "ultra" and provider != "codex":
             moved["effort"] = "high"
@@ -796,7 +797,7 @@ class Workflow(Rules):
         if not choice:
             return None
         require(choice["provider"] in self.cfg["providers"]
-                and re.fullmatch(r"[A-Za-z0-9._-]+", choice["model"] or "default"), "Invalid provider or model")
+                and valid_model(choice["provider"], choice["model"] or "default"), "Invalid provider or model")
         previous, self.data["provider_override"] = current, choice
         pipeline = self.cfg["pipelines"][self.pipeline]
         if pipeline.get("independence", "provider") == "provider":

@@ -944,7 +944,7 @@ def build_parser():
     sub.add_argument("--json", action="store_true", help="with --review-checks: print the differences as one JSON "
                                                          "document and never ask")
     setup_parser = commands.add_parser("setup", help="check this machine and create personal settings")
-    setup_parser.add_argument("--provider", choices=["codex", "claude", "gemini"],
+    setup_parser.add_argument("--provider", choices=sorted(ADAPTERS),
                               help="use one signed-in provider for every role, with separate review sessions")
     doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
     doctor.add_argument("--json", action="store_true", help=machine)
@@ -1684,7 +1684,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "suggest":
         scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
         subscription, claude = permissions(cfg, args)
-        reason = (SUBSCRIPTION_REASON if not subscription else
+        reason = (SUBSCRIPTION_REASON if not subscription and profile(cfg, suggest.ROLE)["provider"] != "local" else
                   claude_reason([suggest.ROLE]) if not claude and profile(cfg, suggest.ROLE)["provider"] == "claude"
                   else None)
         if not args.json:
