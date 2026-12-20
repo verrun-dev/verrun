@@ -127,6 +127,116 @@ class PythonProject(unittest.TestCase):
         return [(record["gate"], record["passed"]) for record in self.records]
 
 
+class AutoBuildConsentTest(PythonProject):
+    """Use the CLI's real flow factory and checks. Only provider calls and the owner's terminal are simulated."""
+
+    def automatic(self, *args, answer="y\n", terminal=True):
+        output = StringIO()
+        self.questions = []
+
+        def reply(question):
+            self.questions.append((question, list(self.models.stages)))
+            return answer
+
+        def present():
+            return terminal() if callable(terminal) else terminal
+
+        with patch.object(app.Providers, "ready", return_value=None), \
+                patch.object(app.Providers, "invoke", side_effect=self.models.invoke), \
+                patch.object(app, "terminal_answer", side_effect=reply), \
+                patch.object(app, "at_terminal", side_effect=present), \
+                patch.object(app, "both_streams_terminal", side_effect=present), \
+                redirect_stdout(output), redirect_stderr(output):
+            code = app.main([*args, "--auto", "--subscription-only", "--authorize-claude"], self.root)
+        return code, output.getvalue()
+
+    def test_one_yes_precedes_source_check_and_models_and_reaches_local_commit(self):
+        def preflight(*args, **kwargs):
+            self.assertEqual(len(self.questions), 1)
+            self.assertEqual(self.models.stages, [])
+            return run(*args, **kwargs)
+
+        run = app.check.run
+        with patch.object(app.check, "run", side_effect=preflight) as check:
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--max-calls", "4")
+        self.assertEqual(code, 0, output)
+        check.assert_called_once()
+        (question, stages), = self.questions
+        self.assertIn("UNITTEST", question)
+        self.assertIn("generated code", question)
+        self.assertEqual(stages, [])
+        self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"])
+        state = self.state()
+        self.assertEqual(state["stage"], "COMPLETED")
+        self.assertTrue(state["gates"][-1]["negative_red"]["accepted"])
+        self.assertEqual(set(state["approvals"]), {"baseline", "final"})
+        self.assertTrue(all(item["actor"].startswith("automatic") for item in state["approvals"].values()))
+        self.assertIn(FIX, self.git("show", f"verrun/F001:{PRODUCTION}") + "\n")
+
+    def test_decline_empty_answer_and_unattended_resume_stop_before_any_checks_or_models(self):
+        with patch.object(app.check, "run") as preflight, patch.object(Quality, "process") as process:
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--check",
+                                          "--max-calls", "4", answer="n\n")
+            self.assertEqual(code, app.STOPPED, output)
+            self.assertIn("resume F001 --auto --max-calls 4", output)
+            for answer in ("\n", "", "maybe"):
+                code, output = self.automatic("resume", "F001", answer=answer)
+                self.assertEqual(code, app.STOPPED, output)
+                self.assertEqual(len(self.questions), 1)
+            for flags, terminal in [((), False), (("--non-interactive",), True)]:
+                code, output = self.automatic("resume", "F001", *flags, terminal=terminal)
+                self.assertEqual(code, app.STOPPED, output)
+                self.assertIn("OS isolation", output)
+                self.assertEqual(self.questions, [])
+            preflight.assert_not_called()
+            process.assert_not_called()
+        self.assertEqual(self.models.stages, [])
+        self.assertEqual(self.state()["stage"], "BACKLOG")
+        self.assertEqual(self.state()["approvals"], {})
+
+    def test_no_check_still_asks_and_a_new_command_needs_a_new_yes(self):
+        with patch.object(app.check, "run") as preflight:
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding",
+                                          "--no-check", "--max-calls", "1")
+            self.assertEqual(code, app.STOPPED, output)
+            self.assertEqual(len(self.questions), 1)
+            self.assertEqual(self.models.stages, ["refine"])
+            preflight.assert_not_called()
+        code, output = self.automatic("run", "F001", answer="n\n")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.models.stages, ["refine"])
+        self.assertEqual(self.state()["approvals"], {})
+        code, output = self.automatic("resume", "F001", "--max-calls", "4")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+
+    def test_losing_the_terminal_after_writing_tests_stops_before_red(self):
+        with patch.object(Quality, "process") as process:
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--no-check",
+                                          terminal=lambda: "tests" not in self.models.stages)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.models.stages, ["refine", "tests"])
+        self.assertIn("OS isolation", output)
+        process.assert_not_called()
+        code, output = self.automatic("resume", "F001", "--max-calls", "4")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"])
+
+    def test_interactive_setting_off_stops_before_preflight_even_with_a_terminal(self):
+        (self.root / ".verrun/verrun.local.toml").write_text("[verrun]\ninteractive = false\n")
+        with patch.object(app.check, "run") as preflight:
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--check")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("OS isolation", output)
+        self.assertEqual(self.questions, [])
+        self.assertEqual(self.models.stages, [])
+        preflight.assert_not_called()
+
+
 class WholeFlowTest(PythonProject):
     def test_a_sentence_becomes_a_tested_local_commit_with_real_red_and_green(self):
         self.assertFalse((self.root / ".verrun/prompts").exists(), "the project holds no Verrun prompt")

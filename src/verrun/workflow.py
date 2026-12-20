@@ -719,6 +719,7 @@ class Workflow(Rules):
         self.last_deliverable = None  # where the latest invoke saves or found its deliverable
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.auto = False  # --auto was typed on this command; never saved
+        self.build_terminal = None  # set only after the owner grants this command permission to run checks
         self.extra_allowed = None  # set by an automatic run: whether it says yes to n calls beyond the approved
         self.session = []  # the model calls this command has started, apart from the task's earlier ones
         self.counting = threading.Lock()
@@ -1782,11 +1783,16 @@ class Workflow(Rules):
                 self.data.pop(stale, None)
             self.data["approvals"].pop("final", None)
 
+    def require_attended_build(self):
+        if self.auto:
+            self.quality.attended = bool(self.build_terminal and self.build_terminal())
+        require(self.quality.attended,
+                "Unattended candidate checks require enforced OS isolation; use an attended run")
+
     def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
-            require(self.quality.attended,
-                    "Unattended candidate checks require enforced OS isolation; use an attended run")
+            self.require_attended_build()
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
@@ -1863,6 +1869,7 @@ class Workflow(Rules):
                 inventory_before = read_manifest(inventory_base, inventory_names)[1]
                 inventory_evidence = evidence / "baseline-inventory"
                 inventory_evidence.mkdir()
+                self.require_attended_build()
                 baseline_quality = Quality(self.cfg, cache=self.quality.cache)
                 baseline_records = baseline_quality.green(self.task, inventory_base, inventory_evidence, original, {})
                 require(bool(baseline_records) and all(r["passed"] and not r.get("missing") for r in baseline_records),
@@ -1883,6 +1890,7 @@ class Workflow(Rules):
                 negative_evidence = evidence / "negative-red"
                 negative_evidence.mkdir()
                 task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
+                self.require_attended_build()
                 control_quality = Quality(self.cfg, cache=self.quality.cache)
                 control = control_quality.red(task, negative, negative_evidence)
                 found = {json_sha(item) for record in control for item in record.get("red_tests", [])}

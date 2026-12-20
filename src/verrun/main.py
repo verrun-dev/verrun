@@ -42,8 +42,8 @@ Two commands to remember:
   new "what you want"   start a task and answer its questions
   status                where every task is, and the exact command that comes next
 
-Add --auto to new, run or resume and the command answers the approvals itself, up to a local commit
-on verrun/ID. It stops for you at anything unexpected, and merging is still yours.
+With --auto, allow build checks once at the terminal before the first model call. Verrun can then
+approve the work through a local commit on verrun/ID. It stops when it needs your decision.
 
 Everyday:
   new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
@@ -122,6 +122,11 @@ def at_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def interactive_enabled(cfg, args):
+    choice = getattr(args, "interactive", None)
+    return cfg["verrun"].get("interactive", True) if choice is None else choice
+
+
 CHECK_BY_DEFAULT = "[CHECK] Checking the project before the first model call. --no-check skips it."
 
 
@@ -159,9 +164,9 @@ AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk de
 PERSON_RISKS = {"deep"}
 
 
-AUTO_HELP = ("answer the approvals for this one command and end in a local commit on verrun/ID; nothing is "
-             "merged or pushed, and it stops for a person at anything unexpected; a change of existing test "
-             "lines is asked of the owner at a terminal and stops the run elsewhere")
+AUTO_HELP = ("ask once at the terminal to run build checks before the first model call, then automate "
+             "approvals through a local commit on verrun/ID. Unattended checks require OS isolation. "
+             "A change of existing test lines is asked of the owner at a terminal and stops the run elsewhere.")
 MAX_CALLS_HELP = ("with --auto: the most model calls the task may use in total; by default the planned ones and "
                   "one round more, a plan revision or a correction with its reviews")
 
@@ -186,6 +191,38 @@ class Auto:
     typed: str                 # the command as the owner typed it
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
     person: bool = False       # the owner sits at this command's terminal and interactive use is on
+    build_consent: tuple[Path, str, str] | None = None
+
+    def allow_builds(self, flow):
+        """Bind one terminal answer to this task and build setup across chained CLI steps."""
+        if not self.person or not flow.cfg["verrun"].get("interactive", True) or not at_terminal():
+            progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
+                         f"Continue in an interactive terminal with {views.command(flow, 'resume', *self.flags())}")
+            return False
+        key = flow.task["id"]
+        binding = (flow.root, key, readiness.setup_digest(flow.cfg))
+        if self.build_consent is not None:
+            if binding != self.build_consent:
+                progress.say("[VERRUN] The task or build settings changed after consent. Start the command again.")
+                return False
+            return True
+        quality = flow.cfg["quality"]
+        checks = ", ".join(item["name"] for item in [*quality.get("derived", []), *quality["checks"]])
+        question = (f"\n{key} · Build checks in {progress.printable(str(flow.root))}\n"
+                    f"  .verrun/verrun.toml · RED, {checks}\n"
+                    "  Project commands can run generated code with your account's permissions.\n"
+                    "  This covers the source, candidate, derived files and repeat checks.\n"
+                    "Allow build checks for this command only? [y/N] ")
+        try:
+            accepted = affirmative(terminal_answer(question))
+        except Blocked:
+            accepted = False
+        if not accepted or not at_terminal():
+            progress.say("[VERRUN] Build permission was not granted. To continue in a terminal, run "
+                         f"{views.command(flow, 'resume', *self.flags())}")
+            return False
+        self.build_consent = binding
+        return True
 
     def flags(self):
         """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""
@@ -982,10 +1019,7 @@ def flow_for(root, cfg, task, state, args):
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
     flow = Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
-    interactive = getattr(args, "interactive", None)
-    if interactive is None:
-        interactive = cfg["verrun"].get("interactive", True)
-    flow.quality.attended = bool(interactive and at_terminal() and not getattr(args, "auto", False))
+    flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not getattr(args, "auto", False)
     return flow
 
 
@@ -1219,11 +1253,11 @@ def auto_result(flow):
     return STOPPED
 
 
-def start(root, cfg, flow, screen, args, session, typed, carried=None):
+def start(root, cfg, flow, screen, args, session, typed, auto=None):
     """At a terminal, `new` goes on from the registered sentence: one question before the first model call,
     the scope approval, which also covers the planned calls, and the final approval. Every no stops here
     with the task saved, and the step-by-step commands still work from wherever it stopped."""
-    key, auto = flow.task["id"], args.auto
+    key = flow.task["id"]
     step = views.next_step(flow)
     stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
     flags = ["--" + name for name in ("subscription-only", "authorize-claude") if getattr(args, name.replace("-", "_"))]
@@ -1255,7 +1289,7 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     if claude:
         flow.providers.claude = True
         flags.append("--authorize-claude")
-    code = main(["refine", key, *flags, *checking], root, session=session, chained=True, typed=typed, carried=carried)
+    code = main(["refine", key, *flags, *checking], root, session=session, chained=True, typed=typed, carried=auto)
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
@@ -1266,8 +1300,8 @@ def start(root, cfg, flow, screen, args, session, typed, carried=None):
     screen.markdown(flow.spec_path.read_text())
     print(flush=True)
     if auto:
-        flags += ["--auto", *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else [])]
-    return main(["run", key, *flags], root, session=session, typed=typed)
+        flags += auto.flags()
+    return main(["run", key, *flags], root, session=session, typed=typed, carried=auto)
 
 
 def before_first_call(flow, root, cfg, local, args):
@@ -1364,7 +1398,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     session: the model calls of the command the owner typed, shared by the commands it runs in turn.
     chained: this command is one of those, so the next one says what there is to say.
     typed: the command the owner typed, when this one was started by it.
-    carried: the Auto of that command, for a step it runs that has no --auto of its own (the refinement)."""
+    carried: the Auto shared by all steps of a single command, including its refinement."""
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         build_parser().print_help()
@@ -1384,7 +1418,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     wants_auto = getattr(args, "auto", False)
     limit = getattr(args, "max_calls", None)
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
-    auto = Auto(typed, limit) if wants_auto else carried
     session = [] if session is None else session
     # init and setup prepare the checkout the owner stands in, a linked worktree included. Task commands keep
     # working on Verrun's own checkout for its own repository and its worktrees, as before.
@@ -1434,6 +1467,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                       f"{cmd} models. " + initialize.NO_CHECKS)
     cfg = load_config(root / ".verrun/verrun.toml")
     load_tasks(root, cfg)
+    auto = carried
+    if wants_auto and auto is None:
+        auto = Auto(typed, limit, person=interactive_enabled(cfg, args) and at_terminal())
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False))
     local = safe_path(root, cfg["verrun"]["local_directory"])
@@ -1724,6 +1760,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 prior = cfg["tasks"].get(dependency)
                 require(prior and State(safe_path(local, prior["id"]), prior).data["stage"] == "COMPLETED",
                         f"Dependency {dependency} is not complete")
+            if auto and isinstance(flow.quality, Quality):
+                if not auto.allow_builds(flow):
+                    return STOPPED
+                flow.build_terminal = at_terminal
             if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
                 was = flow.data["stage"]
                 state.move(flow.data["resume_stage"], "Explicit resume")
@@ -1748,13 +1788,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
                       f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
                 return 1
-            interactive = getattr(args, "interactive", None)
-            if interactive is None:
-                interactive = cfg["verrun"].get("interactive", True)
+            interactive = interactive_enabled(cfg, args)
             if auto:
-                # A risk only a person approves is asked of the owner when they are there; --non-interactive,
-                # interactive = false or no terminal keep the stop.
-                auto.person = bool(interactive) and at_terminal()
                 # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
                 interactive = True
                 if direct:

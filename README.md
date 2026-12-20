@@ -96,7 +96,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 | Start a project from nothing | `git init` in an empty folder, then `verrun init` and choose the Python or Maven starter |
 | Know that the build works before a model is called | `verrun check`, or add `--check` to `verrun new` |
 | Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
-| Let a task run without questions | `verrun new bug "..." --auto --max-calls 7`, see below |
+| Automate a task after allowing its build checks | `verrun new bug "..." --auto --max-calls 7`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
 | Continue a task that stopped | `verrun resume F001` |
 | Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
@@ -113,7 +113,9 @@ Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 verrun new bug "add subtracts instead of adding" --auto --max-calls 7
 ```
 
-`--auto` answers the approvals for that one command and ends in the local commit. `--max-calls` is a hard limit. This is the output of the repository's own example test, which uses stand-in models, shortened and with explanations added:
+Run this in an interactive terminal. Before the first check or model call, Verrun asks once for permission to run project commands, including generated code, with your account's permissions. A yes covers this command through the local commit. `--max-calls` is a hard limit. Unattended runs require enforced OS isolation and stop before spending model calls when it is unavailable.
+
+The repository's example uses stand-in models. Its shortened output shows the steps after you give permission.
 
 ```text
 [MODEL] F001 · refine · turns your description into a specification and proposes the scope
@@ -127,7 +129,7 @@ verrun new bug "add subtracts instead of adding" --auto --max-calls 7
          Nothing was merged or pushed: read it, then merge it yourself.
 ```
 
-It stops and saves the task when something needs a person, such as a build that fails without the change, a limit that is reached or an existing test that must change while interactive terminal use is off. At an interactive terminal, Verrun shows the changed lines and continues after you approve them. `verrun resume F001 --auto` continues from there.
+Verrun saves the task if a build fails on the original source or a limit is reached. It still asks you to approve changes to existing test lines and decisions on deep-risk tasks. A new `verrun resume F001 --auto` asks for build permission again.
 
 ## How it works
 

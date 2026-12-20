@@ -112,7 +112,11 @@ verrun new docs "Add a README example showing how to read all Set-Cookie values 
 verrun resume F001 --auto
 ```
 
-`--auto` answers the approvals for the command it is typed on: the first model call, the scope with its planned calls, the plan in the Standard pipeline, and the verified candidate. It ends with the candidate as one local commit on `verrun/F001`. Nothing is merged or pushed, so reading that branch and merging it is where you decide.
+In an interactive terminal, `new`, `run` and `resume` with `--auto` ask once for permission to run the project's build checks. Answer `y` before the first check or model call. Project commands can run generated code with your account's permissions. Enter or a refusal stops the command with exit code 2 and keeps the task for a later `resume`.
+
+The permission covers the source check, RED, GREEN, derived files and repeated checks for this task and build setup. It expires when the command ends. A new `resume --auto` asks again. `--no-check` skips only the preliminary source check. A cached source check also leaves the permission question in place.
+
+Verrun then handles the first model call, scope approval, planned calls, plan approval in Standard and final approval. A successful run creates one local commit on `verrun/F001`. You decide when to merge it.
 
 The approvals go through the same checks as yours and are stored as automatic, with the command. `--auto` is a flag only: no settings file can turn it on.
 
@@ -323,15 +327,15 @@ In a terminal, in a repository where Git tracks or would track nothing but `READ
 
 ### Without a terminal
 
-Where no question can be asked, as when another agent or a remote session runs the commands for you, the yes goes in the command itself:
+You can prepare the project and register a task without a terminal.
 
 ```sh
 verrun init --accept-proposal                                              # prints the proposed build and test settings, then writes them
-verrun new "What you want" --auto --max-calls 4 --subscription-only --authorize-claude
+verrun new "What you want"                                                # registers the task
 verrun status                                                              # where it stopped, and the command that continues
 ```
 
-`--accept-proposal` writes only the settings init proposes for a Maven, Gradle or Python `unittest` project and runs none of the commands in them. `--subscription-only` and `--authorize-claude` are your consents for that one command; `setup` in a terminal saves them for the project instead. Drafting README.md or AGENTS.md with a model still needs a terminal, and a task runs without them.
+`--accept-proposal` writes the proposed settings. Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `--auto` stops before the first check or model call without an interactive terminal, with `--non-interactive`, or with `interactive = false`. Continue in an interactive terminal with `verrun resume F001 --auto`, using the ID printed by `new`.
 
 `verrun init --review-checks` shows how the accepted checks in `.verrun/verrun.toml` differ from what init would propose for the repository today, for a project that accepted an older proposal. It runs today's proposal exactly as init does, runs no command of the project and calls no model, and compares only the keys of each `[[quality.checks]]` entry (matched by name), `[quality.red]`, `[workspace]` and `[classification]`. Each difference is shown with `-` for your value and `+` for today's, and a sentence of why where the proposal carries evidence, for example `m2 has no test`. A check that only your file has is listed as `yours, kept` and is never proposed for removal. At a terminal it then asks once, `Change these lines in .verrun/verrun.toml? [y/N]`; on yes it replaces each differing value in the text of the file, where the value stands on one line as `key = value`, and every other line, comment and blank line stays as it was. A difference it cannot change that way is listed under `Change by hand:` with the line to write. The file is checked to be a regular file that still holds what was compared, written through a temporary file, loaded by Verrun's own loader, and put back if it does not load. Afterwards it names the open tasks, which need `verrun approve ID --baseline` once. It approves nothing. Without a terminal, or on no, nothing is written and the exit code is 0; `--json` prints the differences as one document and never asks. `verrun check` points to it when a group of reports matched no file or held no test.
 
