@@ -12,11 +12,11 @@ import unicodedata
 from dataclasses import asdict
 
 from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
-                   read_manifest, relative_path, require, sha)
+                   read_manifest, relative_path, require, safe_path, sha)
 from .providers import environment, metadata, redact, run_process
 from . import progress
 from .build_execution import LocalExecution, setup_digest
-from .evidence import InvalidEvidence
+from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
 
@@ -195,7 +195,7 @@ def add_report(report, counts, failures, selector_kind="legacy"):
                 failures.append({"suite": identity.suite, "test": identity.name,
                                  "type": case.failure_type, "kind": case.status, "message": case.message,
                                  **({"module": identity.module} if identity.module else {}),
-                                 **({"class": identity.classname, "origin": identity.origin}
+                                 **({"class": identity.classname, "origin": case.failure_origin or identity.origin}
                                     if selector_kind != "legacy" else {})})
 
 
@@ -528,6 +528,7 @@ class Quality:
         self.attended = True  # direct checks of local source; candidate workflows set this explicitly
         self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
         self.cancel = None  # set to stop the checks that run side by side when one of them cannot finish
+        self.suite_names = {}
         self.inventories = {}  # logical baseline inventory per report group
         self.cases = {}  # the tests of each group of reports read, by the name it was collected under
         self.ran = {}  # each test and its status in each check of the GREEN that runs, by check name
@@ -654,8 +655,18 @@ class Quality:
                 require(build_output(name, folders), f"Report {name} exists before its check ran, outside a build folder")
                 path.unlink()
 
-    def collect(self, directory, pattern, evidence, name, seen=None):
-        """The JUnit XML a command left where the project said it would, copied to the evidence and read."""
+    def capture_stdout(self, directory, item, result):
+        """The destination is one exact approved report path, rechecked after the process exits."""
+        if path := item.get("report_stdout"):
+            require(build_output(path, self.cfg["quality"]["build_directories"]),
+                    "report_stdout is outside the build folders")
+            try:
+                atomic_write(safe_path(directory, path), result.stdout.encode("utf-8"))
+            except (OSError, UnicodeError) as error:
+                raise Blocked(f"Could not capture report_stdout at {path}") from error
+
+    def collect(self, directory, pattern, evidence, name, seen=None, *, report_format=DEFAULT_FORMAT):
+        """Read fresh reports once, preserving hashes for both input and redacted evidence."""
         found = report_paths(directory, pattern)
         names, used = [source.name for _, source in found], set()
         counts, failures, cases, digests = dict(tests=0, failures=0, errors=0, skipped=0), [], [], {}
@@ -673,7 +684,7 @@ class Quality:
                     target = f"{number}-{base}"
                 used.add(target)
                 raw = source.read_bytes()
-                report = self.parser().parse(raw, module=module_of(shown, folders))
+                report = self.parser(report_format).parse(raw, module=module_of(shown, folders))
                 saved = redact(raw.decode("utf-8")).encode()
                 atomic_write(evidence / name / target, saved)
                 digests[target] = {"original_sha256": report.original_sha256, "saved_sha256": sha(saved)}
@@ -683,20 +694,22 @@ class Quality:
             if digests:
                 atomic_write(evidence / (name + ".digests.json"),
                              json.dumps(digests, sort_keys=True).encode())
+            self.suite_names[name] = list(dict.fromkeys(redact(suite.name) for suite in suites))
             self.cases[name] = cases
             self.inventories[name] = inventory(tuple(suites))
             return counts, failures
         except (InvalidEvidence, UnicodeError, OSError) as error:
-            raise Blocked(f"{name}: invalid JUnit XML evidence") from error
+            kind = "JUnit XML" if report_format == DEFAULT_FORMAT else report_format
+            raise Blocked(f"{name}: invalid {kind} evidence") from error
 
     def runtime(self, item, runtimes):
         return runtimes[item["java"]] if "java" in item else None
 
-    def parser(self):
-        """The JUnit reader for this project's reports, with the reading rules [quality.red] names."""
+    def parser(self, report_format=DEFAULT_FORMAT):
         rule = self.cfg["quality"].get("red", {})
-        return ReportParser(failure_text=rule.get("failure_text", "attribute"),
-                            report_identity=rule.get("report_identity", "default"))
+        return parser_for(report_format, failure_text=rule.get("failure_text", "attribute"),
+                          report_identity=rule.get("report_identity", "default"),
+                          source_prefix=rule.get("source_prefix", ""))
 
     def prepare(self, workspace, evidence, suffix=""):
         """Runs [[quality.prepare]] once in a fresh working copy, such as installing its dependencies. Returns None
@@ -749,7 +762,9 @@ class Quality:
         self.clear(workspace, [reports])
         result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()),
                                       red=True)
-        counts, failures = self.collect(workspace, reports, evidence, "red-xml")
+        self.capture_stdout(workspace, rule, result)
+        counts, failures = self.collect(workspace, reports, evidence, "red-xml",
+                                        report_format=rule.get("report_format", DEFAULT_FORMAT))
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
@@ -773,12 +788,14 @@ class Quality:
         reports = check.get("reports", {})
         self.clear(directory, reports.values())
         result, record = self.process(check["argv"], directory, evidence, name, runtime, uses)
+        self.capture_stdout(directory, check, result)
         totals = dict(tests=0, failures=0, errors=0, skipped=0)
         groups, failures, seen = {}, [], set()
         ran = self.ran[name] = []
         for label, pattern in reports.items():
             group = f"{name}-" + label.replace("/", "-")
-            counts, failed = self.collect(directory, pattern, evidence, group, seen)
+            counts, failed = self.collect(directory, pattern, evidence, group, seen,
+                                          report_format=check.get("report_format", DEFAULT_FORMAT))
             ran += self.cases.get(group, [])
             groups[label] = counts
             failures += failed
@@ -926,6 +943,7 @@ class Quality:
     def green(self, task, workspace, evidence, before, edited, derived=None):
         options = self.cfg["quality"]
         self.ran = {}
+        self.suite_names = {}
         self.inventories = {}
         checks = [check for check in options["checks"] if required(check, task)]
         records = list(derived or [])

@@ -80,5 +80,115 @@ class ContractTest(unittest.TestCase):
         self.assertNotIn("no:all", proposal["text"])
 
 
+class NativeContractTest(unittest.TestCase):
+    """A RED must fail in an approved source and pass under the same identity in GREEN."""
+
+    formats = {"junit": "xml", "go_json": "json", "trx": "trx"}
+
+    def payload(self, fmt, *, status="failure", wrong=False, corrupt=False):
+        owner = "Other" if wrong else "Calc"
+        if fmt == "go_json":
+            import json
+            events = [("start", ""), ("run", "Test1"), ("pass", "Test1"), ("run", "Test2")]
+            action = {"failure": "fail", "passed": "pass", "skipped": "skip"}[status]
+            events.extend([("output", "Test2"), (action, "Test2"), ("fail" if action == "fail" else "pass", "")])
+            return "".join(json.dumps({"Action": op, "Package": "demo/pkg", **({"Test": name} if name else {}),
+                                       **({"Output": f"    {owner}_test.go:15: [regression]"} if op == "output" else {})})
+                           + "\n" for op, name in (events[:-1] if corrupt else events))
+        failed = int(status == "failure")
+        skipped = int(status == "skipped")
+        total = 3 if corrupt else 2
+        if fmt == "trx":
+            outcome = {"failure": "Failed", "passed": "Passed", "skipped": "NotExecuted"}[status]
+            info = "<Output><ErrorInfo><Message>[regression]</Message></ErrorInfo></Output>" if failed else ""
+            return (f'<TestRun><Results><UnitTestResult testName="pkg.{owner}.Test1" outcome="Passed"/>'
+                    f'<UnitTestResult testName="pkg.{owner}.Test2" outcome="{outcome}">{info}</UnitTestResult>'
+                    f'</Results><ResultSummary outcome="{"Failed" if failed else "Completed"}">'
+                    f'<Counters total="{total}" executed="{2-skipped}" passed="{2-skipped-failed}" failed="{failed}"/>'
+                    '</ResultSummary></TestRun>')
+        message = '<failure message="[regression]"/>' if failed else '<skipped/>' if skipped else ""
+        return (f'<testsuite name="parent" tests="{total}" errors="0" failures="{failed}">'
+                f'<testsuite name="Test" tests="2" errors="0" failures="{failed}">'
+                f'<testcase classname="pkg.{owner}" name="Test1"/>'
+                f'<testcase classname="pkg.{owner}" name="Test2">{message}</testcase></testsuite></testsuite>')
+
+    def run_case(self, root, fmt, **kwargs):
+        from unittest.mock import patch
+        from verrun.core import quality_checks
+
+        path = "build/tests." + self.formats[fmt]
+        keys = {"report_format": fmt, "argv": ["runner"]}
+        source = "pkg/Calc.cs"
+        rule = {"reports": path, "selector_kind": "file_path"}
+        if fmt == "go_json":
+            source = "pkg/Calc_test.go"
+            keys["report_stdout"] = path
+            rule["source_prefix"] = "demo"
+        check = {"name": "RUNNER", "reports": {"tests": path}, **keys}
+        options = {"red": {**rule, **keys}, "checks": [check], "build_directories": ["build"]}
+        quality_checks(options)
+        quality = Quality({"quality": options})
+        task = {"test_files": [source], "red_suite": source, "red_marker": "[regression]"}
+        evidence = root / "evidence"
+
+        def process(argv, cwd, evidence, name, *args, red=False):
+            output = self.payload(fmt, **(kwargs if red else {"status": "passed"}))
+            if fmt != "go_json":
+                (root / "build").mkdir(exist_ok=True)
+                (root / path).write_text(output)
+            return ProcessResult(argv, 1 if red else 0, 0, output, ""), {"gate": name, "exit_code": int(red)}
+
+        with patch.object(quality, "process", process):
+            result = quality.red(task, root, evidence)[0]
+            if result["passed"]:
+                green = quality.check(check, root, evidence, None)
+                self.assertEqual((green["passed"], green["tests"]), (True, 2))
+                self.assertIn((result["red_tests"][0], "passed"), quality.ran["RUNNER"])
+                self.assertEqual((root / path).read_text(), self.payload(fmt, status="passed"))
+            return result["passed"]
+
+    def test_nested_xml_ndjson_and_trx_same_proof(self):
+        for fmt in self.formats:
+            with self.subTest(fmt=fmt), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.assertTrue(self.run_case(root, fmt))
+                self.assertFalse(self.run_case(root, fmt, wrong=True))
+                self.assertFalse(self.run_case(root, fmt, status="passed"))
+                self.assertFalse(self.run_case(root, fmt, status="skipped"))
+                with self.assertRaises(Blocked):
+                    self.run_case(root, fmt, corrupt=True)
+
+    def test_reject_misconfigured_or_unowned_stdout(self):
+        from verrun.core import quality_checks
+        base = {"argv": ["runner"], "reports": "build/tests.json", "report_format": "go_json"}
+        check = {**base, "name": "RUNNER", "reports": {"tests": base["reports"]}}
+        for other in ({"report_format": "other"}, {"report_format": 5}, {"report_format": "trx"},
+                      {"report_stdout": "tests.json"}, {"report_stdout": "build/*.json"},
+                      {"report_stdout": "build/../outside.json"}, {"report_stdout": "build/else.json"}):
+            for place in ("red", "checks"):
+                with self.subTest(place=place, other=other), self.assertRaises(Blocked):
+                    quality_checks({"red": {**base, **(other if place == "red" else {})},
+                                    "checks": [{**check, **(other if place == "checks" else {})}],
+                                    "build_directories": ["build"]})
+
+    def test_symlink_created_by_command_cannot_redirect_stdout(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "build/tests.json"
+            quality = Quality({"quality": {"build_directories": ["build"]}})
+            check = {"name": "GO", "reports": {"tests": path}, "report_format": "go_json",
+                     "report_stdout": path, "argv": ["runner"]}
+            (root / "unapproved").mkdir()
+
+            def process(*args):
+                (root / "build").symlink_to(root / "unapproved")
+                return ProcessResult([], 0, 0, self.payload("go_json"), ""), {}
+
+            with patch.object(quality, "process", process), self.assertRaisesRegex(Blocked, "link"):
+                quality.check(check, root, root / "logs", None)
+            self.assertEqual(list((root / "unapproved").iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

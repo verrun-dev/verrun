@@ -5,6 +5,7 @@ import tempfile
 import tomllib
 
 from .core import Blocked, load_config, relative_path, require
+from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 
 
 def object_from_pairs(pairs):
@@ -44,9 +45,13 @@ def proposal(value):
             path.write_text(value["text"], encoding="utf-8")
             config = load_config(path, include_local=False)
         quality = config["quality"]
-        reports = [path for check in quality["checks"] for path in check.get("reports", {}).values()]
-        require(reports and all(path.endswith(".xml") for path in [quality["red"]["reports"], *reports]),
-                "Proposal requires XML test reports for RED and GREEN")
+        require(any(check.get("reports") for check in quality["checks"]),
+                "Proposal requires test reports for GREEN")
+        for item in [quality["red"], *quality["checks"]]:
+            suffixes = REPORT_SUFFIXES[item.get("report_format", DEFAULT_FORMAT)]
+            paths = [item["reports"]] if item is quality["red"] else item.get("reports", {}).values()
+            require(all(path.endswith(suffixes) for path in paths),
+                    "Proposal reports must match the declared report format")
         require(value["commands"] == [" ".join(check["argv"]) for check in quality["checks"]],
                 "Proposal commands must match configured GREEN checks")
     except (KeyError, TypeError, AttributeError, ValueError, OSError) as error:

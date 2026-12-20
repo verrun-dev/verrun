@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from . import progress
 from .cli import cli
 from .classification import file_rules
+from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 
 
 class VerrunError(Exception):
@@ -54,11 +55,12 @@ QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_
                 "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare"}
 DERIVED_KEYS = {"name", "argv", "paths"}
 PREPARE_KEYS = {"name", "argv", "inputs", "outputs", "failure_output"}
-CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
-RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example",
-            "selector_kind", "failure_text", "report_identity"}
+REPORT_KEYS = {"reports", "report_format", "report_stdout"}
+CHECK_KEYS = REPORT_KEYS | {"name", "argv", "java", "uses", "output", "needs", "when"}
+RED_KEYS = REPORT_KEYS | {"argv", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example",
+            "selector_kind", "failure_text", "report_identity", "source_prefix"}
 FAILURE_TEXTS = ("attribute", "attribute_or_body")
-REPORT_IDENTITIES = ("default", "classname_path")
+REPORT_IDENTITIES = ("default", "classname_path", "binary_name")
 # Environment variables a project may point at its dependency cache. Never one that decides where programs,
 # accounts or credentials come from.
 RESERVED_ENV = re.compile(r"PATH|HOME|JAVA_HOME|TMPDIR|.*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|PROXY).*",
@@ -172,6 +174,18 @@ def report_files(name, value, folders, placeholders=False):
             f"{name}: the report path {value!r} is not inside a folder listed in build_directories")
 
 
+def report_settings(name, item, paths):
+    fmt = item.get("report_format", DEFAULT_FORMAT)
+    require(isinstance(fmt, str) and fmt in REPORT_SUFFIXES, f"{name}: unsupported report_format")
+    if "report_format" in item:
+        require(paths and all(path.endswith(REPORT_SUFFIXES[fmt]) for path in paths),
+                f"{name}: reports must match report_format {fmt}")
+    if "report_stdout" in item:
+        path = item["report_stdout"]
+        require(len(paths) == 1 and path == paths[0] and not set(path) & set("*{}"),
+                f"{name}: report_stdout must be the single exact report path")
+
+
 def quality_checks(quality):
     """The commands RED and GREEN run, as the project wrote them in [quality], held to a form the controller runs.
 
@@ -223,6 +237,7 @@ def quality_checks(quality):
             for path in reports.values():
                 report_files(name, path, folders)
             require(len(set(reports.values())) == len(reports), f"{name}: two groups of reports name the same files")
+        report_settings(name, check, list(check.get("reports", {}).values()))
         require(check.get("when", "production") == "production", f'{name}: when can only be "production"')
         if "needs" in check:
             needed = seen.get(check["needs"])
@@ -233,6 +248,12 @@ def quality_checks(quality):
             "[quality.red] has argv and reports, and may have " + ", ".join(sorted(RED_KEYS - {"argv", "reports"})))
     check_command("red", red, placeholders=True)
     report_files("red", red["reports"], folders, placeholders=True)
+    report_settings("red", red, [red["reports"]])
+    if "source_prefix" in red:
+        prefix = red["source_prefix"]
+        require(isinstance(prefix, str) and len(prefix) <= 512 and red.get("report_format") == "go_json"
+                and all(re.fullmatch(r"[a-zA-Z0-9_~-][a-zA-Z0-9_.~-]*", part) for part in prefix.split("/")),
+                "red: invalid source_prefix for package paths")
     require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
             "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
     # What the models are told about this project's tests: one short line each, part of the approved policy.

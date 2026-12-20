@@ -100,9 +100,16 @@ def suites(folder):
     return [path.name for path in files], list(dict.fromkeys(names))
 
 
-def group(check, label, counts, evidence):
+def group(check, label, counts, evidence, suite_names=None):
     """One group of reports of a check that ran: what was read, and in plain words why it does not pass."""
-    files, names = suites(evidence / (f"{check['name']}-" + label.replace("/", "-")))
+    key = f"{check['name']}-" + label.replace("/", "-")
+    folder = evidence / key
+    if suite_names is None:
+        files, names = suites(folder)
+    else:
+        # Use the validated names, never reinterpret redacted log bytes as a report.
+        files = sorted(p.name for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+        names = suite_names.get(key, [])
     problem = (f"no report matched {check['reports'][label]}" if not files else
                "the reports ran no test" if not counts["tests"] else
                f"{counts['skipped']} skipped: a skipped test has not passed" if counts["skipped"]
@@ -111,11 +118,11 @@ def group(check, label, counts, evidence):
             "problem": problem}
 
 
-def entry(record, check, evidence):
+def entry(record, check, evidence, suite_names=None):
     if "reason" in record:
         # A JDK that is not installed and not required: a GREEN counts that check as passed, and so does this.
         return {"name": record["gate"], "ran": False, "passed": bool(record["passed"]), "reason": record["reason"]}
-    groups = [group(check, label, counts, evidence) for label, counts in record["reports"].items()]
+    groups = [group(check, label, counts, evidence, suite_names) for label, counts in record["reports"].items()]
     return {"name": record["gate"], "ran": True, "passed": bool(record["passed"]), "exit_code": record["exit_code"],
             "seconds": record["seconds"], "command": record["command"], "jdk": record.get("jdk"),
             "printed_expected_output": record.get("expected_output"),
@@ -190,7 +197,7 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                 if record["gate"] not in checks and not record["passed"]:
                     found["stopped"] = found["stopped"] or record.get("reason") or f"{record['gate']} failed"
                     break
-            found["checks"] = [entry(record, checks[record["gate"]], evidence) for record in records
+            found["checks"] = [entry(record, checks[record["gate"]], evidence, quality.suite_names) for record in records
                                if record["gate"] in checks]
             try:
                 quality.compare(work)
