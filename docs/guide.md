@@ -195,7 +195,8 @@ brew install glow git-delta bat
 | `report --stats [--last N] [--json]` | Summarize local tasks, model calls, stops and deliveries. See [Task statistics](#task-statistics). |
 | `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
 | `reverify ID --from-commit SHA [--json]` | Create a new recorded verification attempt for a local commit. Exit 0 means VERIFIED, not APPROVED; exit 1 means parked. The original task and its approval are not overwritten. |
-| `run-all --dry-run`, `run-all --priority P1` | Preview the batch and its dependencies. Execution requires enforced isolation, which is unavailable in this release. |
+| `run-all --dry-run`, `run-all --isolated --priority P1` | Preview dependencies or [run tasks with offline build isolation](controller.md#offline-batch-checks). |
+| `serve --stdio` | [Follow a task and request a hash-bound owner approval](controller.md) from an IDE. |
 | `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
 | `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |
 | `pause ID`, `cancel ID` | Mark an idle task checkpoint. |
@@ -444,7 +445,7 @@ verrun status
 
 The first command accepts a single matching configuration. With several matches, run `verrun init` in a terminal to choose. No starter or model draft is offered without a terminal. Run the check only if the project has configured checks and you trust its build commands.
 
-Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `new --auto` stops before registration without an interactive terminal, with `--non-interactive`, or with `interactive = false`. To continue a registered task in a terminal, run `verrun resume F001 --auto` with the ID printed by `new`. Automatic success requires a verified local task commit with the exact baseline parent, paths, modes and contents.
+Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. Only `run-all --isolated` enables the offline backend. A standalone `new --auto` stops before registration without an interactive terminal, with `--non-interactive`, or with `interactive = false`. To continue a registered task in a terminal, run `verrun resume F001 --auto` with the ID printed by `new`. Automatic success requires a verified local task commit with the exact baseline parent, paths, modes and contents.
 
 ### Reviewing an existing configuration
 
@@ -576,7 +577,7 @@ A project can supply role instructions under `.verrun/agents/`, as well as `.ver
 
 Verrun's own repository is such a project too. For developing Verrun with Verrun, its `.verrun/` holds the settings, and [Developing Verrun with Verrun](DOGFOODING.md) says how an installed release runs a task there without the code under change ever being the code that runs it.
 
-A task cannot add, change or skip a check. `[quality]` is part of the policy hash, so a changed check asks every open task for a new baseline. The checks run the project's own code on your machine, without a sandbox, as before.
+A task cannot add, change or skip a check. `[quality]` is part of the policy hash, so a changed check asks every open task for a new baseline. Ordinary checks run the project's code with your own permissions. Only isolated batch checks use an OS sandbox.
 
 `verrun setup` asks which signed-in providers you use and writes `verrun.local.toml` (gitignored) after showing it to you. A file init created and you have not changed counts as not set up yet: setup asks as the first time and keeps its lines. With fewer than three providers it moves the other roles to one you have, on that provider's `default_model` and with the effort written out (the role's own, or medium for a role whose old provider named none), and switches the affected pipelines to separate review sessions, which it says plainly and every scope approval repeats. It never regenerates an existing file: a consent, or a diff viewer chosen there or with `verrun config`, sets that one line and keeps every other line and comment. The new file is checked before it replaces the old one in a single step, with its permissions kept, and a file that changed meanwhile or is a symlink is left alone. You can also edit the file by hand: executable paths, models per role, JDK homes.
 

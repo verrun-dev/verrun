@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Monitor tasks, inspect diffs and confirm hash-bound owner decisions over JSON-RPC with `verrun serve --stdio`.
+- Run an unattended queue with `verrun run-all --isolated` using offline build sandboxes on supported macOS and Linux systems.
+- Skip cancelled tasks in a queue while keeping their dependants blocked. Preserve pipeline and retry options during automatic refinement.
 - Assign roles to an opt-in loopback model server with bounded read-only snapshot tools and schema-checked replies.
 - Validate nested XML suites, Go test event streams and TRX results, including the totals and the exact failed test.
 

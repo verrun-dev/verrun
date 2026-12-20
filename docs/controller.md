@@ -1,0 +1,71 @@
+# Connecting an IDE to Verrun
+
+Start `verrun serve --stdio` in a configured checkout. Use one JSON-RPC 2.0
+request per line, with an integer or string ID. The process writes one JSON
+reply per request to stdout and exits at EOF. Keep requests within 65,536
+characters, including the newline. Use a separate process to run a task.
+No HTTP listener, authentication token or repository script is required.
+
+## Follow a task
+
+Replace `F001` with the ID from `verrun list`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"status","params":{"task":"F001"}}
+{"jsonrpc":"2.0","id":2,"method":"events","params":{"task":"F001","cursor":0}}
+{"jsonrpc":"2.0","id":3,"method":"diff","params":{"task":"F001"}}
+{"jsonrpc":"2.0","id":4,"method":"approval","params":{"task":"F001"}}
+```
+
+- `status` returns the current workflow state and next action.
+- `events` returns up to 100 recorded events, the current stage and the next
+  cursor. Poll with that cursor while the task runs. After a reset, restart
+  at zero if Verrun reports an invalid cursor.
+- `diff` returns the proposed text and the candidate hash. Render it as
+  untrusted plain text. The working checkout stays untouched.
+- `approval` previews an outstanding baseline, plan or final decision. Show
+  the summary, binding and, for a baseline, planned calls to the owner.
+  A missing or stale decision produces an error. Refresh the status.
+
+## Record an approval
+
+After the owner selects Approve, copy the exact `kind` and `digest` from
+the preview into a request like the following.
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"approve","params":{"task":"F001","kind":"baseline","digest":"<digest from preview>","decision":"approve"}}
+```
+
+The server locks the task, reads it again and recomputes the digest. An
+outdated preview or replay cannot grant a new call budget. The stdio server
+asks for confirmation on the controlling terminal. A pipe alone cannot
+approve a task. A trusted Python host can instead instantiate
+`verrun.controller.Controller(root, make_flow, inspect, confirm)` and use
+`call(method, params)`. Its `confirm(kind, binding, summary)` callback must
+display that exact decision to a person and return their explicit answer.
+
+Check `result.approved` and refresh status before continuing. Approval does
+not create a commit or run build commands. Use the CLI for extra scope,
+lessons, a changed baseline or resuming a stopped task.
+
+## Offline batch checks
+
+Run `verrun run-all --dry-run` to see task order and dependencies. Once model
+roles and consent are configured, use `verrun run-all --isolated --priority P1`
+or omit the priority for all open tasks. Each successful task creates a local
+task branch. The source checkout stays in place. A completed dependency does
+not automatically merge its branch. Review and integrate dependencies whose
+code is needed by later tasks before continuing.
+
+- Build commands require macOS `/usr/bin/sandbox-exec` or Linux
+  `/usr/bin/bwrap` with usable namespaces. No fallback runs them on the host.
+  An unavailable backend stops the batch. Availability of the binary alone
+  cannot guarantee the OS will permit the sandbox.
+- Each task gets a private cache. Commands can write in the build copy and
+  private scratch space only. Network access is denied even during preparation.
+  User PATH customisations, personal dependency caches and host JDK selection
+  are unavailable. Choose an attended run if the build needs downloads.
+- Isolation covers project build commands. Configured model clients run
+  separately and can still contact their providers. Existing review rules,
+  scope checks and budgets apply. A needed human decision stops the batch.
+  Use `verrun status ID` to find the next action.

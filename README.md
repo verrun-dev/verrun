@@ -125,7 +125,10 @@ Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 verrun new bug "add subtracts instead of adding" --auto --max-calls 7
 ```
 
-In a terminal, `--auto` asks once before the first check or model call. A yes allows the project's build commands to run generated code with your account's permissions for that task and setup until the command ends. A new `resume --auto` asks again. Unattended runs require enforced OS isolation.
+In a terminal, `--auto` asks once before the first check or model call. A yes allows the project's build commands to run generated code with your account's permissions for that task and setup until the command ends. A new `resume --auto` asks again. To process a queue, preview it with `verrun run-all --dry-run`.
+On `main`, [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs builds
+offline on supported macOS and Linux systems. [`verrun serve --stdio`](docs/controller.md)
+lets an IDE inspect progress and request approval of the exact candidate.
 
 On `main`, Fast allows 8 model calls and Standard 18. Four or more files in scope or a security review raise the limits to 11 and 26. The startup question shows the limits. An explicit `--max-calls` overrides them, including calls already made on the task. The example above allows seven in total.
 
