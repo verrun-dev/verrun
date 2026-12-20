@@ -393,7 +393,7 @@ def text(found, *, choosing=False):
 
 
 def choose(found, ask, out=print):
-    """Only numbered items actually displayed can pass through to the ordinary new command."""
+    """Return the displayed task and the owner's choice of mode, or an exit code without a selection."""
     shown = found["suggestions"][:SHOWN]
     choices = {str(i): item for i, item in enumerate(shown, 1)}
     for _ in range(3):
@@ -402,8 +402,9 @@ def choose(found, ask, out=print):
             out(ui.footer("ok", "Suggest complete", "Nothing was registered or started."))
             return 0
         if answer in choices:
-            out(ui.footer("ok", "Suggest complete", f"Selected task {answer}"))
-            return choices[answer]
+            automatic = ui.ask_yes_no(ask, "Use --auto to approve steps through a local commit?", out=out)
+            out(ui.footer("ok", "Suggest complete", f"Selected task {answer}" + (" · --auto" if automatic else "")))
+            return choices[answer], automatic
         out(ui.badge("warn", "Choose a number shown above, or press Enter to finish."))
     out(ui.footer("error", "Suggest aborted", "Nothing was registered or started.", rule=True))
     return 1

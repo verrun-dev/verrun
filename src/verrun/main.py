@@ -19,9 +19,11 @@ import shutil
 import subprocess
 import termios
 import tomllib
+from uuid import uuid4
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
                scope_mentions, suggest, ui, views, worktree, reverify)
+from .build_execution import BuildPermit, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -158,7 +160,7 @@ def model_confirm(text, kind, count=1):
 
 AUTO_STOPS = ("Stops for a person at: a specification that is not ready, scope over 6 files, risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
-              "a changed source, a blocked build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
+              "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
 PERSON_RISKS = {"deep"}
@@ -167,8 +169,11 @@ PERSON_RISKS = {"deep"}
 AUTO_HELP = ("ask once at the terminal to run build checks before the first model call, then automate "
              "approvals through a local commit on verrun/ID. Unattended checks require OS isolation. "
              "A change of existing test lines is asked of the owner at a terminal and stops the run elsewhere.")
-MAX_CALLS_HELP = ("with --auto: the most model calls the task may use in total; by default the planned ones and "
-                  "one round more, a plan revision or a correction with its reviews")
+# Fast covers refinement, testing, implementation, review, a retry and both writers plus a re-review.
+# Standard also covers a security plan, its revision, independent reviews and a mixed correction.
+FAST_CALLS, STANDARD_CALLS = 8, 18
+MAX_CALLS_HELP = (f"with --auto: total model calls including retries and corrections "
+                  f"(defaults: Fast {FAST_CALLS}, Standard {STANDARD_CALLS})")
 
 
 def calls_ahead(flow, planned=None):
@@ -191,7 +196,14 @@ class Auto:
     typed: str                 # the command as the owner typed it
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
     person: bool = False       # the owner sits at this command's terminal and interactive use is on
-    build_consent: tuple[Path, str, str] | None = None
+    permit: BuildPermit | None = None
+    consent_setup: str | None = None
+
+    def budget(self, flow):
+        """A total over the task's history. The refiner can select either pipeline."""
+        if self.limit is not None:
+            return self.limit
+        return STANDARD_CALLS if not flow.data.get("refinement") or flow.planned() else FAST_CALLS
 
     def allow_builds(self, flow):
         """Bind one terminal answer to this task and build setup across chained CLI steps."""
@@ -200,19 +212,30 @@ class Auto:
                          f"Continue in an interactive terminal with {views.command(flow, 'resume', *self.flags())}")
             return False
         key = flow.task["id"]
-        binding = (flow.root, key, readiness.setup_digest(flow.cfg))
-        if self.build_consent is not None:
-            if binding != self.build_consent:
+        setup = readiness.setup_digest(flow.cfg)
+        digest = setup_digest(flow.cfg)
+        mode = flow.quality.execution.mode
+        flow.quality.require_permit = True
+        if self.permit is not None:
+            try:
+                self.permit.validate(root=flow.root, task_id=key, setup=digest, mode=mode, operation="probe")
+                require(setup == self.consent_setup, "Settings changed")
+            except Blocked:
                 progress.say("[VERRUN] The task or build settings changed after consent. Start the command again.")
                 return False
+            flow.quality.permit = self.permit
             return True
         quality = flow.cfg["quality"]
-        checks = ", ".join(item["name"] for item in [*quality.get("derived", []), *quality["checks"]])
+        checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
+                                                     *quality["checks"]])
+        budget = (f"limit {self.limit}" if self.limit is not None else
+                  f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} (including corrections and reviews)")
         question = (f"\n{key} · Build checks in {progress.printable(str(flow.root))}\n"
                     f"  .verrun/verrun.toml · RED, {checks}\n"
+                    f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
                     "  Project commands can run generated code with your account's permissions.\n"
                     "  This covers the source, candidate, derived files and repeat checks.\n"
-                    "Allow build checks for this command only? [y/N] ")
+                    "Allow build checks and this model budget for this command only? [y/N] ")
         try:
             accepted = affirmative(terminal_answer(question))
         except Blocked:
@@ -221,7 +244,9 @@ class Auto:
             progress.say("[VERRUN] Build permission was not granted. To continue in a terminal, run "
                          f"{views.command(flow, 'resume', *self.flags())}")
             return False
-        self.build_consent = binding
+        self.consent_setup = setup
+        self.permit = BuildPermit(flow.root, key, digest, uuid4().hex, execution_mode=mode)
+        flow.quality.permit = self.permit
         return True
 
     def flags(self):
@@ -233,8 +258,8 @@ class Auto:
         return f"automatic · {self.typed}"
 
     def within(self, flow, extra=0, planned=None):
-        """Whether the task stays inside the typed --max-calls with `extra` more calls. None typed: it does."""
-        return self.limit is None or calls_ahead(flow, planned) + extra <= self.limit
+        """Keep calls already made and reserved, including the proposed batch, inside the total."""
+        return calls_ahead(flow, planned) + extra <= self.budget(flow)
 
     def asks(self, flow):
         """The risk of this task when its approvals are asked of the owner at this terminal, else None.
@@ -275,7 +300,7 @@ class Auto:
                     rules.category(path) == "production" for path in refined.get("implementation_files") or []):
                 return "the task changes production code and names no test file, so no test would show the change"
         if calls is not None and not self.within(flow, planned=calls):
-            return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.limit} "
+            return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.budget(flow)} "
                     "this command allows (--max-calls)")
         if label == "final" and not offer:
             return "no local commit can be made of the candidate, so a person decides what happens to it"
@@ -283,23 +308,13 @@ class Auto:
 
     def allows(self, flow, calls):
         """Whether `calls` model calls beyond the approved ones get this run's yes. Nothing is said or changed."""
-        if self.limit is not None:
-            return self.within(flow, extra=calls)
-        return not flow.data["model_calls"]["extra"]
+        return self.within(flow, extra=calls)
 
     def more(self, flow):
-        """The answer to model calls beyond the approved ones.
-
-        With --max-calls: yes while the task stays inside it. Without: yes to one round for the task, which is
-        one question, a plan revision or a correction together with the reviews it needs. A task that has had
-        extra calls before, from this run or from the owner's own yes, waits for a person."""
+        """Approve a complete batch only when it fits the agreed budget."""
         def answer(calls, reason, approved):
             allowed = self.allows(flow, len(calls))
-            if self.limit is not None:
-                rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.limit}"
-            else:
-                rule = ("allowed as the one round an automatic run takes by itself" if allowed
-                        else "not allowed: the task has had its one round, and another waits for you")
+            rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.budget(flow)}"
             progress.say(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
                          f"{approved} approved · {rule} · why: {reason}")
             return allowed
@@ -1041,8 +1056,12 @@ def flow_for(root, cfg, task, state, args):
     subscription, claude = permissions(cfg, args)
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
-    flow = Workflow(root, cfg, task, state, providers, Quality(cfg, check_cache(root, cfg)))
-    flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not getattr(args, "auto", False)
+    automatic = getattr(args, "automatic_run", None)
+    quality = Quality(cfg, check_cache(root, cfg), root=root, task_id=task.get("id"),
+                      permit=automatic.permit if automatic else None,
+                      require_permit=bool(automatic or getattr(args, "auto", False)))
+    flow = Workflow(root, cfg, task, state, providers, quality)
+    flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not quality.require_permit
     return flow
 
 
@@ -1384,8 +1403,9 @@ def before_first_call(flow, root, cfg, local, args):
     check_typed = bool(getattr(args, "check", False))
     if not check_typed and not (precheck.wanted(cfg, flow.task) and both_streams_terminal()):
         return True
+    options = {"quality": flow.quality} if flow.auto and isinstance(flow.quality, Quality) else {}
     return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say,
-                         announce=None if check_typed else CHECK_BY_DEFAULT)
+                         announce=None if check_typed else CHECK_BY_DEFAULT, **options)
 
 
 def refine_first(root, cfg, task, state, args, session, typed, auto):
@@ -1559,6 +1579,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     auto = carried
     if wants_auto and auto is None:
         auto = Auto(typed, limit, person=interactive_enabled(cfg, args) and at_terminal())
+    args.automatic_run = auto
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False) or "NO_COLOR" in os.environ)
     local = safe_path(root, cfg["verrun"]["local_directory"])
@@ -1637,12 +1658,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if found["failure"] or not choose or not found["suggestions"]:
             return 1 if found["failure"] else 0
         selected = onboarding_step("Suggest", lambda: suggest.choose(found, input))
-        if not isinstance(selected, dict):
+        if isinstance(selected, int):
             return selected
+        item, automatic = selected
         # The checked request is one positional argument. Even a leading option stays task text.
         flags = [flag for flag, value in (("--subscription-only", args.subscription_only),
-                                          ("--authorize-claude", args.authorize_claude)) if value]
-        return main(["new", *flags, "--", selected["kind"], selected["request"]], root, session=session, chained=True)
+                                          ("--authorize-claude", args.authorize_claude), ("--auto", automatic)) if value]
+        return main(["new", *flags, "--", item["kind"], item["request"]], root, session=session, chained=True)
     if command == "setup":
         code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
                                                      provider=getattr(args, "provider", None)))
@@ -1806,8 +1828,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         flow.verbose, flow.session = verbose, session
         if auto:
             flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
-            flow.call_limit = auto.limit
-            flow.note_limit()
+            flow.call_limit = auto.budget(flow)
+            if auto.limit is not None:
+                flow.note_limit()
             flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
         if command == "close":
             return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
@@ -1938,6 +1961,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 return STOPPED if auto else 1
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
                 flow.refine(getattr(args, "provider", None), args.pipeline)
+                if auto:
+                    flow.call_limit = auto.budget(flow)
+                    progress.say(f"[VERRUN] {flow.pipeline} · up to {flow.call_limit} model calls for this task")
                 if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says
                     if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
                         describe(flow, verbose=verbose)

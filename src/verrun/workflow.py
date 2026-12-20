@@ -28,7 +28,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
-from .check import TreeQuality, tree_changes
+from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, belongs, failure_in_file, own_test, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
@@ -1826,11 +1826,16 @@ class Workflow(Rules):
                 self.data.pop(stale, None)
             self.data["approvals"].pop("final", None)
 
-    def require_attended_build(self):
-        if self.auto:
-            self.quality.attended = bool(self.build_terminal and self.build_terminal())
-        require(self.quality.attended,
-                "Unattended candidate checks require enforced OS isolation; use an attended run")
+    def require_build(self, quality, operation, *, entering_stage=False):
+        """Check the permit for every build. Only a new local stage needs a live terminal."""
+        if self.auto or quality.require_permit or quality.permit is not None:
+            validate_permit(quality, self.root, self.cfg, self.task["id"], operation)
+            if not entering_stage or not self.auto or quality.execution.isolated:
+                return
+            attended = self.build_terminal and self.build_terminal()
+        else:
+            attended = quality.attended
+        require(attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
 
     def green_with_inventory(self, candidate, directory, evidence, runtime):
         """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
@@ -1863,8 +1868,9 @@ class Workflow(Rules):
             work = directory / "inventory-baseline"
             self.make_snapshot(work)
             names = set(base["manifest"])
-            quality = TreeQuality(self.cfg, self.quality.cache, names, read_manifest(work, names)[1])
-            quality.attended = self.quality.attended
+            quality = TreeQuality(self.cfg, self.quality.cache, names, read_manifest(work, names)[1],
+                                  subrun=self.quality.subrun())
+            self.require_build(quality, "baseline")
             destination.mkdir()
 
             def baseline():
@@ -1898,7 +1904,7 @@ class Workflow(Rules):
     def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
-            self.require_attended_build()
+            self.require_build(self.quality, "probe", entering_stage=True)
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
@@ -1988,8 +1994,8 @@ class Workflow(Rules):
                 negative_evidence = evidence / "negative-red"
                 negative_evidence.mkdir()
                 task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
-                control_quality = Quality(self.cfg, cache=self.quality.cache)
-                control_quality.attended = self.quality.attended
+                control_quality = self.quality.subrun()
+                self.require_build(control_quality, "red")
                 control = control_quality.red(task, negative, negative_evidence)
                 found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
                 require(bool(control) and all(r["passed"] for r in control)
@@ -2294,6 +2300,8 @@ class Workflow(Rules):
                 return (identity and folder.startswith(f"{stage}-evidence-")
                         and (expected is None or identity == expected) and all(record["passed"] for record in records))
 
+            if real and (self.auto or self.quality.require_permit or self.quality.permit is not None):
+                self.require_build(self.quality, "probe")
             runtime = self.quality.runtime_identity(self.root) if real else None
             accepted = self.data.get("red_tests") if stage == "green" and self.red_route() else None
             identity = checkpoints.key(stage, self.data["baseline"]["commit"], checkpoint_fingerprint,

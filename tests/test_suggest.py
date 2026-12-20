@@ -216,11 +216,13 @@ class InteractiveTest(Suggest):
         provider = Provider(self.answered(suggestion(), suggestion(title="Second choice", request=request, kind="bug")))
         provider.subscription = True
         provider.claude = True
-        with patch.object(app, "at_terminal", return_value=True), patch("builtins.input", side_effect=["3", "2"]) as ask, \
+        with patch.object(app, "at_terminal", return_value=True), patch("builtins.input", side_effect=["3", "2", ""]) as ask, \
                 patch.object(app, "model_confirm", return_value=False) as consent:
             code, output = self.suggest(provider)
         self.assertEqual(code, 0, output)
-        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(ask.call_count, 3)
+        self.assertIn("--auto", ask.call_args.args[0])
+        self.assertIn("[y/N]", ask.call_args.args[0])
         self.assertIn("2. Second choice", output)
         self.assertIn("Selected task 2", output)
         self.assertIn("F001 · registered", output)
@@ -231,6 +233,31 @@ class InteractiveTest(Suggest):
         task = self.root / ".verrun/local/tasks/F001"
         self.assertEqual(json.loads((task / "intake.json").read_text())["kind"], "bug")
         self.assertIn(request, (task / "SPEC.md").read_text())
+
+    def test_only_an_explicit_yes_selects_auto_for_the_ordinary_new_command(self):
+        for number, (answer, automatic) in enumerate([("yes", True), ("n", False)], 1):
+            request = f"--max-calls {number}\n\nKeep the selected request literal."
+            provider = Provider(self.answered(suggestion(kind="bug", request=request)))
+            provider.subscription = provider.claude = True
+            with self.subTest(answer=answer), patch.object(app, "at_terminal", return_value=True), \
+                    patch("builtins.input", side_effect=["1", answer]), patch.object(app, "start", return_value=0) as start:
+                code, output = self.suggest(provider, "--authorize-claude")
+                self.assertEqual(code, 0, output)
+                start.assert_called_once()
+                args, auto = start.call_args.args[4], start.call_args.args[-1]
+                self.assertEqual((args.kind, args.description, args.max_calls), ("bug", request, None))
+                self.assertTrue(args.subscription_only and args.authorize_claude)
+                self.assertEqual(args.auto, automatic)
+                self.assertEqual(isinstance(auto, app.Auto), automatic)
+                self.assertEqual(len(provider.calls), 1)
+
+    def test_interruption_at_auto_question_never_registers_the_selection(self):
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app, "register") as register, \
+                patch("builtins.input", side_effect=["1", EOFError()]):
+            code, output = self.suggest(self.answered(suggestion()))
+        self.assertEqual(code, 130, output)
+        self.assertIn("Suggest aborted", output)
+        register.assert_not_called()
 
     def test_enter_or_repeated_invalid_input_never_registers_a_task(self):
         for answers, expected in [([""], 0), (["4", "y", "0"], 1)]:

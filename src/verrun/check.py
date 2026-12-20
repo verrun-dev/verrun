@@ -14,6 +14,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from . import baseline_cache, checkpoints, readiness, ui
+from .build_execution import setup_digest
 from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
                    identity, read_manifest, require, safe_path, snapshot)
@@ -34,13 +35,25 @@ def tree_changes(work, names, before, folders):
     return changed, sorted(name for name in present if name not in names and not build_output(name, folders))
 
 
+def validate_permit(quality, root, cfg, task_id, operation):
+    """Check the executor's identity and the calling workflow's independently of one another."""
+    quality.check_permit(operation)
+    quality.permit.validate(root=root, task_id=task_id, setup=setup_digest(cfg),
+                            mode=quality.execution.mode, operation=operation)
+
+
 class TreeQuality(Quality):
     """The checks as GREEN runs them, each remembered as it finishes: when a later check stops the run, what the
     earlier ones did is still shown. A check that uses what another built runs in a copy GREEN makes and removes,
     so the files of each folder are compared right after the check that ran there."""
 
-    def __init__(self, cfg, cache, names, before):
-        super().__init__(cfg, cache)
+    def __init__(self, cfg, cache, names, before, *, subrun=None):
+        if subrun is None:
+            super().__init__(cfg, cache)
+        else:
+            super().__init__(cfg, subrun.cache, root=subrun.root, task_id=subrun.task_id,
+                             permit=subrun.permit, execution=subrun.execution, require_permit=subrun.require_permit)
+            self.attended, self.cancel = subrun.attended, subrun.cancel
         self.names, self.before = names, before
         self.finished, self.changed, self.written = [], set(), set()
 
@@ -135,9 +148,12 @@ def inventory_key(root, cfg, base, quality):
         return None
 
 
-def run(root, cfg, local, cache, *, quiet=False):
+def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     """Copy the working tree, run every configured check in the copy, and say what each did. quiet: the lines a
     running check prints go to standard error, so that standard output can hold one JSON document."""
+    if quality is not None:
+        validate_permit(quality, root, cfg, task_id, "probe")
+        validate_permit(quality, root, cfg, task_id, "check")
     options = cfg["quality"]
     folders = options["build_directories"]
     base = source_identity(root, cfg)
@@ -158,7 +174,8 @@ def run(root, cfg, local, cache, *, quiet=False):
         try:
             snapshot(root, work, base)
             require(source_identity(root, cfg) == base, "Source changed during copying")
-            quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1])
+            quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1],
+                                  subrun=quality.subrun() if quality is not None else None)
             key = inventory_key(root, cfg, base, quality)
             checks = {check["name"]: check for check in options["checks"]}
             try:

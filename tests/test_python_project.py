@@ -22,6 +22,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
 from verrun import main as app
+from verrun.build_execution import BuildPermit, setup_digest
+from verrun.core import Blocked, State, load_config
 from verrun.intake import HEADINGS
 from verrun.providers import AgentResult, ProcessResult
 from verrun.quality import Quality
@@ -96,7 +98,8 @@ class PythonProject(unittest.TestCase):
 
     def cli(self, *argv, answer=True, model_answer=True, tty=False, reply="y\n"):
         def build(root, cfg, task, state, args):
-            quality = Quality(cfg, root / cfg["verrun"]["local_directory"] / "cache/checks")
+            quality = Quality(cfg, root / cfg["verrun"]["local_directory"] / "cache/checks",
+                              root=root, task_id=task["id"])
             for name in ("red", "green"):
                 setattr(quality, name, self.recording(getattr(quality, name)))
             return Workflow(root, cfg, task, state, self.models, quality)
@@ -154,6 +157,10 @@ class AutoBuildConsentTest(PythonProject):
         def preflight(*args, **kwargs):
             self.assertEqual(len(self.questions), 1)
             self.assertEqual(self.models.stages, [])
+            self.assertEqual(kwargs["task_id"], "F001")
+            self.assertTrue(kwargs["quality"].require_permit)
+            self.assertIsInstance(kwargs["quality"].permit, BuildPermit)
+            self.assertEqual((kwargs["quality"].root, kwargs["quality"].task_id), (self.root, "F001"))
             return run(*args, **kwargs)
 
         run = app.check.run
@@ -164,6 +171,8 @@ class AutoBuildConsentTest(PythonProject):
         (question, stages), = self.questions
         self.assertIn("UNITTEST", question)
         self.assertIn("generated code", question)
+        self.assertIn("model calls", question)
+        self.assertIn("limit 4", question)
         self.assertEqual(stages, [])
         self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"])
         state = self.state()
@@ -172,6 +181,67 @@ class AutoBuildConsentTest(PythonProject):
         self.assertEqual(set(state["approvals"]), {"baseline", "final"})
         self.assertTrue(all(item["actor"].startswith("automatic") for item in state["approvals"].values()))
         self.assertIn(FIX, self.git("show", f"verrun/F001:{PRODUCTION}") + "\n")
+
+    def test_default_budget_and_one_permit_cover_refinement_run_and_secondary_checks(self):
+        grants, processes = [], []
+        allow, process = app.Auto.allow_builds, Quality.process
+
+        def grant(auto, flow):
+            accepted = allow(auto, flow)
+            grants.append((auto.permit, flow.quality))
+            return accepted
+
+        def checked(quality, *args, **kwargs):
+            processes.append(quality)
+            return process(quality, *args, **kwargs)
+
+        with patch.object(app.Auto, "allow_builds", grant), patch.object(Quality, "process", checked):
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding", "--no-check")
+        self.assertEqual(code, 0, output)
+        (question, stages), = self.questions
+        self.assertEqual(stages, [])
+        for phrase in ("model calls", "Fast 8", "Standard 18"):
+            self.assertIn(phrase, question)
+        self.assertEqual(len(grants), 2)  # the two chained commands share the owner's answer
+        permit = grants[0][0]
+        self.assertIsInstance(permit, BuildPermit)
+        self.assertIs(grants[1][0], permit)
+        self.assertTrue(permit.validate(root=self.root, task_id="F001", setup=setup_digest(grants[0][1].cfg),
+                                        operation="check", mode="local"))
+        self.assertGreaterEqual(len(set(processes)), 3, "candidate, cold baseline and negative RED control")
+        for quality in [*processes, *(quality for _, quality in grants)]:
+            self.assertTrue(quality.require_permit)
+            self.assertIs(quality.permit, permit)
+            self.assertEqual((quality.root, quality.task_id), (self.root, "F001"))
+        self.assertNotIn(permit.run_id, json.dumps(self.state()), "permission is never saved")
+
+    def test_consent_cannot_follow_another_task_repository_or_changed_build_setup(self):
+        def flow(key="F001", root=self.root):
+            cfg = load_config(self.root / ".verrun/verrun.toml")
+            task = {"id": key, "directory": f".verrun/local/tasks/{key}"}
+            state = State(root / ".verrun/local" / key, task)
+            return Workflow(root, cfg, task, state, None, Quality(cfg, root=root, task_id=task["id"]))
+
+        auto = app.Auto("run F001 --auto", person=True)
+        original = flow()
+        with patch.object(app, "at_terminal", return_value=True), \
+                patch.object(app, "terminal_answer", return_value="y") as answer, redirect_stdout(StringIO()):
+            self.assertTrue(auto.allow_builds(original))
+            repeated = flow()
+            self.assertTrue(auto.allow_builds(repeated))
+            self.assertIs(repeated.quality.permit, original.quality.permit)
+            repeated.quality.allowed("UNITTEST")
+            changed = flow()
+            changed.cfg["quality"]["checks"][0]["argv"].append("different")
+            widened = flow()
+            widened.cfg["workspace"]["files"].append("different")
+            for other in (flow("F002"), flow(root=self.root.parent), changed, widened):
+                self.assertFalse(auto.allow_builds(other))
+                self.assertIsNone(other.quality.permit)
+                with self.assertRaises(Blocked):
+                    other.quality.allowed("UNITTEST")
+            answer.assert_called_once()
+            self.assertIs(original.quality.permit, auto.permit)
 
     def test_decline_empty_answer_and_unattended_resume_stop_before_any_checks_or_models(self):
         with patch.object(app.check, "run") as preflight, patch.object(Quality, "process") as process:
@@ -355,7 +425,7 @@ class ReverifyTest(PythonProject):
         task = cfg["tasks"]["F001"]
         directory = self.root / ".verrun/local/F001"
         state = State(directory, task)
-        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg))
+        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg, root=self.root, task_id=task["id"]))
         comparison, _ = comparison_decision(self.root, flow.data, self.git("rev-parse", "verrun/F001"))
         self.assertIn("GREEN", flow.quality_summary())
         verify_reuse(flow, comparison)
@@ -384,7 +454,7 @@ class ReverifyTest(PythonProject):
         directory = self.root / ".verrun/local/F001"
         state = State(directory, task)
         original = state.file.read_bytes()
-        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg))
+        flow = Workflow(self.root, cfg, task, state, self.models, Quality(cfg, root=self.root, task_id=task["id"]))
         comparison, decision = comparison_decision(self.root, flow.data, self.git("rev-parse", "verrun/F001"))
         proof = verify_reuse(flow, comparison)
         attempt = write_attempt(directory, state_bytes=original, comparison=comparison, decision=decision, verified=proof)

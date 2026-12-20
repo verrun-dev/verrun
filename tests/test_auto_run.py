@@ -72,7 +72,7 @@ class FromOneSentenceTest(AutoRun):
         self.assertIn("Approving also says yes to these 3 model calls", output)
         self.assertIn(f"Automatically, by {TYPED}", output)
         self.assertIn("risk deep", output)
-        self.assertIn("a second round of model calls beyond the approved ones", output)
+        self.assertIn("the model call limit.", output)
 
     def test_a_plan_is_approved_the_same_way_in_the_standard_pipeline(self):
         self.providers.detail.update(risk="normal", pipeline="standard")
@@ -297,8 +297,8 @@ class StopsForAPersonTest(AutoRun):
         self.assertEqual((self.state()["stage"], self.state()["approvals"]), ("REFINED", {}))
 
 
-class OneRoundTest(AutoRun):
-    """Without --max-calls an automatic run takes one round of extra model calls by itself, and no second one."""
+class DefaultBudgetTest(AutoRun):
+    """The automatic budget covers corrections and their reviews within a fixed total for the task."""
 
     def test_a_plan_review_that_wants_changes_gets_one_revision_and_its_new_reviews(self):
         # F001's shape: risk security, three plan reviewers, one of them required a change. Four calls beyond
@@ -309,23 +309,23 @@ class OneRoundTest(AutoRun):
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual((self.asked, self.model_questions), ([], []), "nobody was asked")
         self.assertEqual(sorted(self.stages()[1:9]), ["consolidate", "plan"] + ["rereview"] * 3 + ["review"] * 3)
-        self.assertIn("4 model calls beyond the 8 approved · allowed as the one round an automatic run takes by "
-                      "itself · why: the plan review by ", output)
+        self.assertIn("4 model calls beyond the 8 approved · allowed within the limit of 18 · why: "
+                      "the plan review by ", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 4)
 
-    def test_a_correction_after_a_plan_revision_is_a_second_round_and_waits(self):
+    def test_standard_covers_a_plan_revision_and_a_review_correction(self):
         self.providers.detail.update(risk="normal", pipeline="standard")
         self.providers.forced_verdicts.update({"review": "CHANGES_REQUIRED", "final-review": "CHANGES_REQUIRED"})
         code, output = self.auto(*NEW)
-        self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
-        self.assertEqual(self.stages().count("correct"), 0, "no model call was bought for the second round")
-        self.assertIn("3 model calls beyond the 6 approved · allowed as the one round", output)
-        self.assertIn("2 model calls beyond the 6 approved · not allowed: the task has had its one round, and "
-                      "another waits for you · why: The final review requires changes.", output)
-        self.assertEqual(self.state()["model_calls"]["extra"], 3)
-        self.assertNotIn("final", self.state()["approvals"])
+        self.assertEqual((code, self.committed()), (0, True), output)
+        self.assertEqual(self.stages().count("correct"), 1)
+        self.assertIn("3 model calls beyond the 6 approved · allowed within the limit of 18", output)
+        self.assertIn("2 model calls beyond the 6 approved · allowed within the limit of 18", output)
+        self.assertEqual(self.state()["model_calls"]["extra"], 5)
+        self.assertEqual(self.state()["autonomy"]["raised_call_limit"], [])
+        self.assertIn("final", self.state()["approvals"])
 
-    def test_a_typed_limit_is_a_total_that_the_one_round_never_goes_past(self):
+    def test_a_typed_limit_takes_precedence_over_the_default(self):
         # Four calls would be the round. With --max-calls the number decides, and no call starts past it.
         self.providers.detail.update(risk="security", pipeline="standard")
         self.providers.forced_verdicts["review"] = "CHANGES_REQUIRED"
@@ -342,7 +342,7 @@ class OneRoundTest(AutoRun):
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "final-review"])
         self.assertEqual(len(builds), 2)
-        self.assertIn("1 model call beyond the 3 approved · allowed as the one round", output)
+        self.assertIn("1 model call beyond the 3 approved · allowed within the limit of 8", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 1)
 
     def test_a_review_that_wants_changes_gets_one_correction_and_its_review(self):
@@ -350,9 +350,10 @@ class OneRoundTest(AutoRun):
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review", "correct", "final-review"])
-        self.assertIn("2 model calls beyond the 3 approved · allowed as the one round", output)
+        self.assertIn("2 model calls beyond the 3 approved · allowed within the limit of 8", output)
 
-    def test_a_second_round_of_changes_is_beyond_it(self):
+    def test_fast_never_starts_a_correction_without_room_for_its_review_even_on_resume(self):
+        self.fail_the_first_build()  # one correction before GREEN, then two requested by review
         original, reviews = self.providers.invoke, []
 
         def invoke(role, model, prompt, cwd, schema):
@@ -365,9 +366,14 @@ class OneRoundTest(AutoRun):
         self.providers.invoke = invoke
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
-        self.assertEqual(len(reviews), 2, "the first review and the one of the correction")
-        self.assertIn("not allowed: the task has had its one round", output)
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "final-review",
+                                         "correct", "final-review"])
+        self.assertIn("Model call limit reached", output)
         self.assertNotIn("final", self.state()["approvals"])
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
+        self.assertEqual(len(self.stages()), 7, "resume does not grant a fresh budget")
 
 
 if __name__ == "__main__":

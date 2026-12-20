@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- One attended `--auto` consent covers the task's build checks, including preflight, baseline and negative RED, under the same execution settings.
+- `--auto` shows its total call budget up front. Fast defaults to 8 calls and Standard to 18, including corrections. Override either with `--max-calls`.
+- Interactive `suggest` offers to start the chosen task with `--auto`. Enter keeps the usual approval flow.
+
 - Build permissions now require a matching repository, task, setup, operation and execution mode for every process and runtime probe, including subruns.
 - Build configurations can define preparation steps, output paths, test patterns and report identities for external tools.
 - Refactoring contracts support preserved behaviour, exact block moves and explicit timing for approved test updates.

@@ -55,7 +55,7 @@ def failed_lines(found):
     return lines
 
 
-def gate(root, cfg, local, cache, task, task_id, say, announce=None):
+def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=None):
     """True to go on to the refiner. False after saying why not: the task stays registered and unrefined.
 
     announce is one line said only when a check really runs, never when a trusted record is used."""
@@ -65,7 +65,8 @@ def gate(root, cfg, local, cache, task, task_id, say, announce=None):
         return True
     if announce:
         say(announce)
-    found = check.run(root, cfg, local, cache, quiet=True)
+    options = {"quality": quality, "task_id": task_id} if quality is not None else {}
+    found = check.run(root, cfg, local, cache, quiet=True, **options)
     if found["passed"]:
         say(f"[CHECK] Project checks pass on the source · {round(found['seconds'])} s · no model was called yet")
         return True
