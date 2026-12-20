@@ -137,13 +137,13 @@ class DiscoveryRanksTests(unittest.TestCase):
         paths, _ = self.discover(root, rules=NO_TEST_DIRECTORIES)
         self.assertEqual(paths, TODAY)
 
-    def test_missing_search_program_keeps_today(self):
+    def test_missing_search_program_reserves_a_slot_for_the_matching_test(self):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA})
         real = shutil.which
         with patch("verrun.intake.shutil.which",
                    side_effect=lambda name, *args, **kwargs: None if name == "rg" else real(name, *args, **kwargs)):
             paths, _ = self.discover(root)
-        self.assertEqual(paths, TODAY)
+        self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
 
     def test_search_without_matches_keeps_today(self):
         root = self.scratch({**SOURCE, "tests/test_plain.py": PLAIN})
@@ -199,8 +199,8 @@ class DiscoveryRanksTests(unittest.TestCase):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA, "tests/test_plain.py": PLAIN})
         with patch("verrun.intake.shutil.which", return_value=None):
             paths, evidence = self.discover(root)
-        self.assertEqual(paths, TODAY)
-        self.assertIn("tests/test_zeta.py", evidence)
+        self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
+        self.assertIn(ASSERTING, evidence)
         self.assertNotIn("tests/test_plain.py", evidence)
 
     def test_oversized_search_command_falls_back_to_test_inspection(self):
@@ -213,8 +213,28 @@ class DiscoveryRanksTests(unittest.TestCase):
             return run(command, *args, **kwargs)
 
         with patch("verrun.intake.subprocess.run", side_effect=limited):
-            _, evidence = self.discover(root)
-        self.assertIn("tests/test_zeta.py", evidence)
+            paths, evidence = self.discover(root)
+        self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
+        self.assertIn(ASSERTING, evidence)
+
+    def test_large_search_limits_argv_and_keeps_matches_from_multiple_batches(self):
+        root = self.scratch({**SOURCE, "tests/test_a.py": ZETA, "tests/test_z.py": ZETA})
+        names = ["tests/test_a.py", *(f"src/{'x' * 104}{i}.py" for i in range(2400)), *SOURCE, "tests/test_z.py"]
+        run, batches = subprocess.run, []
+
+        def bounded(command, *args, **kwargs):
+            if command[0] != "rg":
+                return run(command, *args, **kwargs)
+            batches.append(command[command.index("--") + 1:])
+            self.assertLess(sum(len(os.fsencode(arg)) + 1 for arg in command), 128 * 1024)
+            hits = test_paths(batches[-1])
+            return subprocess.CompletedProcess(command, 0 if hits else 1, "\n".join(hits), "")
+
+        with patch("verrun.intake.enumerate_source", return_value=(names, [])), \
+                patch("verrun.intake.subprocess.run", side_effect=bounded):
+            paths, _ = self.discover(root)
+        self.assertEqual([p for batch in batches for p in batch], names)
+        self.assertEqual(paths[:2], ["tests/test_a.py", "tests/test_z.py"])
 
     def test_listed_file_turned_into_a_pipe_is_not_read(self):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA, "tests/test_pipe.py": ZETA})

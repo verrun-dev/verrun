@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
@@ -146,6 +147,38 @@ def _ranked_tests(root, cfg, code, matches, terms):
     return [path for _, path in sorted(scored)]
 
 
+def _search_batches(code):
+    """Leave room for the environment and the pattern, even with long UTF-8 paths."""
+    batch, size = [], 0
+    for path in code:
+        cost = len(os.fsencode(path)) + 1
+        if batch and (size + cost > 64 * 1024 or len(batch) >= 1024):
+            yield batch
+            batch, size = [], 0
+        batch.append(path)
+        size += cost
+    if batch:
+        yield batch
+
+
+def _search(root, code, pattern):
+    deadline = time.monotonic() + 15
+    hits = set()
+    for batch in _search_batches(code):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            result = subprocess.run(["rg", "-il", "-m", "3", "-e", pattern, "--", *batch], cwd=root,
+                                    capture_output=True, text=True, timeout=remaining)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode not in (0, 1):
+            return None
+        hits.update(set(batch).intersection(result.stdout.splitlines()))
+    return hits
+
+
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
     code = [p for p in names if cfg["file_rules"].is_source(p)]
@@ -155,21 +188,14 @@ def discovery(root, cfg, task, spec):
     hits = None
     if terms and code and shutil.which("rg"):
         pattern = "|".join(r"\b" + re.escape(word) + r"\b" for word in terms)
-        try:
-            result = subprocess.run(["rg", "-il", "-m", "3", "-e", pattern, "--", *code], cwd=root,
-                                    capture_output=True, text=True, timeout=15)
-            if result.returncode in (0, 1):
-                hits = set(code).intersection(result.stdout.splitlines())
-        except (OSError, subprocess.TimeoutExpired):
-            # A large repository can exceed the OS command length limit. Scan tests only below.
-            pass
+        hits = _search(root, code, pattern)
     matches = hits or set()
     ranked = sorted(code, key=lambda p: (
         -sum(word in Path(p).stem.lower() for word in terms), p not in matches, p))
     candidates = hits if hits is not None else [p for p in code if cfg["file_rules"].category(p) == "test"]
     ranked_tests = _ranked_tests(root, cfg, code, candidates, terms) if terms else []
     paths = ranked[:8]
-    if matches:
+    if matches or ranked_tests:
         chosen = ranked_tests[:4]
         fill = [p for p in ranked if cfg["file_rules"].category(p) != "test"][:8 - len(chosen)]
         paths = chosen + fill
