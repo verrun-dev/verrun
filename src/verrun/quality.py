@@ -44,8 +44,10 @@ def tree_state(directory, folders):
         state = {".": describe(directory)}
         if state["."][0] == "d":
             for current, dirs, names in os.walk(directory, onerror=unreadable):
-                dirs[:] = sorted(set(dirs) - set(folders))
-                for item in [*dirs, *sorted(set(names) - set(folders))]:
+                place = Path(current).relative_to(directory)
+                dirs[:] = sorted(item for item in dirs if not build_output((place / item).as_posix(), folders))
+                for item in [*dirs, *sorted(item for item in names
+                                            if not build_output((place / item).as_posix(), folders))]:
                     path = Path(current) / item
                     state[path.relative_to(directory).as_posix()] = describe(path)
     except OSError:
@@ -369,8 +371,28 @@ def module_of(shown, folders):
     """The module of a report: the folders above the first build folder in its path, such as shop for
     shop/target/surefire-reports/TEST-x.xml. Empty when the build folder is at the root."""
     parts = shown.split("/")[:-1]
-    stop = next((index for index, part in enumerate(parts) if part in folders), len(parts))
+    stop = next((index for index, part in enumerate(parts) if build_output("/".join(parts[:index + 1]), folders)),
+                len(parts))
     return "/".join(parts[:stop])
+
+
+def ignore_build_outputs(base, folders):
+    """A shutil.copytree ignore function covering both plain folder names and root-anchored build_paths."""
+    root = Path(base).resolve()
+    plain_ignore = shutil.ignore_patterns(*(folder for folder in folders if "/" not in folder))
+    anchored = [folder for folder in folders if "/" in folder]
+
+    def ignore(directory, names):
+        skipped = set(plain_ignore(directory, names))
+        if anchored:
+            rel = Path(directory).resolve().relative_to(root)
+            prefix = "" if rel == Path(".") else rel.as_posix() + "/"
+            for name in names:
+                if build_output(prefix + name, anchored):
+                    skipped.add(name)
+        return skipped
+
+    return ignore
 
 
 def plain(value):
@@ -566,7 +588,14 @@ class Quality:
         self.allowed(name, red)
         env = environment()
         if self.cache and (variable := self.cfg["quality"].get("cache_env")):
-            env[variable] = str(self.cache)
+            if isinstance(variable, dict):
+                # One folder of the cache per variable, such as YARN_CACHE_FOLDER and COREPACK_HOME.
+                for key, folder in variable.items():
+                    place = Path(self.cache) / folder
+                    place.mkdir(parents=True, exist_ok=True)
+                    env[key] = str(place)
+            else:
+                env[variable] = str(self.cache)
         version = None
         if runtime:
             home, version = runtime
@@ -636,7 +665,7 @@ class Quality:
                     target = f"{number}-{base}"
                 used.add(target)
                 raw = source.read_bytes()
-                report = ReportParser().parse(raw, module=module_of(shown, folders))
+                report = self.parser().parse(raw, module=module_of(shown, folders))
                 saved = redact(raw.decode("utf-8")).encode()
                 atomic_write(evidence / name / target, saved)
                 digests[target] = {"original_sha256": report.original_sha256, "saved_sha256": sha(saved)}
@@ -655,6 +684,46 @@ class Quality:
     def runtime(self, item, runtimes):
         return runtimes[item["java"]] if "java" in item else None
 
+    def parser(self):
+        """The JUnit reader for this project's reports, with the reading rules [quality.red] names."""
+        rule = self.cfg["quality"].get("red", {})
+        return ReportParser(failure_text=rule.get("failure_text", "attribute"),
+                            report_identity=rule.get("report_identity", "default"))
+
+    def prepare(self, workspace, evidence, suffix=""):
+        """Runs [[quality.prepare]] once in a fresh working copy, such as installing its dependencies. Returns None
+        when every step passed or there are none, else the records to stop with: a failure is a blocked build
+        environment, never something a writer can correct. A step may write only build output."""
+        entries = self.cfg["quality"].get("prepare", [])
+        prepared = self.__dict__.setdefault("prepared", set())  # set here too for a subclass that skips __init__
+        key = (Path(workspace).resolve(), suffix)
+        if not entries or key in prepared:
+            return None
+        folders = self.cfg["quality"]["build_directories"]
+        records = []
+        for entry in entries:
+            name = entry["name"] + suffix
+            before = tree_state(workspace, folders)
+            result, record = self.process(entry["argv"], workspace, evidence, name)
+            after = tree_state(workspace, folders)
+            stray = sorted(item for item in before.keys() | after.keys() if before.get(item) != after.get(item))
+            require(not stray, f"Prepare step {name} wrote outside its outputs and the build folders: "
+                               + ", ".join(shown_name(item) for item in stray[:3]))
+            said = clean_stream(result.stdout) + "\n" + clean_stream(result.stderr)
+            matched = next((text for text in entry.get("failure_output", []) if text in said), None)
+            failed = bool(result.code) or matched is not None
+            record.update(passed=not failed)
+            if failed:
+                record.update(environment_failure=True,
+                              reason=(f"{name} could not prepare the working copy"
+                                      + (f": it printed {matched!r}" if matched else f": exit {result.code}")),
+                              build_said=build_said(entry["argv"], (), result))
+                records.append(record)
+                return records
+            records.append(record)
+        prepared.add(key)
+        return None
+
     def red(self, task, workspace, evidence):
         rule = self.cfg["quality"]["red"]
         runtimes = java_runtimes(workspace, [rule["java"]], self.cfg["quality"].get("jdk_homes")) if "java" in rule else {}
@@ -662,6 +731,8 @@ class Quality:
         # Every value filled in is trusted configuration or a validated path of the task.
         argv, reports = red_command(task, rule)
         name = (rule["uses"][0].upper() if rule.get("uses") else "TEST") + "-RED"
+        if stop := self.prepare(workspace, evidence):
+            return stop
         self.clear(workspace, [reports])
         result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()),
                                       red=True)
@@ -729,8 +800,9 @@ class Quality:
         with tempfile.TemporaryDirectory(prefix="baseline-", dir=before.parent) as temporary:
             copy = Path(temporary) / "source"
             shutil.copytree(before, copy, symlinks=True,
-                            ignore=shutil.ignore_patterns(*self.cfg["quality"]["build_directories"]))
-            record = self.check(check, copy, evidence, runtime, f"{check['name']}-BASELINE")
+                            ignore=ignore_build_outputs(before, self.cfg["quality"]["build_directories"]))
+            stop = self.prepare(copy, evidence, "-BASELINE")
+            record = stop[-1] if stop else self.check(check, copy, evidence, runtime, f"{check['name']}-BASELINE")
         return {key: record.get(key) for key in ("gate", "passed", "exit_code", "tests", "failures", "errors",
                                                   "failure_details", "hint", "build_said")}
 
@@ -793,6 +865,8 @@ class Quality:
         baseline below the paths may be gone."""
         options = self.cfg["quality"]
         folders = options["build_directories"]
+        if stop := self.prepare(workspace, evidence):
+            return stop, {}, set()
         baseline = tree_state(original, ())
         first = tree_state(workspace, folders)
         records, found, left, failed = [], {}, set(), None
@@ -846,6 +920,9 @@ class Quality:
         if failed_first:
             return records + [{"gate": check["name"], "passed": False, "reason": f"{failed_first} failed first"}
                               for check in checks]
+        if stop := (records if any(record.get("environment_failure") for record in records)
+                    else self.prepare(workspace, evidence)):
+            return records + stop if stop is not records else records
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
         runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))
@@ -866,7 +943,7 @@ class Quality:
             copy, names = Path(temporary) / "candidate", None
             if any(users[check["name"]] and any(available[index + 1:]) for index, check in enumerate(first)):
                 shutil.copytree(workspace, copy, symlinks=True,
-                                ignore=shutil.ignore_patterns(*options["build_directories"]))
+                                ignore=ignore_build_outputs(workspace, options["build_directories"]))
                 names = files(copy)
                 unbuilt = read_manifest(copy, names)[0]
             directory, failed, waiting, busy = workspace, None, [], {}

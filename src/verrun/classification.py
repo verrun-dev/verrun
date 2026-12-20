@@ -7,15 +7,18 @@ core have accepted the path.
 """
 from dataclasses import dataclass
 from difflib import get_close_matches
+from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 import re
 
 CATEGORIES = ("production", "test", "documentation", "other")
 FIELDS = ("source_extensions", "production_directories", "test_directories",
           "documentation_extensions", "documentation_files", "documentation_directories")
+OPTIONAL = ("test_patterns",)  # file name patterns of tests that live beside the code, such as *.test.ts
 # A project without source files, production code or tests has nothing for the test and code writers to do.
 NON_EMPTY = ("source_extensions", "production_directories", "test_directories")
 EXTENSION = re.compile(r"(\.[A-Za-z0-9]+)+")
+PATTERN = re.compile(r"[A-Za-z0-9._-]*\*[A-Za-z0-9._*-]*")
 DRIVE = re.compile(r"[A-Za-z]:")  # C: would be a relative POSIX name, but it means another disk
 ANY = "*"  # stands for exactly one directory name, such as a module folder
 
@@ -32,14 +35,16 @@ class FileRules:
     documentation_extensions: tuple[str, ...]
     documentation_files: tuple[str, ...]
     documentation_directories: tuple[Directory, ...]
+    test_patterns: tuple[str, ...] = ()
 
     def category(self, path: str) -> str:
         """production, test, documentation or other: what statistics and the checks for production changes go by.
 
         Directories decide before extensions, so a resource file under a production directory is
-        production. A test directory wins over a production directory that contains it (src/tests in src).
+        production. A test directory wins over a production directory that contains it (src/tests in src), and
+        a file whose name matches a test pattern is a test wherever it lies (src/cart.test.ts beside src/cart.ts).
         """
-        if inside(path, self.test_directories):
+        if inside(path, self.test_directories) or self.test_name(path):
             return "test"
         if inside(path, self.production_directories):
             return "production"
@@ -50,6 +55,11 @@ class FileRules:
     def is_source(self, path: str) -> bool:
         """Code a refinement may read as context, wherever it lies."""
         return path.endswith(self.source_extensions)
+
+    def test_name(self, path: str) -> bool:
+        """Whether the file name matches one of the test patterns. Only source files can be such tests."""
+        name = PurePosixPath(path).name
+        return self.is_source(path) and any(fnmatchcase(name, pattern) for pattern in self.test_patterns)
 
     def writable_test(self, path: str) -> bool:
         return self.is_source(path) and self.category(path) == "test"
@@ -81,11 +91,13 @@ def file_rules(section: object) -> FileRules:
         raise ValueError("verrun.toml has no [classification] section. Add one that names the source file "
                          "extensions and the production, test and documentation folders; Verrun's guide, "
                          "docs/guide.md, shows one for a Maven project and one for a Python project.")
-    for name in sorted(set(section) - set(FIELDS)):
-        hint = get_close_matches(name, FIELDS, n=1)
+    for name in sorted(set(section) - set(FIELDS) - set(OPTIONAL)):
+        hint = get_close_matches(name, FIELDS + OPTIONAL, n=1)
         raise ValueError(f"Unknown setting [classification].{name}"
                          + (f": did you mean {hint[0]}?" if hint else f". Known settings: {', '.join(FIELDS)}"))
-    values = {name: strings(section, name) for name in FIELDS}
+    patterns = test_patterns(section.get("test_patterns", []))
+    values = {name: strings(section, name, optional_empty=bool(patterns) and name == "test_directories")
+              for name in FIELDS}
     rules = FileRules(
         source_extensions=tuple(extension("source_extensions", v) for v in values["source_extensions"]),
         production_directories=tuple(directory("production_directories", v) for v in values["production_directories"]),
@@ -95,18 +107,31 @@ def file_rules(section: object) -> FileRules:
         documentation_files=tuple(document(v) for v in values["documentation_files"]),
         documentation_directories=tuple(directory("documentation_directories", v)
                                         for v in values["documentation_directories"]),
+        test_patterns=patterns,
     )
     check_consistency(rules)
     return rules
 
 
-def strings(section: dict, name: str) -> list[str]:
+def test_patterns(value: object) -> tuple[str, ...]:
+    """File name patterns such as *.test.ts: one * or more, no folder, no other wildcard."""
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ValueError("[classification].test_patterns must be a list of non-empty strings")
+    if len(set(value)) != len(value):
+        raise ValueError("[classification].test_patterns lists an entry twice")
+    for item in value:
+        if not PATTERN.fullmatch(item) or item.strip("*.") == "":
+            raise ValueError(f"[classification].test_patterns: {item!r} is not a file name pattern such as \"*.test.ts\"")
+    return tuple(value)
+
+
+def strings(section: dict, name: str, optional_empty: bool = False) -> list[str]:
     if name not in section:
         raise ValueError(f"[classification].{name} is missing")
     value = section[name]
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
         raise ValueError(f"[classification].{name} must be a list of non-empty strings")
-    if name in NON_EMPTY and not value:
+    if name in NON_EMPTY and not value and not optional_empty:
         raise ValueError(f"[classification].{name} must name at least one entry")
     if len(set(value)) != len(value):
         raise ValueError(f"[classification].{name} lists an entry twice")
