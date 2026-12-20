@@ -12,6 +12,16 @@ CLI_INTERFACES = {
 }
 
 
+CREDENTIAL_VALUE = re.compile(
+    r"(?i)(?:\b(?:sk-|ghp_|AIza)[A-Za-z0-9_\-]{12,}\b|\beyJ[A-Za-z0-9_.\-]{22,}\b"
+    r"|(?<=Bearer)(?P<bearer>[ \t]+)[A-Za-z0-9_.~+/\-]{20,}=*|(?<=://)[^/\s:@]+:[^/\s]+@)"
+)
+
+
+def redact(value):
+    return CREDENTIAL_VALUE.sub(lambda m: (m.group("bearer") or "") + "[redacted]", value)
+
+
 def requested_effort(profile, adapter):
     """Use the same value in the command and in the description shown to the owner."""
     return profile.get("effort") or getattr(adapter, "default_effort", None)
@@ -42,7 +52,7 @@ def valid_model(provider, model):
         return False
     if provider == "local":
         return bool(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._/-]*(?::[A-Za-z0-9._-]+)?", model)
-                    and len(model) <= 256 and ".." not in model)
+                    and len(model) <= 256 and ".." not in model and not CREDENTIAL_VALUE.search(model))
     return bool(re.fullmatch(r"[A-Za-z0-9._-]+", model))
 
 

@@ -15,7 +15,8 @@ from .provider_adapters.claude import ClaudeCli
 from .provider_adapters.codex import CodexCli
 from .provider_adapters.gemini import AntigravityCli
 from .provider_adapters.local import LocalHttpProvider
-from .provider_contract import AgentResult, ProcessResult, CATALOG, requested_effort, valid_local
+from .provider_contract import (AgentResult, ProcessResult, CATALOG, CREDENTIAL_VALUE, redact, requested_effort,
+                                valid_local)
 from .core import Blocked, VerrunError, require
 from . import progress as ticker
 
@@ -29,10 +30,6 @@ SIGN_IN_INHERIT = {"DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSIO
                    "COLORTERM"}
 CREDENTIAL_NAMES = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|BASE_URL|VERTEX|BEDROCK|FOUNDRY|PROXY",
                               re.IGNORECASE)
-CREDENTIAL_VALUE = re.compile(
-    r"(?i)(?:\b(?:sk-|ghp_|AIza)[A-Za-z0-9_\-]{12,}\b|\beyJ[A-Za-z0-9_.\-]{22,}\b"
-    r"|(?<=Bearer)(?P<bearer>[ \t]+)[A-Za-z0-9_.~+/\-]{20,}=*|(?<=://)[^/\s:@]+:[^/\s]+@)"
-)
 
 
 def environment(source=None):
@@ -49,10 +46,6 @@ def sign_in_environment(source=None):
 def credential_names(source=None):
     source = os.environ if source is None else source
     return sorted(k for k in source if k not in INHERIT and CREDENTIAL_NAMES.search(k))
-
-
-def redact(value):
-    return CREDENTIAL_VALUE.sub(lambda m: (m.group("bearer") or "") + "[redacted]", value)
 
 
 def failure_kind(message):

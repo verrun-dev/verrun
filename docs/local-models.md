@@ -46,14 +46,16 @@ drafting during `init` still uses its separate subscription CLI selection.
 - Use HTTP with an explicit port on `127.0.0.1`, `[::1]` or `localhost`.
   Verrun connects to a numeric address, pins `localhost` to IPv4 loopback,
   ignores proxies, follows no redirects and sends no authentication headers.
-  Shared settings cannot enable the endpoint.
+  Shared settings cannot enable the endpoint. Verrun masks recognized credential
+  patterns in prompts and tool results. Keep secrets outside the workspace.
 - Each role invocation begins a new conversation and counts as one agent call.
   It may perform up to eight read-only tools and nine `POST /v1/chat/completions`
   requests under the same timeout. Request and tool counts are recorded in
   `result.json` under `usage`. Token totals require counts from every response.
 - The tools list snapshot paths, read up to 64 KiB per file, and search for
   literal text. A listing or search inspects at most 2,048 files, a search at
-  most 4 MiB. Absolute paths, traversal, symlinks and writes are refused.
+  most 4 MiB. Reads are restricted to regular files. Absolute paths, traversal,
+  symbolic and hard links, special files and writes are refused.
 - Each HTTP request and reply is bounded to 2 MiB. A missing or different model,
   malformed reply or schema mismatch stops the stage. The engine then checks
   task binding, file scope and review evidence on any accepted answer.

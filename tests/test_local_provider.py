@@ -1,5 +1,6 @@
 """Fake loopback transport only. No server, network, model or provider CLI."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -147,7 +148,7 @@ class LocalHttpTest(unittest.TestCase):
         self.enterContext(patch("verrun.providers.ticker.say"))
         self.enterContext(patch("socket.create_connection", side_effect=AssertionError("no sockets")))
 
-    def call(self, *replies):
+    def call(self, *replies, prompt="Check totals"):
         results = iter([CATALOG, *replies])
 
         def fake(endpoint, route, data, timeout):
@@ -156,7 +157,7 @@ class LocalHttpTest(unittest.TestCase):
             return next(results)
 
         providers = Providers(self.cfg, local_transport=fake)
-        return providers.invoke("refiner", profile(self.cfg, "refiner"), "Check totals", self.cwd, self.schema)
+        return providers.invoke("refiner", profile(self.cfg, "refiner"), prompt, self.cwd, self.schema)
 
     def test_tools_are_local_to_one_call_and_the_final_json_is_schema_bound(self):
         result = self.call(reply(calls=[("list_files", {}), ("search_text", {"text": "def total"})]),
@@ -231,6 +232,28 @@ class LocalHttpTest(unittest.TestCase):
                                                        "finish_reason": "stop"}]}):
             with self.subTest(broken=broken), self.assertRaises(Blocked):
                 self.call(broken)
+
+    def test_snapshot_tools_never_read_special_files_or_hard_links(self):
+        from verrun.provider_adapters.local import tool
+        os.mkfifo(self.cwd / "pipe")
+        os.link(self.root / "schema.json", self.cwd / "outside")
+        for path in ("outside", "pipe"):
+            with self.subTest(path=path), self.assertRaises(Blocked):
+                tool(self.cwd, "read_file", {"path": path})
+        self.assertNotIn("verdict", tool(self.cwd, "search_text", {"text": "verdict"}))
+        self.assertNotIn("outside", tool(self.cwd, "list_files", {}))
+
+    def test_known_credentials_are_masked_before_context_reaches_the_transport(self):
+        secret = "sk-" + "abcde" * 8
+        (self.cwd / "src/token.py").write_text("credential = " + secret)
+        self.call(reply(calls=[("read_file", {"path": "src/token.py"}),
+                               ("search_text", {"text": "credential"})]), reply(ANSWER),
+                  prompt="Check " + secret)
+        self.assertNotIn(secret, json.dumps(self.requests))
+        last = self.requests[-1][2]["messages"]
+        self.assertIn("[redacted]", last[0]["content"])
+        for result in [item for item in last if item["role"] == "tool"]:
+            self.assertIn("[redacted]", result["content"])
 
     def test_unknown_model_stops_before_inference(self):
         from verrun.provider_adapters.local import LocalHttpProvider

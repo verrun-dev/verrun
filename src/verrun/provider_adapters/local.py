@@ -4,12 +4,13 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 from threading import Event, Thread
 import time
 
 from . import ProcessFailure
 from ..core import Blocked, require, safe_path
-from ..provider_contract import AgentResult, CATALOG, ProcessResult, loopback, valid_model
+from ..provider_contract import AgentResult, CATALOG, ProcessResult, loopback, redact, valid_model
 
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -115,8 +116,32 @@ def tools():
 
 def checked(root, name):
     require(isinstance(name, str) and len(name) <= 1024 and name not in ("", ".") and "\0" not in name
-            and ".verrun" not in Path(name).parts, "Invalid local tool path")
+            and not root.is_symlink() and all(part.casefold() not in {".verrun", ".git"}
+                                            and not part.casefold().startswith(".env") for part in Path(name).parts),
+            "Invalid local tool path")
     return safe_path(root, name)
+
+
+def regular(info):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def read_snapshot(root, relative):
+    """Refuse links and special files even if a component changes between inspection and opening."""
+    parts = checked(root, relative).relative_to(root).parts
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    folder = os.open(root, flags | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=folder)
+            os.close(folder)
+            folder = child
+        require(regular(os.stat(parts[-1], dir_fd=folder, follow_symlinks=False)), "Expected a private snapshot file")
+        with os.fdopen(os.open(parts[-1], flags, dir_fd=folder), "rb") as source:
+            require(regular(os.fstat(source.fileno())), "Local tool may only read private snapshot files")
+            return source.read(READ_LIMIT)
+    finally:
+        os.close(folder)
 
 
 def files(root, directory):
@@ -128,8 +153,8 @@ def files(root, directory):
                 continue
             relative = (Path(current) / name).relative_to(root).as_posix()
             path = checked(root, relative)
-            if path.is_file():
-                yield relative, path
+            if regular(path.lstat()):
+                yield relative
                 count += 1
                 if count >= 2048:
                     return
@@ -142,20 +167,16 @@ def tool(root, name, args):
     require(args.keys() <= {key} and isinstance(value, str) and len(value) <= 1024 and (not required or value),
             "Invalid local tool arguments")
     if name == "read_file":
-        path = checked(root, value)
-        require(path.is_file(), "Local read requires a snapshot file")
-        with path.open("rb") as source:
-            return source.read(READ_LIMIT).decode(errors="replace")
+        return read_snapshot(root, value).decode(errors="replace")
     directory = checked(root, value) if name == "list_files" and value not in ("", ".") else root
     require(directory.is_dir(), "Local listing requires a snapshot directory")
     lines, scanned, size = [], 0, 0
-    for relative, path in files(root, directory):
+    for relative in files(root, directory):
         if name == "list_files":
             lines.append(relative)
             size += len(relative) + 1
         else:
-            with path.open("rb") as source:
-                raw = source.read(READ_LIMIT)
+            raw = read_snapshot(root, relative)
             scanned += len(raw)
             for number, line in enumerate(raw.decode(errors="replace").splitlines(), 1):
                 if value in line:
@@ -200,7 +221,7 @@ class LocalHttpProvider:
     def invoke(self, endpoint, model, prompt, cwd, schema, timeout, cancel):
         started = time.monotonic()
         definition = json.loads(schema.read_text())
-        messages = [{"role": "user", "content": prompt}]
+        messages = [{"role": "user", "content": redact(prompt)}]
         usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0, "requests": 0}
         deadline = started + timeout
         while True:
@@ -244,5 +265,5 @@ class LocalHttpProvider:
                     content = tool(cwd, action.get("name"), decode(action.get("arguments")))
                 except (OSError, UnicodeError):
                     raise Blocked("Local tool could not read the snapshot") from None
-                messages.append({"role": "tool", "tool_call_id": item["id"], "content": content})
+                messages.append({"role": "tool", "tool_call_id": item["id"], "content": redact(content)})
                 usage["tool_calls"] += 1
