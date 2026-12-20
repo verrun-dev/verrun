@@ -6,6 +6,7 @@ and answers what the test gives it. Git is real. No model is called.
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -182,12 +183,83 @@ class ArgumentsTest(Suggest):
         self.assertEqual(self.provider.calls, [])
 
 
+class InteractiveTest(Suggest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {key: "" for key in progress.CI_VARIABLES}))
+
+    def test_missing_consent_is_one_json_document_or_plain_ci_text(self):
+        for flags, environment in [(["--json"], {"TERM": "xterm"}), ([], {"CI": "1"})]:
+            out = StringIO()
+            with self.subTest(flags=flags), patch.object(out, "isatty", return_value=True), redirect_stdout(out), \
+                    patch.dict(os.environ, environment), patch.object(app, "Providers") as provider:
+                self.assertEqual(app.main(["suggest", *flags], self.root), app.STOPPED)
+                provider.assert_not_called()
+                text = out.getvalue()
+                self.assertNotIn("\x1b", text)
+                if flags:
+                    found = json.loads(text)
+                    self.assertEqual((found["failure"], found["calls"], found["suggestions"]),
+                                     (app.SUBSCRIPTION_REASON, 0, []))
+                else:
+                    self.assertIn("Suggest incomplete", text)
+
+    def test_ci_does_not_wait_for_an_answer_even_with_a_terminal(self):
+        with patch.dict(os.environ, {"CI": "true"}), patch.object(app, "at_terminal", return_value=True), \
+                patch("builtins.input", side_effect=AssertionError("CI cannot answer")):
+            code, output = self.suggest(self.answered(suggestion()))
+        self.assertEqual(code, 0, output)
+        self.assertIn("Nothing was registered or started.", output)
+
+    def test_choice_starts_the_displayed_request_as_one_argument_with_normal_consent(self):
+        request = "--auto\n\nKeep the title literal and ask before spending calls."
+        provider = Provider(self.answered(suggestion(), suggestion(title="Second choice", request=request, kind="bug")))
+        provider.subscription = True
+        provider.claude = True
+        with patch.object(app, "at_terminal", return_value=True), patch("builtins.input", side_effect=["3", "2"]) as ask, \
+                patch.object(app, "model_confirm", return_value=False) as consent:
+            code, output = self.suggest(provider)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(ask.call_count, 2)
+        self.assertIn("2. Second choice", output)
+        self.assertIn("Selected task 2", output)
+        self.assertIn("F001 · registered", output)
+        self.assertIn("No model was called.", output)
+        self.assertEqual(len(provider.calls), 1)
+        consent.assert_called_once()
+        self.assertEqual(consent.call_args.args[1], "start")
+        task = self.root / ".verrun/local/tasks/F001"
+        self.assertEqual(json.loads((task / "intake.json").read_text())["kind"], "bug")
+        self.assertIn(request, (task / "SPEC.md").read_text())
+
+    def test_enter_or_repeated_invalid_input_never_registers_a_task(self):
+        for answers, expected in [([""], 0), (["4", "y", "0"], 1)]:
+            with self.subTest(answers=answers), patch.object(app, "at_terminal", return_value=True), \
+                    patch("builtins.input", side_effect=answers), patch.object(app, "register") as register:
+                code, output = self.suggest(self.answered(*(suggestion(title=str(i)) for i in range(4))))
+                self.assertEqual(code, expected, output)
+                self.assertIn("Nothing was registered or started.", output)
+                self.assertEqual(len(self.provider.calls), 1)
+                register.assert_not_called()
+
+    def test_json_pipe_and_empty_results_never_prompt(self):
+        for tty, flags in ((True, ["--json"]), (False, []), (True, [])):
+            with self.subTest(tty=tty, flags=flags), patch.object(app, "at_terminal", return_value=tty), \
+                    patch("builtins.input", side_effect=AssertionError("unexpected input")):
+                answer = self.answered() if tty and not flags else self.answered(suggestion())
+                code, output = self.suggest(answer, *flags)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("\x1b", output)
+                if flags:
+                    self.assertEqual(len(json.loads(output)["suggestions"]), 1)
+
+
 class OneCallTest(Suggest):
     def test_a_suggestion_that_holds_is_shown_with_its_evidence_and_the_command_that_starts_it(self):
         code, output = self.suggest(self.answered(suggestion()), "improvement", "--path", "src")
         self.assertEqual(code, 0, output)
         line = (self.root / "src/calc.py").read_text().splitlines().index(QUOTE) + 1
-        for part in ("Verrun suggest · improvement suggestions in src/", "with a clean working tree.",
+        for part in (f"Verrun suggest · {self.root.name}", "improvement suggestions in src/", "with a clean working tree.",
                      "One model call was made (Codex gpt-6.2-sol).", "1. Reject a text given to double  [improvement]",
                      f"Evidence      src/calc.py:{line} · {QUOTE}", "Benefit       A caller that passes a text",
                      "Verification  A unit test that double('a') raises TypeError.",
@@ -253,8 +325,8 @@ class OneCallTest(Suggest):
                 code, output = self.suggest(answer)
                 self.assertEqual((code, len(self.provider.calls)), (1, 1), output)
                 self.assertIn(f"No suggestions: {said}", output)
-                self.assertIn("The call was used and no other was made. Its record, and what came back if anything "
-                              "did, is in .verrun/local/suggest/", output)
+                self.assertIn("✗ Suggest aborted · The call was used and no other was made.", output)
+                self.assertIn("Record  .verrun/local/suggest/", output)
                 self.assertNotIn("1. ", output)
                 record = self.record()
                 self.assertTrue(record["failure"], "the one call is recorded with why it failed")

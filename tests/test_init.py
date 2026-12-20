@@ -107,7 +107,7 @@ class TargetRepositoryTest(Repositories):
         gitignore = (repo / ".gitignore").read_bytes()
         code, out, err = self.verrun(repo, "init")
         self.assertEqual(code, 1, out + err)
-        self.assertIn(f"Verrun init · {repo}", out)
+        self.assertIn(f"Verrun init · {repo.name}", out)
         self.assertIn("README.md: missing · AGENTS.md: missing", out)
         self.assertIn("Write README.md and AGENTS.md yourself", out)
         self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists(), "no placeholder files")
@@ -121,7 +121,7 @@ class TargetRepositoryTest(Repositories):
 
         code, out, err = self.verrun(repo, "setup")
         self.assertEqual(code, 1)
-        self.assertIn(f"Verrun setup · {repo}", out)
+        self.assertIn(f"Verrun setup · {repo.name}", out)
         self.assertIn("setup in a terminal", out)
         code, out, err = self.verrun(repo, "status")
         self.assertEqual(code, 1)
@@ -148,8 +148,8 @@ class TargetRepositoryTest(Repositories):
             with self.subTest(folder=folder.name):
                 done = subprocess.run(["verrun", "init"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True,
                                       text=True, timeout=120, env={**self.env, "PATH": f"{folder}:{self.env['PATH']}"})
-                self.assertIn(f"Verrun init · {repo}", done.stdout, done.stdout + done.stderr)
-                self.assertIn("then: verrun init", done.stdout, "the next command is the name on PATH")
+                self.assertIn(f"Verrun init · {repo.name}", done.stdout, done.stdout + done.stderr)
+                self.assertIn("    verrun init", done.stdout.splitlines(), "the next command is the name on PATH")
                 self.assertNotIn(str(VERRUN), done.stdout + done.stderr)
                 self.assertNotIn("./verrun", done.stdout + done.stderr, "which does not exist in this repository")
         self.assertEqual(calls(self.bin), [])
@@ -175,11 +175,11 @@ class TargetRepositoryTest(Repositories):
         self.verrun(repo, "init")
         code, out, err = self.verrun(repo, "doctor")
         self.assertEqual(code, 1, out + err)
-        self.assertIn(f"Verrun doctor · {repo}", out)
+        self.assertIn(f"Verrun doctor · {repo.name}", out)
         self.assertIn("codex    0.200.0 · ", out)
-        self.assertIn(f"{VERRUN} setup saves it", out, "started by full path: the full path")
+        self.assertIn(f"    {VERRUN} setup", out, "started by full path: the full path")
         self.assertNotIn("./verrun", out + err)
-        self.assertIn("none configured: this project's verrun.toml does not say how to build and test it", out)
+        self.assertIn("none configured: this project's verrun.toml does not say how to build and test it", " ".join(out.split()))
         self.assertIn("replace .verrun/verrun.toml with one that has [quality], [workspace] and [classification]", out)
         self.assertNotIn(" new ", out, "no task is offered")
         code, out, err = self.verrun(repo, "models")
@@ -247,7 +247,7 @@ class TargetRepositoryTest(Repositories):
             done = subprocess.run([str(program), "init"], cwd=where, env=self.env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn(f"Verrun init · {linked}", done.stdout)
+            self.assertIn(f"Verrun init · {linked.name}", done.stdout)
             self.assertIn(f"  {program} setup", done.stdout, "Next runs from where the owner stands")
         self.assertTrue((linked / ".verrun/verrun.local.toml").is_file(), "the worktree got the settings")
         self.assertTrue(self.ignored(linked, ".verrun/verrun.local.toml"))
@@ -256,7 +256,7 @@ class TargetRepositoryTest(Repositories):
         next_line = [line.strip() for line in done.stdout.splitlines() if line.strip().endswith(" setup")][-1]
         done = subprocess.run(shlex.split(next_line), cwd=linked / "src", env=self.env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
-        self.assertIn(f"Verrun setup · {linked}", done.stdout, done.stdout + done.stderr)
+        self.assertIn(f"Verrun setup · {linked.name}", done.stdout, done.stdout + done.stderr)
         self.assertEqual(git("status", "--porcelain", "--untracked-files=all", "--ignored"), engine_before,
                          "Verrun's own checkout is untouched")
         self.assertEqual(calls(self.bin, "model") + calls(self.bin, "login"), [])
@@ -493,7 +493,7 @@ class InterruptTest(Repositories):
 
         (self.bin / "codex.hang").unlink()
         code, text = converse([str(VERRUN), "init"], repo, self.env,
-                              [("Draft now or write yourself?", "d"), ("Run this model call?", "n")], timeout=30)
+                              [("Draft now or write yourself?", "d"), ("Run this model call?", "n"), STOP], timeout=30)
         self.assertIn("No model was called. Nothing was written.", text)
         self.assertNotIn("matches the repository as it is now", text)
         self.assertEqual(code, 1)
@@ -553,16 +553,16 @@ class DocumentsTest(Repositories):
 
     def test_writing_the_documents_yourself_asks_no_provider_anything(self):
         repo = python_repository(self.folder / "calc")
-        code, out = self.init(repo, [("Draft now or write yourself?", "")])
+        code, out = self.init(repo, [("Draft now or write yourself?", ""), STOP])
         self.assertEqual(code, 1)
         self.assertEqual(calls(self.bin), [])
         self.assertIn("Write README.md and AGENTS.md yourself", out)
-        self.assertNotIn("Continue to setup", out, "setup is offered only once both documents are there")
+        self.assertIn("Continue to setup", out, "setup remains available while documents are missing")
         self.assertFalse((repo / "README.md").exists())
 
     def test_no_to_the_model_call_calls_nothing_and_writes_nothing(self):
         repo = python_repository(self.folder / "calc")
-        answers = [*DRAFT_BOTH[:3], ("Run this model call?", "n")]
+        answers = [*DRAFT_BOTH[:3], ("Run this model call?", "n"), STOP]
         code, out = self.init(repo, answers)
         self.assertEqual(code, 1)
         self.assertEqual(calls(self.bin, "model"), [])
@@ -572,12 +572,12 @@ class DocumentsTest(Repositories):
 
     def test_no_to_saving_keeps_the_draft_for_the_next_init_without_a_new_call(self):
         repo = python_repository(self.folder / "calc")
-        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "n")])
+        code, out = self.init(repo, [*DRAFT_BOTH, ("Save README.md and AGENTS.md", "n"), STOP])
         self.assertEqual(code, 1)
         self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists())
         self.assertTrue((repo / initialize.DRAFT).is_file())
         self.assertTrue(self.ignored(repo, initialize.DRAFT))
-        code, out = self.init(repo, [("Show it again, without a new model call?", "y"),
+        code, out = self.init(repo, [("Show it again", "y"),
                                      ("Save README.md and AGENTS.md", "y"), STOP])
         self.assertEqual(code, 1, out)
         self.assertEqual(len(calls(self.bin, "model")), 1)
@@ -625,10 +625,45 @@ class PreviewTest(Repositories):
 
 
 class InitToSetupTest(Repositories):
-    """A complete init in a terminal offers the setup that comes next. Nothing else starts it."""
+    """A terminal offers setup once settings exist, even if documents are still missing."""
 
     def ready(self):
         return python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
+
+    def test_empty_repository_to_check_offer_without_a_commit_or_model_call(self):
+        repo = self.folder / "words"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        code, out = support.converse([str(VERRUN), "init"], repo, {**self.env, "NO_COLOR": "1"}, [
+            ("Your choice", "1"), ("What should agents know", ""), ("Create these files?", "yes"),
+            ("Write this to .verrun/verrun.toml?", "yes"), ("Continue to setup now?", "y"),
+            ("Providers to use", "y"), ("Providers to use", ""), ("Use your existing subscriptions", "yes"),
+            (f"Write {onboarding.LOCAL_FILE}?", "yes"), ("Where should candidate diffs open?", "1"),
+            ("check now?", "n")])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("\x1b", out)
+        order = ["Verrun init · words", "Create these files?", "Write this to .verrun/verrun.toml?",
+                 "✓ Init complete · .verrun/verrun.toml written", "Continue to setup now?", "Verrun setup · words",
+                 "Did you mean all signed-in providers", "✓ Setup complete", "check now?"]
+        positions = [out.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions), out)
+        self.assertTrue((repo / "tests/test_words.py").is_file())
+        cfg = initialize.load_project(repo)
+        self.assertTrue(cfg["quality"]["checks"])
+        self.assertTrue(cfg["verrun"]["subscription_confirmed"])
+        self.assertFalse((repo / "build").exists())
+        self.assertEqual(calls(self.bin, "model"), [])
+
+    def test_setup_can_save_consent_while_documentation_is_pending(self):
+        repo = python_repository(self.folder / "calc")
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [
+            ("Draft now or write yourself?", "w"), ("Continue to setup now?", "yes"), ("Model: ", "1"),
+            ("Use your existing subscriptions", "yes"), (f"Write {onboarding.LOCAL_FILE}?", "y")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("continue to setup", out)
+        self.assertIn("Setup complete", out)
+        self.assertTrue(initialize.load_project(repo)["verrun"]["subscription_confirmed"])
+        self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists())
+        self.assertEqual(calls(self.bin, "model"), [])
 
     def test_enter_goes_on_to_setup_where_no_task_can_run_yet(self):
         repo = self.ready()
@@ -636,7 +671,7 @@ class InitToSetupTest(Repositories):
             ("Continue to setup now? [Y/n]", ""), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
-        self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Verrun setup · {repo}"))
+        self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Verrun setup · {repo.name}"))
         self.assertNotIn("Which provider", out)
         settings = initialize.load_project(repo)
         self.assertEqual(settings["init"], {"provider": "codex", "model": "fake-small"})
@@ -645,11 +680,12 @@ class InitToSetupTest(Repositories):
 
     def test_yes_goes_on_to_the_ordinary_setup_of_a_configured_repository(self):
         repo = project_copy(self.folder / "shop")
-        code, out = converse([str(VERRUN), "init"], repo, self.env, [
-            ("Continue to setup now? [Y/n]", "y"), ("Which signed-in providers do you want to use?", ""),
+        code, out = support.converse([str(VERRUN), "init"], repo, self.env, [
+            ("Continue to setup now? [Y/n]", "y"), ("Providers to use", ""),
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
-            ("Where do you want to review a candidate's changes?", "")])
-        self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun setup · {repo}"), out)
+            ("Where should candidate diffs open?", "")], whenever=[("check now?", "n")])
+        self.assertEqual("check now?" in out, code == 0, out)
+        self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun setup · {repo.name}"), out)
         self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", re.sub(r"\x1b\[[0-9;]+m", "", out))
         settings = tomllib.loads((repo / onboarding.LOCAL_FILE).read_text())
         self.assertTrue(settings["verrun"]["subscription_confirmed"])
@@ -662,9 +698,9 @@ class InitToSetupTest(Repositories):
         self.verrun(repo, "init")
         local = repo / onboarding.LOCAL_FILE
         before = local.read_bytes()
-        question = "Which signed-in providers do you want to use?"
+        question = "Providers to use"
         for answers in ([STOP], [("Continue to setup now?", "y"), *[(question, "bad")] * 3],
-                        [("Continue to setup now?", ""), (question, "yes"), ("Use all signed-in providers?", ""),
+                        [("Continue to setup now?", ""), (question, "yes"), (question, ""),
                          ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "n")]):
             with self.subTest(answers=answers):
                 code, out = converse(["/bin/sh", "-c", '"$1" init && echo FOLLOWING_COMMAND', "sh", str(VERRUN)],
@@ -689,10 +725,10 @@ class InitToSetupTest(Repositories):
         for answer in ("n", "later"):
             with self.subTest(answer=answer):
                 code, out = converse([str(VERRUN), "init"], repo, {**self.env, "NO_COLOR": "1"},
-                                     [("Continue to setup now?", answer)])
+                                     [("Continue to setup now?", answer)] * (3 if answer == "later" else 1))
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"Next\n    {VERRUN} setup", out)
-                self.assertIn(f"Setup was not started. Run it when you are ready.\n    {VERRUN} setup", out)
+                self.assertIn("⚠ Setup incomplete · setup was not started", out)
                 self.assertNotIn("Verrun setup ·", out)
         self.assertEqual(calls(self.bin), [], "no sign-in check, no model")
 
@@ -702,7 +738,7 @@ class InitToSetupTest(Repositories):
         self.assertEqual((code, err), (0, ""), out)
         self.assertNotIn("Continue to setup", out)
         self.assertNotIn("Verrun setup ·", out)
-        self.assertTrue(out.rstrip().endswith(f"Next\n  {VERRUN} setup"), out[-300:])
+        self.assertTrue(out.rstrip().endswith(f"Next\n    {VERRUN} setup"), out[-300:])
 
     def test_ctrl_c_at_the_question_or_in_the_setup_that_follows_ends_cleanly(self):
         repo = self.ready()
@@ -742,7 +778,7 @@ class SignInTest(Repositories):
                 (self.bin / "calls.jsonl").unlink(missing_ok=True)
                 code, out = converse([str(VERRUN), "init"], repo, self.env, [
                     ("Draft now or write yourself?", "d"),
-                    ("Sign in to Codex using your browser?", answer)])
+                    ("Sign in to Codex using your browser?", answer), STOP])
                 self.assertEqual(code, 1, out)
                 self.assertEqual(calls(self.bin, "model"), [])
                 self.assertEqual(len(calls(self.bin, "login")), 1 if answer == "y" else 0)
@@ -806,7 +842,7 @@ class ProviderChoiceTest(Repositories):
                 patch.object(initialize.Providers, "invoke", invoke), redirect_stdout(StringIO()) as out:
             code = initialize.init(repo, ask=lambda question: asked.append(question) or next(answers))
         self.assertEqual((code, sent), (0, ["claude"]), out.getvalue())
-        self.assertEqual(asked[2], "Which provider should write the drafts? [codex, claude] (codex) ")
+        self.assertEqual(asked[2], "› Which provider should write the drafts? (1-2 or name, default: 1 · codex): ")
         self.assertNotIn("the only supported CLI", out.getvalue())
 
     def test_agy_gets_the_guided_sign_in_that_names_the_command_to_run_again(self):
@@ -814,8 +850,11 @@ class ProviderChoiceTest(Repositories):
         found = {"providers": {"gemini": {"ok": True, "path": "/bin/agy",
                                           "sign_in": {"state": "sign-in required", "detail": "fake"}}}}
         onboarding.offer_sign_in(self.folder, found, lambda question: True, None, said.append, then="/x/verrun init")
-        self.assertEqual(said, ["Gemini: run `agy` in a terminal and sign in with Google OAuth, using your personal "
-                                "Google account. Then run /x/verrun init again."])
+        text = "\n".join(said)
+        self.assertIn("Gemini", text)
+        self.assertIn("Google OAuth", text)
+        self.assertIn("    agy", text.splitlines())
+        self.assertIn("    /x/verrun init", text.splitlines())
 
 
 class PilotFindingsTest(Repositories):
@@ -896,7 +935,7 @@ class PilotFindingsTest(Repositories):
                                     out=said.append)
         text = "\n".join(said)
         self.assertEqual(code, 0, text[-600:])
-        self.assertIn("Which signed-in providers do you want to use?", text)
+        self.assertIn("Providers to use", text)
         settings = tomllib.loads(local.read_text())
         self.assertEqual(settings["init"], {"provider": "claude", "model": "claude-sonnet-5-5"}, "and it is kept")
         self.assertEqual(settings["roles"]["architect"]["provider"], "codex")
@@ -918,10 +957,10 @@ class SetupAfterInitTest(Repositories):
                                     run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
                                     out=said.append)
         text = "\n".join(said)
-        self.assertIn("Which signed-in providers do you want to use?", text)
-        self.assertIn("Providers & roles\n  #  Provider   Assigned roles", text)
+        self.assertIn("Providers to use", text)
+        self.assertIn("Providers & roles\n  #  Provider  Status        Assigned roles", text)
         self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", text)
-        self.assertIn("Where do you want to review a candidate's changes?", text,
+        self.assertIn("Where should candidate diffs open?", text,
                       "the example's diff_viewer line is init's, not a choice the owner made")
         written = local.read_text()
         comments = [line for line in starter.splitlines() if line.startswith("#")]
@@ -944,7 +983,7 @@ class SetupAfterInitTest(Repositories):
                              run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
                              out=said.append)
         text = "\n".join(said)
-        self.assertNotIn("Which signed-in providers", text)
+        self.assertNotIn("Providers to use", text)
         self.assertIn('roles.test_writer.model = "gemini-4-carbon-medium"', text)
         self.assertEqual(local.read_text(), before)
 
@@ -963,7 +1002,7 @@ class SetupAfterInitTest(Repositories):
                                         which=lambda name: None, out=said.append)
             preview = "\n".join(said).split("Write .verrun/verrun.local.toml?", 1)[0]
             self.assertIn("Proposed provider for this project: codex", preview)
-            self.assertEqual(preview.count("reviews in separate sessions"), 2)
+            self.assertEqual(" ".join(preview.split()).count("reviews in separate sessions"), 2)
             self.assertEqual(code, int(answer == "n"))
             if answer == "n":
                 self.assertEqual(local.read_text(), before)
@@ -999,9 +1038,9 @@ class SetupAfterInitTest(Repositories):
         self.assertEqual(local.read_bytes(), before)
         code, out = converse([str(VERRUN), "setup", "--provider", "codex"], repo, self.env, [
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
-            ("Where do you want to review a candidate's changes?", "")])
+            ("Where should candidate diffs open?", "")])
         self.assertEqual(code, 0, out)
-        self.assertEqual(out.count("reviews in separate sessions"), 2, out)
+        self.assertEqual(" ".join(out.split()).count("reviews in separate sessions"), 2, out)
         code, out, err = self.verrun(repo, "doctor", "--auth", "--json")
         self.assertEqual(code, 0, out + err)
         self.assertTrue(json.loads(out)["ready"])

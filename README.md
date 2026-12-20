@@ -55,7 +55,7 @@ verrun init
 
 `init` shows the build and test commands it found. Type `y` to accept them, then press Enter to go on to setup, where you choose your provider. Accepted an older proposal? `verrun init --review-checks` shows how it differs from today's and changes it only with a yes.
 
-**3. Check that your build works in Verrun.** This calls no model and changes no source file.
+**3. Check that your build works in Verrun.** Accept the offer after setup or run the command below. This calls no model and changes no source file.
 
 ```sh
 verrun check
@@ -81,7 +81,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 <details>
 <summary>Good to know the first time</summary>
 
-- **No idea what to start with?** `verrun suggest` proposes up to three small tasks, with one model call.
+- **No idea what to start with?** `verrun suggest` proposes up to three small tasks with one model call. Type a number to start one or press Enter to finish.
 - **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved.
 - **Another build tool?** You can [write the checks yourself](docs/guide.md#the-build-checks-are-configuration), about 25 lines. npm and pytest have no tested example yet.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.

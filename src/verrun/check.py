@@ -9,15 +9,14 @@ import fcntl
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from . import readiness, ui
+from . import baseline_cache, checkpoints, readiness, ui
 from .cli import cli
-from .core import (Blocked, VerrunError, build_folder_problem, build_output, identity, read_manifest, require,
-                   safe_path, snapshot)
+from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
+                   identity, read_manifest, require, safe_path, snapshot)
 from .quality import Quality
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
@@ -111,15 +110,37 @@ def entry(record, check, evidence):
             "failures": record["failure_details"]}
 
 
+def source_identity(root, cfg):
+    """A starter can be checked before its first commit. It cannot seed a task checkpoint."""
+    try:
+        git_read(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise Blocked("The working tree could not be read. Run check inside a Git repository.") from None
+        names, extras = enumerate_source(root, cfg)
+        fingerprint, manifest = read_manifest(root, names)
+        return {"commit": None, "untracked": extras, "fingerprint": fingerprint, "manifest": manifest}
+    return identity(root, cfg)
+
+
+def inventory_key(root, cfg, base, quality):
+    """Workspace checks run the full list. A task requesting a different list needs its own inventory."""
+    options = cfg["quality"]
+    if not base["commit"] or not any(item.get("reports") for item in options["checks"]):
+        return None
+    try:
+        return baseline_cache.key(base, options, quality.runtime_identity(root),
+                                  baseline_cache.policy_digest(root, cfg), options["checks"])
+    except (VerrunError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def run(root, cfg, local, cache, *, quiet=False):
     """Copy the working tree, run every configured check in the copy, and say what each did. quiet: the lines a
     running check prints go to standard error, so that standard output can hold one JSON document."""
     options = cfg["quality"]
     folders = options["build_directories"]
-    try:
-        base = identity(root, cfg)
-    except subprocess.CalledProcessError:
-        raise Blocked("The working tree could not be read: verrun check needs a Git repository with a commit") from None
+    base = source_identity(root, cfg)
     names = set(base["manifest"])
     found = {"root": str(root), "source_files": len(names), "source_problem": build_folder_problem(names, folders),
              "checks": [], "changed_source_files": [], "written_outside_build_directories": [], "stopped": None,
@@ -136,15 +157,22 @@ def run(root, cfg, local, cache, *, quiet=False):
         evidence.mkdir()
         try:
             snapshot(root, work, base)
-            require(identity(root, cfg) == base, "Source changed during copying")
+            require(source_identity(root, cfg) == base, "Source changed during copying")
             quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1])
+            key = inventory_key(root, cfg, base, quality)
             checks = {check["name"]: check for check in options["checks"]}
             try:
-                with redirect_stdout(sys.stderr if quiet else sys.stdout):
+                with redirect_stdout(ui.progress_stream(quiet)):
                     records = quality.green({"production_changed": True}, work, evidence, Path(temporary) / "none", {})
             except VerrunError as error:
                 # A check that could not finish, or a report that could not be read: the checks before it are kept.
                 records, found["stopped"] = quality.finished, str(error)
+            # Preparation can stop the build before the first named check. Retain its failure so that
+            # the previous passing readiness record cannot outlive a failed run on the same source.
+            for record in records:
+                if record["gate"] not in checks and not record["passed"]:
+                    found["stopped"] = found["stopped"] or record.get("reason") or f"{record['gate']} failed"
+                    break
             found["checks"] = [entry(record, checks[record["gate"]], evidence) for record in records
                                if record["gate"] in checks]
             try:
@@ -153,6 +181,12 @@ def run(root, cfg, local, cache, *, quiet=False):
                 found["stopped"] = found["stopped"] or str(error)
             found["changed_source_files"] = sorted(quality.changed)
             found["written_outside_build_directories"] = sorted(quality.written)
+            if (key and not found["stopped"] and not quality.changed and not quality.written
+                    and quality.inventories and len(found["checks"]) == len(checks)
+                    and checkpoints.reusable({"records": records}, "green")
+                    and all(not r.get(k) for r in records for k in ("failures", "errors", "skipped"))
+                    and key == inventory_key(root, cfg, base, quality) and source_identity(root, cfg) == base):
+                baseline_cache.store(local / "cache/baseline", key, evidence, quality.inventories)
         finally:
             # One folder of logs, replaced by every run: the output of each command and the reports that were read.
             shutil.rmtree(kept, ignore_errors=True)
@@ -161,7 +195,7 @@ def run(root, cfg, local, cache, *, quiet=False):
     found["seconds"] = round(time.monotonic() - started, 1)
     found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
         found["stopped"] or found["changed_source_files"] or found["written_outside_build_directories"])
-    if found["checks"] or found["stopped"]:
+    if base["commit"] and (found["checks"] or found["stopped"]):
         written = readiness.write(local, cfg, base, found, began, readiness.moment())
         found["readiness"] = written.relative_to(root).as_posix()
     return found
@@ -181,16 +215,16 @@ def header(root, cfg):
     checks = ", ".join(item["name"] for item in cfg["quality"]["checks"])
     modules = cfg["quality"].get("modules", [])
     count = f" · {len(modules)} modules" if modules else ""
-    return "\n" + ui.title("check", root) + f"\n  Workspace build · {checks}{count} · working tree copy · no model call\n"
+    return "\n" + ui.header("check", root, f"Workspace build · {checks}{count} · working tree copy · no model call") + "\n"
 
 
-def check_lines(item):
+def check_lines(item, *, badges=False):
     if not item["ran"]:
         return [f"  {item['name']}  not run · {item['reason']}"
                 + (" (not required: require_all_java_versions is false)" if item["passed"] else "")]
     state = "passed" if item["passed"] else "FAILED"
-    if ui.terminal():
-        state = ui.status(state, level="ok" if item["passed"] else "error")
+    if badges:
+        state = ui.badge("ok" if item["passed"] else "error", state)
     lines = [f"  {item['name']}  {state} · exit {item['exit_code']} · "
              f"{item['seconds']}s" + (f" · {item['jdk']}" if item["jdk"] else "")]
     if item["could_not_fetch"]:
@@ -199,14 +233,16 @@ def check_lines(item):
         lines.append("    the command did not print the text its output setting requires")
     if not item["groups"]:
         lines.append("    no test report asked for: the exit code decides")
+    width = max((len(group["label"]) for group in item["groups"]), default=0)
     for found in item["groups"]:
         counted = (f"{found['tests']} test{'' if found['tests'] == 1 else 's'} · "
                    f"{found['failures'] + found['errors']} failed · {found['skipped']} skipped"
                    f" · {len(found['files'])} report file{'' if len(found['files']) == 1 else 's'}")
-        lines.append(f"    {found['label']}: {found['problem'] or counted}"
+        label = found["label"] + ":"
+        lines.append(f"    {label:<{width+1}} {found['problem'] or counted}"
                      + (f" ({counted})" if found["problem"] and found["files"] else ""))
         if found["suites"]:
-            lines.append(f"      suites: {listed(found['suites'])}")
+            lines.append(ui.muted(ui.wrap(f"suites: {listed(found['suites'])}", indent=" " * (width + 6))))
     for failed in item["failures"][:SHOWN]:
         lines.append(f"    failed: {failed.get('suite') or ''} · {failed['test']} ({failed.get('type') or failed['kind']})"
                      + (f": {failed['message']}" if failed.get("message") else ""))
@@ -214,25 +250,33 @@ def check_lines(item):
 
 
 def text(found):
-    result = "Result: " + ("PASSED" if found["passed"] else "FAILED")
-    if ui.terminal():
-        result = ui.status("PASSED" if found["passed"] else "FAILED", level="ok" if found["passed"] else "error")
     lines = ["", ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
              f"  {found['source_files']} files copied" if not found["source_problem"] else
              "  NOT USABLE · " + found["source_problem"]]
     if found["source_problem"]:
-        return "\n".join([*lines, "", result + " · no check was run",
-                          ui.next_steps([f"Move the file or change build_directories, then: {cli()} check"])])
-    lines += ["", ui.heading("Checks"), *(line for item in found["checks"] for line in check_lines(item))]
+        return "\n".join([*lines, "", "Move the file or change build_directories, then run",
+                          ui.command(f"{cli()} check"), ui.footer("error", "Check failed", "no check was run", rule=True)])
+    lines += ["", ui.heading("Checks"), *(line for item in found["checks"] for line in check_lines(item, badges=True))]
     if found["stopped"]:
         lines.append(f"  stopped: {found['stopped']}")
     lines += ["", ui.heading("Files"),
               "  Written outside build_directories: " + (listed(found["written_outside_build_directories"]) or "none"),
               "  Source files changed by a check: " + (listed(found["changed_source_files"]) or "none"),
-              "", ui.heading("RED"), "  " + found["red"],
-              "", f"Logs: {ui.path(found['logs'])} (replaced by the next run)",
-              f"{result} · {found['seconds']}s"]
+              "", ui.heading("RED"), "  not tried (runs per task with [quality.red] and the task's test file)",
+              "", f"Logs  {ui.path(found['logs'])} (replaced by the next run)", ""]
+    total = sum(group["tests"] for item in found["checks"] for group in item.get("groups", ()))
+    summary = f"{total} test{'s' if total != 1 else ''} · {found['seconds']}s"
+    if found["passed"]:
+        lines += [ui.footer("ok", "Check passed", summary), "", ui.heading("Next")]
+        if found["readiness"]:
+            lines.append(ui.cmd_block([(f"{cli()} suggest", "propose up to 3 small tasks"),
+                                       (f'{cli()} new "Describe a small change"', "start a task")]))
+        else:
+            lines += ["  Make the first commit, then run this check again to save the baseline.",
+                      ui.command(f"{cli()} check")]
+        return "\n".join(lines)
     if any((group.get("problem") or "").startswith(EMPTY_GROUP) for item in found["checks"]
            for group in item.get("groups", ())):
         lines += ["The checks may differ from today's proposal.", ui.command(f"{cli()} init --review-checks")]
+    lines.append(ui.footer("error", "Check failed", summary, rule=True))
     return "\n".join(lines)

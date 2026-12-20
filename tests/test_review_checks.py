@@ -153,7 +153,7 @@ class ReportsTest(Repository):
         self.accept(change=self.THREE)
         before, asked = self.shared(), []
         code, output = self.review(ask=lambda prompt: asked.append(prompt) or "no")
-        self.assertEqual(asked, ["\nChange these lines in .verrun/verrun.toml? [y/N] "])
+        self.assertEqual(asked, ["? Change these lines in .verrun/verrun.toml? [y/N]: "])
         code, output = self.review(ask=None)
         self.assertEqual((code, self.shared()), (0, before))
         self.assertIn("Nothing was written: nobody can answer here", output)
@@ -168,10 +168,13 @@ class ReportsTest(Repository):
         self.assertIn('+ reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", '
                       '"m2" = "m2/target/surefire-reports/TEST-*.xml" }', output)
 
-    def test_equal_settings_print_the_one_line(self):
+    def test_equal_settings_report_the_outcome_between_header_and_footer(self):
         self.accept()
         code, output = self.review(ask=YES)
-        self.assertEqual((code, output), (0, "The accepted checks are what init proposes today."))
+        self.assertEqual(code, 0)
+        self.assertIn("Verrun init --review-checks", output)
+        self.assertIn("The accepted checks are what init proposes today.", output)
+        self.assertTrue(output.endswith("✓ Review complete"))
 
     def test_a_check_the_owner_added_by_hand_is_yours_kept_and_never_removed(self):
         text = self.accept(change=self.THREE)
@@ -306,7 +309,9 @@ class PythonProjectTest(Repository):
     def test_a_python_project_with_today_s_lines_is_equal_and_a_changed_check_is_shown(self):
         self.python()
         self.accept()
-        self.assertEqual(self.review(ask=YES), (0, "The accepted checks are what init proposes today."))
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0)
+        self.assertIn("The accepted checks are what init proposes today.", output)
         self.accept(change=('"--discover", "tests"]', '"--discover", "tests", "--jobs", "1"]'))
         code, output = self.review(ask=None)
         self.assertIn("quality.checks[UNITTEST] · argv differs from today's proposal", output)
@@ -346,13 +351,15 @@ class CheckLastLineTest(unittest.TestCase):
     def test_an_empty_group_ends_the_text_with_the_pointer(self):
         for problem in ("no report matched shop/target/*.xml", "the reports ran no test"):
             with self.subTest(problem=problem):
-                last = check.text(self.found(problem)).splitlines()[-2:]
-                self.assertEqual(last, ["The checks may differ from today's proposal.", f"    {cli()} init --review-checks"])
+                last = check.text(self.found(problem)).splitlines()
+                self.assertEqual(last[-4:-2], ["The checks may differ from today's proposal.", f"    {cli()} init --review-checks"])
+                self.assertTrue(last[-2].startswith("✗ Check failed"))
+                self.assertTrue(last[-1].startswith("─"))
 
     def test_another_reason_does_not(self):
         text = check.text(self.found("2 skipped: a skipped test has not passed"))
         self.assertNotIn("review-checks", text)
-        self.assertTrue(text.splitlines()[-1].startswith("Result: FAILED"))
+        self.assertTrue(text.splitlines()[-2].startswith("✗ Check failed"))
 
 
 class CommandLineTest(Repository):

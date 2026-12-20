@@ -79,7 +79,8 @@ class PassingTest(Check):
         run = check.run
 
         def observe(*args, **kwargs):
-            self.assertIn(f"Verrun check · {self.root}\n  Workspace build · UNITTEST", sys.stdout.getvalue())
+            self.assertIn(f"━━ Verrun check · {self.root.name} ━━", sys.stdout.getvalue())
+            self.assertIn("\n  Workspace build · UNITTEST", sys.stdout.getvalue())
             self.assertTrue(sys.stdout.getvalue().endswith("\n\n"))
             return run(*args, **kwargs)
 
@@ -94,15 +95,22 @@ class PassingTest(Check):
         code, output, _ = self.check()
         self.assertEqual(code, 0, output)
         for part in ("no model call, no task, no RED or GREEN evidence", "4 files copied",
-                     "UNITTEST  passed · exit 0 · ", "tests: 2 tests · 0 failed · 0 skipped · 1 report file",
+                     "UNITTEST  ✓ passed · exit 0 · ", "tests: 2 tests · 0 failed · 0 skipped · 1 report file",
                      "suites: test_calc", "Written outside build_directories: none",
-                     "Source files changed by a check: none", "RED\n  not tried", "Result: PASSED"):
+                     "Source files changed by a check: none", "RED\n  not tried", "✓ Check passed · 2 tests"):
             self.assertIn(part, output)
-        self.assertEqual(self.local(), ["check/lock", "check/logs/UNITTEST-tests.digests.json",
+        self.assertEqual([path for path in self.local() if not path.startswith("cache/baseline/")],
+                         ["check/lock", "check/logs/UNITTEST-tests.digests.json",
                                         "check/logs/UNITTEST-tests/tests.xml",
                                         "check/logs/UNITTEST.stderr.log", "check/logs/UNITTEST.stdout.log",
                                         "check/readiness.json"],
                          "one folder of logs: no task folder, no state and no workspace left behind")
+        cache = self.root / ".verrun/local/cache/baseline"
+        saved, = cache.glob("*/metadata.json")
+        destination = self.root.parent / "baseline-inventory"
+        inventory = check.baseline_cache.restore(cache, saved.parent.name, destination)
+        self.assertEqual(sum(sum(group.values()) for group in inventory.values()), 2)
+        self.assertTrue((destination / "UNITTEST-tests/tests.xml").is_file())
         self.assertFalse((self.root / "build").exists(), "the checks ran in a copy, not in the working tree")
         self.assertEqual(self.git("status", "--short"), "", "the working tree is as it was")
         self.assertEqual((before, self.git("status", "--short", "--ignored")), ("", "!! .verrun/local/"),
@@ -114,6 +122,30 @@ class PassingTest(Check):
         first = self.local()
         self.check()
         self.assertEqual(self.local(), first, "the logs do not grow with every run")
+
+    def test_a_missing_runtime_or_failed_check_never_warms_the_cache(self):
+        with patch.object(check.TreeQuality, "runtime_identity", return_value=[{"python": [None, None]}, {}]):
+            self.assertEqual(self.check()[0], 0)
+        self.assertFalse((self.root / ".verrun/local/cache/baseline").exists())
+        self.add_check("BROKEN", "raise SystemExit(1)")
+        self.assertEqual(self.check()[0], 1)
+        self.assertFalse((self.root / ".verrun/local/cache/baseline").exists())
+
+    def test_init_can_check_an_uncommitted_starter_without_inventing_a_baseline(self):
+        self.git("checkout", "--orphan", "starter")
+        output = StringIO()
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.initialize, "init", return_value=0), \
+                patch.object(app.initialize, "continue_to_setup", return_value=True), \
+                patch.object(app, "setup", return_value=0), patch("builtins.input", return_value="yes") as ask, \
+                patch.object(app, "Providers", side_effect=AssertionError("unexpected model")), redirect_stdout(output):
+            code = app.main(["init"], self.root)
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertIn("check now?", ask.call_args.args[0])
+        self.assertIn("✓ Check passed · 2 tests", output.getvalue())
+        self.assertIn("first commit", output.getvalue())
+        self.assertFalse((self.root / ".verrun/local/cache/baseline").exists())
+        self.assertFalse((self.root / ".verrun/local/check/readiness.json").exists())
+        self.assertEqual(self.git("symbolic-ref", "HEAD"), "refs/heads/starter")
 
     def test_json_is_one_document_and_the_lines_of_a_running_check_go_to_standard_error(self):
         code, output, errors = self.check("--json")
@@ -136,19 +168,29 @@ class PassingTest(Check):
                                                  + "\n    def test_double(self):", 1))
         code, output, _ = self.check()
         self.assertEqual(code, 1, output)
-        for part in ("UNITTEST  FAILED · exit 1 · ", "tests: 3 tests · 1 failed · 0 skipped · 1 report file",
-                     "failed: test_calc · ", "test_adds", "AssertionError", "Result: FAILED"):
+        for part in ("UNITTEST  ✗ FAILED · exit 1 · ", "tests: 3 tests · 1 failed · 0 skipped · 1 report file",
+                     "failed: test_calc · ", "test_adds", "AssertionError", "✗ Check failed"):
             self.assertIn(part, output)
 
 
 class NotPassingTest(Check):
+    def test_failed_preparation_replaces_an_earlier_pass_even_when_no_check_started(self):
+        self.assertEqual(self.check()[0], 0)
+        stop = {"gate": "PREPARE", "passed": False, "environment_failure": True,
+                "reason": "PREPARE could not prepare the working copy"}
+        with patch.object(check.TreeQuality, "green", return_value=[stop]):
+            code, output, _ = self.check("--json")
+        found = json.loads(output)
+        self.assertEqual((code, found["checks"], found["stopped"]), (1, [], stop["reason"]))
+        self.assertFalse(json.loads((self.root / found["readiness"]).read_text())["passed"])
+
     def test_a_report_pattern_that_matches_no_file_is_said_in_plain_words(self):
         self.configure('reports = { tests = "build/tests.xml" }', 'reports = { tests = "build/junit/*.xml" }')
         code, output, _ = self.check()
         self.assertEqual(code, 1, output)
-        self.assertIn("UNITTEST  FAILED · exit 0 · ", output)
+        self.assertIn("UNITTEST  ✗ FAILED · exit 0 · ", output)
         self.assertIn("tests: no report matched build/junit/*.xml", output)
-        self.assertIn("Result: FAILED", output)
+        self.assertIn("✗ Check failed", output)
 
     def test_reports_that_ran_no_test_are_said_in_plain_words(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -166,9 +208,9 @@ class NotPassingTest(Check):
         self.add_check("STRAY", "pathlib.Path('notes').mkdir(); pathlib.Path('notes/stray.txt').write_text('x')")
         code, output, _ = self.check()
         self.assertEqual(code, 1, output)
-        self.assertIn("STRAY  passed · exit 0 · ", output)
+        self.assertIn("STRAY  ✓ passed · exit 0 · ", output)
         self.assertIn("Written outside build_directories: notes/stray.txt", output)
-        self.assertIn("Result: FAILED", output)
+        self.assertIn("✗ Check failed", output)
         self.assertFalse((self.root / "notes").exists(), "it was written in the copy")
 
     def test_a_source_file_a_check_changed_is_named(self):
@@ -183,14 +225,14 @@ class NotPassingTest(Check):
         self.configure('"--discover", "tests"]', '"--discover", "no-such-folder"]')
         code, output, _ = self.check()
         self.assertEqual(code, 1, output)
-        self.assertIn("UNITTEST  FAILED · exit ", output)
+        self.assertIn("UNITTEST  ✗ FAILED · exit ", output)
         self.assertIn("LATER  not run · UNITTEST failed first", output)
 
     def test_a_check_that_runs_only_for_changed_production_code_runs_here_too(self):
         self.add_check("CONSUMERS", "pass", more='when = "production"\n')
         code, output, _ = self.check()
         self.assertEqual(code, 0, output)
-        self.assertIn("CONSUMERS  passed · exit 0 · ", output)
+        self.assertIn("CONSUMERS  ✓ passed · exit 0 · ", output)
 
     def test_files_of_a_check_that_ran_in_the_copy_of_another_checks_folder_are_named(self):
         # Review finding: a check after one that others need runs in a copy GREEN makes and removes. Its files
@@ -211,9 +253,9 @@ class NotPassingTest(Check):
         self.add_check("BROKEN", "pass", report="<testsuite")
         code, output, _ = self.check()
         self.assertEqual(code, 1, output)
-        self.assertIn("UNITTEST  passed · exit 0 · ", output)
+        self.assertIn("UNITTEST  ✓ passed · exit 0 · ", output)
         self.assertIn("stopped: BROKEN-extra: invalid JUnit XML evidence", output)
-        self.assertIn("Result: FAILED", output)
+        self.assertIn("✗ Check failed", output)
         self.assertIn("check/logs/UNITTEST.stdout.log", self.local(), "the logs of what ran are kept")
         self.assertEqual([name for name in self.local() if "/run-" in name], [], "no copy is left behind")
 
@@ -259,7 +301,7 @@ class NotPassingTest(Check):
         self.assertEqual(code, 1, output)
         self.assertIn("NOT USABLE · A source file is inside a folder listed in build_directories: "
                       "src/generated/tables.py has generated in its path", output)
-        self.assertIn("Result: FAILED · no check was run", output)
+        self.assertIn("✗ Check failed · no check was run", output)
         self.assertNotIn("[UNITTEST]", output + errors)
         self.assertFalse((self.root / ".verrun/local").exists(), "nothing was copied or run")
 

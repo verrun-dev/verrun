@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `init` now leads through setup to an optional first build check, including on a starter before its first commit.
+- Setup shows provider roles in a table and retries invalid choices. Doctor, check and suggest have distinct headings, outcomes and plain-text fallbacks.
+- Passing `check` runs can warm the verified baseline inventory for matching tasks.
+- Interactive `suggest` can start a numbered task with the usual approvals. Enter finishes without registering one.
+- `report --stats --last N` summarizes recent activity, stop reasons, completion by scope, calls by stage and adopted or verified deliveries.
+
 - Refinement suggests test and documentation files that often changed with the proposed source files in local Git history.
 - Scopes over six files stop for an owner decision. Interactive plan revisions ask before the second and later rounds.
 - Follow-up reviews show changes since the previous review alongside the full candidate diff.

@@ -3,6 +3,8 @@
 Read-only and computed from saved state alone. A value that was never recorded is None, never an estimate:
 active time is not rebuilt from timestamps or from the sum of model calls. Outside the policy hash.
 """
+from collections import Counter
+from datetime import datetime, timezone
 from functools import cache
 import hashlib
 import json
@@ -10,6 +12,8 @@ import math
 from pathlib import Path
 
 from .classification import CATEGORIES
+from .commit import candidate_evidence
+from .rules import candidate_digest
 
 CONTROLLER = Path(__file__).resolve().parent
 
@@ -248,13 +252,110 @@ def missing_by_field(runs):
     return {name: sum(reported(record, name) is None for record in runs) for name in TOKEN_FIELDS}
 
 
-def saved_task(path):
-    """What stats reads from one state file. Raises for a file that is not a saved task."""
-    if path.is_symlink():
-        raise ValueError("the file is a symbolic link")
+def last_activity(data, runs, events):
+    """Order by recorded activity even after the project was moved or its files copied."""
+    times = [event.get("at") for event in events]
+    times.extend(run.get(key) for run in runs for key in ("started_at", "finished_at"))
+    approvals = data.get("approvals")
+    records = [data.get(name) for name in ("engine_commit", "adoption", "delivered_by_hand")]
+    if isinstance(approvals, dict):
+        records.extend(approvals.values())
+    times.extend(item.get("at") for item in records if isinstance(item, dict))
+    latest = ""
+    for value in times:
+        if isinstance(value, str):
+            try:
+                when = datetime.fromisoformat(value)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                latest = max(latest, when.astimezone(timezone.utc).isoformat())
+            except (ValueError, OverflowError):
+                pass
+    return latest
+
+
+def stop_reason(event):
+    """Group the controller's notes without printing arbitrary diagnostics or model text."""
+    note = event.get("note")
+    if not isinstance(note, str) or not note.strip():
+        return "not_recorded"
+    for prefix, reason in (
+        ("Correction limit reached", "correction_limit"),
+        ("RED assertion was not demonstrated after", "red_limit"),
+        ("Plan revision limit reached", "plan_revision_limit"),
+        ("Plan revision ", "plan_revision_approval"),
+        ("Model call limit reached", "model_call_limit"),
+        ("Waiting for your yes to", "extra_calls"),
+        (("Interrupted by owner", "Requested from terminal"), "owner"),
+        ("Identity drift", "baseline_changed"),
+    ):
+        if note.startswith(prefix):
+            return reason
+    if "outside the approved scope" in note or "not among the files" in note:
+        return "outside_scope"
+    failure = note.rsplit(": ", 1)[-1]
+    if failure in ("quota", "timeout", "process_error", "model_unavailable", "authentication", "permission"):
+        return failure
+    return "other"
+
+
+def scope_band(data):
+    """Use the refinement's write scope, irrespective of how many files the candidate ended up editing."""
+    detail = data.get("refinement")
+    if not isinstance(detail, dict):
+        return None
+    paths = set()
+    for key in ("test_files", "implementation_files"):
+        names = detail.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+            return None
+        paths.update(names)
+    if paths:
+        return "1-3" if len(paths) <= 3 else "4-6" if len(paths) <= 6 else "7+"
+    return None
+
+
+def verified_delivery(data):
+    """Recorded checks, review and approval for the completed candidate. Never consult Git or re-run a check."""
+    if data.get("stage") != "COMPLETED" or not data.get("verified_candidate") or not data.get("edits"):
+        return False
+    try:
+        evidence = candidate_evidence(data, candidate_digest(data))
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+        return False
+    return (evidence["green"] == "recorded" and evidence["final_review"] == "APPROVED"
+            and evidence["final_approval"] == "recorded")
+
+
+def read_state(path):
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("the state path contains a symbolic link")
     data = json.loads(path.read_text())
     if not isinstance(data, dict):
         raise ValueError("the file is not a JSON object")
+    return data
+
+
+def verified_attempts(directory, unreadable):
+    """Both reverify routes save VERIFIED without final approval. An archived task is neither route."""
+    if directory.is_symlink():
+        return 0
+    count = 0
+    for path in sorted(directory.glob("*/state.json")):
+        try:
+            attempt = read_state(path)
+            if (type(attempt.get("attempt")) is int and str(attempt["attempt"]) == path.parent.name
+                    and isinstance(attempt.get("verified_candidate"), str) and attempt["verified_candidate"]
+                    and attempt.get("attempt_status", attempt.get("status")) == "VERIFIED"):
+                count += 1
+        except (OSError, ValueError, RecursionError) as error:
+            unreadable.append({"path": str(path), "error": str(error)})
+    return count
+
+
+def saved_task(path):
+    """What stats reads from one state file. Raises for a file that is not a saved task."""
+    data = read_state(path)
     runs, events, timing = data.get("runs", []), data.get("events", []), data.get("timing") or {}
     if not (isinstance(runs, list) and isinstance(events, list) and isinstance(timing, dict)
             and all(isinstance(item, dict) for item in [*runs, *events])
@@ -268,6 +369,10 @@ def saved_task(path):
     return {"id": str(data.get("task_id") or path.parent.name), "runs": runs,
             "kind": STAGE_COUNTS.get(str(data.get("stage")), "other"),
             "stopped": any(event.get("to") in STOPS for event in events),
+            "reasons": [stop_reason(event) for event in events
+                        if event.get("to") in (*STOPS, "FAILED") and event.get("from") != event["to"]],
+            "activity": last_activity(data, runs, events), "scope": scope_band(data),
+            "verified": verified_delivery(data), "attempts": path.parent / "attempts",
             "seconds": seconds if type(seconds) in (int, float) and math.isfinite(seconds) else None,
             "corrections": corrections, "test_corrections": tested if type(tested) is int else None,
             **autonomy_of(data)}
@@ -277,10 +382,13 @@ def autonomy_of(data):
     """What stats reads of the autonomy record of one state. A field of the wrong type counts as not recorded."""
     stage, record = data.get("stage"), data.get("autonomy")
     by_hand = stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict)
+    adopted = (isinstance(data.get("adoption"), dict) and isinstance(data["adoption"].get("commit"), str)
+               and bool(data["adoption"]["commit"]))
     clean = isinstance(record, dict) and all(
         isinstance(record.get(kind, []), list) and not record.get(kind) for kind in AUTONOMY_KINDS)
-    return {"recorded": isinstance(record, dict) or by_hand, "by_hand": by_hand,
-            "autonomous": stage == "COMPLETED" and clean and isinstance(data.get("engine_commit"), dict)}
+    return {"recorded": isinstance(record, dict) or by_hand or adopted, "by_hand": by_hand,
+            "adopted": stage == "COMPLETED" and adopted,
+            "autonomous": stage == "COMPLETED" and not adopted and clean and isinstance(data.get("engine_commit"), dict)}
 
 
 def share(found):
@@ -312,12 +420,31 @@ def share_lines(result):
             + (f" · {unreadable} unreadable" if unreadable else "")]
 
 
-def stats(local):
-    """Totals over every task folder in local, from the saved state.json files alone.
+def breakdown(found, unreadable):
+    """One row per task for completion rates and deliveries. A task can stop or be reverified several times."""
+    by_scope = {}
+    for band in ("1-3", "4-6", "7+"):
+        group = [task for task in found if task["scope"] == band]
+        completed = sum(task["kind"] == "completed" for task in group)
+        by_scope[band] = {"total": len(group), "completed": completed,
+                          "percent": round(100 * completed / len(group)) if group else None}
+    reasons = Counter(reason for task in found for reason in task["reasons"])
+    return {"by_scope": by_scope, "scope_not_recorded": sum(task["scope"] is None for task in found),
+            "stop_reasons": dict(sorted(reasons.items())),
+            "deliveries": {"adopted": sum(task["adopted"] for task in found),
+                           "verified": sum(task["verified"] for task in found),
+                           "adopted_verified": sum(task["adopted"] and task["verified"] for task in found)},
+            "verified_attempts": sum(verified_attempts(task["attempts"], unreadable) for task in found)}
+
+
+def stats(local, last=None):
+    """Totals over all or the most recently active task folders, from the saved state.json files alone.
 
     Read-only: no model, network, Git or lock. A value nobody recorded is None, with the number of calls or
     tasks it is missing for. An unreadable state file is listed in unreadable and skipped.
     """
+    if last is not None and (type(last) is not int or last < 1):
+        raise ValueError("last must be a positive integer")
     found, unreadable = [], []
     for path in sorted(Path(local).glob("*/state.json")):
         try:
@@ -326,10 +453,17 @@ def stats(local):
             unreadable.append({"path": str(path), "error": str(error)})
     counts = {"total": len(found), "completed": 0, "completed_without_stop": 0, "blocked": 0, "paused": 0,
               "cancelled": 0, "other": 0}
+    if last is not None:
+        found.sort(key=lambda task: (task["activity"], len(task["id"]), task["id"]), reverse=True)
+        found = found[:last]
+        counts.update(total=len(found), last=last, selected=[task["id"] for task in found])
     for task in found:
         counts[task["kind"]] += 1
         counts["completed_without_stop"] += task["kind"] == "completed" and not task["stopped"]
+    counts.update(breakdown(found, unreadable))
     runs = [record for task in found for record in task["runs"]]
+    stages = Counter(stage if isinstance(stage, str) and stage and stage.isprintable() else "unknown"
+                     for stage in (record.get("stage") for record in runs))
     groups = {}
     for key in ("role", "provider"):
         groups[key] = tokens(runs, key)
@@ -354,6 +488,7 @@ def stats(local):
     return {
         "tasks": counts,
         "calls": {"total": len(runs), "failed": sum("failure" in record for record in runs),
+                  "by_stage": dict(sorted(stages.items())),
                   "corrections": known_sum(column["corrections"]),
                   "corrections_missing_tasks": column["corrections"].count(None),
                   "test_corrections": known_sum(column["test_corrections"]),
@@ -375,6 +510,27 @@ def missing_text(count, unit):
     return f" (not recorded for {count} {unit}{'' if count == 1 else 's'})" if count else ""
 
 
+def breakdown_lines(tasks, calls):
+    deliveries = tasks["deliveries"]
+    lines = []
+    if "last" in tasks:
+        noun = "task" if tasks["last"] == 1 else "tasks"
+        lines += [f"Last {tasks['last']} {noun} by recorded activity: " + (", ".join(tasks["selected"]) or "none"),
+                  "Suggest calls cover all saved suggestions."]
+    lines += [f"Completed deliveries: adopted {deliveries['adopted']} · verified {deliveries['verified']} "
+              f"· both {deliveries['adopted_verified']} (saved checks, review and approval)",
+              f"Reverify attempts marked VERIFIED: {tasks['verified_attempts']} (counted separately from deliveries)",
+              "Model calls by stage: " + (" · ".join(f"{name} {n}" for name, n in calls["by_stage"].items()) or "none"),
+              "Stop reasons: " + (" · ".join(f"{reason.replace('_', ' ')} {n}"
+                                             for reason, n in tasks["stop_reasons"].items()) or "none"),
+              "", "| Scope (files) | Completed | Tasks | Completion rate |", "| --- | ---: | ---: | ---: |"]
+    for band, row in tasks["by_scope"].items():
+        rate = "-" if row["percent"] is None else f"{row['percent']}%"
+        lines.append(f"| {band} | {row['completed']} | {row['total']} | {rate} |")
+    lines.append(f"Scope not recorded: {tasks['scope_not_recorded']}")
+    return lines
+
+
 def stats_lines(result):
     """The totals as text lines: the same values as stats, with unknowns said in words."""
     tasks, calls, time, found = result["tasks"], result["calls"], result["time"], result["tokens"]
@@ -387,7 +543,7 @@ def stats_lines(result):
              f"test corrections {count_text(calls['test_corrections'])}"
              f"{missing_text(calls['test_corrections_missing_tasks'], 'task')}",
              f"Active time: {seconds_text(time['active_seconds'])}{missing_text(time['active_missing_tasks'], 'task')}",
-             *share_lines(result)]
+             *share_lines(result), *breakdown_lines(tasks, calls)]
     for label, groups in (("Provider", found["by_provider"]), ("Role", found["by_role"])):
         lines += ["", f"| {label} | Calls with usage | Input | Output | of which thinking | Cache read | Cache write |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]

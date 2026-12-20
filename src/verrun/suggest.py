@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import progress, prompts, views
+from . import progress, prompts, ui, views
 from .cli import cli
 from .core import (Blocked, VerrunError, enumerate_source, git_read, identity, now, profile, relative_path, require,
                    safe_path, selected, sha, snapshot, tree_signature, write_json)
@@ -346,35 +346,39 @@ def search(root, cfg, local, providers, kind, scope):
 
 
 def command_line(item):
-    return f"{cli()} new {item['kind']} {shlex.quote(item['request'])}"
+    separator = "-- " if item["request"].startswith("-") else ""
+    return f"{cli()} new {separator}{item['kind']} {shlex.quote(item['request'])}"
 
 
-def text(found):
+def text(found, *, choosing=False):
     where = f" in {found['path']}/" if found["path"] else ""
     asked = f"{found['type']} suggestions" if found["type"] else "suggestions"
-    lines = [f"Verrun suggest · {asked}{where}",
+    lines = [ui.heading(f"{asked}{where}"),
              f"Built on commit {found['commit'][:9]}"
              + (", with uncommitted changes in the working tree." if found["uncommitted_changes"] else
                 ", with a clean working tree."),
-             f"One model call was made ({found['provider']} {found['model']}). Its record is in {found['record']}."]
+             f"One model call was made ({found['provider']} {found['model']}).",
+             "Record  " + ui.fmt_path(found["record"], max_dir=None)]
     if found["failure"]:
         return "\n".join([*lines, "", f"No suggestions: {found['failure']}",
-                          "The call was used and no other was made. Its record, and what came back if anything "
-                          f"did, is in {found['record']}."])
+                          ui.footer("error", "Suggest aborted", "The call was used and no other was made.", rule=True)])
     shown = found["suggestions"][:SHOWN]
     if not shown:
         lines += ["", "No suggestions. That is a valid answer: nothing held that was small, useful and backed by "
                       "evidence the controller could find."]
     for number, item in enumerate(shown, start=1):
         kind = "bug · possible defect, not reproduced" if item["kind"] == "bug" else item["kind"]
-        lines += ["", f"{number}. {item['title']}  [{kind}]"]
+        lines += ["", ui.heading(ui.wrap(f"{number}. {item['title']}  [{kind}]", "   "))]
         if item["known"]:
             lines.append(f"   Already a task: {item['known']['id']}, {item['known']['status']}")
-        lines += [f"   Evidence      {entry}" for entry in item["evidence"]]
-        lines += [f"   Benefit       {item['benefit']}", f"   Verification  {item['verification']}"]
+        def field(label, value):
+            return ui.wrap(f"   {label:<14}{value}", " " * 17)
+
+        lines += [field("Evidence", entry) for entry in item["evidence"]]
+        lines += [field("Benefit", item["benefit"]), field("Verification", item["verification"])]
         if item.get("test_only"):
-            lines.append(f"   Test only     {TEST_ONLY_LINE}")
-        lines += [f"   Files         {', '.join(item['files'])}", f"   Start it      {command_line(item)}"]
+            lines.append(field("Test only", TEST_ONLY_LINE))
+        lines += [field("Files", ", ".join(item["files"])), "   Start it", ui.cmd_block([(command_line(item), "")])]
     more = len(found["suggestions"]) - len(shown)
     if more > 0:
         lines += ["", f"{more} more held and {'is' if more == 1 else 'are'} not shown: at most {SHOWN} are."]
@@ -382,5 +386,24 @@ def text(found):
         lines += ["", f"{len(found['dropped'])} suggestion{'' if len(found['dropped']) == 1 else 's'} dropped, "
                       "because the controller could not confirm them:",
                   *("  " + reason for reason in found["dropped"])]
-    lines += ["", "Nothing was registered or started. A suggestion becomes a task only when you run its command."]
+    if not choosing or not shown:
+        lines += ["", "Nothing was registered or started.", ui.footer("ok", "Suggest complete",
+                                                                    f"{len(shown)} suggestions shown")]
     return "\n".join(lines)
+
+
+def choose(found, ask, out=print):
+    """Only numbered items actually displayed can pass through to the ordinary new command."""
+    shown = found["suggestions"][:SHOWN]
+    choices = {str(i): item for i, item in enumerate(shown, 1)}
+    for _ in range(3):
+        answer = ask(ui.heading(f"› Start a task (1–{len(shown)}, Enter to finish)? ")).strip()
+        if not answer:
+            out(ui.footer("ok", "Suggest complete", "Nothing was registered or started."))
+            return 0
+        if answer in choices:
+            out(ui.footer("ok", "Suggest complete", f"Selected task {answer}"))
+            return choices[answer]
+        out(ui.badge("warn", "Choose a number shown above, or press Enter to finish."))
+    out(ui.footer("error", "Suggest aborted", "Nothing was registered or started.", rule=True))
+    return 1

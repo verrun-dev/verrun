@@ -910,7 +910,7 @@ class DoctorTest(unittest.TestCase):
             text = onboarding.doctor_text(Path(folder), found)
         self.assertEqual(found["build"], {"python3": "/bin/python3", "ruff": None, "java": {}})
         self.assertFalse(onboarding.healthy(found), "a program a check starts is missing")
-        self.assertIn("ruff     MISSING · install ruff; a configured check starts it", text)
+        self.assertIn("ruff     MISSING · install ruff for the configured check", text)
         self.assertNotIn("mvn", text)
         self.assertIsNone(found["source_problem"], "a folder that is no repository has no source to place wrongly")
 
@@ -937,7 +937,7 @@ class DoctorSourceTest(fast.FastFlow):
         code, output = self.doctor()
         self.assertEqual(code, 1, "no task can be verified, so the project is not ready")
         self.assertIn("NOT USABLE · A source file is inside a folder listed in build_directories: "
-                      "shop-dsl/src/main/kotlin/generated/G.kt has generated in its path", output)
+                      "shop-dsl/src/main/kotlin/generated/G.kt has generated in its path", " ".join(output.split()))
         self.assertIn("Not ready: a source file is inside a build folder, see Build checks.", output)
         self.assertIn("Move the file or change build_directories, then:", output)
         code, output = self.doctor("--json")

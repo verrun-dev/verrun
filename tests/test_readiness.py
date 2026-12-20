@@ -201,19 +201,22 @@ class DoctorLineTest(Readiness):
 
     def test_doctor_prints_each_of_the_four_lines(self):
         line, output = self.doctor()
-        self.assertEqual(line, f"  Checks   never run here: {cli()} check", output)
+        self.assertEqual(line, "  Checks   never run here", output)
+        self.assertIn(line + f"\n    {cli()} check", output)
         self.check()
         line, _ = self.doctor()
         self.assertRegex(line, r"^  Checks   passed on this source, (less than a minute|\d+ min) ago$")
         (self.root / "src/calc.py").write_text((self.root / "src/calc.py").read_text() + "\n# changed\n")
-        line, _ = self.doctor()
-        self.assertEqual(line, f"  Checks   last run on another source or setup: {cli()} check")
+        line, output = self.doctor()
+        self.assertEqual(line, "  Checks   last run on another source or setup")
+        self.assertIn(line + f"\n    {cli()} check", output)
         self.git("checkout", "--", "src/calc.py")
         record = self.record()
         record["passed"] = False
         self.record_path.write_text(json.dumps(record))
-        line, _ = self.doctor()
-        self.assertRegex(line, rf"^  Checks   failed on this source, .+ ago: {cli()} check$")
+        line, output = self.doctor()
+        self.assertRegex(line, r"^  Checks   failed on this source, .+ ago$")
+        self.assertIn(line + f"\n    {cli()} check", output)
 
     def test_the_line_comes_under_the_build_tools_and_the_verdict_does_not_change(self):
         first_code, first, _ = self.command("doctor")

@@ -90,14 +90,14 @@ class ShownTest(Repositories):
         code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now?", "n")])
         self.assertEqual(code, 1, out)
         self.assertShownFirstOnce(out)
-        self.assertIn(f"Verrun init · {repo}", out)
+        self.assertIn(f"Verrun init · {repo.name}", out)
         self.assertLess(plain(out).index(max(art(), key=len)), plain(out).index("Verrun init ·"))
 
     def test_init_that_goes_on_to_setup_shows_the_wordmark_only_once(self):
         repo = self.ready()
         code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now? [Y/n]", ""), *SETUP])
         self.assertEqual(code, 0, out)
-        self.assertIn(f"Verrun setup · {repo}", out, "init went on to setup")
+        self.assertIn(f"Verrun setup · {repo.name}", out, "init went on to setup")
         self.assertShownFirstOnce(out)
         rest = plain(out)
         for line in art():
@@ -110,7 +110,7 @@ class ShownTest(Repositories):
         code, out = converse([str(VERRUN), "setup"], repo, self.env, SETUP)
         self.assertEqual(code, 0, out)
         self.assertShownFirstOnce(out)
-        self.assertIn(f"Verrun setup · {repo}", out)
+        self.assertIn(f"Verrun setup · {repo.name}", out)
 
     def test_no_colour_shows_a_plain_wordmark_without_escape_codes(self):
         for name, value in (("NO_COLOR", "1"), ("TERM", "dumb")):
@@ -130,7 +130,7 @@ class NotShownTest(Repositories):
         for argv in (("init",), ("setup",)):
             with self.subTest(argv=argv):
                 code, out, err = self.verrun(repo, *argv)
-                self.assertIn(f"Verrun {argv[0]} · {repo}", out, out + err)
+                self.assertIn(f"Verrun {argv[0]} · {repo.name}", out, out + err)
                 self.assertNotShown(out + err)
 
     def test_setup_into_a_file_has_no_wordmark_even_with_a_terminal_on_standard_input(self):
@@ -146,7 +146,7 @@ class NotShownTest(Repositories):
             os.close(leader)
             os.close(follower)
         out = target.read_text()
-        self.assertIn(f"Verrun setup · {repo}", out)
+        self.assertIn(f"Verrun setup · {repo.name}", out)
         self.assertNotShown(out)
 
     def test_json_has_no_wordmark(self):

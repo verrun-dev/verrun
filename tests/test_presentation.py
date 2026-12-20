@@ -1650,16 +1650,15 @@ class OnboardingTest(Presentation):
         local.chmod(0o640)
         _, said, _ = self.setup_with(machine(local=True), ["y", "y"])
         self.assertIn("subscription_confirmed: no · claude_authorized: no", said, "what is saved now is shown first")
-        self.assertIn("Saving in .verrun/verrun.local.toml: subscription_confirmed = true, "
-                      "claude_authorized = true", said, "and what will be saved, before it is")
+        self.assertIn("Saving in .verrun/verrun.local.toml subscription_confirmed = true "
+                      "claude_authorized = true", " ".join(said.split()), "and what will be saved, before it is")
         self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": True})
         text = local.read_text()
         for line in self.PERSONAL.splitlines():
             self.assertIn(line, text.splitlines(), "every setting and comment is kept")
         self.assertEqual(len(text.splitlines()), len(self.PERSONAL.splitlines()) + 2, "only the two lines are added")
         self.assertEqual(local.stat().st_mode & 0o777, 0o640, "the file keeps its permissions")
-        question = next((line for line in said.splitlines()
-                         if line.startswith("Use your existing subscriptions")), "")
+        question = " ".join(said.split()).partition("? Use your existing subscriptions")[2].partition("[y/N]")[0]
         self.assertTrue(question, "subscription consent question was printed")
         self.assertIn("purchased credits", question, "[F004 regression] consent question must name purchased credits")
         self.assertIn("extra usage", question, "[F004 regression] consent question must name extra usage")
@@ -1765,7 +1764,7 @@ class OnboardingTest(Presentation):
         return said.split("\nNext\n")[-1].splitlines()
 
     def test_a_first_setup_needs_only_the_providers_it_saved(self):
-        start = ['  ./verrun new "Describe your change" --auto']
+        start = ['    ./verrun new "Describe your change" --auto']
         cases = (("only codex", ("codex",), ["codex", "y", "y", ""], ["codex"]),
                  ("only claude, both consents", ("claude",), ["claude", "y", "y", "y", ""], ["claude"]),
                  ("only gemini, a catalog", ("gemini",), ["gemini", "y", "y", ""], ["gemini"]),
@@ -1780,11 +1779,11 @@ class OnboardingTest(Presentation):
 
     def test_a_proposal_that_is_not_written_changes_nothing_that_is_needed(self):
         code, said, found = self.first_setup(("codex",), ["codex", "y", "n", ""])
-        self.assertIn("Nothing was written.", said)
+        self.assertIn("✗ Setup aborted · nothing written to .verrun/verrun.local.toml", said)
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
         self.assertEqual((code, found["used"]), (1, ["claude", "codex", "gemini"]))
         self.assertIn("claude: not installed", found["problems"])
-        self.assertEqual(self.next_lines(said), ["  ./verrun setup"])
+        self.assertEqual(self.next_lines(said), ["    ./verrun setup", "─" * onboarding.ui.width(78)])
 
     def test_existing_personal_settings_decide_what_is_needed(self):
         local = self.root / onboarding.LOCAL_FILE
@@ -1804,9 +1803,9 @@ class OnboardingTest(Presentation):
         self.assertEqual(code, 1)
         self.assertIn("codex: sign-in required", found["problems"])
         self.assertIn("subscription use not confirmed", found["problems"])
-        self.assertNotIn("Which signed-in providers", said)
+        self.assertNotIn("Providers to use", said)
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
-        self.assertEqual(self.next_lines(said), ["  ./verrun setup"])
+        self.assertEqual(self.next_lines(said), ["    ./verrun setup"])
 
     def test_a_provider_the_saved_settings_now_use_is_asked_before_it_counts(self):
         found = machine(providers=("codex", "gemini"))
@@ -1873,7 +1872,8 @@ class OnboardingTest(Presentation):
 
     def test_gemini_gets_the_documented_sign_in_steps_and_no_command(self):
         _, said, ran = self.setup_with(self.signed_out("gemini"), ["", "", ""])
-        self.assertIn("run `agy` in a terminal and sign in with Google OAuth", said)
+        self.assertIn("Gemini uses Google OAuth.", said)
+        self.assertIn("\n    agy\n    ./verrun setup", said)
         self.assertNotIn("Sign in to Gemini", said)
         self.assertEqual(ran, [])
 
@@ -1895,7 +1895,9 @@ class OnboardingTest(Presentation):
             plain = onboarding.survey(self.root, self.base.cfg)
             found = onboarding.survey(self.root, self.base.cfg, auth=True)
         self.assertNotIn("sign_in", plain["providers"]["codex"], "not checked, so not reported")
-        self.assertIn("sign-in not checked (./verrun doctor --auth)", onboarding.doctor_text(self.root, plain))
+        plain_text = onboarding.doctor_text(self.root, plain)
+        self.assertIn("sign-in not checked", plain_text)
+        self.assertIn("\n    ./verrun doctor --auth\n", plain_text)
         self.assertEqual(found["providers"]["codex"]["sign_in"], {"state": "invalid sign-in mode", "detail": "not ChatGPT"})
         text = onboarding.doctor_text(self.root, found) + json.dumps(found)
         self.assertNotIn("sk-", text)
@@ -1934,7 +1936,7 @@ class OnboardingTest(Presentation):
         self.assertIn("The Codex sign-in ended with exit code 1.", said)
         self.assertIn("Codex: sign-in required (not signed in).", said)
         self.assertNotIn("Codex: signed in", said)
-        self.assertTrue(said.endswith("Next\n  ./verrun setup"), said[-200:])
+        self.assertTrue(said.endswith("Next\n    ./verrun setup"), said[-200:])
 
     def test_a_sign_in_that_cannot_start_is_reported(self):
         def missing(argv, **options):
@@ -1957,7 +1959,7 @@ class OnboardingTest(Presentation):
             with self.subTest(name):
                 found = self.signed_out(*names, state=state)  # a fresh personal file without consents
                 _, said, _ = self.setup_with(found, answers + [""])
-                self.assertTrue(said.endswith("Next\n" + "\n".join("  " + line for line in expected)), said[-300:])
+                self.assertTrue(said.endswith("Next\n" + "\n".join("    " + line for line in expected)), said[-300:])
                 self.assertEqual(said.count("Next"), 1, "one recommendation, at the end")
 
     def test_doctor_separates_required_from_recommended_and_names_the_install_command(self):
@@ -1968,10 +1970,10 @@ class OnboardingTest(Presentation):
         self.assertIn("java 11  MISSING", required)
         self.assertNotIn("delta", required)
         self.assertIn("delta    MISSING · diff rendering", recommended)
-        self.assertIn("Install: brew install git-delta bat", recommended)
+        self.assertIn("\n    brew install git-delta bat\n", recommended)
         self.assertIn("./verrun setup", text)
-        self.assertIn("\nReady.\n", text, "one provider and no display tools is a working setup")
-        self.assertTrue(text.endswith("Next\n  ./verrun setup"), "no subscription consent is saved yet")
+        self.assertIn("✓ Doctor complete", text, "one provider and no display tools is a working setup")
+        self.assertTrue(text.endswith("Next\n    ./verrun setup"), "no subscription consent is saved yet")
         self.assertFalse(onboarding.healthy(machine(providers=())))
         self.assertIn("Not ready: install what is marked MISSING under AI providers (one is enough).\n",
                       onboarding.doctor_text(self.root, machine(providers=())), "only the section that lacks something")
@@ -1984,7 +1986,7 @@ class OnboardingTest(Presentation):
     def test_without_a_terminal_setup_reports_and_changes_nothing(self):
         code, said, ran = self.setup_with(machine(providers=("claude",), tools=()), [])
         self.assertEqual(code, 1)
-        self.assertIn("Run ./verrun setup in a terminal", said)
+        self.assertIn("run in a terminal\n    ./verrun setup", said)
         self.assertIn("brew install glow git-delta bat", said)
         self.assertEqual(ran, [])
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
@@ -1993,7 +1995,7 @@ class OnboardingTest(Presentation):
         local = self.root / onboarding.LOCAL_FILE
         # Answers: providers (Enter: all signed-in ones), subscription use, Claude, write the file.
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y", "n"])
-        self.assertIn("Nothing was written.", said)
+        self.assertIn("✗ Setup aborted · nothing written to .verrun/verrun.local.toml", said)
         self.assertFalse(local.exists())
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["", "y", "y", "y"])
         self.assertIn("Review independence is reduced to separate sessions", said)
@@ -2034,7 +2036,7 @@ class OnboardingTest(Presentation):
         text = (self.root / onboarding.LOCAL_FILE).read_text()
         self.assertNotIn("subscription_confirmed", text)
         self.assertNotIn("claude_authorized", text)
-        self.assertIn("add --subscription-only to each live command", said)
+        self.assertIn("add --subscription-only to each live command", " ".join(said.split()))
         saved = load_config(self.root / ".verrun/verrun.toml")["verrun"]
         self.assertFalse(saved.get("subscription_confirmed", False) or saved.get("claude_authorized", False))
 
@@ -2044,14 +2046,15 @@ class OnboardingTest(Presentation):
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["claude", "n", "y", "y", ""])
         self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "terminal")
         self.assertIn("Reviewing in the terminal.", said)
-        reason = said.index("Setup is not finished: subscription use not confirmed.")
-        self.assertLess(said.index("Where do you want to review a candidate's changes?"), reason)
-        self.assertLess(reason, said.index("answer y to the subscription question, or add --subscription-only"))
+        reason = said.index("⚠ Setup incomplete\n  subscription use not confirmed")
+        self.assertLess(said.index("Where should candidate diffs open?"), reason)
+        self.assertLess(reason, said.index("answer y to the subscription question"))
+        self.assertIn("or add --subscription-only", " ".join(said[reason:].split()))
         self.assertLess(reason, said.rindex("./verrun setup"))
         # With every consent given, nothing is left to explain.
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["y", "", ""])
         self.assertTrue(load_config(self.root / ".verrun/verrun.toml")["verrun"]["subscription_confirmed"])
-        self.assertNotIn("Setup is not finished", said)
+        self.assertNotIn("Setup incomplete", said)
         self.assertIn('./verrun new "Describe your change" --auto', said)
 
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
@@ -2076,18 +2079,21 @@ class OnboardingTest(Presentation):
         local.write_text(resilience.SESSION_MODE)
         # The first two answers are the consents (Enter keeps them as they are), the third the review place.
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", ""])
-        self.assertIn("Where do you want to review a candidate's changes? terminal, intellij, vscode, manual [terminal]",
-                      said)
+        self.assertIn("Where should candidate diffs open? (1-4 or name, default: 1 · terminal):", said)
+        for name in ("terminal", "intellij", "vscode", "manual"):
+            self.assertIn(". " + name, said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE, "Enter keeps the terminal and writes nothing")
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "emacs"])
-        self.assertIn("Kept the terminal.", said)
+        self.assertIn("Choose 1-4 or a name above.", said)
+        self.assertEqual(said.count("Where should candidate diffs open?"), 2)
+        self.assertIn("Reviewing in the terminal.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE)
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "IntelliJ"])
         self.assertIn("Diff viewer: intellij · IntelliJ IDEA.", said)
         self.assertEqual(local.read_text(), resilience.SESSION_MODE + '\n[display]\ndiff_viewer = "intellij"\n')
         self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "intellij")
         _, said, _ = self.setup_with(machine(providers=("claude",), local=True), ["", "", "vscode"])
-        self.assertNotIn("Where do you want to review", said, "a choice already made is not asked for again")
+        self.assertNotIn("Where should candidate diffs open?", said, "a choice already made is not asked for again")
 
     def test_display_tools_are_installed_only_after_a_yes(self):
         found = machine(tools=("glow",), local=True)
@@ -2130,8 +2136,7 @@ class DoctorAuthTest(Presentation):
         self.assertEqual(code, 0, output)
         self.assertIn("Status: READY", output)
         self.assertTrue(output.rstrip().endswith('./verrun new "Describe your change" --auto'))
-        sign_in_line = next((line for line in output.splitlines()
-                             if "A valid sign-in does not show" in line), "")
+        sign_in_line = " ".join(output.split()).partition("A valid sign-in does not show")[2].partition(".")[0]
         self.assertTrue(sign_in_line, "doctor_text prints the sign-in billing disclaimer")
         self.assertIn("purchased credits", sign_in_line,
                       "[F004 regression] doctor sign-in line must name purchased credits")
@@ -2168,7 +2173,7 @@ class DoctorAuthTest(Presentation):
                 code, output = self.doctor(found)
                 self.assertEqual(code, 1)
                 self.assertTrue(output.rstrip().endswith(
-                    "Next\n  Install what is marked MISSING, then: ./verrun doctor --auth"), output[-200:])
+                    "Next\n  Install what is marked MISSING, then:\n    ./verrun doctor --auth"), output[-200:])
 
     def test_a_provider_no_role_uses_does_not_matter(self):
         found = checked(missing=("gemini",))
@@ -2179,7 +2184,7 @@ class DoctorAuthTest(Presentation):
         self.assertEqual(self.doctor(checked({"gemini": "model catalog available"}))[0], 0)
         code, output = self.doctor(checked({"gemini": "sign-in required"}))
         self.assertEqual(code, 1)
-        self.assertTrue(output.rstrip().endswith("Next\n  agy\n  ./verrun setup"), output[-100:])
+        self.assertTrue(output.rstrip().endswith("Next\n    agy\n    ./verrun setup"), output[-100:])
 
     def test_json_is_one_document_with_the_same_verdict(self):
         for found, code in ((checked(), 0), (checked({"claude": "sign-in required"}), 1)):
@@ -2195,4 +2200,5 @@ class DoctorAuthTest(Presentation):
                 patch("verrun.onboarding.sign_in_status", side_effect=AssertionError("asked a CLI")):
             code, output = self.cli("doctor")
         self.assertNotIn("Status: READY", output)
-        self.assertIn("sign-in not checked (./verrun doctor --auth)", output)
+        self.assertIn("sign-in not checked", output)
+        self.assertIn("\n    ./verrun doctor --auth\n", output)

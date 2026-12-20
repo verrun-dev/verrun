@@ -332,11 +332,21 @@ def offer_checks(root, ask, out, accept=False):
                 raise Blocked("--accept-proposal cannot choose between multiple proposals. " + message)
             out(message)
             return False
-        answer = ask(f"Choose a proposal [1-{len(matches)}, Enter to skip]: ").strip()
-        if answer not in {str(number) for number in range(1, len(matches) + 1)}:
+        names = [item["shape"].casefold() for item in matches]
+        choices = {str(i): item for i, item in enumerate(matches, 1)}
+        choices.update({name: item for name, item in zip(names, matches)
+                        if names.count(name) == 1 and not name.isdigit()})
+        for attempt in range(3):
+            answer = ask(ui.heading(f"› Choose a proposal (1-{len(matches)} or name, Enter to skip):") + " ")
+            answer = answer.strip().casefold()
+            if not answer or answer in choices:
+                break
+            if attempt < 2:
+                out(ui.badge("warn", "Choose a listed proposal or press Enter to skip."))
+        if answer not in choices:
             out("No proposal selected. No build or test commands were accepted.")
             return False
-        found = matches[int(answer) - 1]
+        found = choices[answer]
     load_config_text(found["text"])  # before anyone is asked
     out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
     for line in found["evidence"]:
@@ -360,9 +370,8 @@ def offer_checks(root, ask, out, accept=False):
     out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
-    elif ask(f"Write this to {SHARED}? [y/N] ").strip().lower() not in {"y", "yes"}:
-        out("Not accepted. The repository gets settings for reading and drafting only; run init again to be asked "
-            "again.\n")
+    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out):
+        out("Not accepted. The repository gets settings for reading and drafting only.\n")
         return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
@@ -658,7 +667,7 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
     A choice saved in [init] is used as it is; the owner changes it there. offer_to_remember: init asks whether
     to save a new choice; setup saves it as part of what it writes, after its own yes.
     """
-    yes = lambda question: ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
+    yes = lambda question: ui.ask_yes_no(ask, question, out=out)
     remembered = cfg.get("init", {})
     tools = installed(root, cfg)
     if remembered.get("provider") in tools:
@@ -675,10 +684,9 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
         name = names[0]
         out(f"Provider: {NAMES[name]}, the only supported CLI installed here.")
     else:
-        answer = ask(f"Which provider should write the drafts? [{', '.join(names)}] ({names[0]}) ").strip().lower()
-        name = answer or names[0]
-        if name not in tools:
-            out(f"{answer} is not one of the installed providers: {', '.join(names)}. Nothing was started.")
+        name = ui.ask_choice(ask, "Which provider should write the drafts?", names, out=out)
+        if name is None:
+            out("No provider was selected. Nothing was started.")
             return None, False
     if not ready_to_call(root, cfg, name, tools[name], yes, run, out, then):
         return None, False
@@ -690,12 +698,16 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
     else:
         out(f"{NAMES[name]} has no model list Verrun can read without a model call. Enter a model ID"
             + (", such as claude-opus-5-5" if name == "claude" else "") + ".")
-    answer = ask("Model" + (f" ({default})" if default else "") + ": ").strip()
-    if answer.isdigit() and listed and 1 <= int(answer) <= min(len(listed), 25):
-        answer = list(listed)[int(answer) - 1]
-    model = answer or default
-    if not model or not re.fullmatch(r"[A-Za-z0-9._-]+", model) or (listed and model not in listed):
-        out(f"No usable model{': ' + model if model else ''}. Nothing was started.")
+    options = {str(i): model for i, model in enumerate(list(listed)[:25], 1)}
+    for attempt in range(3):
+        answer = ask("› Model" + (f" (default: {default})" if default else "") + ": ").strip()
+        model = options.get(answer, answer or default)
+        if model and re.fullmatch(r"[A-Za-z0-9._-]+", model) and (not listed or model in listed):
+            break
+        if attempt < 2:
+            out(ui.badge("warn", "Enter a listed model name or number." if listed else "Enter a model ID."))
+    else:
+        out("No usable model. Nothing was started.")
         return None, False
     keep = yes(f"Remember {NAMES[name]} / {model} in {LOCAL_FILE} for the next time?") if offer_to_remember else True
     return profile_for(root, name, tools[name], model, listed), keep
@@ -862,7 +874,7 @@ def write_documents(root, drafts, found, out):
 def offer_documents(root, engine, cfg, found, ask, run, out, screen):
     """Missing or empty README.md and AGENTS.md: draft them now with one model call, or leave them to the owner."""
     wanted = wanted_documents(found)
-    yes = lambda question: ask(question + " [y/N] ").strip().lower() in {"y", "yes"}
+    yes = lambda question: ui.ask_yes_no(ask, question, out=out)
     for name in wanted:
         if found["documents"][name] == "empty":
             out(f"{name} exists but is empty. Verrun replaces an empty file only with your yes below, "
@@ -881,13 +893,13 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             "is written\n"
             f"  w  write {'it' if len(wanted) == 1 else 'them'} yourself, then run init again")
         for attempt in (1, 2):
-            answer = ask("Draft now or write yourself? [d/W] ").strip().lower()
+            answer = ask("? Draft now or write yourself? [d/W]: ").strip().lower()
             if answer in {"d", "draft"}:
                 break
             if answer in {"w", "write", ""}:
                 return False
             if attempt == 1:
-                out("Please answer d (draft now) or w (write yourself).")
+                out(ui.badge("warn", "Answer d (draft now) or w (write yourself)."))
             else:
                 out(f"Not understood; counted as w: write {'it' if len(wanted) == 1 else 'them'} yourself, "
                     "then run init again.")
@@ -999,24 +1011,12 @@ def offer_starter(root, ask, out, written):
     out("This repository is empty: Git tracks nothing here but documents and Verrun's own files.")
     out("Verrun can put a small working project here to start from. Choose one:")
     starters = proposal_runtime.starters()
-    choices = {str(number): module for number, module in enumerate(starters, 1)}
-    for number, module in choices.items():
-        out(f"  {number}. {module.STARTER}")
-    out("Gradle and other projects are brought by you. Enter goes on without a starter.\n")
-    module = None
-    for attempt in (1, 2):
-        answer = ask(f"Your choice [1-{len(choices)}, Enter for no starter]: ").strip()
-        if not answer:
-            return False
-        if answer in choices:
-            module = choices[answer]
-            break
-        if attempt == 1:
-            out(f"Please answer a number from 1 to {len(choices)}, or press Enter.")
-        else:
-            out("Not understood; counted as Enter: init goes on without a starter.\n")
-    if module is None:
+    choices = {module.STARTER: module for module in starters}
+    out("Bring your own Gradle or other project, or press Enter to skip the starter.\n")
+    answer = ui.ask_choice(ask, "Your choice", [*choices, "skip"], default="skip", out=out, attempts=1)
+    if answer not in choices:
         return False
+    module = choices[answer]
     own, everything = module.starter(root.name, "")
     clash = starter_clash(root, own)
     if clash:
@@ -1030,7 +1030,7 @@ def offer_starter(root, ask, out, written):
             return False
     about = ""
     if not present(root, "AGENTS.md"):
-        about = ask("What should agents know about this project? One or two sentences, Enter to skip ")
+        about = ask("› What should agents know about this project? (Enter to skip): ")
     _, files = module.starter(root.name, about)
     kept = [name for name in files if present(root, name)]
     for name in kept:
@@ -1043,7 +1043,7 @@ def offer_starter(root, ask, out, written):
         out(f"\n----- {name} -----")
         out(text.rstrip("\n"))
     out("")
-    if ask("Create these files? [y/N] ").strip().lower() not in {"y", "yes"}:
+    if not ui.ask_yes_no(ask, "Create these files?", out=out):
         out("No starter was written.\n")
         return "declined"
     clash = starter_clash(root, own)  # something may have appeared while the files were shown
@@ -1071,14 +1071,15 @@ def offer_starter(root, ask, out, written):
 def report_commit(root, started, out):
     """After a starter was written into a repository with no commit yet: how to commit it."""
     if started and git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode:
-        out("\nThe new files must be committed before verrun check or the first task:\n"
-            "  git add -A\n"
-            "  git commit -m \"Start the project\"")
+        if not context_only(root):
+            out("\nYou can check this starter now.")
+        out("Commit the new files before the first task.")
+        out(ui.cmd_block([("git add -A", ""), ('git commit -m "Start the project"', "")]))
 
 
 # ---------------------------------------------------------------- the command
 
-def summary(root, engine, found, settings, cfg):
+def summary(root, engine, found, settings, cfg, *, chain=False):
     cmd = command(root, engine)
     lines = ["", ui.heading("Status")]
     descriptions = {SHARED: "shared settings, belongs in version control",
@@ -1095,33 +1096,33 @@ def summary(root, engine, found, settings, cfg):
     missing = [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
     full = not cfg.get("context_only")
     if missing:
-        lines += ["", f"Not ready: {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
-                      f"{'missing or empty' if len(missing) > 1 else found['documents'][missing[0]]}. "
-                      f"Nothing was created in {'its' if len(missing) == 1 else 'their'} place.",
-                  "", ui.heading("Next")]
-        if ui.terminal():
-            lines += [f"  Write {' and '.join(missing)} yourself or request a draft when you run", ui.command(f"{cmd} init")]
-        else:
-            lines += [f"  Write {' and '.join(missing)} yourself, then: {cmd} init",
-                      f"  Or let a model draft {'it' if len(missing) == 1 else 'them'}: {cmd} init, in a terminal"]
-        return lines, False
-    lines.append("")
-    lines.append("Documentation and personal settings are ready.")
-    if full:
-        lines.append("Verrun can run complete tasks in this repository once setup has checked your providers and "
-                     "saved your consents.")
+        names = " and ".join(missing)
+        status = "missing or empty" if len(missing) > 1 else found["documents"][missing[0]]
+        lines += ["", ui.wrap(f"{names} {'is' if len(missing) == 1 else 'are'} {status}. "
+                             "You can continue to setup and add the documents later."),
+                  ui.wrap(f"Write {names} yourself or request a draft with"), ui.command(f"{cmd} init")]
     else:
-        lines.append("Verrun cannot run a complete task in this repository yet: build and test verification is not "
-                     "supported for this project.")
-    lines.append(ui.next_steps([f"{cmd} setup"]))
-    return lines, True
+        lines += ["", "Documentation and personal settings are ready."]
+    if full:
+        lines.append(ui.wrap("Verrun can run complete tasks in this repository once setup has checked your providers "
+                             "and saved your consents."))
+    else:
+        lines.append(ui.wrap("Verrun cannot run a complete task in this repository yet. "
+                             "Build and test verification is not configured."))
+    complete = not missing or chain
+    detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
+    lines += ["", ui.footer("ok", "Init complete", detail) if complete else
+              ui.footer("warn", "Init incomplete", "documentation still missing")]
+    if not chain:
+        lines.append(ui.next_steps([f"{cmd} setup"]))
+    return lines, complete
 
 
-def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False):
+def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False, chain=False):
     """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
     screen: where a draft is previewed; by default the display the owner's settings describe."""
-    out(ui.title("init", root))
-    out("Reads the repository without running any of its commands. No model is called without your yes.\n")
+    out(ui.header("init", root, "Reads the repository without running its commands. "
+                               "No model is called without your yes.") + "\n")
     created = []
     if ask is not None and starter_wanted(root):
         try:
@@ -1132,9 +1133,10 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
                     + ". The starter is incomplete: finish it yourself or delete these files.")
             else:
                 out("\nInterrupted. No starter was written.")
+            out(ui.footer("error", "Init aborted", "interrupted", rule=True))
             return 130
         if outcome == "declined":
-            out("Nothing was changed in this repository. Run init again to be offered the starter again.")
+            out(ui.footer("error", "Init aborted", "nothing was written", rule=True))
             return 1
     started = bool(created)
     found = discover(root)
@@ -1153,24 +1155,23 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             offer_documents(root, engine, cfg, found, ask, run, out, screen or Display(cfg.get("display")))
         except KeyboardInterrupt:
             out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
-            lines, _ = summary(root, engine, found, settings, cfg)
-            out("\n".join(lines))
-            report_commit(root, started, out)
+            out(ui.footer("error", "Init aborted", "settings kept", rule=True))
             return 130
-    lines, complete = summary(root, engine, found, settings, cfg)
-    out("\n".join(lines))
     report_commit(root, started, out)
+    lines, complete = summary(root, engine, found, settings, cfg, chain=chain and ask is not None)
+    out("\n".join(lines))
     return 0 if complete else 1
 
 
 def continue_to_setup(root, engine, ask, out=print):
-    """After a complete init in a terminal: go straight on to setup? Enter is yes, as for the step that follows
-    a new task. Anything else stops here, with the command to run later."""
-    if ask("\nContinue to setup now? [Y/n] ").strip().lower() in {"", "y", "yes"}:
+    """Offer setup in a terminal even when the owner chose to write documentation later."""
+    out("")
+    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out):
         out("")
         return True
-    out("Setup was not started. Run it when you are ready.")
-    out(ui.command(f"{command(root, engine)} setup"))
+    out(ui.footer("warn", "Setup incomplete", "setup was not started") if setup_needed(root, engine)
+        else "Setup was not started. Your saved consents are unchanged.")
+    out(ui.next_steps([f"{command(root, engine)} setup"]))
     return False
 
 
@@ -1190,9 +1191,8 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     is shown and kept, and only the choices changed here are written, line by line.
     """
     cmd = command(root, engine)
-    out(ui.title("setup", root))
-    out("Build and test verification is not supported for this project yet, so setup prepares what Verrun can "
-        "do here: your provider and model, its sign-in and your consents.\n")
+    out(ui.header("setup", root, "Choose a provider and model, check sign-in and save your consents. "
+                                "No model call is made. Build checks are not configured.") + "\n")
     prepare_settings(root, engine, out)
     cfg = load_project(root, engine)
     local = safe_path(root, LOCAL_FILE)
@@ -1205,21 +1205,24 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     consents = " · ".join(f"{name}: {'yes' if cfg['verrun'].get(name) else 'no'}" for name in CONSENTS)
     out("  " + consents)
     if ask is None:
-        out(f"Nothing was changed. Run {cmd} setup in a terminal to choose a provider and save your consents.")
+        out(ui.footer("warn", "Setup incomplete", "run setup in a terminal to choose a provider and save consents"))
+        out(ui.next_steps([f"{cmd} setup"]))
         return 1
-    yes = lambda question: ui.confirm(ask, question)
+    yes = lambda question: ui.ask_yes_no(ask, question, out=out)
     try:
         model, keep = choose(root, cfg, ask, run, out, cmd + " setup", offer_to_remember=False)
     except KeyboardInterrupt:
-        out(f"\nSign-in interrupted. Nothing was saved. Run {cmd} setup again when you are ready.")
+        out("\n" + ui.footer("error", "Setup aborted", "sign-in interrupted", rule=True))
         return 130
     if model is None:
-        out(ui.status("Setup aborted", level="error") + " · No provider or model was selected.")
+        out(ui.footer("error", "Setup aborted", "no provider or model selected", rule=True))
         return 1
     text = before
     if keep or cfg["init"].get("provider") == model["provider"]:
         text = with_setting(with_setting(text, "init", "provider", model["provider"]), "init", "model", model["model"])
     provider = model["provider"]
+    out("\n" + ui.heading("Consents"))
+    out(ui.wrap("Check that paid overages and extra API spending are disabled. Enter answers no.", indent="  "))
     for name, (give, take_back) in CONSENTS.items():
         current = cfg["verrun"].get(name, False)
         if name == "claude_authorized" and provider != "claude" and not current:
@@ -1233,7 +1236,7 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
             save_personal(root, engine, before, text)
             out(ui.file_status("written", LOCAL_FILE))
         else:
-            out("Nothing was written.")
+            out(ui.footer("error", "Setup aborted", "nothing written to " + ui.fmt_path(LOCAL_FILE), rule=True))
             return 1
     else:
         out("Nothing changed. Nothing was written.")
@@ -1245,11 +1248,11 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
              f"  Provider and model: {(NAMES[chosen] + ' / ' + saved['init']['model']) if chosen else 'not chosen'}",
              "  Subscription use confirmed: " + ("yes" if saved["verrun"].get("subscription_confirmed") else "no"),
              "  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()),
-             "Verrun cannot run a complete task in this repository yet: build and test verification is not "
-             "supported for this project."]
+             ui.wrap("Verrun cannot run a complete task in this repository yet. Configure build and test checks first.")]
+    complete = chosen and not missing_consents(saved["verrun"], [chosen])
+    lines += ["", ui.footer("ok", "Setup complete", "provider and consents saved") if complete else
+              ui.footer("warn", "Setup incomplete", "SETUP REQUIRED · consent missing")]
     if missing:
-        lines += ["", "Next", f"  {cmd} init    draft or check {' and '.join(missing)}"]
+        lines += ["", ui.heading("Next"), ui.cmd_block([(f"{cmd} init", "draft or check " + " and ".join(missing))])]
     out("\n".join(lines))
-    complete = chosen and not missing_consents(saved["verrun"], [chosen]) and not missing
-    out(ui.status("Setup complete") if complete else ui.status("SETUP REQUIRED", level="warning"))
     return 0 if complete else 1
