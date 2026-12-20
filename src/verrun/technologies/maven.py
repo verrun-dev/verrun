@@ -2,8 +2,9 @@
 import json
 import re
 
-from verrun.proposal_common import (CUT, JVM, RED_NOTES, ROOT_FILES, TOO_LONG, array, classification,
-                                   existing, header, jvm_sources, report_lines, resources, starter_documents)
+from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classification,
+                                   existing, header, report_lines, starter_documents)
+from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 
 __all__ = ["recognise"]
 ORDER = 10
