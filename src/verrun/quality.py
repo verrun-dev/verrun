@@ -15,6 +15,7 @@ from .core import (BUILD_TOOLS, PLACEHOLDERS, Blocked, atomic_write, build_outpu
                    read_manifest, relative_path, require, sha)
 from .providers import environment, metadata, redact, run_process
 from . import progress
+from .build_execution import LocalExecution, setup_digest
 from .evidence import InvalidEvidence
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
@@ -500,7 +501,7 @@ def identity_text(item):
 
 
 class Quality:
-    def __init__(self, cfg, cache=None):
+    def __init__(self, cfg, cache=None, *, permit=None, execution=None, require_permit=False):
         self.cfg = cfg
         self.attended = True  # direct checks of local source; candidate workflows set this explicitly
         self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
@@ -508,9 +509,52 @@ class Quality:
         self.inventories = {}  # logical baseline inventory per report group
         self.cases = {}  # the tests of each group of reports read, by the name it was collected under
         self.ran = {}  # each test and its status in each check of the GREEN that runs, by check name
+        # The owner's permission for this command, in memory. With one, or when one is required, every process
+        # is checked against it and the attended flag no longer decides.
+        self.permit = permit
+        self.require_permit = require_permit
+        self.execution = execution or LocalExecution()
+
+    def subrun(self):
+        """A Quality for a further run of the same command, such as the baseline inventory or the negative RED
+        control: the same settings, cache, permission and executor, and nothing the first run collected."""
+        other = Quality(self.cfg, self.cache, permit=self.permit, execution=self.execution,
+                        require_permit=self.require_permit)
+        other.attended = self.attended
+        other.cancel = self.cancel
+        return other
+
+    def operation(self, name, red=False):
+        """The kind of process a check name starts, as a permit names it."""
+        derived = {entry["name"] for entry in self.cfg.get("quality", {}).get("derived", [])}
+        if red:
+            return "red"
+        if name.startswith("DIFF-"):
+            return "diff"
+        if name.endswith("-BASELINE"):
+            return "baseline"
+        if name in derived:
+            return "derive"
+        if name in {entry["name"] for entry in self.cfg.get("quality", {}).get("prepare", [])}:
+            return "prepare"
+        return "check"
+
+    def allowed(self, name, red=False):
+        """Refuse before any process starts when this command may not run project commands."""
+        if self.permit is not None or self.require_permit:
+            require(self.permit is not None,
+                    "Project commands need the owner's permission for this command; none was given")
+            self.permit.validate(setup=setup_digest(self.cfg), operation=self.operation(name, red),
+                                 mode=self.execution.mode)
+            return
+        require(self.attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
 
     def runtime_identity(self, cwd):
         """The programs and JDKs the checks run with: a changed one means saved GREEN evidence is not reused."""
+        return self.execution.runtime_identity(self, cwd)
+
+    def local_runtime_identity(self, cwd):
+        """The runtime identity of checks that run as processes of this machine."""
         options = self.cfg["quality"]
         runtimes = java_runtimes(cwd, options["java_versions"], options.get("jdk_homes"))
         programs = {name: shutil.which(name) for name in check_programs(options)}
@@ -519,7 +563,7 @@ class Quality:
                  for year, (home, version) in runtimes.items()}]
 
     def process(self, argv, cwd, evidence, name, runtime=None, uses=(), red=False):
-        require(self.attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
+        self.allowed(name, red)
         env = environment()
         if self.cache and (variable := self.cfg["quality"].get("cache_env")):
             env[variable] = str(self.cache)
@@ -533,7 +577,7 @@ class Quality:
         settings = self.cfg["verrun"]
         # Verrun only needs Maven Central for public dependencies. Suppress user settings
         # and use the distribution defaults without reading local repository credentials.
-        with tempfile.TemporaryDirectory(prefix="verrun-check-", dir="/tmp") as temporary:
+        with self.execution.scratch("verrun-check-") as temporary:
             home, scratch = Path(temporary) / "home", Path(temporary) / "tmp"
             home.mkdir(mode=0o700)
             scratch.mkdir(mode=0o700)
@@ -548,8 +592,9 @@ class Quality:
                 settings_path.write_text("<settings/>\n")
                 env["MAVEN_ARGS"] = f"-s {settings_path}"
                 env["MAVEN_SKIP_RC"] = "true"
-            result = run_process(engine_argv(argv), cwd, env=env, label=name, timeout=settings["timeout_seconds"],
-                                 heartbeat=settings["heartbeat_seconds"], cancel=self.cancel, quiescent=True)
+            result = self.execution.run(engine_argv(argv), cwd, runner=run_process, env=env, label=name,
+                                        timeout=settings["timeout_seconds"], heartbeat=settings["heartbeat_seconds"],
+                                        cancel=self.cancel, quiescent=True)
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
