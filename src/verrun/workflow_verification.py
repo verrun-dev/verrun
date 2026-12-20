@@ -276,7 +276,7 @@ class Verification:
             progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
             return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
-            directory = Path(temporary)
+            directory = Path(temporary).resolve()
             work, original = directory / "candidate", directory / "baseline"
             # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
             edits = self.characterisation_edits() if characterisation else writer_edits(self.data)

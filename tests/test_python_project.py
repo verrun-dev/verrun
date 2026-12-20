@@ -153,6 +153,31 @@ class AutoBuildConsentTest(PythonProject):
             code = app.main([*args, "--auto", "--subscription-only", "--authorize-claude"], self.root)
         return code, output.getvalue()
 
+    def test_diff_uses_canonical_paths_when_the_temp_folder_is_a_symlink(self):
+        # /tmp on macOS is an alias. Both diff operands must match their sandbox grants.
+        link = self.root.parent / "scratch"
+        link.symlink_to(self.root.parent, target_is_directory=True)
+        allocate, green = tempfile.TemporaryDirectory, Quality.green
+        checked = []
+
+        def aliased(*args, **kwargs):
+            if kwargs.get("prefix") == "green-workspace-":
+                kwargs["dir"] = link
+            return allocate(*args, **kwargs)
+
+        def inspect(quality, task, workspace, evidence, before, *args):
+            if args[0]:  # Only the candidate has changed files for git diff.
+                checked.append((workspace, before))
+            return green(quality, task, workspace, evidence, before, *args)
+
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=aliased), patch.object(Quality, "green", inspect):
+            code, output = self.automatic("new", "bug", "add subtracts instead of adding")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(checked)
+        for workspace, before in checked:
+            for path in (workspace, before):
+                self.assertEqual(path, path.resolve())
+
     def test_one_yes_precedes_source_check_and_models_and_reaches_local_commit(self):
         def preflight(*args, **kwargs):
             self.assertEqual(len(self.questions), 1)
