@@ -80,7 +80,7 @@ def recognise(root, names, read, project, tracked):
         'cache_env = { CARGO_HOME = "cargo" }', 'runtime_programs = ["cargo-nextest", "rustc"]', "",
         "[quality.red]", f"argv = {array(red)}", f'reports = "{report}"', 'exit_code = 100',
         'selector_kind = "file_path"', 'report_identity = "binary_name"', 'failure_text = "attribute_or_body"',
-        'failure_types = ["test failure"]',
+        'failure_types = ["test failure", "test failure with exit code 101"]',
         'suite = "the direct integration target file tests/NAME.rs"',
         'assertion = "a Rust assertion macro in a separate integration test"',
         'example = \'assert_eq!(actual, expected, "{marker} unexpected total")\'', "",

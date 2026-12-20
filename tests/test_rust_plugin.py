@@ -47,7 +47,7 @@ class RustTest(unittest.TestCase):
                     self.assertEqual(argv[argv.index("--test") + 1], "amount")
                 xml = root / "target/nextest/default/tests.xml"
                 xml.parent.mkdir(parents=True, exist_ok=True)
-                failed = '<failure type="test failure">assertion failed [F001]</failure>' if red else ""
+                failed = '<failure type="test failure with exit code 101">assertion failed [F001]</failure>' if red else ""
                 xml.write_text(f'<testsuite name="demo::{target}" tests="2" failures="{int(red)}" errors="0">'
                                f'<testcase classname="demo::{target}" name="before"/>'
                                f'<testcase classname="demo::{target}" name="after">{failed}</testcase></testsuite>')
