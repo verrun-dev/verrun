@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- GREEN checks the original test inventory alongside the candidate on a cold run and reuses matching, hash-verified baseline evidence on later runs. Each GREEN keeps its own evidence.
+
 - `--auto` verifies the approved commit, its parent and contents on the local task branch before reporting success, including when resuming a completed task.
 
 - Unattended `new --auto` stops before registration and `run-all` stops before starting a task without enforced isolation. Batch previews remain available.

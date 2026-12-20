@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
 from pathlib import Path
 from copy import deepcopy
@@ -15,7 +15,7 @@ import time
 
 from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
                    project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
-from . import call_budget, checkpoints, corrections
+from . import baseline_cache, call_budget, checkpoints, corrections
 from .corrections import NO_CORRECTION, WRITERS
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
@@ -28,7 +28,7 @@ from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HU
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
-from .check import tree_changes
+from .check import TreeQuality, tree_changes
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, belongs, failure_in_file, own_test, red_file, red_file_new, required
 from .rules import Rules, stage_verdicts, validate_result  # noqa: F401 (re-exported)
@@ -698,6 +698,33 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
 def snapshot_mode(manifest, name):
     """Preserve the baseline executable bit for both writer and derived edits."""
     return 0o700 if manifest.get(name, {}).get("kind") == "X" else 0o600
+
+
+def parallel_green(candidate, quality, baseline, original):
+    """Stop the other build on failure or interruption, then join both before removing their copies."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {}
+        try:
+            quality.cancel = threading.Event()
+            changed = pool.submit(candidate)
+            jobs[changed] = quality
+            unchanged = pool.submit(baseline)
+            jobs[unchanged] = original
+            for job in as_completed(jobs):
+                result = job.result()
+                if job is changed and (not result or not all(r["passed"] for r in result) or not quality.inventories):
+                    return result, None
+            return changed.result(), unchanged.result()
+        finally:
+            # Quality installs a new cancellation event after runtime discovery. An interruption
+            # can arrive before that point, so signal the active event until the worker exits.
+            pending = {job for job in jobs if not job.done() and not job.cancel()}
+            while pending:
+                for job in pending:
+                    if jobs[job].cancel is not None:
+                        jobs[job].cancel.set()
+                _, pending = wait(pending, timeout=0.05)
+            quality.cancel = None
 
 
 class Workflow(Rules):
@@ -1789,6 +1816,69 @@ class Workflow(Rules):
         require(self.quality.attended,
                 "Unattended candidate checks require enforced OS isolation; use an attended run")
 
+    def green_with_inventory(self, candidate, directory, evidence, runtime):
+        """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
+        options = self.cfg["quality"]
+        checks = [item for item in options["checks"] if required(item, self.task)]
+        if not isinstance(self.quality, Quality) or not any(check.get("reports") for check in checks):
+            return candidate()
+
+        # A custom runner may supply results without reporting inventories. Never start a real build
+        # on its behalf unless it supplied a passing test inventory to compare.
+        records = None
+        if type(self.quality).green is not Quality.green:
+            records = candidate()
+            if not self.quality.inventories or not all(r["passed"] for r in records):
+                return records
+
+        base = self.data["baseline"]
+        cache = self.root / self.cfg["verrun"]["local_directory"] / "cache/baseline"
+        key = baseline_cache.key(base, options, runtime, baseline_cache.policy_digest(self.root, self.cfg), checks)
+        destination = directory / "baseline-inventory"
+        known = baseline_cache.restore(cache, key, destination)
+        if known is not None:
+            if records is None:
+                records = candidate()
+            if not records or not all(r["passed"] for r in records) or not self.quality.inventories:
+                return records
+            self.data.setdefault("reused", []).append("check:baseline-inventory")
+            progress.say("[VERRUN] Reused verified baseline test inventory")
+        else:
+            work = directory / "inventory-baseline"
+            self.make_snapshot(work)
+            names = set(base["manifest"])
+            quality = TreeQuality(self.cfg, self.quality.cache, names, read_manifest(work, names)[1])
+            quality.attended = self.quality.attended
+            destination.mkdir()
+
+            def baseline():
+                # No candidate edits, derived commands or accepted RED obligations.
+                results = quality.green(self.task, work, destination, work, {})
+                quality.compare(work)
+                require(not quality.changed and not quality.written, "Baseline inventory check changed source files")
+                return results
+
+            if records is None:
+                records, results = parallel_green(candidate, self.quality, baseline, quality)
+                if results is None:
+                    return records
+            else:
+                results = baseline()
+            # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
+            # against the original. Only a passing candidate needs the complete baseline inventory.
+            require(checkpoints.reusable({"records": results}, "green") and
+                    all(not r.get(k) for r in results for k in ("failures", "errors", "skipped")),
+                    "Cannot establish baseline test inventory: baseline checks did not pass")
+            known = quality.inventories
+            require(known, "No baseline test inventory was reported")
+            baseline_cache.store(cache, key, destination, known)
+        shutil.move(destination, evidence / "baseline-inventory")
+        records[-1]["baseline_inventory"] = {
+            "evidence": "baseline-inventory",
+            "reduced": self.quality.compare_baseline_inventory(known),
+        }
+        return records
+
     def quality_run(self, stage, suite=None, suite_source=None):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
@@ -1804,7 +1894,9 @@ class Workflow(Rules):
 
         key = checkpoint_key()
         verified = self.data.get("quality_checkpoints", {}).get(key)
-        if checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage):
+        if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
+                and (stage != "green" or not isinstance(self.quality, Quality)
+                     or baseline_cache.runtime_valid(runtime_identity))):
             records = self.checked_quality_records(verified, stage=stage, candidate=self.candidate_hash())
             self.data.setdefault("reused", []).append("check:" + stage)
             progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
@@ -1822,6 +1914,12 @@ class Workflow(Rules):
             # A check may write there and a copy leaves it out, so nothing the task covers can live there.
             require_sources_outside_build_folders(source_names, folders)
             extra = set()
+
+            def check_snapshot():
+                changed, written = tree_changes(work, source_names | extra, before, folders)
+                require(not changed, "Quality command changed candidate files")
+                require(not written, "Quality command wrote files outside build outputs")
+
             if stage == TESTS_FIRST_STAGE:
                 task = {**self.task, "red_suite": suite, "red_file_new": True}
                 try:
@@ -1855,32 +1953,16 @@ class Workflow(Rules):
                     self.store_derived(found)
                     key = checkpoint_key()
                     made = (ran,)
-                records = self.quality.green({**self.task, "red_tests": accepted} if accepted else self.task,
-                                             work, evidence, original, self.data["edits"], *made)
-            changed, written = tree_changes(work, source_names | extra, before, folders)
-            require(not changed, "Quality command changed candidate files")
-            require(not written, "Quality command wrote files outside build outputs")
-            if stage == "green" and isinstance(self.quality, Quality) and self.quality.inventories and all(
-                    r["passed"] for r in records):
-                # Re-run the same checks on a pristine baseline in another working copy.
-                inventory_base = directory / "inventory-baseline"
-                self.make_snapshot(inventory_base)
-                inventory_names = set(self.data["baseline"]["manifest"])
-                inventory_before = read_manifest(inventory_base, inventory_names)[1]
-                inventory_evidence = evidence / "baseline-inventory"
-                inventory_evidence.mkdir()
-                self.require_attended_build()
-                baseline_quality = Quality(self.cfg, cache=self.quality.cache)
-                baseline_records = baseline_quality.green(self.task, inventory_base, inventory_evidence, original, {})
-                require(bool(baseline_records) and all(r["passed"] and not r.get("missing") for r in baseline_records),
-                        "Cannot establish baseline test inventory: baseline checks did not pass")
-                inventory_changed, inventory_written = tree_changes(inventory_base, inventory_names, inventory_before, folders)
-                require(not inventory_changed and not inventory_written, "Baseline inventory check changed source files")
-                require(baseline_quality.inventories, "No baseline test inventory was reported")
-                records[-1]["baseline_inventory"] = {
-                    "evidence": "baseline-inventory",
-                    "reduced": self.quality.compare_baseline_inventory(baseline_quality.inventories),
-                }
+                def candidate():
+                    task = {**self.task, "red_tests": accepted} if accepted else self.task
+                    results = self.quality.green(task, work, evidence, original, self.data["edits"], *made)
+                    check_snapshot()
+                    return results
+
+                records = (candidate() if made and not all(r["passed"] for r in made[0])
+                           else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
+            if stage in {TESTS_FIRST_STAGE, "red"}:
+                check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
                 negative = directory / "negative"
                 test_edits = {path: text for path, text in edits.items() if path in self.task["test_files"]}
@@ -1890,8 +1972,8 @@ class Workflow(Rules):
                 negative_evidence = evidence / "negative-red"
                 negative_evidence.mkdir()
                 task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
-                self.require_attended_build()
                 control_quality = Quality(self.cfg, cache=self.quality.cache)
+                control_quality.attended = self.quality.attended
                 control = control_quality.red(task, negative, negative_evidence)
                 found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
                 require(bool(control) and all(r["passed"] for r in control)

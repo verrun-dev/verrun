@@ -260,8 +260,8 @@ verrun reverify F001 --from-commit a1b2c3d
   It never starts an automatic correction writer. An unattended candidate check is refused without enforced OS isolation.
 - Changed tests or parent on an unplanned RED route can run fresh verification when the checkout matches the exact
   candidate parent, refinement inputs and policy remain valid, and the proposed files preserve existing test lines
-  and scope. The owner confirms the new baseline and exact candidate diff before checks. RED, GREEN, baseline
-  inventory and negative RED run anew, followed by independent review with new model-call consent. No previous
+  and scope. The owner confirms the new baseline and exact candidate diff before checks. RED, GREEN, the inventory
+  comparison and negative RED run anew, followed by independent review with new model-call consent. No previous
   approval or gate is copied. Changes to modes, scope, refinement inputs, policy, planned routes, exact existing
   test-line updates and derived files still park for fresh refinement or verification.
 - New attempt records live separately under the original task's `attempts/N` directory. No historical state or
@@ -277,6 +277,12 @@ Before reusing results, Verrun checks that every record belongs to that run and 
 directory matches the recorded file names and SHA-256 digests. A missing, linked, changed or extra file
 blocks reuse. A permitted missing optional runtime is shown in the live review and cannot be replayed.
 A tests-first preview may record a failure. It cannot satisfy RED or GREEN.
+
+For a new candidate, GREEN compares the tests that ran against the original source inventory. On a cold run
+the two sets of checks use separate copies of the source and run concurrently. Later runs can reuse the
+baseline inventory when the commit, source fingerprint, build settings, runtime, guarded policy, required checks
+and evidence version match. A missing runtime identity or a damaged cache forces a fresh baseline run.
+Each GREEN stores its own copy of the baseline evidence, so deleting the cache leaves past checkpoints intact.
 
 ### Following a task in your IDE
 
