@@ -123,6 +123,18 @@ class JavaScriptProposalsTest(unittest.TestCase):
             self.assertEqual(called, [manager.upper() + "-INSTALL", "VITEST"])
             self.assertFalse((root / "node_modules").exists())
 
+    def test_missing_vitest_lock_explains_recovery_without_choosing_a_manager(self):
+        reason = self.propose()
+        self.assertIsInstance(reason, str)
+        for text in ("Vitest", "yarn.lock", "pnpm-lock.yaml", "package-lock.json", "verrun init"):
+            self.assertIn(text, reason)
+        for manager, lock in (("npm", "package-lock.json"), ("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock")):
+            manifest = {"packageManager": manager + "@1.0.0", "devDependencies": {"vitest": "2"}}
+            reason = self.propose(**{"package.json": json.dumps(manifest)})
+            self.assertIn(lock, reason)
+            self.assertIn("verrun init", reason)
+        self.assertNotIn("Vitest", self.propose(**{"package.json": "{}"}))
+
     def test_no_guessing_or_installing_tools_outside_the_lock(self):
         self.assertIsInstance(self.propose(), str)
         for lock in ("package-lock.json", "pnpm-lock.yaml"):

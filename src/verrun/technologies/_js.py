@@ -21,7 +21,7 @@ def manifest(raw, manager, *, allow_script=False):
         return "its package.json could not be parsed as JSON"
     if not isinstance(package, dict):
         return "its package.json is not a JSON object"
-    if "packageManager" in package and not str(package["packageManager"]).startswith(manager + "@"):
+    if manager and "packageManager" in package and not str(package["packageManager"]).startswith(manager + "@"):
         return None
     for section in ("dependencies", "devDependencies"):
         deps = package.get(section)
@@ -37,9 +37,19 @@ def manifest(raw, manager, *, allow_script=False):
 def node_project(root, names, read, project, tracked, *, lock, install, cache, outputs=(), config=()):
     """Use the Vitest entry point installed from the project's lock. Never fetch a runner with npx."""
     tracked = set(names if tracked is None else tracked)
-    if "package.json" not in names or lock not in tracked:
+    if "package.json" not in names:
         return None
     manager = install[0]
+    if lock not in tracked:
+        # Emit the family-wide diagnostic once. A matching starter or another proposal takes precedence.
+        locks = {"npm": "package-lock.json", "yarn": "yarn.lock", "pnpm": "pnpm-lock.yaml"}
+        if manager == "npm" and not tracked.intersection(locks.values()):
+            package = manifest(read("package.json"), None)
+            if isinstance(package, dict):
+                declared = str(package.get("packageManager", "")).split("@", 1)[0]
+                wanted = locks.get(declared, "package-lock.json, yarn.lock or pnpm-lock.yaml")
+                return f"package.json declares Vitest without a lockfile. Add {wanted} and run verrun init again"
+        return None
     package = manifest(read("package.json"), manager)
     if not isinstance(package, dict):
         return package

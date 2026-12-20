@@ -13,6 +13,7 @@
 
 ### Getting started and build tools
 
+- When a Vitest project lacks a lockfile, init names the matching file and explains how to retry.
 - Initialise Go modules with native test events, including a Go starter and explicit build paths.
 - Verify a single C# test project with the built-in TRX logger.
 - Verify Rust integration tests with nextest and explain how to move inline tests into separate files.

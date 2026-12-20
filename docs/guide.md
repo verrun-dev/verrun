@@ -771,6 +771,11 @@ Init understands literal top-level project includes and a single numeric toolcha
 
 For all Berry projects, Verrun keeps the global cache in `.verrun/local/cache/consumers/yarn-global/` so Vitest can use the packages installed during preparation. In an existing project, run `verrun init --review-checks`, review `YARN_GLOBAL_FOLDER` in `cache_env`, install outputs, tracked patches and plugins, then run `verrun check`. If you have custom cache settings, keep them when applying the change.
 
+**Missing lockfile.** If init reports a Vitest project without a lockfile, use
+the project's own package manager to generate one. Review and commit it, then
+run `verrun init` again. Context-only settings can be upgraded in place.
+For a project with accepted checks, use `verrun init --review-checks` instead.
+
 **npm and pnpm.** For one package with Vitest and a committed lockfile, init proposes
 `npm ci` or `pnpm install --frozen-lockfile`. Both run the installed local Vitest
 entry point in the build copy. Select explicitly if several package managers match.
