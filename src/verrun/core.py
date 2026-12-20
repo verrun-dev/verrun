@@ -51,10 +51,18 @@ def relative_path(value):
 
 
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
-                "jdk_homes", "derived"}
+                "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare"}
 DERIVED_KEYS = {"name", "argv", "paths"}
+PREPARE_KEYS = {"name", "argv", "inputs", "outputs", "failure_output"}
 CHECK_KEYS = {"name", "argv", "reports", "java", "uses", "output", "needs", "when"}
-RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example", "selector_kind"}
+RED_KEYS = {"argv", "reports", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example",
+            "selector_kind", "failure_text", "report_identity"}
+FAILURE_TEXTS = ("attribute", "attribute_or_body")
+REPORT_IDENTITIES = ("default", "classname_path")
+# Environment variables a project may point at its dependency cache. Never one that decides where programs,
+# accounts or credentials come from.
+RESERVED_ENV = re.compile(r"PATH|HOME|JAVA_HOME|TMPDIR|.*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|PROXY).*",
+                          re.IGNORECASE)
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
 # What a RED command may be given from the task: the top folder of its test file, the test suite as the
 # report names it, the last part of that name, and the test file itself. All four are validated paths or names.
@@ -68,15 +76,27 @@ ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py"}
 BUILD_TOOLS = {"maven": "mvn"}
 
 
+def build_entry(name, folders):
+    """The entry of the build output list that holds this path, or None. A plain name is a folder at any depth;
+    an entry with a / is a path from the repository root: a folder when it ends in /, else one file."""
+    parts = set(PurePosixPath(name).parts)
+    for folder in folders:
+        if "/" in folder:
+            if name == folder.removesuffix("/") or (folder.endswith("/") and name.startswith(folder)):
+                return folder
+        elif folder in parts:
+            return folder
+    return None
+
+
 def build_output(name, folders):
     """Whether a path is inside one of the folders the project lets its checks write in."""
-    return bool(set(PurePosixPath(name).parts) & set(folders))
+    return build_entry(name, folders) is not None
 
 
 def sources_in_build_folders(names, folders):
     """The source files that have a folder of build_directories in their path, each with that folder's name."""
-    return [(name, next(part for part in PurePosixPath(name).parts if part in folders))
-            for name in sorted(names) if build_output(name, folders)]
+    return [(name, build_entry(name, folders)) for name in sorted(names) if build_output(name, folders)]
 
 
 def build_folder_problem(names, folders):
@@ -168,8 +188,19 @@ def quality_checks(quality):
     # The folders a check may write in, by name at any depth. Everything else it leaves behind is refused.
     folders = quality.setdefault("build_directories", [])
     require(strings(folders) and len(set(folders)) == len(folders)
-            and all(re.fullmatch(r"[A-Za-z0-9._-]+", folder) and folder not in {".", "..", ".git"} for folder in folders),
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", folder) and folder not in {".", "..", ".git"}
+                    for folder in folders),
             "build_directories lists folder names, such as target or __pycache__, without a path")
+    # build_paths: folders (ending in /) or files from the repository root, for output that shares a folder with
+    # sources, such as .yarn/cache/ beside the tracked .yarn/releases/. They count as build output like the others.
+    paths = quality.get("build_paths", [])
+    require(strings(paths) and len(set(paths)) == len(paths) and all("/" in path and anchored_build_path(path)
+                                                                    for path in paths),
+            "build_paths lists folders ending in / or files, each a plain path from the repository root")
+    folders.extend(path for path in paths if path not in folders)
+    programs = quality.get("runtime_programs", [])
+    require(strings(programs) and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", item) for item in programs),
+            "runtime_programs lists program names, such as node, found on PATH")
     checks, red = quality.get("checks"), quality.get("red")
     require(isinstance(checks, list) and checks, "Configure at least one check in [[quality.checks]]")
     seen = {}
@@ -206,6 +237,10 @@ def quality_checks(quality):
     # What the models are told about this project's tests: one short line each, part of the approved policy.
     require(red.get("selector_kind", "legacy") in {"legacy", "jvm_class", "python_module", "file_path"},
             "red: invalid selector_kind")
+    require(red.get("failure_text", "attribute") in FAILURE_TEXTS,
+            "red: failure_text is " + " or ".join(FAILURE_TEXTS))
+    require(red.get("report_identity", "default") in REPORT_IDENTITIES,
+            "red: report_identity is " + " or ".join(REPORT_IDENTITIES))
     for key in ("suite", "assertion", "example"):
         text = red.get(key, "x")
         require(isinstance(text, str) and 0 < len(text) <= 200 and text.isprintable()
@@ -219,18 +254,74 @@ def quality_checks(quality):
             "Invalid module folders")
     require(modules or not any("{module}" in part for part in [*red["argv"], red["reports"]]),
             "red: {module} needs the module folders listed in modules")
-    require(re.fullmatch(r"[A-Z][A-Z0-9_]*", quality.get("cache_env", "X"))
-            and quality.get("cache_env") not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
+    cache = quality.get("cache_env", "X")
+    if isinstance(cache, dict):
+        require(cache and all(isinstance(variable, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", variable)
+                              and not RESERVED_ENV.fullmatch(variable)
+                              and isinstance(folder, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", folder)
+                              for variable, folder in cache.items())
+                and len(set(cache.values())) == len(cache),
+                "Invalid cache_env: a table of variable names and one plain folder name each")
+    else:
+        require(isinstance(cache, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", cache)
+                and cache not in {"PATH", "HOME", "JAVA_HOME"}, "Invalid cache_env")
+    prepare_entries(quality, {check["name"] for check in checks})
     return checks
+
+
+def anchored_build_path(path):
+    """A plain path from the repository root for build output: a folder ending in one /, or one file."""
+    if not isinstance(path, str) or path.endswith("//") or "\\" in path:
+        return False
+    try:
+        relative_path(path.removesuffix("/"))
+    except Blocked:
+        return False
+    return ".git" not in PurePosixPath(path).parts
+
+
+def prepare_entries(quality, taken):
+    """[[quality.prepare]]: commands that make a fresh working copy ready, such as installing dependencies.
+
+    They run once per working copy before RED and GREEN, as checks do and under the same permission. A failure
+    is a blocked build environment, never something a writer can correct. outputs must be build output, so
+    whatever a step writes is never part of the candidate; inputs name the files it reads."""
+    entries = quality.get("prepare", [])
+    require(isinstance(entries, list), "quality.prepare is a list of tables: write [[quality.prepare]] for each step")
+    taken = set(taken) | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"}
+    for entry in entries:
+        keys = set(entry) if isinstance(entry, dict) else set()
+        name = entry.get("name") if isinstance(entry, dict) else None
+        where = f"[[quality.prepare]] entry {name if isinstance(name, str) else '(unnamed)'}"
+        require({"name", "argv"} <= keys <= PREPARE_KEYS,
+                f"{where}: has name and argv, and may have inputs, outputs and failure_output")
+        require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*", name) and name not in taken
+                and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE")),
+                f"{where}: name is invalid, or already used by a check")
+        taken.add(name)
+        try:
+            check_command(name, entry)
+        except Blocked as error:
+            raise Blocked(f"{where}: argv: {error}") from None
+        for path in entry.get("inputs", []) if strings(entry.get("inputs", [])) else [None]:
+            require(path is not None and anchored_build_path(path), f"{where}: inputs lists repository files")
+        for path in entry.get("outputs", []) if strings(entry.get("outputs", [])) else [None]:
+            require(path is not None and anchored_build_path(path), f"{where}: outputs lists repository paths")
+            require(build_output(path.removesuffix("/"), quality["build_directories"]),
+                    f"{where}: outputs {path!r} is not inside build_directories or build_paths")
+        texts = entry.get("failure_output", [])
+        require(strings(texts) and all(len(text) <= 200 and text.isprintable() for text in texts),
+                f"{where}: failure_output lists short texts that mark a failure of the environment")
 
 
 def check_programs(quality):
     """The programs the configured commands start by name: what doctor looks for on this machine."""
-    commands = [*quality["checks"], quality["red"]]
+    commands = [*quality["checks"], quality["red"], *quality.get("prepare", [])]
     named = [item["argv"][0] for item in commands if "/" not in item["argv"][0]]
     # A derived command is a program of this machine too, unless it is a script of the repository.
     derived = [item["argv"][0] for item in quality.get("derived", []) if "/" not in item["argv"][0]]
-    return list(dict.fromkeys(named + derived + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]))
+    return list(dict.fromkeys(named + derived + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]
+                              + list(quality.get("runtime_programs", []))))
 
 
 def writer_edits(data):
@@ -264,7 +355,8 @@ def derived_entries(cfg):
     quality, rules, workspace = cfg["quality"], cfg["file_rules"], cfg["workspace"]
     entries = quality.get("derived", [])
     require(isinstance(entries, list), "quality.derived is a list of tables: write [[quality.derived]] for each command")
-    taken = {check["name"] for check in quality["checks"]} | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"}
+    taken = ({check["name"] for check in quality["checks"]} | {item["name"] for item in quality.get("prepare", [])}
+             | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"})
     scripts = [item["argv"][0].removeprefix("./") for item in [*quality["checks"], quality["red"]]
                if "/" in item["argv"][0]]
     for entry in entries:

@@ -9,6 +9,8 @@ from . import CaseId, Counts, InvalidEvidence, ReportEvidence, SuiteEvidence, Te
 
 COUNTERS = ("tests", "failures", "errors", "skipped")
 STATUSES = {"failure", "error", "skipped"}
+MESSAGE_MAX = 4000
+PATH_LIKE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*\.[A-Za-z0-9]+")
 
 
 def check_counters(element, actual, *, required=()):
@@ -40,7 +42,30 @@ def check_counters(element, actual, *, required=()):
             raise InvalidEvidence("Disabled tests lack skipped testcase outcomes")
 
 
-def read_case(case, suite, module):
+def outcome_message(status, failure_text):
+    """The message of a failure or error. Some producers, such as vitest and jest, write it in the element's text
+    instead of its message attribute: with attribute_or_body that text is read too."""
+    attribute = status.get("message", "")
+    if failure_text != "attribute_or_body":
+        return attribute
+    body = " ".join((status.text or "").split())
+    if not body or body == attribute:
+        return attribute
+    return (f"{attribute} {body}" if attribute else body)[:MESSAGE_MAX]
+
+
+def case_origin(case, suite, report_identity):
+    """origin as file::name. unittest writes it; with classname_path it comes from the file or classname attribute
+    of a producer that names the test file there, such as src/cart.test.ts."""
+    if case.get("origin") or report_identity != "classname_path":
+        return case.get("origin")
+    for value in (case.get("file"), case.get("classname"), suite.get("file")):
+        if isinstance(value, str) and PATH_LIKE.fullmatch(value.removeprefix("./")):
+            return f"{value.removeprefix('./')}::{case.get('name') or ''}"
+    return None
+
+
+def read_case(case, suite, module, failure_text="attribute", report_identity="default", element=None):
     statuses = [node for node in case if node.tag in STATUSES]
     if len(statuses) > 1:
         raise InvalidEvidence("Multiple outcomes for one testcase")
@@ -58,17 +83,19 @@ def read_case(case, suite, module):
     name = case.get("name") or (case.get("classname") or suite if status is not None and status.tag == "error" else "")
     if not name:
         raise InvalidEvidence("Missing testcase name")
-    identity = CaseId(module, suite, case.get("classname") or suite, name, case.get("origin"))
+    identity = CaseId(module, suite, case.get("classname") or suite, name,
+                      case_origin(case, element if element is not None else {}, report_identity))
     return TestCase(identity, status.tag if status is not None else "passed",
                     status.get("type", "") if status is not None else "",
-                    status.get("message", "") if status is not None else "")
+                    outcome_message(status, failure_text) if status is not None else "")
 
 
-def read_suite(element, module):
+def read_suite(element, module, failure_text="attribute", report_identity="default"):
     name = element.get("name")
     if not name:
         raise InvalidEvidence("Missing testsuite name")
-    cases = tuple(read_case(case, name, module) for case in element.findall("testcase"))
+    cases = tuple(read_case(case, name, module, failure_text, report_identity, element)
+                  for case in element.findall("testcase"))
     if len(list(element.iter("testcase"))) != len(cases):
         raise InvalidEvidence("Unexpected nested testcase")
     if any(node.tag in {"testsuite", "testsuites"} for node in element.iter() if node is not element):
@@ -89,18 +116,22 @@ class NoDoctype(ET.TreeBuilder):
 
 
 class JUnitParser:
+    def __init__(self, failure_text="attribute", report_identity="default"):
+        self.failure_text = failure_text
+        self.report_identity = report_identity
+
     def parse(self, data: bytes, *, module: str = "") -> ReportEvidence:
         try:
             root = ET.fromstring(data, parser=ET.XMLParser(target=NoDoctype()))
         except ET.ParseError as error:
             raise InvalidEvidence("Malformed XML") from error
         if root.tag == "testsuite":
-            suites = (read_suite(root, module),)
+            suites = (read_suite(root, module, self.failure_text, self.report_identity),)
         elif root.tag == "testsuites":
             children = root.findall("testsuite")
             if len(list(root.iter("testsuite"))) != len(children):
                 raise InvalidEvidence("Expected direct testsuites")
-            suites = tuple(read_suite(child, module) for child in children)
+            suites = tuple(read_suite(child, module, self.failure_text, self.report_identity) for child in children)
             if len(list(root.iter("testcase"))) != sum(suite.counts.tests for suite in suites):
                 raise InvalidEvidence("Unowned testcase")
             if sum(node.tag in STATUSES for node in root.iter()) != sum(
