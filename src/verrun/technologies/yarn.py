@@ -152,6 +152,14 @@ def recognise(root, names, read, project, tracked):
     # verified workspace and let the project choose its own cache location.
     zero_install = berry and any(path.startswith(CACHE) and path.endswith(".zip") for path in tracked)
     cache_output = [] if zero_install else [CACHE]
+    cache_env = []
+    if not zero_install:
+        cache_env.append('YARN_CACHE_FOLDER = "yarn"')
+        if berry:
+            # Berry's global cache ignores YARN_CACHE_FOLDER. PnP needs its archives
+            # after the install command's temporary HOME has been removed.
+            cache_env.append('YARN_GLOBAL_FOLDER = "yarn-global"')
+    cache_env.append('COREPACK_HOME = "corepack"')
     build_paths = [*cache_output, *BUILD_PATHS]
     if berry:
         build_paths.extend("./" + name for name in PNP_FILES)
@@ -177,8 +185,7 @@ def recognise(root, names, read, project, tracked):
         f"build_directories = {array(build_dirs)}",
         f"build_paths = {array(build_paths)}",
         'runtime_programs = ["node", "yarn"]',
-        ('cache_env = { COREPACK_HOME = "corepack" }' if zero_install else
-         'cache_env = { YARN_CACHE_FOLDER = "yarn", COREPACK_HOME = "corepack" }'),
+        "cache_env = { " + ", ".join(cache_env) + " }",
         "",
         "[[quality.prepare]]",
         'name = "YARN-INSTALL"',

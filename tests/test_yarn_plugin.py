@@ -77,6 +77,7 @@ class YarnPluginTest(unittest.TestCase):
             prepare, = cfg["quality"]["prepare"]
             self.assertEqual(prepare["argv"], ["yarn", "install", "--pure-lockfile"], MARK)
             self.assertEqual(prepare["inputs"], ["package.json"])
+            self.assertNotIn("YARN_GLOBAL_FOLDER", cfg["quality"]["cache_env"])
             self.assertEqual(cfg["quality"]["red"]["failure_text"], "attribute_or_body", MARK)
             self.assertEqual(cfg["quality"]["red"]["report_identity"], "classname_path", MARK)
             self.assertTrue(cfg["file_rules"].writable_test("src/words.test.ts"), MARK)
@@ -135,6 +136,42 @@ class YarnPluginTest(unittest.TestCase):
         self.assertTrue(build_output(".yarn/cache/generated.zip", folders))
         self.assertIn("YARN_CACHE_FOLDER", cfg["quality"]["cache_env"])
 
+    def test_berry_global_cache_survives_the_change_of_home_between_install_and_vitest(self):
+        root = self.berry_repository()
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        cfg = load_config(root / initialize.SHARED)
+        local = root / cfg["verrun"]["local_directory"]
+        cache = local / "cache"
+        homes = []
+
+        def run(argv, cwd, *, label, env, **options):
+            home = Path(env["HOME"])
+            homes.append(home)
+            # With the global cache enabled, Berry ignores YARN_CACHE_FOLDER.
+            folder = Path(env.get("YARN_GLOBAL_FOLDER", home / ".yarn/berry"))
+            package = folder / "cache/vitest.zip"
+            if label == "YARN-INSTALL":
+                package.parent.mkdir(parents=True)
+                package.write_bytes(b"package")
+                (cwd / ".pnp.cjs").write_text(str(package))
+            else:
+                self.assertEqual(label, "VITEST")
+                installed = Path((cwd / ".pnp.cjs").read_text())
+                self.assertTrue(installed.is_file(), "Plug’n’Play lost the installed Vitest archive")
+                self.assertEqual(installed, package)
+                self.assertEqual(folder, cache / "yarn-global")
+                (cwd / "reports").mkdir()
+                (cwd / "reports/junit.xml").write_text(
+                    '<testsuite name="src/lib.test.ts" tests="1" failures="0" errors="0">'
+                    '<testcase classname="src/lib.test.ts" name="import"/></testsuite>')
+            return ProcessResult(argv, 0, 0.01, "", "")
+
+        with patch("verrun.quality.run_process", side_effect=run):
+            result = check.run(root, cfg, local, cache)
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(len(set(homes)), 2)
+        self.assertFalse(any(home.exists() for home in homes))
+
     def test_berry_first_install_may_create_parents_of_build_paths_but_not_other_files(self):
         root = self.berry_repository()
         self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
@@ -185,6 +222,7 @@ class YarnPluginTest(unittest.TestCase):
             self.assertEqual((cwd / archive).read_bytes(), (root / archive).read_bytes())
             self.assertFalse((cwd / ".yarn/cache/local.zip").exists())
             self.assertNotIn("YARN_CACHE_FOLDER", env)
+            self.assertNotIn("YARN_GLOBAL_FOLDER", env)
             (cwd / archive).write_bytes(b"replaced")
             return ProcessResult(argv, 0, 0.01, "", "")
 

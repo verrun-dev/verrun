@@ -6,6 +6,7 @@
 
 ### Getting started and build tools
 
+- Yarn Berry projects without Zero-Installs keep the global cache between installation and Vitest runs. Update existing settings with `verrun init --review-checks`.
 - A preparation step can create missing parent directories for declared build outputs. Unlisted files beside them still stop the check.
 - `doctor` checks whether the configured Python interpreter can find modules such as pytest before a build.
 - Yarn Berry treats Plug’n’Play files as root outputs and preserves versioned Zero-Installs archives in build copies.
