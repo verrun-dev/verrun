@@ -523,7 +523,7 @@ def identity_text(item):
 
 
 class Quality:
-    def __init__(self, cfg, cache=None, *, permit=None, execution=None, require_permit=False):
+    def __init__(self, cfg, cache=None, *, root=None, task_id=None, permit=None, execution=None, require_permit=False):
         self.cfg = cfg
         self.attended = True  # direct checks of local source; candidate workflows set this explicitly
         self.cache = cache  # where the consumer tests keep third-party dependencies between runs, if anywhere
@@ -533,6 +533,9 @@ class Quality:
         self.ran = {}  # each test and its status in each check of the GREEN that runs, by check name
         # The owner's permission for this command, in memory. With one, or when one is required, every process
         # is checked against it and the attended flag no longer decides.
+        # The caller supplies this identity independently. Never infer it from the permit or a scratch copy.
+        self.root = Path(root).resolve() if root else None
+        self.task_id = task_id
         self.permit = permit
         self.require_permit = require_permit
         self.execution = execution or LocalExecution()
@@ -540,7 +543,8 @@ class Quality:
     def subrun(self):
         """A Quality for a further run of the same command, such as the baseline inventory or the negative RED
         control: the same settings, cache, permission and executor, and nothing the first run collected."""
-        other = Quality(self.cfg, self.cache, permit=self.permit, execution=self.execution,
+        other = Quality(self.cfg, self.cache, root=self.root, task_id=self.task_id,
+                        permit=self.permit, execution=self.execution,
                         require_permit=self.require_permit)
         other.attended = self.attended
         other.cancel = self.cancel
@@ -561,18 +565,22 @@ class Quality:
             return "prepare"
         return "check"
 
+    def check_permit(self, operation):
+        require(self.permit is not None, "Project commands need the owner's permission for this command; none was given")
+        self.permit.validate(root=self.root, task_id=self.task_id, setup=setup_digest(self.cfg),
+                             operation=operation, mode=self.execution.mode)
+
     def allowed(self, name, red=False):
         """Refuse before any process starts when this command may not run project commands."""
         if self.permit is not None or self.require_permit:
-            require(self.permit is not None,
-                    "Project commands need the owner's permission for this command; none was given")
-            self.permit.validate(setup=setup_digest(self.cfg), operation=self.operation(name, red),
-                                 mode=self.execution.mode)
+            self.check_permit(self.operation(name, red))
             return
         require(self.attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
 
     def runtime_identity(self, cwd):
         """The programs and JDKs the checks run with: a changed one means saved GREEN evidence is not reused."""
+        if self.permit is not None or self.require_permit:
+            self.check_permit("probe")
         return self.execution.runtime_identity(self, cwd)
 
     def local_runtime_identity(self, cwd):

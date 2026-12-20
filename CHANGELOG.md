@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Build permissions now require a matching repository, task, setup, operation and execution mode for every process and runtime probe, including subruns.
+- Build configurations can define preparation steps, output paths, test patterns and report identities for external tools.
+- Refactoring contracts support preserved behaviour, exact block moves and explicit timing for approved test updates.
+
 - `init` now leads through setup to an optional first build check, including on a starter before its first commit.
 - Setup shows provider roles in a table and retries invalid choices. Doctor, check and suggest have distinct headings, outcomes and plain-text fallbacks.
 - Passing `check` runs can warm the verified baseline inventory for matching tasks.
