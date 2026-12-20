@@ -161,6 +161,13 @@ def starter(project, about):
         self.assertIn("_shared.py", done.stderr)
         self.assertNotIn("outside helper executed", done.stderr)
 
+    def test_misnamed_recognisers_are_reported_instead_of_silently_disappearing(self):
+        (self.technologies / "_accidental.py").write_text(EXAMPLE)
+        done = self.probe(self.extended)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("_accidental.py", done.stderr)
+        self.assertIn("recognise", done.stderr)
+
     def test_package_cannot_shadow_a_checked_file(self):
         self.example.write_text(EXAMPLE)
         shadow = self.technologies / "example"

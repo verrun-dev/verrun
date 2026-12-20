@@ -22,9 +22,14 @@ def check_source(path, helpers=None):
         parsed = ast.parse(path.read_bytes(), filename=str(path))
     except (OSError, SyntaxError, ValueError) as error:
         raise ValueError(f"Cannot read technology {path.name}: {error}") from error
-    if helpers is None:
+    if path.stem.startswith("_"):
+        if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "recognise"
+               for item in parsed.body):
+            raise ValueError(f"{path.name} defines recognise and needs a filename without a leading underscore")
+        helpers = ()
+    elif helpers is None:
         helpers = {f"{__name__}.{p.stem}" for p in path.parent.glob("_*.py")
-                   if p.name != "__init__.py" and not p.is_symlink() and not path.stem.startswith("_")}
+                   if p.name != "__init__.py" and not p.is_symlink()}
     for node in ast.walk(parsed):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -87,7 +92,7 @@ def discover():
              if p.suffix == ".py" and p.name != "__init__.py"}
     helpers = {name for name, path in paths.items() if path.stem.startswith("_")}
     for qualified, path in paths.items():
-        check_source(path, () if qualified in helpers else helpers)
+        check_source(path, helpers)
         spec = find_spec(qualified)
         if spec is None or spec.origin != str(path) or spec.submodule_search_locations is not None:
             raise ValueError(f"{path.name} resolves outside its installed source file")
