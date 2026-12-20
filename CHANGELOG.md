@@ -3,12 +3,18 @@
 ## Unreleased
 
 - Assign roles to an opt-in loopback model server with bounded read-only snapshot tools and schema-checked replies.
-
 - Validate nested XML suites, Go test event streams and TRX results, including the totals and the exact failed test.
 
 **Upgrading** — Run `verrun approve ID --baseline` once for each open task after upgrading. Guarded modules and model prompts changed. Approval hashes now cover verification dependencies, including commit comparison and the active test report readers.
 
 ### Getting started and build tools
+
+- Initialise Go modules with native test events, including a Go starter and explicit build paths.
+- Verify a single C# test project with the built-in TRX logger.
+- Verify Rust integration tests with nextest and explain how to move inline tests into separate files.
+- Propose locked npm and pnpm installs for JavaScript and TypeScript projects using Vitest.
+- Opt into trusted external technology packages by distribution and entry name in `VERRUN_TECHNOLOGIES`.
+- Capture command output directly as a report with `report_stdout` and select the parser with `report_format`.
 
 - Preparation steps check their declared input files and limit writes to the specific outputs of each step.
 - Flat packages can name their production files explicitly without opening the whole repository root.

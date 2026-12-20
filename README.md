@@ -6,11 +6,11 @@
 
 **Describe a change in one sentence. Get back a tested, reviewed commit on its own branch.**
 
-Verrun (Verified Run) is a command-line tool that puts the AI coding CLI you already subscribe to through a fixed process: agree on the scope, write the tests, make the change, run your own build, review the result. The models propose. Verrun decides what they may change, runs the checks itself, and stops when it needs you.
+Verrun (Verified Run) is a command-line tool that coordinates coding models through a fixed process to agree on the scope, write the tests, make the change, run your own build, review the result. The models propose. Verrun decides what they may change, runs the checks itself, and stops when it needs you.
 
 - **You keep control.** You approve the scope and merge the branch yourself. Verrun never merges or pushes.
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
-- **It runs on your machine.** It uses the `codex`, `claude` or `agy` command you are signed in to. No API keys, no server, no account with Verrun.
+- **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
 > **Preview, 0.1.7.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
 
@@ -21,7 +21,7 @@ These examples use the development version on `main`. Install it with
 
 From the root of a Git repository, follow three steps in a terminal.
 
-1. **Set up** with `verrun init`. In an empty directory, run `git init` first. Choose a starter for Python (unittest or pytest), Java (Maven or Gradle), or TypeScript (Yarn and Vitest). In an existing codebase, choose among matching builds and review the proposed commands. Continue to provider setup.
+1. **Set up** with `verrun init`. In an empty directory, run `git init` first. Choose a starter for Python (unittest or pytest), Java (Maven or Gradle), TypeScript (Yarn and Vitest) or Go. In an existing codebase, choose among matching builds and review the proposed commands. Continue to provider setup.
 2. **Check** with `verrun check`, or accept the same offer during setup. It runs the project's checks without a model. Review and commit the starter or setup files before starting a task.
 3. **Start a task** with `verrun suggest`. Pick a number and opt into `--auto`, or describe the change yourself with one of these commands.
 
@@ -31,12 +31,17 @@ verrun new refactor "Extract the word counter without changing any results" --au
 verrun new bug "Treat a line containing only tabs as empty" --auto
 ```
 
+**Existing projects.** Verrun recognises Python unittest and pytest, Maven and Gradle,
+JavaScript and TypeScript with Vitest (npm, pnpm or Yarn), Go modules, C# test projects
+and Rust integration tests with nextest. See [supported layouts and proof formats](docs/evidence-formats.md)
+and the [plugin guide](docs/TECHNOLOGIES.md).
+
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
 
 ## Get started
 
-You need macOS or Linux, Python 3.11+, Git, and one AI subscription with its CLI signed in:
+You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with one of these subscriptions. On `main`, you can also [set up local inference](docs/local-models.md).
 
 | Subscription | CLI | Sign in |
 | --- | --- | --- |
@@ -206,8 +211,8 @@ flowchart LR
     SETUP --> TOML[".verrun/verrun.toml: shared settings, in Git"]
     SETUP --> BUILD
     FLOW --> LOCAL[".verrun/local: tasks and evidence, not in Git"]
-    PROV --> AI["codex, claude or agy: your subscription's own CLI"]
-    QUAL --> BUILD["Your build: unittest, pytest, Maven, Gradle, Yarn with Vitest or your own commands"]
+    PROV --> AI["Official CLI or your local model endpoint"]
+    QUAL --> BUILD["Your build and native test reports"]
     COMMIT --> GIT["Your repository: branch verrun/F001"]
     classDef you fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d;
     classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16;
@@ -217,7 +222,7 @@ flowchart LR
     class TOML,LOCAL,AI,BUILD,GIT outside;
 ```
 
-**Green is Verrun, grey is yours and stays where it is.** The command line starts either the setup commands or the workflow of one task. The workflow is the only part that calls a model, and it does so through the provider's own CLI. It never edits your files directly from a model's answer: the scope part applies the proposed edits to the files you approved, and the checks part runs your build and reads its test reports. Everything about a task, with the evidence of each check, is kept under `.verrun/local`.
+**Green is Verrun, grey is yours and stays where it is.** The command line starts either the setup commands or the workflow of one task. A task reaches its model through a provider adapter. It never edits your files directly from a model's answer: the scope part applies the proposed edits to the files you approved, and the checks part runs your build and reads its test reports. Everything about a task, with the evidence of each check, is kept under `.verrun/local`.
 
 One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemini`) uses it for every role, and the reviewer still gets a session of its own. With two or three, another provider than the writer does the review.
 
@@ -233,7 +238,7 @@ One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemin
 
 > **Verrun is not a sandbox.** Your build and tests run as ordinary processes on your machine, as you, with the generated code in them. Use it only on repositories you would build yourself.
 
-Verrun also does not run models locally, use API keys, merge, push, or have a server or GUI. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
+Verrun does not host models, merge branches or push commits. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
 
 ## More
 

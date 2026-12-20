@@ -2,7 +2,9 @@
 
 Verrun turns a short change request into a tested Git commit on a dedicated local branch. It proposes which files may change, has agents write the tests and the change, runs the project's own build and test commands, and has a separate model review the result before anything is committed. You approve the scope and the final candidate, or hand those approvals to one command with `--auto`.
 
-Verrun runs on your machine and orchestrates the official command-line tools of AI providers you already subscribe to (`codex`, `claude`, `agy`). The models themselves run at the provider: Verrun does no local model inference, uses no API keys and never falls back to paid API usage.
+Verrun runs on your machine. Choose a signed-in provider CLI (`codex`, `claude`, `agy`) or
+[connect a local model](local-models.md). The optional local provider connects only to loopback
+and sends no API keys. Use a trusted inference server with cloud forwarding disabled.
 
 [Quick start](#quick-start) · [Fast and Standard workflows](#how-a-request-becomes-a-commit) · [Install](../README.md#get-started) · [Apache 2.0 license](../LICENSE)
 
@@ -16,7 +18,7 @@ verrun check     # 2. Run the project checks if you didn't already accept the of
 verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
-**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, or TypeScript with Yarn and Vitest. Review the generated files and make a first commit between steps 2 and 3.
+**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, or Go. Review the generated files and make a first commit between steps 2 and 3.
 
 **Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.
 
@@ -387,6 +389,7 @@ Create a directory, run `git init` there and start `verrun init` in a terminal. 
 | Maven with Java 21 | `mvn` on PATH and JDK 21. Maven resolves the test dependencies. |
 | Python with pytest | Python 3.11+ with pytest 7 or later available to `python3 -m pytest`. Activate the intended environment first. |
 | Gradle with Java 17 | An installed `gradle` on PATH and JDK 17. The starter supplies the build scripts and uses the installed command. |
+| Go with go test | Go 1.22 or later. The starter uses the standard library and produces native JSON events. |
 | TypeScript with Yarn and Vitest | Node.js and Yarn Classic 1.22.22. The check installs the declared dependencies in the copy before running Vitest. |
 
 Press Enter to skip the starter. If `AGENTS.md` is missing, init asks what agents should know about the project. Review the files it displays and answer `y` to create them. Declining stops before settings are written. Existing documents are kept. A conflicting or ignored source, test or build file stops creation. Init checks again before writing and removes files it created if a conflict appears during the write. Creating the starter runs no build, downloads nothing and calls no model.
@@ -496,13 +499,15 @@ A project can also name the files one of its own commands writes, such as a lock
 | --- | --- |
 | `[[quality.derived]]` | In `[quality]`, optional, one entry per command with exactly `name`, `argv` and `paths`. The name is unique among the derived entries and the checks, and `argv` follows the rules of a check's `argv`. `paths` is a non-empty list of folders ending in `/` or of single files, each inside `[workspace]`, none in a `build_directories` folder, none equal to or inside a documentation file or folder of `[classification]`, none holding a repository script used as `argv[0]` by a build command, and no two overlapping. A settings file that breaks one of these is refused when it is read, with a message that names the entry and the setting. |
 | `argv` | A program and its arguments as a list. Never a shell line. A program with a `/` is a script of the repository, named from its root: `scripts/test.sh`, or `./gradlew` for a script in the root itself. It is started as written, in the copy the check runs in, and is never looked for on PATH. |
-| `reports` | Where the command leaves JUnit XML, one entry per group. Every group must have run at least one test, with none failed, in error or skipped. A `testsuite` root and a `testsuites` root are both read. A check may leave `reports` out: then its exit code decides, 0 passes, and nothing is counted. |
+| `reports` | Where the command leaves test results, one entry per group. Every group must have run at least one test, with none failed, in error or skipped. A `testsuite` root and a `testsuites` root are both read. A check may leave `reports` out: then its exit code decides, 0 passes, and nothing is counted. |
+| `report_format` | Choose `junit` (default, including nested XML suites), `go_json` or `trx` independently for RED and each check. |
+| `report_stdout` | Atomically save stdout to the single declared report path inside a build output location. Use an exact path, without shell redirection. |
 | `java` | The JDK the command runs on. Doctor looks for every JDK a check names; `[quality.jdk_homes]` in `verrun.local.toml` says where one is when it is not found. |
 | `uses = ["maven"]` | The command runs Maven: its version is recorded and it gets empty user settings, so local repository credentials are not read. |
 | `output` | Texts the command must print. Its exit code alone is then not enough. |
 | `needs` | An earlier check whose build output this one uses. It starts when that check passed, and the checks after it build a copy of the candidate meanwhile. One level only. |
 | `when = "production"` | Only for a task that changes production code. |
-| `[[quality.prepare]]` | Run a named command once per fresh working copy before checks such as RED and GREEN. Use `inputs` for files it reads and `outputs` for build output such as `node_modules/`. A failure blocks the build until the environment is fixed. |
+| `[[quality.prepare]]` | Run a named command once per fresh working copy before checks such as RED and GREEN. Use `inputs` for files it reads and `outputs` for build output such as `node_modules/`. Each declared input must exist. A step with outputs may write only there and create missing parent folders. Check the proposed outputs before updating an existing installation. |
 | `build_directories` | Folder names for build output at any depth, such as `target` or `__pycache__`. Verrun omits these from fresh copies and stops before a model call if a source file lies inside one. `verrun doctor` names the file. |
 | `build_paths` | Individual files or folders relative to the repository root. End a folder name with `/`. Prefix a single root file with `./`, for example `./.pnp.cjs`. Checks may leave files only in declared build locations. Old reports are removed before each command. Links in a report path stop the task. |
 | `runtime_programs` | Additional programs on PATH that the build needs, such as `node` for a command started by Yarn. |
@@ -763,7 +768,17 @@ Init understands literal top-level project includes and a single numeric toolcha
 
 **Yarn and Vitest.** Existing TypeScript and JavaScript projects need a root `package.json` that declares Vitest, a Git-visible `yarn.lock`, source in a folder and at least one `*.test.*` or `*.spec.*` file. Keep `reports/` and `node_modules/` free of tracked files. The proposal preserves a tracked Yarn release under `.yarn/releases/`. For Berry Zero-Installs, Git-visible zip archives in `.yarn/cache/` are copied as protected inputs. Plug’n’Play files such as `.pnp.cjs` are root build outputs. It selects `yarn install --immutable` for Berry and `yarn install --frozen-lockfile` for Classic. Only the generated starter can omit the lockfile. With a file path selector and no configured modules, the scope can include both colocated tests in `src/` and integration tests in `tests/`. RED passes only the selected file to Vitest and writes `reports/red.xml`. GREEN runs the suite and writes `reports/junit.xml`. An npm lockfile alone does not select Yarn.
 
-For Berry without Zero-Installs, Verrun keeps the global cache in `.verrun/local/cache/consumers/yarn-global/` so Vitest can use the packages installed during preparation. In an existing project, run `verrun init --review-checks`, review the proposed `YARN_GLOBAL_FOLDER` addition to `cache_env`, then run `verrun check`. If you have custom cache settings, keep them when applying the change.
+For all Berry projects, Verrun keeps the global cache in `.verrun/local/cache/consumers/yarn-global/` so Vitest can use the packages installed during preparation. In an existing project, run `verrun init --review-checks`, review `YARN_GLOBAL_FOLDER` in `cache_env`, install outputs, tracked patches and plugins, then run `verrun check`. If you have custom cache settings, keep them when applying the change.
+
+**npm and pnpm.** For one package with Vitest and a committed lockfile, init proposes
+`npm ci` or `pnpm install --frozen-lockfile`. Both run the installed local Vitest
+entry point in the build copy. Select explicitly if several package managers match.
+
+**Go, C# and Rust.** See [native test evidence](evidence-formats.md) for a single
+Go module, a .NET project with the TRX logger or a Rust package with separate
+nextest integration targets. For Go, put the failing RED assertion in a top-level
+`TestX` function. A failing subtest can also mark its parent as failed without a
+source line, leaving too little evidence to attribute the failure.
 
 ### Adding a technology
 
