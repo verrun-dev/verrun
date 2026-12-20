@@ -529,6 +529,29 @@ class MultipleProposalsReviewTest(Repository):
         self.assertIn('name = "CUSTOM"', updated)
 
 
+class LockfileDeletionAndMigrationTest(Repository):
+    def js_repo(self, lock="yarn.lock", lock_text="# yarn lockfile v1\n", package=None):
+        self.put("package.json", package or '{"name": "shop", "devDependencies": {"vitest": "2.1.9"}}\n')
+        self.put(lock, lock_text)
+        self.put("src/a.ts", "export const a = 1;\n")
+        self.put("src/a.test.ts", 'import { it } from "vitest";\nit("works", () => {});\n')
+        self.put("README.md", "# shop\n")
+        self.put("AGENTS.md", "# agents\n")
+        self.commit()
+
+    def test_unstaged_deleted_lockfile_without_git_rm_is_excluded_from_discovery(self):
+        self.js_repo()
+        self.accept()
+        (self.root / "yarn.lock").unlink()
+        self.put("package-lock.json", '{"name": "shop", "lockfileVersion": 3}\n')
+        found = initialize.tracked(self.root)
+        self.assertNotIn("yarn.lock", found)
+        self.assertIn("package-lock.json", found)
+        today = review_checks.today_of(self.root)
+        self.assertIsInstance(today, dict, today)
+        self.assertEqual(today["shape"], "a TypeScript/JavaScript project using npm and Vitest")
+
+
 class CommandLineTest(Repository):
     def test_the_flag_reaches_the_command_and_json_alone_is_refused(self):
         self.maven()

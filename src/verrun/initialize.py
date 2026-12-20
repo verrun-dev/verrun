@@ -399,9 +399,10 @@ def readable(name):
 
 
 def tracked(root):
-    """Every file Git tracks or would track: a repository before its first commit counts, ignored files never do."""
+    """Every file present on disk that Git tracks or would track: unstaged deletions and ignored files never count."""
     listed = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout.split(b"\0")
-    return sorted({os.fsdecode(item) for item in listed if item})
+    deleted = set(git(root, "ls-files", "-z", "--deleted").stdout.split(b"\0"))
+    return sorted({os.fsdecode(item) for item in listed if item and item not in deleted})
 
 
 def candidates(root):

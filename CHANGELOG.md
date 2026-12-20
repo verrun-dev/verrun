@@ -42,6 +42,7 @@
 - Yarn projects can use Vitest for RED and GREEN with JUnit reports.
 - Gradle and Maven proposals use TOML dotted keys for large report maps. `init --review-checks` can update contiguous generated report rows.
 - `init --review-checks` selects the accepted configuration when only one matching technology fits it, asks in a terminal when matches remain ambiguous, and lists the choices in `--json`.
+- `init` and `init --review-checks` ignore tracked files deleted from the working tree even before `git rm`.
 
 ### Automatic runs and scope
 
