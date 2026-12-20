@@ -1,0 +1,468 @@
+"""Verification for the task workflow."""
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path
+from . import baseline_cache, checkpoints
+from . import progress
+from .intake import declared_suite
+from .check import TreeQuality, tree_changes, validate_permit
+from .core import derived_owner, require_sources_outside_build_folders, writer_edits
+from .quality import Quality, red_file, red_file_new, required
+
+def whitespace_line(records, names):
+    """The whitespace checks, one per changed file, as one line: how many passed, or which files did not."""
+    failed = [names[number] if (number := int(item["gate"][5:]) - 1) < len(names) else item["gate"]
+              for item in records if not item["passed"]]
+    if failed:
+        return f"whitespace · failed · {', '.join(failed)}"
+    return f"whitespace · passed · {len(records)} file{'s' * (len(records) != 1)}"
+
+def printable(text, keep=""):
+    """Text from a test report for the terminal: a character the terminal would act on becomes a ?. The spaces that
+    numbers are written with in some languages stay."""
+    return "".join(c if c in keep or c in "\u00a0\u202f" or c.isprintable() else "?" for c in str(text))
+
+def failure_text(item):
+    """One failed test: its class, name, whether it failed an assertion or stopped on an error, and why."""
+    suite, test = item.get("suite"), printable(item["test"])
+    name = test if not suite or item["test"] == suite else f"{printable(suite)} · {test}"
+    return (f"{name} ({printable(item.get('kind', 'failure'))} {printable(item.get('type') or 'unknown type')}): "
+            f"{printable(item.get('message', ''), keep=chr(10) + chr(9))}")
+
+def first_failure(record):
+    found = (record.get("failure_details") or [None])[0]
+    return failure_text(found) if found else None
+
+TESTS_FIRST = "TESTS-BEFORE-IMPLEMENTATION"
+
+TESTS_FIRST_STAGE = "preview"
+
+def tests_first_record(record, suite, source):
+    """A record of Quality.red as the run of the new tests before implementation: a marker-free result.
+
+    It is not RED evidence: the expected_red verdict, the red_tests and the assertions of the record are dropped."""
+    details = record.get("failure_details") or []
+    named = [*(record.get("assertions") or []),
+             *(item.get("test") for item in details if item.get("kind", "failure") in ("failure", "error"))]
+    names = list(dict.fromkeys(name for name in named if name))
+    counts = {key: record.get(key) for key in ("tests", "failures", "errors")}
+    counted = all(type(value) is int for value in counts.values())
+    result = {key: value for key, value in record.items() if key not in ("red_tests", "assertions", "passed")}
+    result.update(gate=TESTS_FIRST, not_passed=names, suite=suite, suite_source=source)
+    if record.get("environment_failure"):
+        outcome = "not run"
+        result["reason"] = "a build environment failure was recognised"
+    elif (record.get("exit_code") == 0 and counted and counts["tests"] > 0
+          and counts["failures"] == counts["errors"] == 0):
+        outcome = "passed"
+    else:
+        outcome = "failed"
+        if not counted or counts["tests"] == 0:
+            result["no_report"] = True
+    result.update(outcome=outcome, passed=outcome == "passed")
+    return result
+
+def tests_first_skipped(reason, suite=None, source=None):
+    """The record of a run of the new tests that could not be made, with the reason."""
+    return {"gate": TESTS_FIRST, "passed": False, "outcome": "not run", "reason": reason, "not_passed": [],
+            "suite": suite, "suite_source": source}
+
+def tests_first_fact_text(gate):
+    """One line for the writers and the final reviewer: what the new tests did on the approved source."""
+    outcome, suite = gate.get("outcome"), gate.get("suite") or "the new tests"
+    basis = "on the approved source with only the test changes"
+    if outcome == "not run":
+        return f"not run: {gate.get('reason') or 'no reason recorded'}"
+    if outcome == "passed":
+        return (f"all {gate.get('tests')} new tests of {suite} passed {basis} (exit {gate.get('exit_code')}); "
+                f"evidence {gate.get('evidence')}")
+    if gate.get("no_report"):
+        return (f"no test report from {suite} {basis} (exit {gate.get('exit_code')}); the tests may not build or "
+                f"load without the production change; evidence {gate.get('evidence')}")
+    names = gate.get("not_passed") or []
+    shown = (", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+             if names else "none named in the report")
+    return (f"{gate.get('failures')} failed and {gate.get('errors')} in error of {gate.get('tests')} tests of "
+            f"{suite} {basis} (exit {gate.get('exit_code')}); did not pass: {shown}; evidence {gate.get('evidence')}")
+
+def snapshot_mode(manifest, name):
+    """Preserve the baseline executable bit for both writer and derived edits."""
+    return 0o700 if manifest.get(name, {}).get("kind") == "X" else 0o600
+
+def parallel_green(candidate, quality, baseline, original):
+    """Stop the other build on failure or interruption, then join both before removing their copies."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {}
+        try:
+            quality.cancel = threading.Event()
+            changed = pool.submit(candidate)
+            jobs[changed] = quality
+            unchanged = pool.submit(baseline)
+            jobs[unchanged] = original
+            for job in as_completed(jobs):
+                result = job.result()
+                if job is changed and (not result or not all(r["passed"] for r in result) or not quality.inventories):
+                    return result, None
+            return changed.result(), unchanged.result()
+        finally:
+            # Quality installs a new cancellation event after runtime discovery. An interruption
+            # can arrive before that point, so signal the active event until the worker exits.
+            pending = {job for job in jobs if not job.done() and not job.cancel()}
+            while pending:
+                for job in pending:
+                    if jobs[job].cancel is not None:
+                        jobs[job].cancel.set()
+                _, pending = wait(pending, timeout=0.05)
+            quality.cancel = None
+
+
+class Verification:
+    def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
+        return checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
+                                           self.data["policy_hash"], stage=stage, candidate=candidate,
+                                           complete=isinstance(self.quality, Quality),
+                                           passing=stage in {"red", "green"} if passing is None else passing)
+
+    def store_derived(self, found):
+        owners = self.data.pop("derived", {})
+        old = {path: (entry, self.data["edits"].pop(path)) for path, entry in owners.items()}
+        if found:
+            self.data["edits"].update({path: text for path, (_, text) in found.items()})
+            self.data["derived"] = {path: entry for path, (entry, _) in found.items()}
+        if old != found:
+            for stale in ("verified_candidate", "exported_diff", "final_review", "security_final_review"):
+                self.data.pop(stale, None)
+            self.data["approvals"].pop("final", None)
+
+    def require_build(self, quality, operation, *, entering_stage=False):
+        """Check the permit for every build. Only a new local stage needs a live terminal."""
+        if self.auto or quality.require_permit or quality.permit is not None:
+            validate_permit(quality, self.root, self.cfg, self.task["id"], operation)
+            if not entering_stage or not self.auto or quality.execution.isolated:
+                return
+            attended = self.build_terminal and self.build_terminal()
+        else:
+            attended = quality.attended
+        require(attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
+
+    def green_with_inventory(self, candidate, directory, evidence, runtime):
+        """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
+        options = self.cfg["quality"]
+        checks = [item for item in options["checks"] if required(item, self.task)]
+        if not isinstance(self.quality, Quality) or not any(check.get("reports") for check in checks):
+            return candidate()
+
+        # A custom runner may supply results without reporting inventories. Never start a real build
+        # on its behalf unless it supplied a passing test inventory to compare.
+        records = None
+        if type(self.quality).green is not Quality.green:
+            records = candidate()
+            if not self.quality.inventories or not all(r["passed"] for r in records):
+                return records
+
+        base = self.data["baseline"]
+        cache = self.root / self.cfg["verrun"]["local_directory"] / "cache/baseline"
+        key = baseline_cache.key(base, options, runtime, baseline_cache.policy_digest(self.root, self.cfg), checks)
+        destination = directory / "baseline-inventory"
+        known = baseline_cache.restore(cache, key, destination)
+        if known is not None:
+            if records is None:
+                records = candidate()
+            if not records or not all(r["passed"] for r in records) or not self.quality.inventories:
+                return records
+            self.data.setdefault("reused", []).append("check:baseline-inventory")
+            progress.say("[VERRUN] Reused verified baseline test inventory")
+        else:
+            work = directory / "inventory-baseline"
+            self.make_snapshot(work)
+            names = set(base["manifest"])
+            quality = TreeQuality(self.cfg, self.quality.cache, names, read_manifest(work, names)[1],
+                                  subrun=self.quality.subrun())
+            self.require_build(quality, "baseline")
+            destination.mkdir()
+
+            def baseline():
+                # No candidate edits, derived commands or accepted RED obligations.
+                results = quality.green(self.task, work, destination, work, {})
+                quality.compare(work)
+                require(not quality.changed and not quality.written, "Baseline inventory check changed source files")
+                return results
+
+            if records is None:
+                records, results = parallel_green(candidate, self.quality, baseline, quality)
+                if results is None:
+                    return records
+            else:
+                results = baseline()
+            # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
+            # against the original. Only a passing candidate needs the complete baseline inventory.
+            require(checkpoints.reusable({"records": results}, "green") and
+                    all(not r.get(k) for r in results for k in ("failures", "errors", "skipped")),
+                    "Cannot establish baseline test inventory: baseline checks did not pass")
+            known = quality.inventories
+            require(known, "No baseline test inventory was reported")
+            baseline_cache.store(cache, key, destination, known)
+        shutil.move(destination, evidence / "baseline-inventory")
+        records[-1]["baseline_inventory"] = {
+            "evidence": "baseline-inventory",
+            "reduced": self.quality.compare_baseline_inventory(known),
+        }
+        if self.preserve_route():
+            require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
+                    "Preserve requires a complete baseline test inventory for every report group")
+            # Bind every extra invocation to the logical method and its report group without saving raw names.
+            records[-1]["baseline_inventory"]["added"] = {
+                json_sha([group, test.module, test.owner, test.method]): count
+                for group, inventory in self.quality.inventories.items()
+                for test, count in (inventory - known[group]).items()
+            }
+        return records
+
+    def characterisation_edits(self):
+        tests = self.task["test_files"]
+        edits = {name: text for name, text in writer_edits(self.data).items() if name in tests}
+        if suite := self.task.get("red_suite"):
+            require(red_file(tests, suite, self.task["red_selector_kind"]) in edits,
+                    "No test was added in the approved characterisation suite")
+        return edits
+
+    def characterisation_hash(self):
+        return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.characterisation_edits()})
+
+    def negative_red_edits(self, edits):
+        """Replay RED with all test additions, omitting only the approved changes made after RED."""
+        tests = {path: text for path, text in edits.items() if path in self.task["test_files"]}
+        if not self.test_updates(before_red=False):
+            return tests
+        # A later expectation can legitimately fail on the original code. First require that GREEN
+        # ran exactly the locked RED tests plus the approved updates, including every writer addition.
+        require(self.data.get("red_test_text") and self.updates_made() == "all",
+                "Negative RED requires locked tests and all approved test updates")
+        self.require_red_tests()
+        original = self.tests_before_updates()
+        expected = {**original, **{path: self.with_updates(path, original.get(path)) for path in self.updated_paths()}}
+        require(tests == expected, "Negative RED found an unapproved difference in the GREEN tests")
+        return self.tests_in_red()
+
+    def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
+        options = self.cfg["quality"]
+        if isinstance(self.quality, Quality):
+            self.require_build(self.quality, "probe", entering_stage=True)
+        runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
+        policy = self.data["policy_hash"]
+        # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
+        accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
+        fingerprint = self.characterisation_hash if characterisation else self.candidate_hash
+        if characterisation:
+            require(stage == "green" and self.preserve_route() and self.characterisation_edits(),
+                    "Characterisation requires additive tests on a preserve task")
+            suite = "characterisation"
+
+        def checkpoint_key():
+            return checkpoints.key(stage, self.data["baseline"]["commit"], fingerprint(), options,
+                                   runtime_identity, policy, accepted=accepted, suite=suite)
+
+        key = checkpoint_key()
+        verified = self.data.get("quality_checkpoints", {}).get(key)
+        if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
+                and (stage != "green" or not isinstance(self.quality, Quality)
+                     or baseline_cache.runtime_valid(runtime_identity))):
+            records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint())
+            label = "characterisation" if characterisation else stage
+            self.data.setdefault("reused", []).append("check:" + label)
+            progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
+            return records
+        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
+            directory = Path(temporary)
+            work, original = directory / "candidate", directory / "baseline"
+            # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
+            edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
+            self.make_snapshot(work, edits)
+            evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
+            source_names = set(self.data["baseline"]["manifest"]) | set(edits)
+            before = read_manifest(work, source_names)[1]
+            folders = options["build_directories"]
+            # A check may write there and a copy leaves it out, so nothing the task covers can live there.
+            require_sources_outside_build_folders(source_names, folders)
+            extra = set()
+
+            def check_snapshot():
+                changed, written = tree_changes(work, source_names | extra, before, folders)
+                require(not changed, "Quality command changed candidate files")
+                require(not written, "Quality command wrote files outside build outputs")
+
+            if stage == TESTS_FIRST_STAGE:
+                task = {**self.task, "red_suite": suite, "red_file_new": True}
+                try:
+                    records = [tests_first_record(item, suite, suite_source)
+                               for item in self.quality.red(task, work, evidence)]
+                except Blocked as error:
+                    records = [tests_first_skipped(f"the command could not run: {error}", suite, suite_source)]
+            elif stage == "red":
+                new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
+                records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
+            else:
+                self.make_snapshot(original)
+                made = ()
+                if options.get("derived") and not characterisation:
+                    try:
+                        require(edits, "No writer changes to build a candidate from")
+                        for path in sorted(edits):
+                            owner = derived_owner(self.cfg, path)
+                            require(owner is None, f"{path} is written by derived {owner}; change its sources")
+                        manifest = self.data["baseline"]["manifest"]
+                        ran, found, left = self.quality.derive(work, evidence, original, manifest)
+                        for path, (_, text) in found.items():
+                            # Store an independent file with the same mode that a commit would have.
+                            atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
+                        extra = set(found) | left
+                        before.update(read_manifest(work, extra)[1])
+                    except (VerrunError, OSError):
+                        self.store_derived({})
+                        self.state.save()
+                        raise
+                    self.store_derived(found)
+                    key = checkpoint_key()
+                    made = (ran,)
+                def candidate():
+                    task = {**self.task, "red_tests": accepted} if accepted else self.task
+                    contents = edits if characterisation else self.data["edits"]
+                    results = self.quality.green(task, work, evidence, original, contents, *made)
+                    check_snapshot()
+                    return results
+
+                records = (candidate() if made and not all(r["passed"] for r in made[0])
+                           else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
+            if stage in {TESTS_FIRST_STAGE, "red"}:
+                check_snapshot()
+            if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
+                negative = directory / "negative"
+                test_edits = self.negative_red_edits(edits)
+                self.make_snapshot(negative, test_edits)
+                negative_names = set(self.data["baseline"]["manifest"]) | set(test_edits)
+                negative_before = read_manifest(negative, negative_names)[1]
+                negative_evidence = evidence / "negative-red"
+                negative_evidence.mkdir()
+                task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
+                control_quality = self.quality.subrun()
+                self.require_build(control_quality, "red")
+                control = control_quality.red(task, negative, negative_evidence)
+                found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
+                require(bool(control) and all(r["passed"] for r in control)
+                        and found == {json_sha(item) for item in accepted},
+                        "Negative RED control failed: approved tests no longer fail on baseline production code")
+                negative_changed, negative_written = tree_changes(negative, negative_names, negative_before, folders)
+                require(not negative_changed and not negative_written, "Negative RED control changed source files")
+                records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
+        whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
+        if whitespace:
+            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(edits if characterisation else self.data['edits']))} · "
+                         f"{self.shown(evidence.name)}")
+        for item in records:
+            item.update(candidate=fingerprint(), evidence=evidence.name, at=now())
+            self.clean_build_output(item)
+            self.data["gates"].append(item)
+            if item in whitespace:
+                continue
+            progress.say(f"[CHECK] {self.check_line(item)} · {self.shown(evidence.name)}")
+            if not item["passed"] and (first := first_failure(item)):
+                progress.say(f"  first failure: {first}")
+        # Save unavailable optional checks for the live review only. They never qualify for replay.
+        checkpoint = {"policy_hash": policy, "baseline_commit": self.data["baseline"]["commit"], "records": records}
+        if checkpoints.reusable(checkpoint, stage) or (
+                isinstance(self.quality, Quality) and stage == "green" and records
+                and all(item["passed"] is True for item in records)):
+            checkpoint["evidence"] = checkpoints.evidence_manifest(self.state.directory, evidence)
+            self.data.setdefault("quality_checkpoints", {})[key] = checkpoint
+        self.state.save()
+        return records
+
+    @staticmethod
+    def preserved_inventory(records):
+        require(checkpoints.reusable({"records": records}, "green") and
+                all(not r.get(key) for r in records for key in ("failures", "errors", "skipped")) and
+                any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),
+                "Preserve requires passing GREEN reports with no failures, errors or skipped tests")
+        inventory = records[-1].get("baseline_inventory", {})
+        require(isinstance(inventory.get("added"), dict) and inventory.get("reduced") == [],
+                "Preserve requires the complete baseline test inventory without reduced test counts")
+        return inventory["added"]
+
+    def require_preserved_tests(self, records, before):
+        actual = self.preserved_inventory(records)
+        if self.test_route():
+            expected = self.preserved_inventory(before)
+            require(expected and all(actual.get(test, 0) >= count for test, count in expected.items()),
+                    "GREEN must run every characterisation test that passed on the original production code")
+
+    def tests_first_skip(self, reason):
+        """Records that the new tests were not run before implementation, and why."""
+        record = {**tests_first_skipped(reason), "candidate": self.candidate_hash(), "at": now()}
+        if not any(item.get("gate") == TESTS_FIRST and item.get("candidate") == record["candidate"]
+                   and item.get("reason") == reason for item in self.data["gates"]):
+            self.data["gates"].append(record)
+            progress.say(f"[CHECK] {self.check_line(record)}")
+        self.data.pop("tests_first_stale", None)
+        self.state.save()
+
+    def tests_first_suite(self):
+        """The suite the [quality.red] command runs for the new tests, and where it comes from; (None, None) when
+        the task names none: the suite of the task, else the one test file read from the candidate."""
+        if self.task.get("red_suite"):
+            return self.task["red_suite"], "task"
+        files = self.task.get("test_files") or []
+        if len(files) != 1:
+            return None, None
+        path = files[0]
+        try:
+            with tempfile.TemporaryDirectory(prefix="suite-", dir="/tmp") as temporary:
+                source = self.root
+                edited = self.data["edits"].get(path)
+                if edited is not None:
+                    source = Path(temporary)
+                    target = safe_path(source, path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(edited)
+                file = safe_path(source, path)
+                if not file.is_file():
+                    return None, None
+                return (path if self.task.get("red_selector_kind") == "file_path"
+                        else declared_suite(source, path) or file.stem), "file"
+        except (OSError, UnicodeError, VerrunError):
+            return None, None
+
+    def tests_before_implementation(self):
+        """Runs the [quality.red] command once on the candidate with only the test changes and saves the result as
+        a gate of its own. It is a fact for the writers and the reviewer, not RED evidence, and it never stops the
+        task: only the integrity checks of quality_run can."""
+        if not (self.cfg["quality"].get("red") or {}).get("argv"):
+            return self.tests_first_skip("the project has no [quality.red]")
+        if not isinstance(self.quality, Quality):
+            return None
+        suite, source = self.tests_first_suite()
+        if suite:
+            try:
+                red_file(self.task["test_files"], suite, self.task.get("red_selector_kind", "legacy"))
+            except VerrunError:
+                suite = None
+        if not suite:
+            return self.tests_first_skip("the task names no suite that [quality.red] can run")
+        progress.say("[CHECK] New tests before implementation: the [quality.red] command runs on the tests-only "
+                     "candidate. This is not RED evidence, and a failure does not stop the task")
+        for record in self.quality_run(TESTS_FIRST_STAGE, suite, source):
+            if record not in self.data["gates"]:
+                self.data["gates"].append(record)
+        self.data.pop("tests_first_stale", None)
+        self.state.save()
+        return None
+
+    def tests_first_fact(self):
+        """The latest run of the new tests before implementation as one line, or None when there is none or the
+        tests were corrected since."""
+        if self.data.get("tests_first_stale"):
+            return None
+        gate = next((item for item in reversed(self.data["gates"]) if item.get("gate") == TESTS_FIRST), None)
+        return tests_first_fact_text(gate) if gate else None

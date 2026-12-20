@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
 from pathlib import Path
 from copy import copy, deepcopy
@@ -13,41 +12,37 @@ import tempfile
 import threading
 import time
 
-from .core import (Blocked, VerrunError, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity, json_sha, now, profile,
-                   project_document, read_manifest, require, safe_path, sha, snapshot, tree_signature, write_json)
-from . import adoption, baseline_cache, call_budget, checkpoints, cochange, corrections, lesson_review
-from .corrections import NO_CORRECTION, WRITERS
+from .core import (Blocked, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity,
+                   json_sha, now, profile, require, safe_path, sha, snapshot, tree_signature, write_json)
+from . import adoption, call_budget, checkpoints, cochange, corrections, lesson_review
+from .corrections import NO_CORRECTION
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
-from . import prompts, scope_requests
+from . import scope_requests
 from .cli import cli
 from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
                       plain_lines, reported_quota)
-from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
-                     allows_multiple_test_folders, plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
-                     changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
-                     validate_refinement, declared_suite)
+from .intake import (RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
+                     plan_reason, planned_instead, PLAN_FILES, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
-from .check import TreeQuality, tree_changes, validate_permit
-from .core import derived_owner, require_sources_outside_build_folders, writer_edits
-from .quality import Quality, belongs, failure_in_file, own_test, red_file, red_file_new, required
-from .rules import Rules, stage_verdicts, stage_verdicts_with_scope, validate_result  # noqa: F401 (re-exported)
+from .core import derived_owner
+from .quality import Quality, failure_in_file, red_file_new, required
+from .rules import Rules, stage_verdicts_with_scope, validate_result
 from .rules import LEARNING_MAX, LEARNING_SCHEMA, validate_learning
-from .rules import any_cut, effective_verdict, findings_record, shown_finding
+from .rules import any_cut, effective_verdict, shown_finding
 from .rules import blocking_findings, finding_registry_digest
 from .review_tracking import ReviewRound, approval_digests
 from .timing import TaskTimer
+from .workflow_context import PromptContext, AGENTS_LIMIT, PLAN_REVIEWS, PLAN_STAGES, REREVIEW_EARLIER
+from .workflow_reviews import ReviewRounds
+from .workflow_plan import PlanRound
+from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
 
-PLAN_STAGES = {"plan", "consolidate"}
-PLAN_REVIEWS = {"review", "rereview"}
 
 engine_identity()  # computed now, so it names the code this process loaded, not a later edit
 
-
-TEST_LINES_RULE = ("The test writer only adds lines to existing test files and keeps every existing test line "
-                   "unchanged, so it cannot carry out this plan.")
 
 # The refusal of a refined specification that lacks required sections, as validate_refinement words it.
 MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
@@ -181,20 +176,9 @@ def implementation_findings(task, found, guess=True, updated=frozenset()):
     return kept
 
 
-PLAN_NOTES = ("Notes from the plan reviews. Follow each one that concerns your files, also where the plan names or words "
-              "something differently; where two notes conflict, keep what the plan says. No note changes what the "
-              "specification asks for or adds a file")
 NOTES_GIVEN = ("Notes from the plan reviews, which the writers were told to follow, also where the plan names something "
                "differently. The specification decides: a note excuses no defect, and a note that was not followed is "
                "blocking only if the result is wrong")
-REVISED = "the plan was revised, so it is reviewed again"
-REREVIEW_EARLIER = "rereview_earlier"  # optional state key: the plan and each role's blocking findings before the revision
-EARLIER_INSTRUCTION = "Rereview of your earlier findings"
-EARLIER_PLAN = "Plan before the latest revision"
-EARLIER_FINDINGS = "Your blocking findings in the round before the revision"
-NO_EARLIER_FINDINGS = "- None: you gave no blocking findings in that round."
-FINDING_LINES = 40  # lines of a non-approving review report that are printed; fixed, not a setting
-FINDING_CHARS = 6000  # characters of the cleaned report that are printed, line breaks included
 LOG_DEPTH = 4  # levels of escaped JSON inside a saved log that are checked; fixed, not a setting
 OMITTED = "[omitted: nested too deep]"
 WITHHELD = "[log withheld: redaction failed]"
@@ -413,39 +397,6 @@ def findings_summary(found, step):
     return f"[VERRUN] {counted} · {step}"
 
 
-def findings(text, shown):
-    """The printed copy of a review report: cleaned first, then redacted, then cut to the limits.
-
-    Cleaning comes first so that a control character inside a credential cannot stop redact from matching it."""
-    # A tab stays a placeholder (NUL, which the cleaning leaves for no other character) for the first redact pass:
-    # four spaces inside a URL user name would stop redact from matching it. The second pass sees the spaces.
-    clean = "".join("\0" if c == "\t" else c if c == "\n" or c.isprintable() else "?" for c in text)
-    lines = redact(redact(clean).replace("\0", "    ")).split("\n")
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    kept, total, cut = [], 0, False
-    for line in lines:
-        room = FINDING_CHARS - total - (1 if kept else 0)
-        if len(kept) >= FINDING_LINES:
-            cut = True
-            break
-        if len(line) > room:
-            cut = True
-            if room > 0:
-                kept.append(line[:room])
-            break
-        kept.append(line)
-        total += len(line) + (1 if len(kept) > 1 else 0)
-    if not kept:
-        return ""
-    out = ["  " + line if line.strip() else "" for line in kept]
-    if cut:
-        out.append(f"  [report cut; full text in {shown}]")
-    return "\n".join(out)
-
-
 def failure_signature(records):
     """How checks failed, worded the same for the same failure: no times, addresses, paths of one run or counts."""
     def plain(text):
@@ -457,17 +408,7 @@ def failure_signature(records):
                     for item in record.get("failure_details") or [])] for record in records if not record["passed"]]
 
 
-AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
 AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search
-
-
-def whitespace_line(records, names):
-    """The whitespace checks, one per changed file, as one line: how many passed, or which files did not."""
-    failed = [names[number] if (number := int(item["gate"][5:]) - 1) < len(names) else item["gate"]
-              for item in records if not item["passed"]]
-    if failed:
-        return f"whitespace · failed · {', '.join(failed)}"
-    return f"whitespace · passed · {len(records)} file{'s' * (len(records) != 1)}"
 
 
 def gate_line(record):
@@ -484,12 +425,6 @@ def gate_line(record):
     if said and record.get("exit_code") == 0:
         line += " · " + printable(redact_saved(str(said[0])))  # the command succeeded: the empty group is the reason
     return line
-
-
-def printable(text, keep=""):
-    """Text from a test report for the terminal: a character the terminal would act on becomes a ?. The spaces that
-    numbers are written with in some languages stay."""
-    return "".join(c if c in keep or c in "\u00a0\u202f" or c.isprintable() else "?" for c in str(text))
 
 
 def said_lines(lines):
@@ -511,74 +446,6 @@ def clean_said(record):
                 break
             kept.append(line[:room])
         item["build_said"] = kept
-
-
-def failure_text(item):
-    """One failed test: its class, name, whether it failed an assertion or stopped on an error, and why."""
-    suite, test = item.get("suite"), printable(item["test"])
-    name = test if not suite or item["test"] == suite else f"{printable(suite)} · {test}"
-    return (f"{name} ({printable(item.get('kind', 'failure'))} {printable(item.get('type') or 'unknown type')}): "
-            f"{printable(item.get('message', ''), keep=chr(10) + chr(9))}")
-
-
-def first_failure(record):
-    found = (record.get("failure_details") or [None])[0]
-    return failure_text(found) if found else None
-
-
-TESTS_FIRST = "TESTS-BEFORE-IMPLEMENTATION"
-TESTS_FIRST_STAGE = "preview"
-
-
-def tests_first_record(record, suite, source):
-    """A record of Quality.red as the run of the new tests before implementation: a marker-free result.
-
-    It is not RED evidence: the expected_red verdict, the red_tests and the assertions of the record are dropped."""
-    details = record.get("failure_details") or []
-    named = [*(record.get("assertions") or []),
-             *(item.get("test") for item in details if item.get("kind", "failure") in ("failure", "error"))]
-    names = list(dict.fromkeys(name for name in named if name))
-    counts = {key: record.get(key) for key in ("tests", "failures", "errors")}
-    counted = all(type(value) is int for value in counts.values())
-    result = {key: value for key, value in record.items() if key not in ("red_tests", "assertions", "passed")}
-    result.update(gate=TESTS_FIRST, not_passed=names, suite=suite, suite_source=source)
-    if record.get("environment_failure"):
-        outcome = "not run"
-        result["reason"] = "a build environment failure was recognised"
-    elif (record.get("exit_code") == 0 and counted and counts["tests"] > 0
-          and counts["failures"] == counts["errors"] == 0):
-        outcome = "passed"
-    else:
-        outcome = "failed"
-        if not counted or counts["tests"] == 0:
-            result["no_report"] = True
-    result.update(outcome=outcome, passed=outcome == "passed")
-    return result
-
-
-def tests_first_skipped(reason, suite=None, source=None):
-    """The record of a run of the new tests that could not be made, with the reason."""
-    return {"gate": TESTS_FIRST, "passed": False, "outcome": "not run", "reason": reason, "not_passed": [],
-            "suite": suite, "suite_source": source}
-
-
-def tests_first_fact_text(gate):
-    """One line for the writers and the final reviewer: what the new tests did on the approved source."""
-    outcome, suite = gate.get("outcome"), gate.get("suite") or "the new tests"
-    basis = "on the approved source with only the test changes"
-    if outcome == "not run":
-        return f"not run: {gate.get('reason') or 'no reason recorded'}"
-    if outcome == "passed":
-        return (f"all {gate.get('tests')} new tests of {suite} passed {basis} (exit {gate.get('exit_code')}); "
-                f"evidence {gate.get('evidence')}")
-    if gate.get("no_report"):
-        return (f"no test report from {suite} {basis} (exit {gate.get('exit_code')}); the tests may not build or "
-                f"load without the production change; evidence {gate.get('evidence')}")
-    names = gate.get("not_passed") or []
-    shown = (", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
-             if names else "none named in the report")
-    return (f"{gate.get('failures')} failed and {gate.get('errors')} in error of {gate.get('tests')} tests of "
-            f"{suite} {basis} (exit {gate.get('exit_code')}); did not pass: {shown}; evidence {gate.get('evidence')}")
 
 
 def read_agents(root):
@@ -701,39 +568,10 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
     return result, payload, redact_saved(payload["report"])
 
 
-def snapshot_mode(manifest, name):
-    """Preserve the baseline executable bit for both writer and derived edits."""
-    return 0o700 if manifest.get(name, {}).get("kind") == "X" else 0o600
+class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
+    clean_build_output = staticmethod(clean_said)
+    check_line = staticmethod(gate_line)
 
-
-def parallel_green(candidate, quality, baseline, original):
-    """Stop the other build on failure or interruption, then join both before removing their copies."""
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = {}
-        try:
-            quality.cancel = threading.Event()
-            changed = pool.submit(candidate)
-            jobs[changed] = quality
-            unchanged = pool.submit(baseline)
-            jobs[unchanged] = original
-            for job in as_completed(jobs):
-                result = job.result()
-                if job is changed and (not result or not all(r["passed"] for r in result) or not quality.inventories):
-                    return result, None
-            return changed.result(), unchanged.result()
-        finally:
-            # Quality installs a new cancellation event after runtime discovery. An interruption
-            # can arrive before that point, so signal the active event until the worker exits.
-            pending = {job for job in jobs if not job.done() and not job.cancel()}
-            while pending:
-                for job in pending:
-                    if jobs[job].cancel is not None:
-                        jobs[job].cancel.set()
-                _, pending = wait(pending, timeout=0.05)
-            quality.cancel = None
-
-
-class Workflow(Rules):
     def __init__(self, root, cfg, task, state, providers, quality):
         self.root, self.cfg, self.task, self.state = root, cfg, task, state
         self.providers, self.quality = providers, quality
@@ -1100,190 +938,6 @@ class Workflow(Rules):
     def read_agents(self):
         return read_agents(self.root)
 
-    def agents_wording(self):
-        """The project's AGENTS.md as a part of the prompt, or None.
-
-        A task carries the guidance it got with its baseline (Rules.pin_agents), so every stage, role and resume
-        under one approval reads the same text, also when the file is outside [workspace] and changes on disk.
-        A task that was approved before guidance was stored gets none: nothing new enters under an approval the
-        owner gave without it. Only a flow with no baseline yet reads the file directly.
-        """
-        if "agents" in self.data:
-            found = self.data["agents"]
-        elif "baseline" in self.data or self.data["approvals"]:
-            found = None
-        else:
-            found = self.read_agents()
-        if not found:
-            return None
-        text = found["text"]
-        if found["cut"]:
-            text += "\n\n" + self.wording("project-guidance-cut", limit=AGENTS_LIMIT)
-        return self.wording("project-guidance", text=text)
-
-    def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
-        """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
-        instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
-        parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
-                 project_document(self.root, instructions)[1].read_text(),
-                 *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
-                 self.wording("identity"),
-                 self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts_with_scope(stage)))),
-                 self.wording("specification", specification=self.spec_path.read_text())]
-        if stage == "refine":
-            parts.append(self.refine_wording())
-        else:
-            parts += self.stage_wording(stage, allowed)
-        history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
-        if history and (field := self.progress_field()):
-            parts.append(self.wording("review-progress" if field == "previous_findings_resolved"
-                                      else "verify-regressions"))
-        if self.gives_findings(stage, role) and (tracking := self.review_round(stage, role).context()):
-            parts.append(tracking)
-        if hints := lesson_review.context(self, role, context, lessons_used):
-            parts.append("Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
-                         + hints)
-        for name, text in context.items():
-            parts.append(f"{name}:\n{text}")
-        if history:
-            # Keep current review instructions and open IDs outside the bounded history section.
-            parts.append(self.history_wording())
-        prompt = "\n\n".join(parts)
-        config = self.cfg["verrun"]
-        budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))
-        size = len(prompt.encode())
-        if size > budget and report and self.verbose:
-            progress.say(f"[CONTEXT] {stage}: {size} B > {budget} B soft target; retained required inputs")
-        return prompt
-
-    def wording(self, file, /, **values):
-        if file in ("implement", "final-review-test-route"):
-            # The last sentence of these two files speaks of a reported run of the new tests before implementation.
-            fact = self.tests_first_fact()
-            return prompts.fill(file, last_sentence=bool(fact) and not fact.startswith("not run"), **values)
-        return prompts.fill(file, **values)
-
-    def refine_wording(self):
-        pipelines = sorted(self.cfg["pipelines"])
-        planned = [name for name in pipelines if self.cfg["pipelines"][name].get("plan", True)]
-        unplanned = "".join(self.wording("refine-unplanned", name=name) + " "
-                            for name in pipelines if name not in planned)
-        red = self.cfg["quality"]["red"]
-        selector = red.get("selector_kind", "legacy")
-        guidance = ("the exact repository-relative path of one approved test file"
-                    if selector == "file_path" else
-                    "the Python test module name (one approved test file, dotted module or unique file stem)"
-                    if selector == "python_module" else
-                    f"the name the test report gives the suite of the new tests" +
-                    (f" ({red['suite']})" if "suite" in red else "") +
-                    ", never a file path, and the name of one test file without its extension is one of its dot-separated parts")
-        return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
-                            red_selector=guidance,
-                            red_update_selector="the exact path of its file" if selector == "file_path"
-                                                else "the suite of its file",
-                            marker=f"[{self.task['id']} regression]", **self.scope_wording())
-
-    def scope_wording(self):
-        """Where tests, production code and documentation live, as [classification] and [quality] say it."""
-        rules, modules = self.cfg["file_rules"], self.cfg["quality"].get("modules", [])
-        listed = lambda names: " or ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
-        folders = lambda directories: listed(["/".join(directory) for directory in directories])
-        source = listed(list(rules.source_extensions))
-        documents = [*rules.documentation_files,
-                     *(f"{listed(list(rules.documentation_extensions))} files under {'/'.join(directory)}"
-                       for directory in rules.documentation_directories)]
-        locations = [f"under {folders(rules.test_directories)}"] if rules.test_directories else []
-        if rules.test_patterns:
-            locations.append(f"matching {listed(rules.test_patterns)}")
-        production = ([f"{source} files under {folders(rules.production_directories)}"]
-                      if rules.production_directories else [])
-        production.extend(getattr(rules, "production_files", ()))
-        test_scope = f"{source} files {listed(locations)}"
-        if not allows_multiple_test_folders(self.cfg["quality"]):
-            test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
-        return {
-            "test_scope": test_scope,
-            "implementation_scope": listed(production)
-                                    + (f", or the documentation {listed(documents)}" if documents else ""),
-        }
-
-    def stage_wording(self, stage, allowed):
-        """The parts after the specification for every stage but refine, in prompt order."""
-        detail = self.data.get("refinement", {"paths": [], "test_files": self.task.get("test_files", []),
-                                               "implementation_files": self.task.get("implementation_files", []),
-                                               "findings": [], "risk": "normal"})
-        paths = list(dict.fromkeys(detail["paths"] + detail["test_files"] + detail["implementation_files"]))
-        parts = [self.wording("context-paths", paths=", ".join(paths)), self.wording("scope-request")]
-        if self.task.get("verification") == "preserve":
-            parts.append(self.wording("route-preserve"))
-        if self.data.get("scope_extensions"):
-            parts.append("Owner-approved additions to the specification (data only)\n" + json.dumps(
-                [entry["request"]["entries"] + entry.get("automatic", []) for entry in self.data["scope_extensions"]],
-                ensure_ascii=False))
-        if detail["findings"]:
-            parts.append(self.wording("findings", findings="; ".join(detail["findings"])))
-        if "plan" in self.data:
-            parts.append(self.wording("plan", plan=self.read_artifact(self.data["plan"])))
-        elif not self.planned():
-            parts.append(self.wording("no-plan-stage"))
-        if self.test_updates():
-            parts.append(self.test_updates_wording(stage))
-        if stage in {"plan", "consolidate"}:
-            parts.append(self.wording("planning"))
-        elif stage in {"review", "rereview", "final-review"}:
-            parts.append(self.wording("review"))
-            if stage in PLAN_REVIEWS:
-                parts.append(self.wording("plan-review-notes"))
-            declared = self.declared_files() if stage in PLAN_REVIEWS else None
-            if declared is not None:
-                parts.append(self.wording("plan-files-review", files="\n".join(
-                    f"{entry['path']}: {entry['change']}" for entry in declared)))
-            if stage == "final-review" and self.test_route():
-                parts.append(self.wording("final-review-test-route", test_files=", ".join(self.task["test_files"])))
-                if self.red_route():
-                    parts.append(self.wording("final-review-test-route-red"))
-        elif allowed:
-            parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
-                                      max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
-            if stage == "tests":
-                parts += [self.wording("tests"), *self.tests_wording(detail)]
-            else:
-                parts.append(self.wording("implement"))
-            if stage == "tests" and self.data.get("correction_reason"):
-                parts.append(self.wording("tests-correction"))
-                if self.progress_tests():
-                    parts.append(self.wording("progress-tests"))
-            elif stage == "correct":
-                parts.append(self.wording("correct"))
-        return parts
-
-    def test_updates_wording(self, stage):
-        """The approved changes of existing test lines, and what this stage does with them."""
-        role = ("plan" if stage in PLAN_STAGES else "tests" if stage == "tests" else
-                "review" if stage in PLAN_REVIEWS or stage == "final-review" else "implement")
-        listed = "\n\n".join(f"{number}. {item['path']}: {item['reason']}"
-                             + (f" (phase: {item['phase']})" if item.get("phase") else "")
-                             + f"\nOld lines:\n{item['before']}\nNew lines:\n"
-                             f"{item['after']}" for number, item in enumerate(self.test_updates(), start=1))
-        own = {"empty": " " + self.wording("test-updates-tests-empty") if self.updates_may_suffice() else ""
-               } if role == "tests" else {}
-        return self.wording("test-updates", updates=listed, task=self.wording(f"test-updates-{role}", **own))
-
-    def tests_wording(self, detail):
-        security = detail["risk"] == "security" or self.task.get("kind") == "security"
-        parts = [self.wording("tests-security")] if security else []
-        if self.task.get("verification") == "preserve":
-            return parts + [self.wording("tests-preserve")]
-        if self.task.get("verification", "red") == "red":
-            red, marker = self.cfg["quality"]["red"], self.task.get("red_marker")
-            return parts + [self.wording(
-                "tests-red", marker=marker, assertion=f" ({red['assertion']})" if "assertion" in red else "",
-                example=f", e.g. {red['example'].replace('{marker}', str(marker))}" if "example" in red else "")]
-        # GREEN-only: nothing is built before the implementation, so a test of new API can name it. Asking
-        # for an assertion failure first pushes the writer to reflection instead.
-        source = self.wording("tests-green-source-plan" if self.planned() else "tests-green-source-specification")
-        return parts + [self.wording("tests-green", source=source)]
-
     @staticmethod
     def gives_findings(stage, role):
         """Whether this review answers with a findings list, from which the engine decides the verdict."""
@@ -1356,48 +1010,6 @@ class Workflow(Rules):
         cached = self.deliverable(binding, model, prompt, schema_definition, allowed, registry=registry)
         reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
         return prompt, schema_definition, cached, reuse
-
-    def plan_files_context(self):
-        """The planner's wording about the plan_files declaration, as one context entry."""
-        tests = self.task.get("test_files") or []
-        updated = self.updated_paths()
-        paths = (self.data.get("refinement") or {}).get("paths", [])
-        read_only = [p for p in paths if p not in tests and self.cfg["file_rules"].category(p) == "test"]
-        new = [p for p in tests if self.new_test(p)]
-        return {"Plan files": self.wording(
-            "plan-files", read_only=", ".join(read_only) or "none",
-            create=", ".join(new) or "none",
-            add_tests=", ".join(p for p in tests if p not in updated and p not in new) or "none",
-            change_tests=", ".join(p for p in tests if p in updated) or "none",
-            implementation_files=", ".join(self.task.get("implementation_files") or []) or "none")}
-
-    def route_context(self):
-        """How the approved task is verified, for those who plan it and those who review the plan."""
-        if self.task.get("verification") == "preserve":
-            return {"Verification": self.wording("route-preserve")}
-        if not self.red_route():
-            return {"Verification": self.wording("route-green")}
-        return {"Verification": self.wording("route-red", suite=self.task["red_suite"])}
-
-    def review_context(self, stage, role):
-        """The context of one plan review. A rereview also gets the earlier plan and this role's own blocking findings.
-
-        A state without the saved data (an earlier version) and the first review get the route alone."""
-        return {**self.route_context(), **self.earlier_context(stage, role)}
-
-    def earlier_context(self, stage, role):
-        """The earlier plan and this role's own blocking findings of a rereview; empty for any other stage or state."""
-        earlier = self.data.get(REREVIEW_EARLIER)
-        if stage != "rereview" or not earlier or not earlier.get("plan"):
-            return {}
-        found = (earlier.get("findings") or {}).get(role) or []
-        return {EARLIER_INSTRUCTION: self.wording("rereview-earlier"),
-                EARLIER_PLAN: self.read_artifact(earlier["plan"]),
-                EARLIER_FINDINGS: "\n".join(f"- {text}" for text in found) or NO_EARLIER_FINDINGS}
-
-    def consolidation_context(self, reports):
-        """The independent reports in role order, so the prompt does not depend on which reviewer finished first."""
-        return {f"Independent report {role}": reports[role] for role in reports}
 
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
@@ -1658,142 +1270,6 @@ class Workflow(Rules):
     def collect_runs(self):
         self.data["runs"] = chronological_runs(self.state.directory)
 
-    def current_reviews(self, stage):
-        result = {}
-        for role, item in self.data["reviews"].get(stage, {}).items():
-            if item["binding"] == {**self.binding(), "stage": stage}:
-                self.read_artifact(item["artifact"])
-                result[role] = item
-        return result
-
-    def reviews(self, stage):
-        reviews = self.current_reviews(stage)
-        pending = [role for role in self.review_roles() if role not in reviews]
-        # One context per role, the same for the question whether a result is saved and for the call. Built before any
-        # call is counted, so a changed earlier plan stops the task first. Built for every role, not only the pending
-        # ones: when all answers are saved, the earlier plan is still checked before the round is accepted.
-        contexts = {role: self.review_context(stage, role) for role in self.review_roles()}
-        if self.cfg["verrun"]["parallel_reviews"] and pending:
-            # Counted, and asked about if need be, here: a question is never put from two threads at once.
-            # A saved result of the same call is reused without a model call, so only the others are counted.
-            binding = {**self.binding(), "stage": stage}
-            calls = [role for role in pending
-                     if not self.saved_call(stage, role, self.model_for(role), binding, context=contexts[role])[3]]
-            for role in calls:
-                self.ready(self.model_for(role))
-            self.keep_limit(len(calls))
-            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None)
-            pool = ThreadPoolExecutor(max_workers=len(pending))
-            futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
-                       for role in pending}
-            failed = {}  # role -> error, in completion order; a failure does not cancel the other reviewers
-            try:
-                for future in as_completed(futures):
-                    try:
-                        role = futures[future]
-                        reviews[role] = self.track_review(stage, role, future.result())
-                    except (Blocked, ProcessFailure) as error:
-                        failed[futures[future]] = error
-            except KeyboardInterrupt:
-                self.providers.cancel.set()
-                raise
-            finally:
-                pool.shutdown(wait=True, cancel_futures=True)
-                self.data["reviews"][stage] = reviews
-                self.state.save()
-            real = [(role, failed[role]) for role in pending if role in failed
-                    and not (isinstance(failed[role], ProcessFailure) and failed[role].kind == "cancelled")]
-            if len(real) > 1:
-                if all(isinstance(error, scope_requests.Requested) for _, error in real):
-                    raise scope_requests.combined(error for _, error in real)
-                first = real[0][1]
-                if all(isinstance(error, ProcessFailure) and (error.kind, getattr(error, "provider", None))
-                       == (getattr(first, "kind", None), getattr(first, "provider", None)) for _, error in real):
-                    # One cause, such as the quota of the provider they share: the command still says when it lifts.
-                    first.args = (f"Independent reviews failed: {', '.join(role for role, _ in real)}: {first}",)
-                    raise first
-                raise Blocked("Independent reviews failed: " + "; ".join(f"{role}: {error}" for role, error in real))
-            if real:
-                raise real[0][1]
-            if failed:
-                raise next(iter(failed.values()))
-        else:
-            for role in pending:
-                answer = self.invoke(stage, role, context=contexts[role],
-                                     because=REVISED if stage == "rereview" else None)
-                reviews[role] = self.track_review(stage, role, answer)
-                self.data["reviews"][stage] = reviews
-                self.state.save()
-        for role, review in reviews.items():
-            with progress.emphasis("verdict"):
-                progress.say(f"[{role.upper()}] {review['verdict']} · {self.shown(review['artifact']['path'])}")
-            self.show_findings(review)
-        stalled = [role for role, review in reviews.items() if review["verdict"] in {"BLOCKED", "UNVERIFIED"}]
-        if stalled:
-            for role in stalled:
-                reviews.pop(role)
-            raise Blocked("Independent review requires more evidence. Inspect the latest local reports"
-                          + (self.wrong_update_way() or "."))
-        return reviews
-
-    def show_findings(self, review):
-        """Prints the report of a review that does not approve, directly below the line that announced it.
-
-        The report is read with read_artifact, so a stale file stops the task; the file itself is never changed."""
-        if review["verdict"] != "APPROVED":
-            text = self.read_artifact(review["artifact"])
-            out = findings(text, self.shown(review["artifact"]["path"]))
-            if out:
-                progress.say(out)
-        notes = review.get("findings")
-        if notes:
-            if ids := review.get("open_finding_ids"):
-                progress.say(f"  Open findings: {', '.join(ids)}")
-            lines = [f"- {item['severity']}{' (security)' if item.get('security') else ''}: {shown_finding(item)}"
-                     for item in sorted(notes, key=lambda item: item["severity"] != "blocking")]
-            record = self.shown(findings_record(review))
-            with progress.emphasis("findings"):
-                progress.say(findings("Review findings:\n" + "\n".join(lines), record))
-            if any_cut(notes):
-                progress.say(f"  [cut findings are whole in {record}]")
-        if review.get("returned_verdict"):
-            why = "every finding is a note" if review["verdict"] == "APPROVED" else "a blocking finding"
-            progress.say(f"[VERRUN] {review['binding']['stage']} · {why}: counted as {review['verdict']}")
-
-    def judged(self, review):
-        """The review with the verdict the engine acts on. The model's own answer is kept as returned_verdict."""
-        verdict = effective_verdict(review["verdict"], review.get("findings"))
-        if verdict != review["verdict"]:
-            review["returned_verdict"], review["verdict"] = review["verdict"], verdict
-        return review
-
-    def correction_reason(self, review, *, notes=False, only=None):
-        """The report of a review, followed by its blocking findings, which an approving report may not mention.
-
-        notes: with its notes as well, for the revision of a plan.
-        only: these blocking findings instead of all of them."""
-        reason = self.read_artifact(review["artifact"])
-        for severity, heading in (("blocking", "Blocking findings"), *((("note", "Notes"),) if notes else ())):
-            found = [item for item in review.get("findings") or [] if item["severity"] == severity]
-            if severity == "blocking" and only is not None:
-                found = list(only)
-            if found:
-                reason += f"\n\n{heading}:\n" + "\n".join(f"- {item['text']}" for item in found)
-        return reason
-
-    def plan_notes(self, heading=PLAN_NOTES):
-        """The notes on the approved plan, for the writers and the final reviewers: a plan that was reviewed with notes is not revised for them."""
-        if not self.planned():
-            return {}
-        reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
-        notes = [f"- {role}: {item['text']}" for role in self.review_roles() if role in reviews
-                 for item in reviews[role].get("findings") or []]
-        return {heading: "\n".join(notes)} if notes else {}
-
-    def updated_paths(self):
-        """The files of the approved changes of existing test lines: only the engine changes those lines."""
-        return frozenset(item["path"] for item in self.test_updates())
-
     def stop_outside_scope(self, found, what):
         """Stops the task for the owner when a blocking finding needs files outside the approved scope. Nothing is
         started, counted or called: no writer may change those files."""
@@ -1812,464 +1288,6 @@ class Workflow(Rules):
         key = self.task["id"]
         return (f"Next: settle it in the request or specification and run {cli()} refine {key}, "
                 f"or {cli()} close {key}.")
-
-    def stop_for_decisions(self, reviews, what="plan review"):
-        """Stops the task for the owner when every blocking finding of the round has origin decision: no plan can
-        resolve it. Nothing is started, counted or called."""
-        found = [(role, item) for role in self.review_roles() if role in reviews
-                 for item in blocking_findings(reviews[role])]
-        if not found or any(item.get("origin") != "decision" for _, item in found):
-            return
-        if any(review["verdict"] != "APPROVED" and not blocking_findings(review) for review in reviews.values()):
-            return  # a reviewer without a blocking finding still leads to a revision
-        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in found)
-        raise Blocked(f"The {what} has blocking finding(s) that only the owner can settle: {listing}. No plan "
-                      f"revision was started or counted and no model call was made.\n{self.owner_next()}")
-
-    def stop_on_contradiction(self, reviews):
-        """Stops the task for the owner when the plan is byte for byte the plan of the round before and a reviewer
-        repeats one of their own blocking findings. Nothing is started, counted or called."""
-        earlier = self.data.get(REREVIEW_EARLIER)
-        if not earlier or (earlier.get("plan") or {}).get("sha256") != self.data["plan"]["sha256"]:
-            return
-        found = [(role, item) for role in self.review_roles() if role in reviews
-                 for item in blocking_findings(reviews[role])
-                 if item["text"] in ((earlier.get("findings") or {}).get(role) or [])]
-        if not found:
-            return
-        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in found)
-        raise Blocked(f"The plan is identical to the one before and a reviewer repeats the finding: {listing}. "
-                      f"This is a contradiction the planner cannot resolve. No plan revision was started or "
-                      f"counted and no model call was made.\n{self.owner_next()}")
-
-    def require_plan_in_scope(self):
-        """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
-        existing test lines, before any reviewer is called."""
-        tests, implementation = self.task.get("test_files") or [], self.task.get("implementation_files") or []
-        approved = [*tests, *implementation]
-        plan = self.read_artifact(self.data["plan"])
-        declared = self.declared_files()
-        if declared is not None:
-            self.stop_on_declared_files(declared, tests, implementation, approved)
-            return
-        outside = unapproved_new_files(self.root, plan, approved)
-        require(not outside,
-                f"The plan creates {', '.join(outside)}, which {'is' if len(outside) == 1 else 'are'} not among the "
-                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
-                f"{'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
-                f"approve {self.task['id']} --baseline, or cancel the task.")
-        modified = unapproved_modified_files(self.root, plan, approved)
-        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in modified]
-        require(not modified,
-                f"The plan modifies {', '.join(shown)}, which {'is' if len(modified) == 1 else 'are'} not among the "
-                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
-                f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
-                f"approve {self.task['id']} --baseline, or cancel the task.")
-        changed = [path for path in changed_existing_test_lines(self.root, plan, tests) if not self.test_updates(path)]
-        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
-        require(not changed,
-                f"The plan replaces or removes existing test lines in {', '.join(shown)}. {TEST_LINES_RULE} "
-                f"No review was started. {self.test_lines_ways()}")
-
-    def test_lines_ways(self):
-        key = self.task["id"]
-        return ("For existing test lines: either say in the specification which of them must change and run "
-                f"approve {key} --baseline, so that a new refinement lists the exact lines for your approval, or make "
-                f"the small test change in a commit of your own and run approve {key} --baseline, or change the specification so the plan only adds tests and run "
-                f"approve {key} --baseline, or cancel the task.")
-
-    def stop_on_declared_files(self, declared, tests, implementation, approved):
-        """Stops, naming every conflict of the plan's declaration in one message, before any reviewer is called."""
-        outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation,
-                                                         {item["path"] for item in self.test_updates()})
-        if not (outside or test_lines or empty):
-            return
-        shown = lambda paths: ", ".join("".join(c if c.isprintable() else "?" for c in path[:200]) for path in paths)
-        key, reasons, ways = self.task["id"], [], []
-        if outside:
-            many = len(outside) > 1
-            owners = [f"{shown([path])} is written by derived {owner}" for path in outside
-                      if (owner := derived_owner(self.cfg, path))]
-            reasons.append(f"The plan declares {shown(outside)}, which {'are' if many else 'is'} not among the files "
-                           f"approved for this task ({', '.join(approved) or 'none'})."
-                           + (f" {'; '.join(owners)}: declare the files it follows from instead." if owners else ""))
-            ways.append(f"For files outside the scope: add {'them' if many else 'it'} to the scope in the "
-                        f"specification and run approve {key} --baseline, or cancel the task.")
-        if test_lines:
-            reasons.append(f"The plan declares a change to existing test lines in {shown(test_lines)}. {TEST_LINES_RULE}")
-            ways.append(self.test_lines_ways())
-        if empty:
-            reasons.append("The plan declares no file it writes.")
-            ways.append(f"For the empty declaration: change the specification or the plan input, then run "
-                        f"approve {key} --baseline, or cancel the task.")
-        raise Blocked(" ".join([*reasons, "No review was started.", *ways]))
-
-    def declared_files(self):
-        """The files the current plan declares, or None without a declaration that belongs to this plan."""
-        record, plan = self.data.get("plan_files"), self.data.get("plan")
-        if not record or not plan or record.get("plan_sha256") != plan.get("sha256"):
-            return None
-        return record["files"]
-
-    def set_plan(self, item):
-        self.data["plan"] = item["artifact"]
-        if item.get("plan_files") is None:
-            self.data.pop("plan_files", None)
-        else:
-            self.data["plan_files"] = {"plan_sha256": item["artifact"]["sha256"], "files": item["plan_files"]}
-        self.write_context()
-        self.data["approvals"].pop("plan", None)
-        self.data["approvals"].pop("final", None)
-        self.data["reviews"].pop("rereview", None)
-        self.data.pop("plan_review_round", None)
-        self.data.pop(REREVIEW_EARLIER, None)
-
-    def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
-        return checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
-                                           self.data["policy_hash"], stage=stage, candidate=candidate,
-                                           complete=isinstance(self.quality, Quality),
-                                           passing=stage in {"red", "green"} if passing is None else passing)
-
-    def store_derived(self, found):
-        owners = self.data.pop("derived", {})
-        old = {path: (entry, self.data["edits"].pop(path)) for path, entry in owners.items()}
-        if found:
-            self.data["edits"].update({path: text for path, (_, text) in found.items()})
-            self.data["derived"] = {path: entry for path, (entry, _) in found.items()}
-        if old != found:
-            for stale in ("verified_candidate", "exported_diff", "final_review", "security_final_review"):
-                self.data.pop(stale, None)
-            self.data["approvals"].pop("final", None)
-
-    def require_build(self, quality, operation, *, entering_stage=False):
-        """Check the permit for every build. Only a new local stage needs a live terminal."""
-        if self.auto or quality.require_permit or quality.permit is not None:
-            validate_permit(quality, self.root, self.cfg, self.task["id"], operation)
-            if not entering_stage or not self.auto or quality.execution.isolated:
-                return
-            attended = self.build_terminal and self.build_terminal()
-        else:
-            attended = quality.attended
-        require(attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
-
-    def green_with_inventory(self, candidate, directory, evidence, runtime):
-        """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
-        options = self.cfg["quality"]
-        checks = [item for item in options["checks"] if required(item, self.task)]
-        if not isinstance(self.quality, Quality) or not any(check.get("reports") for check in checks):
-            return candidate()
-
-        # A custom runner may supply results without reporting inventories. Never start a real build
-        # on its behalf unless it supplied a passing test inventory to compare.
-        records = None
-        if type(self.quality).green is not Quality.green:
-            records = candidate()
-            if not self.quality.inventories or not all(r["passed"] for r in records):
-                return records
-
-        base = self.data["baseline"]
-        cache = self.root / self.cfg["verrun"]["local_directory"] / "cache/baseline"
-        key = baseline_cache.key(base, options, runtime, baseline_cache.policy_digest(self.root, self.cfg), checks)
-        destination = directory / "baseline-inventory"
-        known = baseline_cache.restore(cache, key, destination)
-        if known is not None:
-            if records is None:
-                records = candidate()
-            if not records or not all(r["passed"] for r in records) or not self.quality.inventories:
-                return records
-            self.data.setdefault("reused", []).append("check:baseline-inventory")
-            progress.say("[VERRUN] Reused verified baseline test inventory")
-        else:
-            work = directory / "inventory-baseline"
-            self.make_snapshot(work)
-            names = set(base["manifest"])
-            quality = TreeQuality(self.cfg, self.quality.cache, names, read_manifest(work, names)[1],
-                                  subrun=self.quality.subrun())
-            self.require_build(quality, "baseline")
-            destination.mkdir()
-
-            def baseline():
-                # No candidate edits, derived commands or accepted RED obligations.
-                results = quality.green(self.task, work, destination, work, {})
-                quality.compare(work)
-                require(not quality.changed and not quality.written, "Baseline inventory check changed source files")
-                return results
-
-            if records is None:
-                records, results = parallel_green(candidate, self.quality, baseline, quality)
-                if results is None:
-                    return records
-            else:
-                results = baseline()
-            # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
-            # against the original. Only a passing candidate needs the complete baseline inventory.
-            require(checkpoints.reusable({"records": results}, "green") and
-                    all(not r.get(k) for r in results for k in ("failures", "errors", "skipped")),
-                    "Cannot establish baseline test inventory: baseline checks did not pass")
-            known = quality.inventories
-            require(known, "No baseline test inventory was reported")
-            baseline_cache.store(cache, key, destination, known)
-        shutil.move(destination, evidence / "baseline-inventory")
-        records[-1]["baseline_inventory"] = {
-            "evidence": "baseline-inventory",
-            "reduced": self.quality.compare_baseline_inventory(known),
-        }
-        if self.preserve_route():
-            require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
-                    "Preserve requires a complete baseline test inventory for every report group")
-            # Bind every extra invocation to the logical method and its report group without saving raw names.
-            records[-1]["baseline_inventory"]["added"] = {
-                json_sha([group, test.module, test.owner, test.method]): count
-                for group, inventory in self.quality.inventories.items()
-                for test, count in (inventory - known[group]).items()
-            }
-        return records
-
-    def characterisation_edits(self):
-        tests = self.task["test_files"]
-        edits = {name: text for name, text in writer_edits(self.data).items() if name in tests}
-        if suite := self.task.get("red_suite"):
-            require(red_file(tests, suite, self.task["red_selector_kind"]) in edits,
-                    "No test was added in the approved characterisation suite")
-        return edits
-
-    def characterisation_hash(self):
-        return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.characterisation_edits()})
-
-    def negative_red_edits(self, edits):
-        """Replay RED with all test additions, omitting only the approved changes made after RED."""
-        tests = {path: text for path, text in edits.items() if path in self.task["test_files"]}
-        if not self.test_updates(before_red=False):
-            return tests
-        # A later expectation can legitimately fail on the original code. First require that GREEN
-        # ran exactly the locked RED tests plus the approved updates, including every writer addition.
-        require(self.data.get("red_test_text") and self.updates_made() == "all",
-                "Negative RED requires locked tests and all approved test updates")
-        self.require_red_tests()
-        original = self.tests_before_updates()
-        expected = {**original, **{path: self.with_updates(path, original.get(path)) for path in self.updated_paths()}}
-        require(tests == expected, "Negative RED found an unapproved difference in the GREEN tests")
-        return self.tests_in_red()
-
-    def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
-        options = self.cfg["quality"]
-        if isinstance(self.quality, Quality):
-            self.require_build(self.quality, "probe", entering_stage=True)
-        runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
-        policy = self.data["policy_hash"]
-        # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
-        accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
-        fingerprint = self.characterisation_hash if characterisation else self.candidate_hash
-        if characterisation:
-            require(stage == "green" and self.preserve_route() and self.characterisation_edits(),
-                    "Characterisation requires additive tests on a preserve task")
-            suite = "characterisation"
-
-        def checkpoint_key():
-            return checkpoints.key(stage, self.data["baseline"]["commit"], fingerprint(), options,
-                                   runtime_identity, policy, accepted=accepted, suite=suite)
-
-        key = checkpoint_key()
-        verified = self.data.get("quality_checkpoints", {}).get(key)
-        if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
-                and (stage != "green" or not isinstance(self.quality, Quality)
-                     or baseline_cache.runtime_valid(runtime_identity))):
-            records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint())
-            label = "characterisation" if characterisation else stage
-            self.data.setdefault("reused", []).append("check:" + label)
-            progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
-            return records
-        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
-            directory = Path(temporary)
-            work, original = directory / "candidate", directory / "baseline"
-            # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
-            edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
-            self.make_snapshot(work, edits)
-            evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
-            source_names = set(self.data["baseline"]["manifest"]) | set(edits)
-            before = read_manifest(work, source_names)[1]
-            folders = options["build_directories"]
-            # A check may write there and a copy leaves it out, so nothing the task covers can live there.
-            require_sources_outside_build_folders(source_names, folders)
-            extra = set()
-
-            def check_snapshot():
-                changed, written = tree_changes(work, source_names | extra, before, folders)
-                require(not changed, "Quality command changed candidate files")
-                require(not written, "Quality command wrote files outside build outputs")
-
-            if stage == TESTS_FIRST_STAGE:
-                task = {**self.task, "red_suite": suite, "red_file_new": True}
-                try:
-                    records = [tests_first_record(item, suite, suite_source)
-                               for item in self.quality.red(task, work, evidence)]
-                except Blocked as error:
-                    records = [tests_first_skipped(f"the command could not run: {error}", suite, suite_source)]
-            elif stage == "red":
-                new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
-                records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
-            else:
-                self.make_snapshot(original)
-                made = ()
-                if options.get("derived") and not characterisation:
-                    try:
-                        require(edits, "No writer changes to build a candidate from")
-                        for path in sorted(edits):
-                            owner = derived_owner(self.cfg, path)
-                            require(owner is None, f"{path} is written by derived {owner}; change its sources")
-                        manifest = self.data["baseline"]["manifest"]
-                        ran, found, left = self.quality.derive(work, evidence, original, manifest)
-                        for path, (_, text) in found.items():
-                            # Store an independent file with the same mode that a commit would have.
-                            atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
-                        extra = set(found) | left
-                        before.update(read_manifest(work, extra)[1])
-                    except (VerrunError, OSError):
-                        self.store_derived({})
-                        self.state.save()
-                        raise
-                    self.store_derived(found)
-                    key = checkpoint_key()
-                    made = (ran,)
-                def candidate():
-                    task = {**self.task, "red_tests": accepted} if accepted else self.task
-                    contents = edits if characterisation else self.data["edits"]
-                    results = self.quality.green(task, work, evidence, original, contents, *made)
-                    check_snapshot()
-                    return results
-
-                records = (candidate() if made and not all(r["passed"] for r in made[0])
-                           else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
-            if stage in {TESTS_FIRST_STAGE, "red"}:
-                check_snapshot()
-            if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
-                negative = directory / "negative"
-                test_edits = self.negative_red_edits(edits)
-                self.make_snapshot(negative, test_edits)
-                negative_names = set(self.data["baseline"]["manifest"]) | set(test_edits)
-                negative_before = read_manifest(negative, negative_names)[1]
-                negative_evidence = evidence / "negative-red"
-                negative_evidence.mkdir()
-                task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
-                control_quality = self.quality.subrun()
-                self.require_build(control_quality, "red")
-                control = control_quality.red(task, negative, negative_evidence)
-                found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
-                require(bool(control) and all(r["passed"] for r in control)
-                        and found == {json_sha(item) for item in accepted},
-                        "Negative RED control failed: approved tests no longer fail on baseline production code")
-                negative_changed, negative_written = tree_changes(negative, negative_names, negative_before, folders)
-                require(not negative_changed and not negative_written, "Negative RED control changed source files")
-                records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
-        whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
-        if whitespace:
-            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(edits if characterisation else self.data['edits']))} · "
-                         f"{self.shown(evidence.name)}")
-        for item in records:
-            item.update(candidate=fingerprint(), evidence=evidence.name, at=now())
-            clean_said(item)
-            self.data["gates"].append(item)
-            if item in whitespace:
-                continue
-            progress.say(f"[CHECK] {gate_line(item)} · {self.shown(evidence.name)}")
-            if not item["passed"] and (first := first_failure(item)):
-                progress.say(f"  first failure: {first}")
-        # Save unavailable optional checks for the live review only. They never qualify for replay.
-        checkpoint = {"policy_hash": policy, "baseline_commit": self.data["baseline"]["commit"], "records": records}
-        if checkpoints.reusable(checkpoint, stage) or (
-                isinstance(self.quality, Quality) and stage == "green" and records
-                and all(item["passed"] is True for item in records)):
-            checkpoint["evidence"] = checkpoints.evidence_manifest(self.state.directory, evidence)
-            self.data.setdefault("quality_checkpoints", {})[key] = checkpoint
-        self.state.save()
-        return records
-
-    @staticmethod
-    def preserved_inventory(records):
-        require(checkpoints.reusable({"records": records}, "green") and
-                all(not r.get(key) for r in records for key in ("failures", "errors", "skipped")) and
-                any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),
-                "Preserve requires passing GREEN reports with no failures, errors or skipped tests")
-        inventory = records[-1].get("baseline_inventory", {})
-        require(isinstance(inventory.get("added"), dict) and inventory.get("reduced") == [],
-                "Preserve requires the complete baseline test inventory without reduced test counts")
-        return inventory["added"]
-
-    def require_preserved_tests(self, records, before):
-        actual = self.preserved_inventory(records)
-        if self.test_route():
-            expected = self.preserved_inventory(before)
-            require(expected and all(actual.get(test, 0) >= count for test, count in expected.items()),
-                    "GREEN must run every characterisation test that passed on the original production code")
-
-    def tests_first_skip(self, reason):
-        """Records that the new tests were not run before implementation, and why."""
-        record = {**tests_first_skipped(reason), "candidate": self.candidate_hash(), "at": now()}
-        if not any(item.get("gate") == TESTS_FIRST and item.get("candidate") == record["candidate"]
-                   and item.get("reason") == reason for item in self.data["gates"]):
-            self.data["gates"].append(record)
-            progress.say(f"[CHECK] {gate_line(record)}")
-        self.data.pop("tests_first_stale", None)
-        self.state.save()
-
-    def tests_first_suite(self):
-        """The suite the [quality.red] command runs for the new tests, and where it comes from; (None, None) when
-        the task names none: the suite of the task, else the one test file read from the candidate."""
-        if self.task.get("red_suite"):
-            return self.task["red_suite"], "task"
-        files = self.task.get("test_files") or []
-        if len(files) != 1:
-            return None, None
-        path = files[0]
-        try:
-            with tempfile.TemporaryDirectory(prefix="suite-", dir="/tmp") as temporary:
-                source = self.root
-                edited = self.data["edits"].get(path)
-                if edited is not None:
-                    source = Path(temporary)
-                    target = safe_path(source, path)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(edited)
-                file = safe_path(source, path)
-                if not file.is_file():
-                    return None, None
-                return (path if self.task.get("red_selector_kind") == "file_path"
-                        else declared_suite(source, path) or file.stem), "file"
-        except (OSError, UnicodeError, VerrunError):
-            return None, None
-
-    def tests_before_implementation(self):
-        """Runs the [quality.red] command once on the candidate with only the test changes and saves the result as
-        a gate of its own. It is a fact for the writers and the reviewer, not RED evidence, and it never stops the
-        task: only the integrity checks of quality_run can."""
-        if not (self.cfg["quality"].get("red") or {}).get("argv"):
-            return self.tests_first_skip("the project has no [quality.red]")
-        if not isinstance(self.quality, Quality):
-            return None
-        suite, source = self.tests_first_suite()
-        if suite:
-            try:
-                red_file(self.task["test_files"], suite, self.task.get("red_selector_kind", "legacy"))
-            except VerrunError:
-                suite = None
-        if not suite:
-            return self.tests_first_skip("the task names no suite that [quality.red] can run")
-        progress.say("[CHECK] New tests before implementation: the [quality.red] command runs on the tests-only "
-                     "candidate. This is not RED evidence, and a failure does not stop the task")
-        for record in self.quality_run(TESTS_FIRST_STAGE, suite, source):
-            if record not in self.data["gates"]:
-                self.data["gates"].append(record)
-        self.data.pop("tests_first_stale", None)
-        self.state.save()
-        return None
-
-    def tests_first_fact(self):
-        """The latest run of the new tests before implementation as one line, or None when there is none or the
-        tests were corrected since."""
-        if self.data.get("tests_first_stale"):
-            return None
-        gate = next((item for item in reversed(self.data["gates"]) if item.get("gate") == TESTS_FIRST), None)
-        return tests_first_fact_text(gate) if gate else None
 
     def diff_text(self, names=None):
         chunks, empty_files = [], []

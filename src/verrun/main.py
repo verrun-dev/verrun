@@ -7,7 +7,8 @@ if sys.version_info < (3, 11):
     sys.exit(f"Verrun needs Python 3.11 or newer. This is Python {sys.version.split()[0]}, the first python3 "
              "on your PATH. Install a newer one (on macOS: brew install python@3.13) and put it first on PATH.")
 
-import argparse
+from .commands import (AUTO_HELP, FAST_CALLS, STANDARD_CALLS, LARGE_SCOPE, FAST_EXTENDED, STANDARD_EXTENDED,
+                       DEFAULT_BUDGET, build_parser)
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -21,8 +22,8 @@ import termios
 import tomllib
 from uuid import uuid4
 
-from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
-               scope_mentions, suggest, ui, views, worktree, reverify)
+from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
+               suggest, ui, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review
 from . import scope_requests
 from .build_execution import BuildPermit, setup_digest
@@ -30,55 +31,14 @@ from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
 from .display import Display, VIEWERS
-from .intake import KINDS, PRIORITIES, duplicate_part, load_tasks, register
+from .intake import KINDS, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
-from .providers import ADAPTERS, NAMES, ProcessFailure, Providers, SignInRequired
+from .providers import NAMES, ProcessFailure, Providers, SignInRequired
 from .quality import Quality
 from .workflow import LimitReached, Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[2]  # a source checkout's top; of no interest once installed
-
-HELP = """\
-Verrun: from one sentence to a tested, reviewed change you approve. Automate the work, keep the control.
-
-Two commands to remember:
-  new "what you want"   start a task and answer its questions
-  status                where every task is, and the exact command that comes next
-
-With --auto, allow build checks once at the terminal before the first model call. Verrun can then
-approve the work through a local commit on verrun/ID. It stops when it needs your decision.
-
-Everyday:
-  new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
-  status [ID]           one task, or all of them
-  resume ID             continue a task that stopped
-  diff ID               the change, in the terminal or with --open in your diff viewer
-  commit ID             the approved change as one local commit on verrun/ID
-
-First time on this machine:
-  init                  read this repository, create your personal settings, check README.md and AGENTS.md
-  setup                 check the tools and write your personal settings
-  doctor                what is installed and what is missing
-  config                show or change a personal setting
-  models                which model runs which role
-
-Step by step, instead of answering the questions of new:
-  refine ID   show ID   approve ID   plan ID   review-plan ID   run ID
-
-More:
-  suggest [KIND]        up to three small tasks worth starting, found with one model call
-  check                 the build checks on the working tree, without a model call or a task
-  intake FILE           register a task from a text or Markdown file
-  list   backlog        every task on one line; the historical findings
-  report ID             the result, its checks, approvals and measurements (--compare-commit SHA)
-  reverify ID           create a new immutable verification attempt (--from-commit SHA)
-  worktree ID           the candidate as a folder for your IDE
-  run-all               run the open tasks in order
-  pause ID   cancel ID   close ID --delivered-by-hand
-
-Every command takes --help. Model calls need your yes; the build checks, Git and reports never call a model.
-"""
 
 
 def emit(value):
@@ -166,20 +126,6 @@ AUTO_STOPS = ("Stops for a person at: a specification that is not ready, scope o
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
 PERSON_RISKS = {"deep"}
-
-
-AUTO_HELP = ("ask once at the terminal to run build checks before the first model call, then automate "
-             "approvals through a local commit on verrun/ID. Unattended checks require OS isolation. "
-             "A change of existing test lines is asked of the owner at a terminal and stops the run elsewhere.")
-# Fast covers refinement, testing, implementation, review, a retry and both writers plus a re-review.
-# Standard also covers a security plan, its revision, independent reviews and a mixed correction.
-FAST_CALLS, STANDARD_CALLS = 8, 18
-# One extra pair of writers and a review on Fast, two rounds with both reviewers on Standard.
-LARGE_SCOPE = 4
-FAST_EXTENDED, STANDARD_EXTENDED = FAST_CALLS + 3, STANDARD_CALLS + 8
-DEFAULT_BUDGET = (f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} "
-                  f"({LARGE_SCOPE}+ files or security review: Fast {FAST_EXTENDED}, Standard {STANDARD_EXTENDED})")
-MAX_CALLS_HELP = f"with --auto: total model calls including retries and corrections (defaults: {DEFAULT_BUDGET})"
 
 
 def calls_ahead(flow, planned=None):
@@ -926,159 +872,6 @@ def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
     return info
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"verrun {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
-                                     help=argparse.SUPPRESS)
-    technical = "also show hashes, paths and timings"
-    machine = "print one JSON document instead of text"
-    server = commands.add_parser("serve", help="serve task status, events, diffs and approval previews")
-    server.add_argument("--stdio", action="store_true", required=True)
-    sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
-    sub.add_argument("--accept-proposal", action="store_true",
-                     help="write a single proposed build configuration without asking. Multiple matches require "
-                          "a choice in a terminal. The proposal is printed first and no check runs")
-    sub.add_argument("--review-checks", action="store_true",
-                     help="show how the accepted checks in .verrun/verrun.toml differ from what init proposes today, "
-                          "and change them only with a yes. Runs no command of the project and calls no model")
-    sub.add_argument("--json", action="store_true", help="with --review-checks: print the differences as one JSON "
-                                                         "document and never ask")
-    setup_parser = commands.add_parser("setup", help="check this machine and create personal settings")
-    setup_parser.add_argument("--provider", choices=sorted(ADAPTERS),
-                              help="use one signed-in provider for every role, with separate review sessions")
-    doctor = commands.add_parser("doctor", help="check tools, providers and configuration")
-    doctor.add_argument("--json", action="store_true", help=machine)
-    doctor.add_argument("--verbose", action="store_true", help="show full paths to installed tools")
-    doctor.add_argument("--auth", action="store_true",
-                        help="also ask each configured provider's CLI whether it is signed in (no model call)")
-    commands.add_parser(
-        "check", help="run the build checks on the working tree: no model call, no task").add_argument(
-        "--json", action="store_true", help=machine)
-    suggestions = commands.add_parser(
-        "suggest", help="one model call that proposes small tasks backed by evidence in the code and its history")
-    suggestions.add_argument("type", nargs="?", metavar="TYPE", help="only this kind: " + ", ".join(sorted(KINDS)))
-    suggestions.add_argument("--path", metavar="FOLDER", help="only tasks inside this folder of the repository")
-    suggestions.add_argument("--json", action="store_true", help=machine)
-    suggestions.add_argument("--subscription-only", action="store_true",
-                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
-    suggestions.add_argument("--authorize-claude", action="store_true",
-                             help="for this command only: authorize this Claude account (setup saves it for the project)")
-    commands.add_parser("list", help="all tasks, one line each").add_argument(
-        "--json", action="store_true", help=machine)
-    status = commands.add_parser("status", help="where each task is and what to run next")
-    status.add_argument("task", nargs="?")
-    status.add_argument("--verbose", action="store_true", help=technical)
-    status.add_argument("--json", action="store_true", help=machine)
-    commands.add_parser("backlog", help="the historical findings and the task list")
-    commands.add_parser("config", help="show or change your personal settings").add_argument(
-        "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
-        help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
-             "or: worktree on|off")
-    models = commands.add_parser("models")
-    models.add_argument("--pipeline")
-    models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
-    for name in ("new", "intake"):
-        sub = commands.add_parser(name, usage=f'{cli()} new [KIND] "DESCRIPTION" [options]' if name == "new" else None)
-        if name == "new":
-            sub.add_argument("words", nargs="+", metavar='[KIND] "DESCRIPTION"',
-                             help=f"what you want, in quotes; KIND is feature unless you name one of: "
-                                  f"{', '.join(sorted(KINDS))}")
-        else:
-            sub.add_argument("file", type=Path)
-            sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
-        sub.add_argument("--priority", choices=sorted(PRIORITIES))
-        sub.add_argument("--depends-on", action="append", default=[])
-        if name == "new":
-            sub.add_argument("--subscription-only", action="store_true",
-                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
-            sub.add_argument("--authorize-claude", action="store_true",
-                             help="for this command only: authorize this Claude account (setup saves it for the project)")
-            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
-            sub.add_argument("--non-interactive", dest="interactive", action="store_false", default=None,
-                             help="register only. With --auto, unattended builds require enforced OS isolation")
-            sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
-            sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
-            sub.add_argument("--check", action="store_true", help=CHECK_HELP)
-    for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
-                 "run-all", "report", "reverify", "pause", "cancel", "close"):
-        sub = commands.add_parser(name)
-        if name != "run-all":
-            sub.add_argument("task", nargs="?" if name == "report" else None)
-        else:
-            sub.add_argument("--priority", choices=sorted(PRIORITIES))
-        sub.add_argument("--pipeline")
-        if name in {"show", "report", "approve", "run", "resume", "refine"}:
-            sub.add_argument("--verbose", action="store_true", help=technical)
-        if name in {"show", "diff", "report", "reverify"}:
-            sub.add_argument("--json", action="store_true", help=machine)
-        if name == "reverify":
-            sub.add_argument("--from-commit", required=True, metavar="SHA",
-                             help="verify a local commit without changing the historical task")
-        if name == "report":
-            sub.add_argument("--last", type=int, metavar="N", help="with --stats, count the N most recently active tasks")
-            report_mode = sub.add_mutually_exclusive_group()
-            report_mode.add_argument("--stats", action="store_true",
-                                     help="totals over every saved task, from the saved state only; takes no task ID")
-            report_mode.add_argument("--debug", action="store_true",
-                                     help="inspect saved checkpoint counts, stops and open IDs without writing a report")
-            report_mode.add_argument("--compare-commit", metavar="SHA",
-                                     help="compare a local commit with the task's saved candidate and GREEN evidence")
-        if name == "show":
-            sub.add_argument("--plan", action="store_true", help="show the current plan instead of the specification")
-        if name == "diff":
-            sub.add_argument("--side-by-side", action="store_true", help="two columns; needs delta")
-            sub.add_argument("--stat", action="store_true", help="only the changed files and line counts")
-            sub.add_argument("--open", action="store_true",
-                             help=f"show the changes in your preferred diff viewer ({cli()} config)")
-            sub.add_argument("--viewer", choices=sorted(VIEWERS), help="use this viewer for this one command")
-        if name == "worktree":
-            sub.add_argument("--open", action="store_true", help=f"open the worktree in your editor ({cli()} config)")
-            sub.add_argument("--remove", action="store_true",
-                             help="remove the worktree, unless it holds changes Verrun did not write")
-        if name == "commit":
-            sub.add_argument("--message", help="the first line of the commit message instead of the generated one")
-        if name == "close":
-            sub.add_argument("--delivered-by-hand", action="store_true",
-                             help="record that you finished this task yourself; it ends as cancelled does")
-            sub.add_argument("--commit", metavar="SHA", help="the commit you made by hand; it must be in this repository")
-        if name in {"refine", "plan", "review-plan", "run", "resume", "run-all", "reverify"}:
-            if name != "reverify":
-                sub.add_argument("--dry-run", action="store_true")
-            sub.add_argument("--subscription-only", action="store_true",
-                             help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
-            sub.add_argument("--authorize-claude", action="store_true",
-                             help="for this command only: authorize this Claude account (setup saves it for the project)")
-            sub.add_argument("--retry-agent", action="store_true", help="request a fresh result instead of a cached artifact")
-        if name in {"run", "resume"}:
-            group = sub.add_mutually_exclusive_group()
-            group.add_argument("--interactive", dest="interactive", action="store_true", default=None)
-            group.add_argument("--non-interactive", dest="interactive", action="store_false")
-            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
-            sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
-        if name == "refine":
-            sub.add_argument("--provider", choices=sorted(ADAPTERS))
-            sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
-            sub.add_argument("--check", action="store_true", help=CHECK_HELP)
-        if name in {"run", "resume"}:
-            sub.add_argument("--provider", choices=sorted(ADAPTERS),
-                             help="run the remaining model stages of this task on this signed-in provider; "
-                                  "remembered for the task, and for claude it also authorizes Claude")
-            sub.add_argument("--model", help="model for --provider instead of its default_model")
-        if name == "resume":
-            sub.add_argument("--from-commit", metavar="SHA",
-                             help="review a local commit on the approved baseline and verify it as a manual proposal")
-            sub.add_argument("--recheck", action="store_true",
-                             help="after failed build checks, build the same candidate again without a model call")
-        if name == "approve":
-            approval = sub.add_mutually_exclusive_group()
-            approval.add_argument("--baseline", action="store_true")
-            approval.add_argument("--lessons", action="store_true",
-                                  help="review and confirm repository lessons from a completed task")
-    return parser
-
-
 def new_request(words):
     """The kind and the sentence of `new`: `new "sentence"` is a feature, `new bug "sentence"` names the kind."""
     usage = (f'Use: {cli()} new "what you want", or {cli()} new KIND "what you want" with KIND one of '
@@ -1099,11 +892,6 @@ def flow_for(root, cfg, task, state, args):
     flow = Workflow(root, cfg, task, state, providers, quality)
     flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not quality.require_permit
     return flow
-
-
-CHECK_HELP = "run the project's checks before the first model call, and stop without a model call when they fail"
-NO_CHECK_HELP = ("do not run the project's checks before the first model call; remembered for the task. "
-                 "Use it to work on a failing build itself")
 
 
 def check_cache(root, cfg):

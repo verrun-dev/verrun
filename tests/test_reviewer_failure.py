@@ -142,7 +142,7 @@ class ReviewerFailureTest(unittest.TestCase):
         with redirect_stdout(StringIO()):
             self.refined()
             self.flow.approve("baseline", self.confirm)
-            with patch("verrun.workflow.ThreadPoolExecutor", ReviewPool), self.assertRaises(KeyboardInterrupt):
+            with patch("verrun.workflow_reviews.ThreadPoolExecutor", ReviewPool), self.assertRaises(KeyboardInterrupt):
                 self.flow.advance()
         self.assertTrue(self.providers.cancel.is_set(), "Ctrl-C sets the cancel flag")
         self.assertEqual(sorted(self.providers.cancelled), ["architect", "security_reviewer"],
