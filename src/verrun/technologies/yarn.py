@@ -16,7 +16,7 @@ TEST_PATTERN_RX = re.compile(r"\.(test|spec)\.(?:[cm]?[jt]sx?)$")
 RUNNER_CONFIG = re.compile(r"(?:vite|vitest)\.config\.[cm]?[jt]s")
 DEFAULT_BUILD_DIRS = ("node_modules", "coverage")
 CACHE = ".yarn/cache/"
-BUILD_PATHS = (".yarn/install-state.gz", ".yarn/unplugged/", "reports/")
+BUILD_PATHS = (".yarn/install-state.gz", ".yarn/unplugged/")
 PNP_FILES = (".pnp.cjs", ".pnp.loader.mjs", ".pnp.data.json")
 YARN_CONFIG_FILES = ("package.json", "tsconfig.json", ".yarnrc.yml")
 INSTALL_FAILURE_OUTPUT = ("ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "YN0028")
@@ -155,14 +155,17 @@ def recognise(root, names, read, project, tracked):
     cache_env = []
     if not zero_install:
         cache_env.append('YARN_CACHE_FOLDER = "yarn"')
-        if berry:
-            # Berry's global cache ignores YARN_CACHE_FOLDER. PnP needs its archives
-            # after the install command's temporary HOME has been removed.
-            cache_env.append('YARN_GLOBAL_FOLDER = "yarn-global"')
+    if berry:
+        # Even a repository tracking archives may still use Berry's default global
+        # cache. Keep it available after the install step loses its temporary HOME.
+        cache_env.append('YARN_GLOBAL_FOLDER = "yarn-global"')
     cache_env.append('COREPACK_HOME = "corepack"')
     build_paths = [*cache_output, *BUILD_PATHS]
     if berry:
+        build_paths.append(".yarn/build-state.yml")
         build_paths.extend("./" + name for name in PNP_FILES)
+    outputs = ["node_modules/", *(name.removeprefix("./") for name in build_paths)]
+    build_paths.append("reports/")
     install_flag = "--immutable" if berry else "--frozen-lockfile" if locked else "--pure-lockfile"
     install_argv = ["yarn", "install", install_flag]
     red_argv = ["yarn", "vitest", "run", "{test_file}", "--reporter=junit", "--outputFile=reports/red.xml"]
@@ -174,8 +177,10 @@ def recognise(root, names, read, project, tracked):
         *runner_configs, *(name for name in tests if "/" not in name), "yarn.lock",
     ]))
     prefixes = [top + "/" for top in dict.fromkeys([*production, *test_dirs])]
-    if any(path.startswith(".yarn/releases/") for path in tracked):
-        prefixes.append(".yarn/releases/")
+    for prefix in (".yarn/releases/", ".yarn/patches/", ".yarn/plugins/"):
+        if artifacts := sorted(name for name in tracked if name.startswith(prefix)):
+            prefixes.append(prefix)
+            inputs.extend(artifacts)
     if zero_install:
         prefixes.append(CACHE)
     docs = ["README.md", *existing(root, ("AGENTS.md", "CHANGELOG.md"))]
@@ -191,7 +196,7 @@ def recognise(root, names, read, project, tracked):
         'name = "YARN-INSTALL"',
         f"argv = {array(install_argv)}",
         f"inputs = {array(inputs)}",
-        f"outputs = {array(['node_modules/', *cache_output])}",
+        f"outputs = {array(outputs)}",
         f"failure_output = {array(list(INSTALL_FAILURE_OUTPUT))}",
         "",
         "[quality.red]",

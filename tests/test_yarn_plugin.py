@@ -172,6 +172,37 @@ class YarnPluginTest(unittest.TestCase):
         self.assertEqual(len(set(homes)), 2)
         self.assertFalse(any(home.exists() for home in homes))
 
+    def test_berry_with_tracked_cache_keeps_global_folder_even_without_yarnrc(self):
+        root = self.berry_repository()
+        (root / ".yarn/cache").mkdir(parents=True)
+        (root / ".yarn/cache/pkg.zip").write_bytes(b"PK")
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        quality = load_config(root / initialize.SHARED)["quality"]
+        self.assertEqual(quality["cache_env"]["YARN_GLOBAL_FOLDER"], "yarn-global")
+        self.assertNotIn("YARN_CACHE_FOLDER", quality["cache_env"])
+        self.assertNotIn(".yarn/cache/", quality["prepare"][0]["outputs"])
+
+    def test_berry_install_protects_tracked_inputs_and_declares_only_its_own_outputs(self):
+        root = self.berry_repository()
+        paths = [".yarn/releases/berry.cjs", ".yarn/patches/pkg.patch", ".yarn/plugins/pkg.cjs"]
+        for name in paths:
+            (root / name).parent.mkdir(parents=True)
+            (root / name).write_text("input")
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        cfg = load_config(root / initialize.SHARED)
+        quality = cfg["quality"]
+        prepare, = quality["prepare"]
+        for name in paths:
+            self.assertIn(name, prepare["inputs"])
+            self.assertIn(str(Path(name).parent) + "/", cfg["workspace"]["prefixes"])
+            self.assertFalse(build_output(name, quality["build_directories"]))
+        self.assertIn(".yarn/build-state.yml", quality["build_paths"])
+        for output in (".yarn/install-state.gz", ".yarn/build-state.yml", ".yarn/unplugged/", ".pnp.cjs",
+                       ".pnp.data.json", ".pnp.loader.mjs", "node_modules/"):
+            self.assertIn(output, prepare["outputs"])
+        for forbidden in (".yarn/", ".yarn/patches/", ".yarn/plugins/", "reports/"):
+            self.assertNotIn(forbidden, prepare["outputs"])
+
     def test_berry_first_install_may_create_parents_of_build_paths_but_not_other_files(self):
         root = self.berry_repository()
         self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
@@ -183,6 +214,7 @@ class YarnPluginTest(unittest.TestCase):
             if label == "YARN-INSTALL":
                 (cwd / ".yarn").mkdir()
                 (cwd / ".yarn/install-state.gz").write_bytes(b"install state")
+                (cwd / ".yarn/build-state.yml").write_text("built")
                 (cwd / ".pnp.cjs").write_text("// generated")
                 if extra:
                     (cwd / extra).write_text("unexpected")
@@ -222,7 +254,7 @@ class YarnPluginTest(unittest.TestCase):
             self.assertEqual((cwd / archive).read_bytes(), (root / archive).read_bytes())
             self.assertFalse((cwd / ".yarn/cache/local.zip").exists())
             self.assertNotIn("YARN_CACHE_FOLDER", env)
-            self.assertNotIn("YARN_GLOBAL_FOLDER", env)
+            self.assertEqual(Path(env["YARN_GLOBAL_FOLDER"]), local / "cache/yarn-global")
             (cwd / archive).write_bytes(b"replaced")
             return ProcessResult(argv, 0, 0.01, "", "")
 
