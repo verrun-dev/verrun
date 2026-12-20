@@ -4,10 +4,12 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
+import venv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import initialize, plugin_contract, proposal
+from verrun import initialize, onboarding, plugin_contract, proposal
 from verrun.technologies import gradle, pytest
 
 
@@ -58,6 +60,45 @@ class StarterChecks(unittest.TestCase):
         green, = settings["quality"]["checks"]
         self.assertEqual(green["argv"][:4], ["python3", "-B", "-m", "pytest"])
         self.assertEqual(green["argv"][-2:], ["--junitxml=build/tests.xml", "tests"])
+
+    def doctor_settings(self):
+        self.project(pytest)
+        quality = dict(self.settings()["quality"], java_versions=[])
+        return {"quality": quality, "verrun": {}, "pipelines": {}, "roles": {}, "providers": {"fake": {}}}
+
+    def test_doctor_looks_for_the_module_in_the_selected_python_without_importing_it(self):
+        cfg = self.doctor_settings()
+        env = self.root / ".venv"
+        venv.EnvBuilder(symlinks=True, with_pip=False).create(env)
+        interpreter = str(env / "bin/python3")
+        which = {"git": "/bin/git", "python3": interpreter}.get
+        self.write("pytest.py", 'raise AssertionError("project code")\n')
+        with patch.object(onboarding, "capabilities", return_value=("/fake/provider", "1.0")):
+            missing = onboarding.survey(self.root, cfg, which)
+            self.assertFalse(onboarding.ready(missing))
+            self.assertIsNone(missing["build"]["python3 -m pytest"])
+            self.assertIn("python3 -m pytest MISSING", onboarding.doctor_text(self.root, missing))
+            site, = (env / "lib").glob("python*/site-packages")
+            (site / "pytest.py").write_text('raise AssertionError("do not import the module")\n')
+            found = onboarding.survey(self.root, cfg, which)
+            self.assertTrue(onboarding.ready(found))
+            self.assertEqual(found["build"]["python3 -m pytest"], interpreter)
+
+    def test_doctor_probes_only_once_and_never_passes_project_arguments_to_python(self):
+        cfg = self.doctor_settings()
+        which = {"git": "/bin/git", "python3": "/opt/bin/python3"}.get
+        with patch.object(onboarding, "capabilities", return_value=("/fake/provider", "1.0")), \
+                patch.object(onboarding, "metadata", side_effect=onboarding.Blocked("timed out")) as probe:
+            found = onboarding.survey(self.root, cfg, which)
+        self.assertFalse(onboarding.ready(found))
+        probe.assert_called_once()
+        command, cwd = probe.call_args.args
+        self.assertEqual(command[0], "/opt/bin/python3")
+        self.assertIn("-I", command)
+        self.assertIn("-c", command)
+        self.assertNotIn("-m", command)
+        self.assertNotIn("--junitxml=build/tests.xml", command)
+        self.assertNotEqual(Path(cwd), self.root)
 
     def test_gradle_starter_uses_installed_gradle_and_java_17(self):
         files = self.project(gradle)

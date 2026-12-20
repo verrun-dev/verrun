@@ -905,10 +905,12 @@ class DoctorTest(unittest.TestCase):
         cfg["quality"]["checks"].append({"name": "LINT", "argv": ["ruff", "check"],
                                          "reports": {"lint": "build/lint.xml"}})
         with tempfile.TemporaryDirectory() as folder, patch("verrun.onboarding.capabilities",
-                                                            return_value={"ok": False, "detail": "not installed"}):
+                                                            return_value={"ok": False, "detail": "not installed"}), \
+                patch("verrun.onboarding.metadata", return_value=ProcessResult([], 0, 0, "", "")):
             found = onboarding.survey(Path(folder), cfg, {"git": "/bin/git", "python3": "/bin/python3"}.get)
             text = onboarding.doctor_text(Path(folder), found)
-        self.assertEqual(found["build"], {"python3": "/bin/python3", "ruff": None, "java": {}})
+        self.assertEqual(found["build"], {"python3": "/bin/python3", "python3 -m pytest": "/bin/python3",
+                                          "ruff": None, "java": {}})
         self.assertFalse(onboarding.healthy(found), "a program a check starts is missing")
         self.assertIn("ruff     MISSING · install ruff for the configured check", text)
         self.assertNotIn("mvn", text)

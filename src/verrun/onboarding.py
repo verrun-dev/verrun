@@ -1,6 +1,6 @@
 """Environment checks and first-time setup: what is installed, what is missing, what to do about it.
 
-Version and help probes only. Nothing here calls a model, reads a credential or changes a setting
+Version, help and module checks only. Nothing here calls a model, reads a credential or changes a setting
 without the developer's explicit yes. Outside the policy hash.
 """
 import json
@@ -169,6 +169,39 @@ def repository_state(root):
     return {"commit": commit, "tasks": tasks}
 
 
+def build_programs(root, quality, which):
+    """Find build programs and the installed modules invoked directly with Python's -m option."""
+    programs = {name: which(name) for name in check_programs(quality)}
+    commands = [*quality["checks"], quality["red"], *quality.get("prepare", []), *quality.get("derived", [])]
+    for command in commands:
+        program, *args = command["argv"]
+        if not re.fullmatch(r"python(?:3(?:\.\d+)?)?", program) or "-m" not in args:
+            continue
+        index = args.index("-m")
+        if index + 1 == len(args) or any(not arg.startswith("-") or arg in {"-c", "--"} for arg in args[:index]):
+            continue
+        module = args[index + 1]
+        label = f"{program} -m {module}"
+        executable = programs.get(program)
+        # A dotted name would import its parent. Never run the project's arguments or import its code.
+        if not executable or label in programs or not module.isidentifier() or module in sys.stdlib_module_names:
+            continue
+        programs[label] = None
+        try:
+            path = Path(executable)
+            if not path.is_absolute() or path.resolve().is_relative_to(root.resolve()):
+                continue
+            # Preserve the virtual environment's interpreter path. -I excludes the CWD, PYTHONPATH and user site.
+            probe = "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)"
+            with tempfile.TemporaryDirectory() as folder:
+                result = metadata([executable, "-I", "-B", "-c", probe, module], Path(folder))
+            if result.code == 0:
+                programs[label] = executable
+        except (OSError, VerrunError):
+            pass
+    return programs
+
+
 def survey(root, cfg, which=shutil.which, *, auth=False):
     """What this machine has, as data: doctor prints it, setup acts on it, --json returns it.
 
@@ -193,7 +226,7 @@ def survey(root, cfg, which=shutil.which, *, auth=False):
         "required": {name: which(name) for name in ("git",)},
         "providers": providers,
         # The programs the configured checks start by name, and the JDKs they name.
-        "build": {**{name: which(name) for name in check_programs(cfg["quality"])},
+        "build": {**build_programs(root, cfg["quality"], which),
                   "java": {str(v): (runtimes[v][1] if v in runtimes else None) for v in required}},
         # A source file where the checks may write: no task could be verified, so it is said before one starts.
         "source_problem": source_problem(root, cfg),
@@ -306,7 +339,7 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
         message = ui.wrap("MISSING · " + progress.printable(missing), indent=" " * len(prefix))
         return prefix + ui.style(message[len(prefix):], progress.RED)
 
-    lines = [ui.header("doctor", root, "Version and help probes only. No model call or account usage check."),
+    lines = [ui.header("doctor", root, "Version, help and module checks only. No model call or account usage check."),
              "", ui.heading("Required"), line("python", found["python"]),
              line("git", binary(found["required"]["git"]), "install Git"),
              "", ui.heading("AI providers (at least one signed-in official CLI)")]
@@ -330,8 +363,11 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
     if not found["build"]["java"] and len(found["build"]) == 1:
         lines.append(ui.wrap("none configured: this project's verrun.toml does not say how to build and test it",
                              indent="  "))
-    lines += [line(name, binary(path), INSTALL.get(name, f"install {name} for the configured check"))
-              for name, path in found["build"].items() if name != "java"]
+    for name, path in found["build"].items():
+        if name != "java":
+            python, separator, module = name.partition(" -m ")
+            hint = f"install {module} for {python}" if separator else f"install {name} for the configured check"
+            lines.append(line(name, binary(path), INSTALL.get(name, hint)))
     lines += [line(f"java {version}", detail, "install this JDK to verify candidates")
               for version, detail in found["build"]["java"].items()]
     if found.get("source_problem"):
