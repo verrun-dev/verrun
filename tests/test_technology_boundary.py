@@ -13,6 +13,7 @@ PACKAGE = ROOT / "src/verrun"
 # One hit per matching line. Lower these limits as decisions leave the controller.
 LIMITS = {
     "check.py": 2,
+    "evidence/__init__.py": 1,  # built-in report reader registration
     "classification.py": 1,
     "core.py": 4,
     "initialize.py": 14,

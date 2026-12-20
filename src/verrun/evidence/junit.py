@@ -5,9 +5,10 @@ import json
 import re
 from xml.etree import ElementTree as ET
 
-from . import CaseId, Counts, InvalidEvidence, ReportEvidence, SuiteEvidence, TestCase
+from . import CaseId, Counts, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
 
 
+DEFAULT_FORMAT = "junit"
 COUNTERS = ("tests", "failures", "errors", "skipped")
 STATUSES = {"failure", "error", "skipped"}
 MESSAGE_MAX = 4000
@@ -116,11 +117,10 @@ def read_suites(element, module, failure_text, report_identity, parents=()):
     name = "@" + json.dumps(path, ensure_ascii=False) if parents or part.startswith("@[") else part
     cases = tuple(read_case(case, name, module, failure_text, report_identity, element)
                   for case in element.findall("testcase"))
-    counts = Counts(len(cases), sum(case.status == "failure" for case in cases),
-                    sum(case.status == "error" for case in cases), sum(case.status == "skipped" for case in cases))
+    direct = counted_suite(name, cases)
     children = element.findall("testsuite")
-    suites = [SuiteEvidence(name, counts, cases)] if cases or not children else []
-    total = counts
+    suites = [direct] if cases or not children else []
+    total = direct.counts
     for child in children:
         nested, aggregate = read_suites(child, module, failure_text, report_identity, path)
         suites.extend(nested)
@@ -140,11 +140,6 @@ def validate_structure(node):
                 raise InvalidEvidence("Unexpected or unowned testcase, suite or outcome")
 
 
-class NoDoctype(ET.TreeBuilder):
-    def doctype(self, name, pubid, system):
-        raise InvalidEvidence("DOCTYPE is not permitted in test evidence")
-
-
 class JUnitParser:
     def __init__(self, failure_text="attribute", report_identity="default"):
         self.failure_text = failure_text
@@ -153,7 +148,7 @@ class JUnitParser:
     def parse(self, data: bytes, *, module: str = "") -> ReportEvidence:
         try:
             root = ET.fromstring(data, parser=ET.XMLParser(target=NoDoctype()))
-        except ET.ParseError as error:
+        except (ET.ParseError, ValueError, LookupError) as error:
             raise InvalidEvidence("Malformed XML") from error
         validate_structure(root)
         if root.tag not in {"testsuite", "testsuites"}:
