@@ -1352,7 +1352,20 @@ def verified_delivery(flow):
     return None
 
 
-def auto_result(flow):
+def offer_lessons(flow):
+    """An optional owner decision after delivery cannot change a successful command's exit status."""
+    def confirm(question):
+        return terminal_answer(question).strip().lower() == "y" and at_terminal() and not ui.in_ci()
+
+    try:
+        if flow.data.get("learning_candidates") and not ui.in_ci() and at_terminal():
+            lesson_review.publish(flow, confirm, inline=True)
+    except (KeyboardInterrupt, EOFError, VerrunError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        progress.say(f"\n[VERRUN] Lesson review interrupted. The commit stands. "
+                     f"Review later with {cli()} approve {flow.task['id']} --lessons")
+
+
+def auto_result(flow, *, interactive=False):
     """How an automatic run ended: 0 with the candidate committed on its branch, otherwise STOPPED."""
     key = flow.task["id"]
     try:
@@ -1362,6 +1375,8 @@ def auto_result(flow):
     if made:
         progress.say(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
                      "Nothing was merged or pushed: read it, then merge it yourself.")
+        if interactive:
+            offer_lessons(flow)
         return 0
     detail = (f"Could not verify the approved commit on {commit.branch(key)}. Inspect it with {views.command(flow, 'report')}."
               if flow.data["stage"] == "COMPLETED" else "See Next above.")
@@ -2077,12 +2092,16 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 if flow.data["stage"] == "COMPLETED":
                     break  # nothing is left to run, and the stage hook would write a worktree the commit just removed
                 flow.advance()
+            # The status view refreshes the run list in memory. Lesson publication checks the exact
+            # task state saved with the commit, including its original run list.
+            saved_runs = flow.data["runs"]
             flow.collect_runs()
             describe(flow, verbose=verbose)
             if flow.data["stage"] == "COMPLETED" and worktree.exists(root, state.directory, task["id"]):
                 print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
             if auto:
-                code = auto_result(flow)
+                flow.data["runs"] = saved_runs
+                code = auto_result(flow, interactive=auto.person)
                 not_committed(flow)
                 return code
             not_committed(flow)

@@ -65,7 +65,7 @@ class LessonReviewTest(unittest.TestCase):
                 "implementation_files": ["README.md"]})
         return Workflow(self.root, cfg, task, state, self.reviewer, None)
 
-    def completed(self):
+    def completed(self, *, approve=True):
         flow = self.flow()
         flow.prepare()
         flow.approve("baseline", lambda *_: True)
@@ -76,6 +76,9 @@ class LessonReviewTest(unittest.TestCase):
                                  "evidence": "green-evidence-1"}])
         with patch.object(flow, "quality_summary", return_value="passed"):
             flow.implement("FINAL_REVIEW")
+        if not approve:
+            flow.grant(flow.planned_calls())
+            return flow
         flow.approve("final", lambda *_: True)
         self.assertEqual(flow.data["stage"], "COMPLETED")
         return flow
@@ -89,6 +92,90 @@ class LessonReviewTest(unittest.TestCase):
 
     def add(self, title, roles, paths=(), rule="Use sample totals."):
         return lessons.record_lesson(self.root, task_id="F001", title=title, rule=rule, roles=roles, paths=paths)
+
+    def auto_result(self, flow, *answers, terminal=True, ci=False, interactive=True, delivered=True):
+        with patch.object(app, "at_terminal", return_value=terminal), \
+                patch.object(app.ui, "in_ci", return_value=ci), \
+                patch.object(app, "terminal_answer", side_effect=answers) as ask, \
+                patch.object(app, "verified_delivery", return_value="a" * 40 if delivered else None):
+            self.assertEqual(app.auto_result(flow, interactive=interactive), 0 if delivered else app.STOPPED)
+            return [call.args[0] for call in ask.call_args_list]
+
+    def test_interactive_auto_offers_the_diff_only_after_verified_delivery(self):
+        flow = self.completed(approve=False)
+        tip = "b" * 40
+        plan = dict(existing=None, branch=f"verrun/{KEY}", base="a" * 40, files=["README.md"],
+                    message="Example", position="Ready")
+        status = dict(content="match", candidate=flow.candidate_hash(), green="recorded",
+                      final_review="APPROVED", final_approval="recorded")
+
+        def answer(question):
+            self.assertEqual(self.flow().data["engine_commit"]["sha"], tip)
+            self.assertFalse(self.file.exists())
+            return "y"
+
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app.Auto, "allow_builds", return_value=True), \
+                patch.object(app, "terminal_answer", side_effect=answer) as ask, \
+                patch.object(app.commit, "available", return_value=None), \
+                patch.object(app.commit, "plan", return_value=plan), patch.object(app.commit, "create", return_value=tip), \
+                patch.object(app.commit, "text", return_value=tip), patch.object(app.commit, "compare", return_value=status), \
+                patch.object(app, "mirror"), patch.object(app.worktree, "exists", return_value=False), \
+                patch.object(app.Providers, "invoke", side_effect=AssertionError("unexpected provider call")):
+            self.assertEqual(app.main(["run", KEY, "--auto", "--subscription-only"], self.root), 0)
+            ask.assert_called_once()
+            self.assertEqual(app.main(["resume", KEY, "--auto", "--subscription-only"], self.root), 0)
+            ask.assert_called_once()
+        (diff,) = ask.call_args.args
+        self.assertIn("+++ b/.verrun/lessons.toml", diff)
+        self.assertIn("+rule = " + json.dumps(CANDIDATE["rule"]), diff)
+        self.assertEqual(self.flow().data["learning_candidates"][0]["status"], "accepted")
+        self.assertEqual(self.file.read_text(), "\n".join(
+            line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")) + "\n")
+
+    def test_inline_offer_excludes_retirement_and_duplicates_even_with_usage(self):
+        self.add("Used", ["code_reviewer"])
+        self.add("Unused", ["developer"])
+        flow = self.completed()
+        before = self.file.read_bytes()
+        (question,) = self.auto_result(flow, "n")
+        self.assertNotIn("retired", question)
+        self.assertIn("+uses = 1", question)
+        self.assertIn(CANDIDATE["rule"], question)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.add("Other title", ["refiner"], rule=CANDIDATE["rule"].upper())
+        before = self.file.read_bytes()
+        self.assertEqual(self.auto_result(flow), [])
+        self.assertEqual(self.file.read_bytes(), before)
+        (retire, review) = self.approve("y", "n")
+        self.assertIn("retirement", retire)
+        self.assertIn('+status = "retired"', review)
+
+    def test_no_inline_review_for_ci_pipes_old_deliveries_or_no_pending_candidates(self):
+        flow = self.completed()
+        for options in ({"ci": True}, {"terminal": False}, {"interactive": False}, {"delivered": False}):
+            with self.subTest(options=options):
+                self.assertEqual(self.auto_result(flow, **options), [])
+        flow.data["learning_candidates"][0]["status"] = "accepted"
+        flow.state.save()
+        self.assertEqual(self.auto_result(flow), [])
+        self.assertFalse(self.file.exists())
+
+    def test_declining_lost_terminal_and_save_errors_leave_the_delivery_successful(self):
+        flow = self.completed()
+        before = flow.state.file.read_bytes()
+        for response in ("", "\n", "n", "approve", KeyboardInterrupt(), EOFError(), Blocked("No terminal")):
+            with self.subTest(response=response):
+                self.assertEqual(len(self.auto_result(flow, response)), 1)
+                self.assertFalse(self.file.exists())
+                self.assertEqual(flow.state.file.read_bytes(), before)
+        with patch.object(lessons, "save_lessons", side_effect=OSError("storage unavailable")):
+            self.assertEqual(len(self.auto_result(flow, "y")), 1)
+        self.assertEqual(flow.state.file.read_bytes(), before)
+        self.assertFalse(self.file.exists())
+        self.assertIn("commit stands", self.output.getvalue())
+        self.approve("y")
+        self.assertEqual(lessons.load_lessons(self.root)[0]["rule"], CANDIDATE["rule"])
 
     def test_role_and_path_selection_are_bounded_and_pinned_across_resume(self):
         self.add("Discovery", ["refiner"], ["src/"])

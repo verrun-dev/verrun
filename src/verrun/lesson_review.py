@@ -75,20 +75,23 @@ def read_source(root):
     return path.read_bytes() if path.exists() else None
 
 
-def publish(flow, confirm):
+def publish(flow, confirm, *, inline=False):
     """Review the exact file change, then serialize the final check and atomic write across tasks."""
     data, key = flow.data, flow.task["id"]
     require(data["stage"] == "COMPLETED", "Only a completed task can publish repository lessons")
     flow.prepare(write=False)
     require(flow.has_approval("final") and data.get("verified_candidate") == flow.candidate_hash(),
             "The final approval no longer matches this candidate")
+    pending = [item for item in data.get("learning_candidates", []) if item.get("status") == "pending"]
+    if inline and not pending:
+        return False
     before_state = flow.state.file.read_bytes()
     require(json.loads(before_state) == data, "The task changed before review. Start again.")
     before = read_source(flow.root)
     entries = read(flow.root)
     used = usage(data, entries)
     draft = lessons.mark_lessons_used(entries, used, task_id=key)
-    stale = lessons.stale_lessons(draft, current_task=key)
+    stale = [] if inline else lessons.stale_lessons(draft, current_task=key)
     if stale:
         listed = "\n".join(f"  {item['id']} · {item['title']} · {item['rule']}" for item in stale)
         if confirm(f"\nNo recorded use in {lessons.STALE_TASK_WINDOW} tasks\n{listed}\n"
@@ -96,17 +99,24 @@ def publish(flow, confirm):
             for item in stale:
                 lessons.retire_lesson(flow.root, item["id"], draft=draft)
 
-    pending = [item for item in data.get("learning_candidates", []) if item.get("status") == "pending"]
     require(all(item.get("task_id") == key for item in pending), "A learning candidate belongs to another task")
     proposals = validate_learning([{"title": item.get("title"), "rule": item.get("rule")} for item in pending])
     paths = sorted(set(flow.task["test_files"] + flow.task["implementation_files"]))
     accepted = []
+    # Rewording a title or changing whitespace does not warrant another offer after delivery.
+    def rule_text(entry):
+        return " ".join(entry["rule"].casefold().split())
+
     for item, proposal in zip(pending, proposals):
+        if inline and any(rule_text(old) == rule_text(proposal) for old in draft):
+            continue
         if any(old["status"] == "active" and old["title"].casefold() == proposal["title"].casefold()
                and old["rule"].casefold() == proposal["rule"].casefold() for old in draft):
             continue
         lessons.record_lesson(flow.root, task_id=key, **proposal, roles=STAGE_ROLES, paths=paths, draft=draft)
         accepted.append(item)
+    if inline and not accepted:
+        return False  # usage and retirement alone are reviewed only with approve --lessons
     if draft == entries:
         progress.say("[VERRUN] No lesson changes to publish.")
         return False
@@ -117,8 +127,9 @@ def publish(flow, confirm):
                                   "a/" + lessons.LESSONS_PATH, "b/" + lessons.LESSONS_PATH, lineterm=""))
     require(redact(diff) == diff and all(c.isprintable() or c in "\n\t" for c in diff),
             "Cannot safely display the proposed lesson change")
+    question = "Save" if inline else "Write exactly this change"
     if not confirm(f"\n{key} · Repository lessons for future model calls\n{diff}\n"
-                   f"Write exactly this change to {lessons.LESSONS_PATH}? [y/N] "):
+                   f"{question} to {lessons.LESSONS_PATH}? [y/N] "):
         progress.say("[VERRUN] Repository lessons unchanged.")
         return False
 
