@@ -1130,11 +1130,10 @@ class Workflow(Rules):
             parts.append(self.refine_wording())
         else:
             parts += self.stage_wording(stage, allowed)
-        if stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history"):
-            parts.append(self.history_wording())
-            if field := self.progress_field():
-                parts.append(self.wording("review-progress" if field == "previous_findings_resolved"
-                                          else "verify-regressions"))
+        history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
+        if history and (field := self.progress_field()):
+            parts.append(self.wording("review-progress" if field == "previous_findings_resolved"
+                                      else "verify-regressions"))
         if self.gives_findings(stage, role) and (tracking := self.review_round(stage, role).context()):
             parts.append(tracking)
         if hints := lesson_review.context(self, role, context, lessons_used):
@@ -1142,6 +1141,9 @@ class Workflow(Rules):
                          + hints)
         for name, text in context.items():
             parts.append(f"{name}:\n{text}")
+        if history:
+            # Keep current review instructions and open IDs outside the bounded history section.
+            parts.append(self.history_wording())
         prompt = "\n\n".join(parts)
         config = self.cfg["verrun"]
         budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))

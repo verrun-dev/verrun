@@ -233,6 +233,26 @@ class PlanWordingTest(PlanNotesFixture):
         self.assertEqual({role for stage, role, _ in self.providers.prompts if stage == "rereview"},
                          {"architect", "tester", "security_reviewer"}, "fixture: each reviewer ran")
 
+    def test_blocking_requires_evidence_in_every_plan_and_final_review_round(self):
+        self.whole_run({TESTER: [("CHANGES_REQUIRED", REPORT, [BLOCKING])],
+                        test_review_notes.CODE: [("CHANGES_REQUIRED", REPORT, [test_review_notes.BLOCKING])]}, "security")
+        for stage, roles in (("review", ("architect", "tester", "security_reviewer")),
+                             ("rereview", ("architect", "tester", "security_reviewer")),
+                             ("final-review", ("code_reviewer", "security_reviewer"))):
+            for role in roles:
+                with self.subTest(stage=stage, role=role):
+                    sent = [text for step, who, text in self.providers.prompts if (step, who) == (stage, role)]
+                    self.assertEqual(len(sent), 2 if stage == "final-review" else 1)
+                    for prompt in sent:
+                        self.assertIn("reserve CHANGES_REQUIRED for a concrete defect", prompt)
+                        self.assertIn("a violated requirement", prompt)
+                        self.assertIn("Always block security defects", prompt)
+                        self.assertIn("missing test evidence for required behavior", prompt)
+                        self.assertIn("cite the evidence", prompt)
+                        self.assertIn("Treat preferences", prompt)
+                        self.assertIn("as a note", prompt)
+                        self.assertIn("Apply the same standard to new findings", prompt)
+
     def test_the_findings_list_is_asked_for_in_plan_reviews(self):
         for stage in ("review", "rereview"):
             for role in ("architect", "tester", "security_reviewer"):
