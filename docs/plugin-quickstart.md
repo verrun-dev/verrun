@@ -1,0 +1,137 @@
+# Technology Plugin & Onboarding Quickstart
+
+Verrun separates **proposal discovery** (`verrun init` and `verrun init --review-checks`) from **runtime verification** (`RED` and `GREEN`). A technology plugin never judges a build or overrides policy: it inspects repository paths and files in an isolated worker process and proposes a declarative `.verrun/verrun.toml` (`[quality]`, `[workspace]`, and `[classification]`) that the controller validates before asking the owner.
+
+For the full engine contract and evidence rules, see [TECHNOLOGIES.md](TECHNOLOGIES.md).
+
+---
+
+## 1. Option A — Add an in-tree technology module (one file)
+
+Drop a single Python module into `src/verrun/technologies/` (standard library and `verrun.proposal_common` or private `_family.py` helpers only; no registration list):
+
+```python
+"""src/verrun/technologies/zig.py"""
+from verrun.proposal_common import ROOT_FILES, array, classification, existing, header
+
+__all__ = ["recognise"]
+ORDER = 95  # unique integer; lower numbers run first
+
+
+def recognise(root, names, read, project, tracked):
+    if "build.zig" not in names:
+        return None
+    tests = [n for n in names if n.startswith("tests/") and n.endswith(".zig")]
+    sources = [n for n in names if n.startswith("src/") and n.endswith(".zig")]
+    if not tests or not sources:
+        return "its Zig project needs source files in src/ and test files in tests/"
+    green = ["zig-junit-runner", "--green", "--output", "build/tests.xml"]
+    red = ["zig-junit-runner", "--red", "{test_file}", "--output", "build/red.xml"]
+    lines = header(project) + [
+        "[quality]",
+        'diff = ["git", "diff", "--check"]',
+        'build_directories = ["build", "zig-out", ".zig-cache"]',
+        "",
+        "[quality.red]",
+        f"argv = {array(red)}",
+        'reports = "build/red.xml"',
+        'selector_kind = "file_path"',
+        'suite = "the repository-relative Zig test file"',
+        'assertion = "std.testing.expect with the marker"',
+        'example = \'try std.testing.expectEqual(expected, actual); // {marker}\'',
+        "",
+        "[[quality.checks]]",
+        'name = "ZIG"',
+        f"argv = {array(green)}",
+        'reports = { tests = "build/tests.xml" }',
+        "",
+        "[workspace]",
+        f"files = {array(['build.zig', *existing(root, ROOT_FILES)])}",
+        'prefixes = ["src/", "tests/"]',
+        "",
+        *classification(root, [".zig"], ["src"], ["tests"]),
+    ]
+    return {
+        "shape": "a Zig project tested with zig build test",
+        "text": "\n".join(lines) + "\n",
+        "evidence": [f"build.zig with {len(tests)} Zig test file(s) in tests/"],
+        "commands": [" ".join(green)],
+    }
+```
+
+To offer an empty-repository starter in `verrun init`, add `STARTER`, `STARTER_ORDER`, and `starter(project, about) -> (owned_files, all_files_map)`.
+
+---
+
+## 2. Option B — Use a trusted external entry-point package
+
+External packages must be installed into **Verrun's own Python environment** (never inside the target repository) and expose a `verrun.technologies` entry point:
+
+```toml
+# pyproject.toml of the external distribution
+[project]
+name = "acme-cmake"
+version = "1.0.0"
+
+[project.entry-points."verrun.technologies"]
+ctest = "acme_cmake_plugin:recognise"
+```
+
+Enable it explicitly from your shell as `distribution:entry`:
+
+```sh
+VERRUN_TECHNOLOGIES=acme-cmake:ctest verrun init
+```
+
+**Security rules enforced by the engine:**
+- **Never auto-loaded:** Installed distributions that are omitted from `VERRUN_TECHNOLOGIES` are never imported. A repository's `.verrun/verrun.toml` cannot enable plugins.
+- **Process & path isolation:** Entry points load only inside the `-I` isolated proposal worker, never in the controller process. Packages, symlinks, or shadow modules inside the target repository are rejected before import.
+- **Same contract check:** `plugin_contract.validate()` verifies that the returned TOML configures only `project`, `quality`, `workspace`, and `classification`, with matching `GREEN` commands and valid `RED`/`GREEN` report paths.
+
+---
+
+## 3. From empty or existing repository to the first task
+
+```sh
+# 1. Inspect repository (or pick a starter in an empty repo) and review proposed checks
+verrun init
+
+# 2. If you generated a starter in a fresh repo, make the initial commit first
+git add -A && git commit -m "Start the project"
+
+# 3. Verify provider CLIs, assign roles, and save local account consents
+verrun setup
+
+# 4. Run GREEN checks on a copy of the working tree and cache the baseline test inventory
+verrun check
+
+# 5. Propose small tasks or start your first verified change
+verrun suggest
+verrun new "Describe a small change" --auto
+```
+
+- **Multiple matches:** When more than one technology matches (for example `unittest` and `pytest`, or a built-in plus an allowlisted `VERRUN_TECHNOLOGIES` entry), `verrun init` lists each shape and command and asks you to choose (`--accept-proposal` refuses to guess).
+- **Saying no:** Declining a proposal writes no build commands; `.verrun/verrun.toml` records `build_verification = "unsupported"` for reading and document drafting only until you run `verrun init` again and accept checks.
+
+---
+
+## 4. Keeping checks in sync (`verrun init --review-checks`)
+
+When your build evolves—for example after committing `yarn.lock` in a Yarn starter (`--pure-lockfile` → `--frozen-lockfile`) or adding a new tested Maven/Gradle module—compare `.verrun/verrun.toml` against today's proposal:
+
+```sh
+verrun init --review-checks
+verrun init --review-checks --json
+```
+
+Verrun shows a minimal value diff (with reasons where evidence explains the change) and updates only the differing assignments after an explicit `y`, keeping your comments and custom entries intact. Remember to pass the same `VERRUN_TECHNOLOGIES=...` variable when reviewing checks originally generated by an external plugin.
+
+---
+
+## 5. Run the offline end-to-end demonstration
+
+The full offline user journey—covering a single-file technology module, an allowlisted external entry point, unapproved plugin blocking, multi-match selection, declining with `n`, and lockfile/module updates via `init --review-checks`—can be run without network access, external build tools, or live model calls:
+
+```sh
+python3 -B src/verrun/unittest_junit.py --output build/plugin-ux.xml --path src tests/test_plugin_onboarding_ux.py
+```
