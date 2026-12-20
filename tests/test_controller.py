@@ -2,6 +2,7 @@
 from io import StringIO
 from pathlib import Path
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -115,3 +116,17 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(self.client.call('diff', {'task':'F001'}),
                          {'task':'F001', 'diff':'diff', 'candidate':'hash'})
         self.flow.prepare.assert_called_once_with(write=False)
+
+    def test_git_error_is_one_reply_and_the_session_can_continue(self):
+        ok = {"jsonrpc": "2.0", "method": "events", "params": {"task":"F001"}, "id": 3}
+        rpc = [dict(ok, id=1, method="missing"), dict(ok, id=2), ok]
+        project = self.client.project.return_value
+        self.client.project.side_effect = [subprocess.CalledProcessError(128, ["git", "private-arg"]), project]
+        output = StringIO()
+        serve(self.client, StringIO("\n".join(map(json.dumps, rpc))), output)
+        unknown, failed, result = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(unknown["error"]["code"], -32601)
+        self.assertEqual(failed["id"], 2)
+        self.assertEqual(failed["error"]["code"], -32603)
+        self.assertNotIn("private-arg", output.getvalue())
+        self.assertEqual(result["result"]["cursor"], 1)

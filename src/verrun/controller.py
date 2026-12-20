@@ -5,6 +5,7 @@ The transport cannot assert ownership. Only the host supplies a confirmation cal
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import subprocess
 from pathlib import Path
 
 from . import views
@@ -14,6 +15,8 @@ from .providers import redact
 
 REQUEST_LIMIT = 64 * 1024
 APPROVALS = {"REFINED": "baseline", "PLAN_APPROVAL_REQUIRED": "plan", "FINAL_APPROVAL_REQUIRED": "final"}
+FIELDS = {"status": set(), "events": {"cursor"}, "diff": set(), "approval": set(),
+          "approve": {"kind", "digest", "decision"}}
 
 
 class Controller:
@@ -29,9 +32,7 @@ class Controller:
         return cfg, safe_path(self.root, cfg["verrun"]["local_directory"])
 
     def call(self, method, params):
-        fields = {"status": set(), "events": {"cursor"}, "diff": set(), "approval": set(),
-                  "approve": {"kind", "digest", "decision"}}
-        require(method in fields and isinstance(params, dict) and set(params) <= fields[method] | {"task"},
+        require(method in FIELDS and isinstance(params, dict) and set(params) <= FIELDS[method] | {"task"},
                 "Unknown method or parameter")
         key = params.get("task")
         require(isinstance(key, str) and key, "A task ID is required")
@@ -106,9 +107,14 @@ def serve(controller, source, output):
                     and type(request.get("id")) in {str, int} and isinstance(request.get("method"), str),
                     "A JSON-RPC 2.0 request with an ID is required")
             key = request["id"]
-            with redirect_stdout(StringIO()):
-                result = controller.call(request["method"], request.get("params", {}))
-            reply = {"result": result}
+            if request["method"] not in FIELDS:
+                reply = {"error": {"code": -32601, "message": "Unknown method"}}
+            else:
+                with redirect_stdout(StringIO()):
+                    result = controller.call(request["method"], request.get("params", {}))
+                reply = {"result": result}
+        except subprocess.SubprocessError:
+            reply = {"error": {"code": -32603, "message": "Repository command failed"}}
         except (ValueError, TypeError, KeyError, OSError, RecursionError, VerrunError) as error:
             reply = {"error": {"code": -32700 if isinstance(error, json.JSONDecodeError) else -32602,
                                "message": redact(str(error))[:512]}}
