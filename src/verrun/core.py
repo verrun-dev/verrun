@@ -16,6 +16,7 @@ from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .build_profiles import BUILD_TOOLS
+from .provider_contract import CLI_INTERFACES
 
 
 class VerrunError(Exception):
@@ -599,14 +600,9 @@ def load_config(path, *, include_local=True):
             and all(type(n) is int and 2048 <= n <= 100000 for n in settings.get("context_budgets", {}).values()),
             "Invalid local consent, interactive setting or context budget")
     require(settings["local_directory"] == ".verrun/local", "State must stay in the ignored local area")
-    interfaces = {
-        "codex": (["exec"], "read-only", "chatgpt"),
-        "claude": (["-p"], "read-only", "claude.ai"),
-        "gemini": ([], "isolated-plan", "google-subscription"),
-    }
-    require(set(cfg["providers"]) == set(interfaces), "Unsupported provider set")
+    require(set(cfg["providers"]) == set(CLI_INTERFACES), "Unsupported provider set")
     for name, provider in cfg["providers"].items():
-        require((provider["arguments"], provider["permissions"], provider["authentication"]) == interfaces[name]
+        require((provider["arguments"], provider["permissions"], provider["authentication"]) == CLI_INTERFACES[name]
                 and isinstance(provider["executable"], str) and provider["executable"]
                 and not provider["executable"].startswith("-"), f"Unsupported {name} CLI or permissions")
         require(re.fullmatch(r"[A-Za-z0-9._-]+", provider.get("default_model", "unset")),
