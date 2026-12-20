@@ -449,6 +449,8 @@ class Quality:
         self.permit = permit
         self.require_permit = require_permit
         self.execution = execution or LocalExecution()
+        if self.execution.isolated:
+            require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
 
     def subrun(self):
         """A Quality for a further run of the same command, such as the baseline inventory or the negative RED
@@ -506,10 +508,15 @@ class Quality:
         self.allowed(name, red)
         env = environment()
         if self.cache and (variable := self.cfg["quality"].get("cache_env")):
+            if self.execution.isolated:
+                base = Path(self.cache)
+                require(base == getattr(self.execution, "cache", None) and base.resolve() == base and base.is_dir(),
+                        "Isolated checks require a private dependency cache")
             if isinstance(variable, dict):
                 # One folder of the cache per variable, such as YARN_CACHE_FOLDER and COREPACK_HOME.
                 for key, folder in variable.items():
                     place = Path(self.cache) / folder
+                    require(not place.is_symlink(), "Dependency cache cannot be a link")
                     place.mkdir(parents=True, exist_ok=True)
                     env[key] = str(place)
             else:

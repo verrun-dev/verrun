@@ -126,6 +126,21 @@ class IsolationTest(unittest.TestCase):
         self.assertIn("echo", str(identity))
         quality.local_runtime_identity.assert_not_called()
 
+    def test_host_cache_and_link_blocked_before_an_outside_write(self):
+        from verrun.quality import Quality
+        backend = self.create("darwin")
+        outside = self.base / "outside"
+        cfg = {"quality": {"cache_env": {"BUILD_CACHE": "build"}}}
+        with self.assertRaisesRegex(Blocked, "private dependency cache"):
+            Quality(cfg, outside, execution=backend).process(["echo"], self.work, self.work, "CHECK")
+        self.assertFalse(outside.exists())
+        outside.mkdir()
+        (backend.cache / "build").symlink_to(outside)
+        with self.assertRaisesRegex(Blocked, "cannot be a link"):
+            Quality(cfg, backend.cache, execution=backend).process(["echo"], self.work, self.work, "CHECK")
+        with self.assertRaisesRegex(Blocked, "cannot probe host"):
+            Quality({"quality": {"java_versions": [17]}}, execution=backend)
+
     def test_missing_backend_blocks_construction(self):
         with patch.object(execution.sys, "platform", "other"):
             self.assertFalse(execution.IsolatedExecution.available())
