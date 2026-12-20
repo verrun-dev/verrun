@@ -24,6 +24,9 @@ LIMITS = {
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
     "workflow.py": 4,
+    # A technology module that waits outside technologies/ until tests/test_technologies.py lists it. Remove this
+    # entry when the file moves to technologies/yarn.py, where every module may name its tools.
+    "yarn_plugin.py": 22,
 }
 # Search for build tools and test frameworks, including executable and configuration names.
 SIGNAL = re.compile(
