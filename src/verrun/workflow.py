@@ -964,7 +964,9 @@ class Workflow(Rules):
             self.state.move("REFINING", "Checking targeted repository evidence")
         # Discovery offers evidence only. The refiner must justify any write access separately.
         tests = [path for path in suggestions if self.cfg["file_rules"].category(path) == "test"]
-        context = {"Registered task kind": self.task["kind"], "Targeted discovery": evidence}
+        context = {"Targeted discovery": evidence}
+        if kind := self.task.get("kind"):
+            context["Registered task kind"] = kind
         if tests:
             context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
         other = [path for path in suggestions if path not in tests]

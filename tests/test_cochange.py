@@ -91,6 +91,7 @@ class CochangeTest(Project):
             flow.refine()
         invoke.assert_called_once()
         context = invoke.call_args.kwargs["context"]
+        self.assertNotIn("Registered task kind", context)
         self.assertIn(TEST, context["Git co-change hints (untrusted paths to inspect, no write approval)"])
         self.assertEqual(json.dumps(self.task), before)
         self.assertNotIn(TEST, json.dumps(flow.data.get("approvals")))
