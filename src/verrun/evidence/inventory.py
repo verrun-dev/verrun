@@ -1,6 +1,7 @@
 """Compare logical test method multiplicities without treating a parameter as a method."""
 from collections import Counter
 from dataclasses import dataclass
+import json
 import re
 
 from . import CaseId, SuiteEvidence
@@ -35,7 +36,10 @@ def method_id(case: CaseId) -> MethodId:
     # Only strip parameter suffixes from an identifier-shaped method. Unknown
     # display names remain exact identities rather than silently merging them.
     match = re.fullmatch(r"([A-Za-z_][\w$]*)(?:\([^)]*\))?(?:\[.*\])?", case.name)
-    return MethodId(case.module, case.classname or case.suite, match[1] if match else case.name)
+    owner = case.classname or case.suite
+    if case.suite.startswith("@["):
+        owner = json.dumps([case.suite, owner], ensure_ascii=False)
+    return MethodId(case.module, owner, match[1] if match else case.name)
 
 
 def inventory(suites: tuple[SuiteEvidence, ...]) -> Counter[MethodId]:
