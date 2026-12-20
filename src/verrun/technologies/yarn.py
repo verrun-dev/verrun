@@ -1,9 +1,4 @@
-"""Staged proposal module for TypeScript/JavaScript projects using Yarn and Vitest.
-
-Kept outside verrun/technologies/ on Wave 2 so existing technology discovery tests stay unchanged
-until Wave 1 and Wave 2 are integrated. Uses only standard library modules and verrun.proposal_common,
-and satisfies verrun.technologies.check_source().
-"""
+"""Yarn Classic and Berry projects with Vitest, including a TypeScript starter."""
 import json
 from pathlib import Path
 import re
@@ -16,8 +11,9 @@ STARTER_ORDER = 40
 STARTER = "TypeScript with Yarn and Vitest"
 BUILD_SCRIPT_LANGUAGES = ((".yarnrc.yml", "YAML"),)
 
-SOURCE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
+SOURCE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
 TEST_PATTERN_RX = re.compile(r"\.(test|spec)\.(?:[cm]?[jt]sx?)$")
+RUNNER_CONFIG = re.compile(r"(?:vite|vitest)\.config\.[cm]?[jt]s")
 DEFAULT_BUILD_DIRS = ("node_modules", "coverage")
 BUILD_PATHS = (".yarn/cache/", ".yarn/install-state.gz", ".yarn/unplugged/", "reports/")
 YARN_CONFIG_FILES = ("package.json", "tsconfig.json", ".yarnrc.yml")
@@ -27,13 +23,13 @@ STARTER_PACKAGE_JSON = {
     "name": "starter",
     "private": True,
     "type": "module",
-    "packageManager": "yarn@4.5.0",
+    "packageManager": "yarn@1.22.22",
     "scripts": {
         "test": "vitest run",
     },
     "devDependencies": {
-        "typescript": "^5.6.0",
-        "vitest": "^2.1.0",
+        "typescript": "5.6.3",
+        "vitest": "2.1.9",
     },
 }
 STARTER_TSCONFIG = {
@@ -60,27 +56,28 @@ describe("wordCount", () => {
   });
 });
 """
-STARTER_YARN_LOCK = "# yarn lockfile v1\n"
-STARTER_YARNRC = "nodeLinker: node-modules\n"
 STARTER_GITIGNORE = "node_modules/\ncoverage/\nreports/\n.yarn/cache/\n.yarn/install-state.gz\n.yarn/unplugged/\n"
+
+
+def _package(project):
+    name = re.sub(r"[^a-z0-9._-]+", "-", project.lower()).strip("-._")[:214] or "starter"
+    return {**STARTER_PACKAGE_JSON, "name": name}
 
 
 def starter(project, about):
     """A minimal TypeScript project tested with Yarn and Vitest. Nothing is written here."""
-    own = ("src/words.ts", "src/words.test.ts")
-    package = {**STARTER_PACKAGE_JSON, "name": re.sub(r"[^a-z0-9._-]+", "-", project.lower()).strip("-") or "starter"}
     files = {
-        "package.json": json.dumps(package, indent=2) + "\n",
-        "yarn.lock": STARTER_YARN_LOCK,
-        ".yarnrc.yml": STARTER_YARNRC,
+        "package.json": json.dumps(_package(project), indent=2) + "\n",
         "tsconfig.json": json.dumps(STARTER_TSCONFIG, indent=2) + "\n",
         "src/words.ts": STARTER_WORDS,
         "src/words.test.ts": STARTER_WORDS_TEST,
+    }
+    return tuple(files), {
+        **files,
         ".gitignore": STARTER_GITIGNORE,
-        **starter_documents(project, about, "src/", "src/*.test.ts", "yarn vitest run",
+        **starter_documents(project, about, "src/", "src/*.test.ts", "yarn install && yarn test",
                             "node_modules/, coverage/, reports/ and .yarn/cache/"),
     }
-    return own, files
 
 
 def _uses_vitest(package):
@@ -98,22 +95,27 @@ def _is_berry(package, tracked):
     if ".yarnrc.yml" in tracked or any(path.startswith(".yarn/releases/") for path in tracked):
         return True
     manager = package.get("packageManager")
-    return isinstance(manager, str) and bool(re.match(r"yarn@[2-9]\.", manager))
+    return isinstance(manager, str) and bool(re.match(r"yarn@(?:[2-9]|\d{2,})\.", manager))
 
 
 def _test_patterns(tests):
-    patterns = []
-    for suffix in (".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx"):
-        if any(name.endswith(suffix) for name in tests):
-            patterns.append(f"*{suffix}")
-    return patterns
+    return sorted({"*" + TEST_PATTERN_RX.search(name).group() for name in tests})
 
 
 def recognise(root, names, read, project, tracked):
-    if "package.json" not in names or "yarn.lock" not in tracked:
+    if "package.json" not in names:
         return None
+    tracked = set(names if tracked is None else tracked)
+    locked = "yarn.lock" in tracked
     raw = read("package.json")
     if raw is None:
+        return None
+    # Only the exact starter can install without a lock. A placeholder lock cannot
+    # satisfy a frozen install and a normal install would modify the source copy.
+    if not locked and (raw != json.dumps(_package(project), indent=2) + "\n"
+                       or not {"src/words.ts", "src/words.test.ts", "tsconfig.json"} <= set(names)
+                       or any((root / path).exists() or (root / path).is_symlink()
+                              for path in ("yarn.lock", ".yarnrc.yml", "package-lock.json", "pnpm-lock.yaml"))):
         return None
     try:
         package = json.loads(raw)
@@ -123,16 +125,20 @@ def recognise(root, names, read, project, tracked):
         return "its package.json is not a JSON object"
     if not _uses_vitest(package):
         return "it uses Yarn, and so far Verrun verifies Yarn projects tested with Vitest"
-    code = [name for name in names if name.endswith(SOURCE_EXTENSIONS) and not name.startswith(".yarn/")]
+    runner_configs = [name for name in names if RUNNER_CONFIG.fullmatch(name)]
+    code = [name for name in names if name.endswith(SOURCE_EXTENSIONS) and not name.startswith(".yarn/")
+            and name not in runner_configs]
     tests = [name for name in code if TEST_PATTERN_RX.search(name)]
     if not tests:
         return "its Yarn and Vitest project has no *.test.* or *.spec.* files"
     sources = [name for name in code if name not in tests]
     if not sources or any("/" not in name for name in sources):
         return "its Yarn and Vitest project has no separate source folder"
+    if any("node_modules" in Path(name).parts for name in tracked):
+        return "it tracks files under node_modules/, where Yarn installs dependencies"
     build_dirs = [folder for folder in DEFAULT_BUILD_DIRS
-                  if not any(folder in Path(name).parts for name in code)]
-    if any(name.startswith("reports/") for name in names):
+                  if not any(folder in Path(name).parts for name in tracked)]
+    if any(name.startswith("reports/") for name in tracked):
         return "it keeps files in reports/, where the test reports would be written"
     production = sorted({name.split("/", 1)[0] for name in sources})
     test_dirs = sorted({name.split("/", 1)[0] for name in tests
@@ -140,7 +146,9 @@ def recognise(root, names, read, project, tracked):
     patterns = _test_patterns(tests)
     extensions = [ext for ext in SOURCE_EXTENSIONS if any(name.endswith(ext) for name in code)]
     berry = _is_berry(package, tracked)
-    install_flag = "--immutable" if berry else "--frozen-lockfile"
+    if berry:
+        build_dirs.extend([".pnp.cjs", ".pnp.loader.mjs", ".pnp.data.json"])
+    install_flag = "--immutable" if berry else "--frozen-lockfile" if locked else "--pure-lockfile"
     install_argv = ["yarn", "install", install_flag]
     red_argv = ["yarn", "vitest", "run", "{test_file}", "--reporter=junit", "--outputFile=reports/red.xml"]
     green_argv = ["yarn", "vitest", "run", "--reporter=junit", "--outputFile=reports/junit.xml"]
@@ -148,7 +156,7 @@ def recognise(root, names, read, project, tracked):
     workspace_files = list(dict.fromkeys([
         *existing(root, ROOT_FILES),
         *existing(root, YARN_CONFIG_FILES),
-        "yarn.lock",
+        *runner_configs, *(name for name in tests if "/" not in name), "yarn.lock",
     ]))
     prefixes = [top + "/" for top in dict.fromkeys([*production, *test_dirs])]
     if any(path.startswith(".yarn/releases/") for path in tracked):
@@ -202,7 +210,8 @@ def recognise(root, names, read, project, tracked):
         "shape": f"a TypeScript/JavaScript project using {variant} and Vitest",
         "text": "\n".join(lines) + "\n",
         "evidence": [
-            f"yarn.lock and package.json declare Vitest; {len(tests)} test file{'s' * (len(tests) > 1)} matched",
+            ("yarn.lock and Vitest in package.json" if locked else "Yarn Classic starter with pinned direct dependencies")
+            + f" · {len(tests)} test file{'s' * (len(tests) > 1)} matched",
             f"{variant} install uses {install_flag}; JUnit reports go to reports/",
         ],
         "commands": [" ".join(green_argv)],

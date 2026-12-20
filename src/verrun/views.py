@@ -1077,6 +1077,8 @@ def test_update_lines(root, updates, before_red=()):
                   *("   " + "".join(c if c.isprintable() or c == "\t" else "?" for c in line) for line in diff)]
         if item in before_red:
             lines.append("   Made before RED: this changed test must fail before the fix, then pass with it.")
+        elif item.get("phase") == "before_green":
+            lines.append("   Made before GREEN, after any RED check.")
     return lines
 
 
@@ -1145,10 +1147,13 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
         pairs = [("Why", "Nothing is planned or written before you accept what the task is and which files it may touch.")]
         subject = [f"Specification: {flow.spec_path.relative_to(flow.root).as_posix()}  (read it: {show})"]
         if scope:
+            proof = {"red": "new tests must fail before the fix (RED), then everything passes (GREEN)",
+                     "green": "the full build passes (GREEN)",
+                     "preserve": "preserve the baseline test inventory in GREEN. Any added tests must also pass "
+                                 "on the original source"}
             subject += [f"Test files: {', '.join(scope['test_files']) or 'none'}",
                         f"Implementation files: {', '.join(scope['implementation_files'])}",
-                        "Verification: " + ("new tests must fail before the fix (RED), then everything passes (GREEN)"
-                                            if scope["verification"] == "red" else "the full build passes (GREEN)"),
+                        "Verification: " + proof[scope["verification"]],
                         f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
                         + ("reviews by separate providers" if binding["review_independence"] == "provider"
                            else "reviews in separate sessions, not separate providers")]

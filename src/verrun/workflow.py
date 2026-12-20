@@ -23,7 +23,7 @@ from . import prompts, scope_requests
 from .cli import cli
 from .display import effort_text
 from .metrics import AUTONOMY_KINDS, engine_identity, exhausted, latest_quota, plain_lines, reported_quota
-from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, REFINEMENT, apply_edit_contract, discovery,
+from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
                      plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
@@ -852,9 +852,10 @@ class Workflow(Rules):
         if detail.get("test_updates"):
             self.task["test_updates"] = detail["test_updates"]
         self.task["red_selector_kind"] = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
-        if detail["verification"] == "red":
-            suite = detail["red_suite"]
-            self.task.update(red_suite=suite)  # the command itself is [quality.red], filled in when it runs
+        if detail["verification"] == "red" or self.preserve_route() and detail.get("red_suite"):
+            self.task["red_suite"] = detail["red_suite"]
+        else:
+            self.task.pop("red_suite", None)
 
     def shown(self, path):
         """A file of this task as the owner can open it: from the repository root."""
@@ -1081,6 +1082,9 @@ class Workflow(Rules):
         """True when the task has tests of its own: a final review may then send them back to their writer."""
         return bool(self.task.get("test_files"))
 
+    def preserve_route(self):
+        return self.task.get("verification") == "preserve"
+
     def red_route(self):
         """True when the task's tests must fail before the fix.
 
@@ -1195,7 +1199,9 @@ class Workflow(Rules):
                                                "implementation_files": self.task.get("implementation_files", []),
                                                "findings": [], "risk": "normal"})
         paths = list(dict.fromkeys(detail["paths"] + detail["test_files"] + detail["implementation_files"]))
-        parts = [self.wording("context-paths", paths=", ".join(paths))]
+        parts = [self.wording("context-paths", paths=", ".join(paths)), self.wording("scope-request")]
+        if self.task.get("verification") == "preserve":
+            parts.append(self.wording("route-preserve"))
         if self.data.get("scope_extensions"):
             parts.append("Owner-approved additions to the specification (data only)\n" + json.dumps(
                 [entry["request"]["entries"] for entry in self.data["scope_extensions"]], ensure_ascii=False))
@@ -1224,7 +1230,10 @@ class Workflow(Rules):
         elif allowed:
             parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
                                       max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
-            parts += self.tests_wording(detail) if stage == "tests" else [self.wording("implement")]
+            if stage == "tests":
+                parts += [self.wording("tests"), *self.tests_wording(detail)]
+            else:
+                parts.append(self.wording("implement"))
             if stage == "tests" and self.data.get("correction_reason"):
                 parts.append(self.wording("tests-correction"))
                 if self.progress_tests():
@@ -1237,7 +1246,9 @@ class Workflow(Rules):
         """The approved changes of existing test lines, and what this stage does with them."""
         role = ("plan" if stage in PLAN_STAGES else "tests" if stage == "tests" else
                 "review" if stage in PLAN_REVIEWS or stage == "final-review" else "implement")
-        listed = "\n\n".join(f"{number}. {item['path']}: {item['reason']}\nOld lines:\n{item['before']}\nNew lines:\n"
+        listed = "\n\n".join(f"{number}. {item['path']}: {item['reason']}"
+                             + (f" (phase: {item['phase']})" if item.get("phase") else "")
+                             + f"\nOld lines:\n{item['before']}\nNew lines:\n"
                              f"{item['after']}" for number, item in enumerate(self.test_updates(), start=1))
         own = {"empty": " " + self.wording("test-updates-tests-empty") if self.updates_may_suffice() else ""
                } if role == "tests" else {}
@@ -1246,6 +1257,8 @@ class Workflow(Rules):
     def tests_wording(self, detail):
         security = detail["risk"] == "security" or self.task.get("kind") == "security"
         parts = [self.wording("tests-security")] if security else []
+        if self.task.get("verification") == "preserve":
+            return parts + [self.wording("tests-preserve")]
         if self.task.get("verification", "red") == "red":
             red, marker = self.cfg["quality"]["red"], self.task.get("red_marker")
             return parts + [self.wording(
@@ -1293,6 +1306,12 @@ class Workflow(Rules):
         if stage == "final-review" and self.test_route():
             definition["required"].append("test_changes_required")
             definition["properties"]["test_changes_required"] = {"type": "boolean"}
+        if stage in {"implement", "correct"}:
+            changes = definition["properties"]["changes"]
+            move = {"type": "object", "additionalProperties": False, "required": sorted(MOVE_KEYS),
+                    "properties": {key: {"type": "string"} for key in sorted(MOVE_KEYS)}}
+            move["properties"]["op"]["enum"] = ["move_block"]
+            changes["items"] = {"anyOf": [changes["items"], move]}
         if stage != "refine":
             scope_requests.extend_schema(definition)
         return definition
@@ -1339,6 +1358,8 @@ class Workflow(Rules):
 
     def route_context(self):
         """How the approved task is verified, for those who plan it and those who review the plan."""
+        if self.task.get("verification") == "preserve":
+            return {"Verification": self.wording("route-preserve")}
         if not self.red_route():
             return {"Verification": self.wording("route-green")}
         return {"Verification": self.wording("route-red", suite=self.task["red_suite"])}
@@ -1532,8 +1553,12 @@ class Workflow(Rules):
         require(isinstance(changes, list), "The edits are not a list")
         require(allowed or not changes, "This stage changes no files, and the model returned edits. Nothing was applied")
         for change in changes:
-            path = change.get("path") if isinstance(change, dict) else None
-            if isinstance(path, str):
+            if not isinstance(change, dict):
+                continue
+            for key in (("path", "source_path") if change.get("op") == "move_block" else ("path",)):
+                path = change.get(key)
+                if not isinstance(path, str):
+                    continue
                 shown = "".join(c if c.isprintable() else "?" for c in redact(path)[:200])
                 owner = derived_owner(self.cfg, path)
                 require(owner is None, f"{shown} is written by derived {owner}: no writer may change it. "
@@ -1583,7 +1608,7 @@ class Workflow(Rules):
                 refused = Rejected(str(error))
                 refused.proposal = proposed
                 raise refused from error
-            unchanged = sum(change["before"] == change["after"] for change in proposed)
+            unchanged = sum("op" not in change and change["before"] == change["after"] for change in proposed)
             if unchanged:
                 progress.say(f"[VERRUN] {stage} · dropped {unchanged} edit hunk{'s' * (unchanged > 1)} that "
                              f"change{'s' * (unchanged == 1)} nothing")
@@ -1974,9 +1999,29 @@ class Workflow(Rules):
             "evidence": "baseline-inventory",
             "reduced": self.quality.compare_baseline_inventory(known),
         }
+        if self.preserve_route():
+            require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
+                    "Preserve requires a complete baseline test inventory for every report group")
+            # Bind every extra invocation to the logical method and its report group without saving raw names.
+            records[-1]["baseline_inventory"]["added"] = {
+                json_sha([group, test.module, test.owner, test.method]): count
+                for group, inventory in self.quality.inventories.items()
+                for test, count in (inventory - known[group]).items()
+            }
         return records
 
-    def quality_run(self, stage, suite=None, suite_source=None):
+    def characterisation_edits(self):
+        tests = self.task["test_files"]
+        edits = {name: text for name, text in writer_edits(self.data).items() if name in tests}
+        if suite := self.task.get("red_suite"):
+            require(red_file(tests, suite, self.task["red_selector_kind"]) in edits,
+                    "No test was added in the approved characterisation suite")
+        return edits
+
+    def characterisation_hash(self):
+        return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.characterisation_edits()})
+
+    def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
             self.require_build(self.quality, "probe", entering_stage=True)
@@ -1984,9 +2029,14 @@ class Workflow(Rules):
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
+        fingerprint = self.characterisation_hash if characterisation else self.candidate_hash
+        if characterisation:
+            require(stage == "green" and self.preserve_route() and self.characterisation_edits(),
+                    "Characterisation requires additive tests on a preserve task")
+            suite = "characterisation"
 
         def checkpoint_key():
-            return checkpoints.key(stage, self.data["baseline"]["commit"], self.candidate_hash(), options,
+            return checkpoints.key(stage, self.data["baseline"]["commit"], fingerprint(), options,
                                    runtime_identity, policy, accepted=accepted, suite=suite)
 
         key = checkpoint_key()
@@ -1994,15 +2044,16 @@ class Workflow(Rules):
         if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
                 and (stage != "green" or not isinstance(self.quality, Quality)
                      or baseline_cache.runtime_valid(runtime_identity))):
-            records = self.checked_quality_records(verified, stage=stage, candidate=self.candidate_hash())
-            self.data.setdefault("reused", []).append("check:" + stage)
-            progress.say(f"[VERRUN] Reused {stage.upper()} evidence for identical candidate")
+            records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint())
+            label = "characterisation" if characterisation else stage
+            self.data.setdefault("reused", []).append("check:" + label)
+            progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
             return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
             directory = Path(temporary)
             work, original = directory / "candidate", directory / "baseline"
             # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
-            edits = writer_edits(self.data)
+            edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
             self.make_snapshot(work, edits)
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(edits)
@@ -2030,7 +2081,7 @@ class Workflow(Rules):
             else:
                 self.make_snapshot(original)
                 made = ()
-                if options.get("derived"):
+                if options.get("derived") and not characterisation:
                     try:
                         require(edits, "No writer changes to build a candidate from")
                         for path in sorted(edits):
@@ -2052,7 +2103,8 @@ class Workflow(Rules):
                     made = (ran,)
                 def candidate():
                     task = {**self.task, "red_tests": accepted} if accepted else self.task
-                    results = self.quality.green(task, work, evidence, original, self.data["edits"], *made)
+                    contents = edits if characterisation else self.data["edits"]
+                    results = self.quality.green(task, work, evidence, original, contents, *made)
                     check_snapshot()
                     return results
 
@@ -2081,10 +2133,10 @@ class Workflow(Rules):
                 records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
-            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(self.data['edits']))} · "
+            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(edits if characterisation else self.data['edits']))} · "
                          f"{self.shown(evidence.name)}")
         for item in records:
-            item.update(candidate=self.candidate_hash(), evidence=evidence.name, at=now())
+            item.update(candidate=fingerprint(), evidence=evidence.name, at=now())
             clean_said(item)
             self.data["gates"].append(item)
             if item in whitespace:
@@ -2101,6 +2153,24 @@ class Workflow(Rules):
             self.data.setdefault("quality_checkpoints", {})[key] = checkpoint
         self.state.save()
         return records
+
+    @staticmethod
+    def preserved_inventory(records):
+        require(checkpoints.reusable({"records": records}, "green") and
+                all(not r.get(key) for r in records for key in ("failures", "errors", "skipped")) and
+                any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),
+                "Preserve requires passing GREEN reports with no failures, errors or skipped tests")
+        inventory = records[-1].get("baseline_inventory", {})
+        require(isinstance(inventory.get("added"), dict) and inventory.get("reduced") == [],
+                "Preserve requires the complete baseline test inventory without reduced test counts")
+        return inventory["added"]
+
+    def require_preserved_tests(self, records, before):
+        actual = self.preserved_inventory(records)
+        if self.test_route():
+            expected = self.preserved_inventory(before)
+            require(expected and all(actual.get(test, 0) >= count for test, count in expected.items()),
+                    "GREEN must run every characterisation test that passed on the original production code")
 
     def tests_first_skip(self, reason):
         """Records that the new tests were not run before implementation, and why."""
@@ -2275,7 +2345,8 @@ class Workflow(Rules):
         require(not self.progress_tests(), f"Extra review round stopped. {reason}")
         budget = budget if limit is None else min(budget, limit)
         used = self.data.get("red_corrections", 0)
-        require(used < budget, f"RED assertion was not demonstrated after {used} test correction(s). {reason}")
+        proof = "Characterisation did not pass" if self.preserve_route() else "RED assertion was not demonstrated"
+        require(used < budget, f"{proof} after {used} test correction(s). {reason}")
         if failed is not None:
             note = self.seen_before("red", self.candidate_hash(), failure_signature(failed),
                                     f"the corrected tests are the same as before and the RED check fails the same way. {reason}")
@@ -2369,7 +2440,7 @@ class Workflow(Rules):
         for record in self.data["gates"]:
             batches.setdefault((record.get("candidate"), str(record.get("evidence") or "")), []).append(record)
 
-        def passed_batch(stage, fingerprint, checkpoint_fingerprint):
+        def passed_batch(stage, fingerprint, checkpoint_fingerprint, suite=None):
             def matches(key, records, expected):
                 identity, folder = key
                 return (identity and folder.startswith(f"{stage}-evidence-")
@@ -2380,7 +2451,7 @@ class Workflow(Rules):
             runtime = self.quality.runtime_identity(self.root) if real else None
             accepted = self.data.get("red_tests") if stage == "green" and self.red_route() else None
             identity = checkpoints.key(stage, self.data["baseline"]["commit"], checkpoint_fingerprint,
-                                       self.cfg["quality"], runtime, self.data["policy_hash"], accepted=accepted)
+                                       self.cfg["quality"], runtime, self.data["policy_hash"], accepted=accepted, suite=suite)
             checkpoint = self.data.get("quality_checkpoints", {}).get(identity)
             for key, records in reversed(batches.items()):
                 if matches(key, records, fingerprint):
@@ -2442,7 +2513,16 @@ class Workflow(Rules):
             test_candidate = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": tests})
             # The live history records the accepted RED. If it was cleared, only these pre-fix inputs can supply it.
             red = passed_batch("red", None, test_candidate)
-        if red:
+        if self.preserve_route():
+            before = None
+            if self.test_route():
+                fingerprint = self.characterisation_hash()
+                before = passed_batch("green", fingerprint, fingerprint, suite="characterisation")
+                require(before, "Missing characterisation evidence for the approved tests")
+                lines.append(f"Characterisation on original production code passed. Full logs in {before[0][1]}.")
+            self.require_preserved_tests(records, before[1] if before else None)
+            lines.append("Preserve: the complete baseline test inventory passed after refactoring.")
+        elif red:
             (before, folder), records = red
             lines.append(f"RED before the fix, a separate candidate {before[:12]} with the tests only, "
                          f"full logs in {folder}:")
@@ -2983,7 +3063,7 @@ class Workflow(Rules):
 
     def implement(self, stage):
         if stage == "GREEN_VERIFICATION" and "set_aside" in self.data and not self.red_route():
-            if self.test_route():
+            if self.test_route() and not self.preserve_route():
                 self.tests_before_implementation()
             self.data["edits"].update(self.data.pop("set_aside"))
             self.state.save()
@@ -3051,10 +3131,28 @@ class Workflow(Rules):
             try:
                 if result["changes"] or not self.updates_may_suffice():
                     self.apply(result, tests=True)
+                if self.preserve_route():
+                    self.characterisation_edits()  # an explicitly named suite must be among the edited tests
             except Blocked as error:
                 self.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
                                  proposal=result["changes"])
                 return
+            if self.preserve_route():
+                progress.say("[CHECK] Characterisation tests on the original production code must pass")
+                before = self.quality_run("green", characterisation=True)
+                require(not any(r.get("missing") or r.get("environment_failure") for r in before),
+                        "Characterisation checks need every configured build runtime")
+                if not all(r["passed"] for r in before):
+                    self.stop_when_the_source_fails(before)
+                    self.retry_tests("Characterisation tests must pass on unchanged production code. "
+                                     + self.green_evidence(before), failed=before)
+                    return
+                if not self.preserved_inventory(before):
+                    self.retry_tests("Add a characterisation test that runs in the configured GREEN checks.",
+                                     proposal=result["changes"])
+                    return
+                self.data.pop("red_feedback", None)
+                self.data.pop("dropped_tests", None)
             if correcting and self.red_route():
                 self.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
                                                     "without the production changes")
@@ -3070,7 +3168,7 @@ class Workflow(Rules):
                 self.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
                 return
             red = self.task.get("verification", "red") == "red"
-            if not red:
+            if not red and not self.preserve_route():
                 self.tests_before_implementation()
             self.state.move("RED_VERIFICATION" if red else "IMPLEMENTATION", "Test-only change prepared")
         elif stage == "RED_VERIFICATION":
@@ -3104,7 +3202,6 @@ class Workflow(Rules):
                 self.data["red_tests"] = tests
             else:
                 self.data.pop("red_tests", None)
-            self.data["edits"].update(self.data.pop("scope_implementation", {}))
             if "set_aside" in self.data:
                 # Tests corrected after a final review: the implementation is not written again.
                 self.data["edits"].update(self.data.pop("set_aside"))
@@ -3203,6 +3300,12 @@ class Workflow(Rules):
         elif stage == "GREEN_VERIFICATION":
             self.require_approved_test_lines()
             self.require_red_tests()
+            before = None
+            if self.preserve_route() and self.test_route():
+                # The test-only checkpoint survives production corrections. A replacement test proposal,
+                # adopted patch or changed runtime must earn its own proof on unchanged production code.
+                before = self.quality_run("green", characterisation=True)
+                require(self.preserved_inventory(before), "No additional characterisation tests ran on the baseline")
             records = self.quality_run("green")
             require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")
@@ -3218,6 +3321,8 @@ class Workflow(Rules):
                     f"fix that and run {cli()} resume {name}: the checks run again without a model call. Otherwise "
                     f"{cli()} cancel {name}. Evidence: {self.shown(lacking['evidence'])}")
             if records and all(r["passed"] for r in records):
+                if self.preserve_route():
+                    self.require_preserved_tests(records, before)
                 self.data["verified_candidate"] = self.candidate_hash()
                 self.data["exported_diff"] = self.artifact("candidate.diff", self.diff_text())
                 self.rebuild_passed()

@@ -17,7 +17,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
-from verrun import initialize, plugin_contract, proposal, proposal_common, proposal_runtime
+from verrun import initialize, plugin_contract, proposal, proposal_common, proposal_runtime, technologies
 from verrun.core import Blocked
 from verrun.proposal import propose, propose_all
 
@@ -25,10 +25,10 @@ MARKER = "[F064] one module per technology:"
 PACKAGE = SCRIPTS / "src" / "verrun"
 PARAMETERS = ["root", "names", "read", "project", "tracked"]
 DENIED = {"importlib", "subprocess", "builtins"}
-FALLBACK = ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python project tested with "
-            "unittest")
+FALLBACK = "no installed technology recognises this project's build and tests"
+RECOGNISERS, STARTERS = technologies.discover()
 TECHNOLOGY_MODULES = {Path(inspect.getfile(fn)).relative_to(PACKAGE).as_posix(): inspect.getmodule(fn)
-                      for fn in proposal.recognisers()}
+                      for fn in RECOGNISERS}
 
 
 def tree(root, files):
@@ -83,16 +83,31 @@ def wrong_imports(path, common_allowed):
 
 
 class TechnologyModulesTest(unittest.TestCase):
-    def test_technologies_are_maven_python_pytest_gradle_in_that_order(self):
+    def test_every_module_is_discovered_once_in_order(self):
         self.assertIsInstance(proposal.recognisers(), tuple, f"{MARKER} discovery returns a tuple")
+        self.assertEqual(proposal.recognisers(), RECOGNISERS)
         self.assertEqual(set(TECHNOLOGY_MODULES), {path.relative_to(PACKAGE).as_posix()
                          for path in (PACKAGE / "technologies").glob("*.py") if path.name != "__init__.py"})
-        names = [Path(name).stem for name in TECHNOLOGY_MODULES]
-        known = ["maven", "python", "pytest", "gradle"]
-        self.assertEqual([name for name in names if name in known], known)
         order = [module.ORDER for module in TECHNOLOGY_MODULES.values()]
         self.assertEqual(order, sorted(set(order)))
         self.assertEqual(len(order), len(proposal.recognisers()))
+
+    def test_starters_are_discovered_independently_and_recognise_their_generated_projects(self):
+        expected = sorted((module for module in TECHNOLOGY_MODULES.values() if hasattr(module, "starter")),
+                          key=lambda module: module.STARTER_ORDER)
+        self.assertEqual(list(STARTERS), expected)
+        self.assertEqual(len({module.STARTER_ORDER for module in expected}), len(expected))
+        self.assertEqual([(item.module, item.STARTER) for item in proposal_runtime.starters()],
+                         [(module.__name__, module.STARTER) for module in expected])
+        for module in STARTERS:
+            with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as folder:
+                own, files = module.starter("example", "")
+                plugin_contract.validate("starter", [list(own), files])
+                root = tree(Path(folder) / "example", files)
+                names = [name for name in files if initialize.readable(name)]
+                found = module.recognise(root, names, files.get, "example", list(files))
+                self.assertIsInstance(found, dict, str(found))
+                self.assertIn(plugin_contract.validate("proposal", found), propose_all(root, names, files.get, files))
 
     def test_every_recognise_has_the_same_five_parameters(self):
         for module in TECHNOLOGY_MODULES.values():

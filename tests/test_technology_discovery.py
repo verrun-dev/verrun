@@ -13,16 +13,18 @@ SOURCE = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SOURCE))
 
 from verrun.proposal import propose
-from verrun.technologies import maven
+from verrun.technologies import discover, maven
 
 
+RECOGNISERS, STARTERS = discover()
+NEXT_ORDER = max(sys.modules[fn.__module__].ORDER for fn in RECOGNISERS) + 2
 EXAMPLE = '''__all__ = ["recognise"]
-ORDER = 40
+ORDER = __POSITION__
 
 def recognise(root, names, read, project, tracked):
     if "example.build" in names:
         return {"shape": "example", "text": read("example.build"), "evidence": [project], "commands": []}
-'''
+'''.replace("__POSITION__", str(NEXT_ORDER))
 
 PROBE = """
 import json
@@ -73,8 +75,7 @@ class InstalledTechnologiesTest(unittest.TestCase):
         self.example.write_text(EXAMPLE)
         _, before = self.result(self.original)
         _, after = self.result(self.extended)
-        self.assertEqual(before, "it is neither a Maven project, a Gradle project with the wrapper, nor a Python "
-                                 "project tested with unittest")
+        self.assertEqual(before, "no installed technology recognises this project's build and tests")
         self.assertEqual(after, {"shape": "example", "text": "example settings", "evidence": ["project"], "commands": []})
         self.assertEqual(files(self.extended), {**files(self.original), "verrun/technologies/example.py": EXAMPLE.encode()})
 
@@ -99,25 +100,26 @@ class InstalledTechnologiesTest(unittest.TestCase):
     def test_order_comes_from_modules_and_duplicate_positions_name_both_files(self):
         self.example.write_text(EXAMPLE)
         earlier = self.technologies / "zzz.py"
-        earlier.write_text(EXAMPLE.replace("40", "35").replace('"example"', '"earlier"'))
+        earlier.write_text(EXAMPLE.replace(str(NEXT_ORDER), str(NEXT_ORDER - 1)).replace('"example"', '"earlier"'))
         self.assertEqual(self.result(self.extended)[1]["shape"], "earlier")
         earlier.write_text(EXAMPLE)
         failed = self.probe(self.extended)
         self.assertNotEqual(failed.returncode, 0)
-        for part in ("example.py", "zzz.py", "ORDER", "40"):
+        for part in ("example.py", "zzz.py", "ORDER", str(NEXT_ORDER)):
             self.assertIn(part, failed.stderr)
 
     def test_duplicate_starter_positions_name_both_files(self):
+        first = STARTERS[0]
         self.example.write_text(EXAMPLE + """
 STARTER = "Example"
-STARTER_ORDER = 10
+STARTER_ORDER = __POSITION__
 
 def starter(project, about):
     return {}, {}
-""")
+""".replace("__POSITION__", str(first.STARTER_ORDER)))
         done = self.probe(self.extended)
         self.assertNotEqual(done.returncode, 0)
-        for part in ("example.py", "python.py", "STARTER_ORDER", "10"):
+        for part in ("example.py", Path(first.__file__).name, "STARTER_ORDER", str(first.STARTER_ORDER)):
             self.assertIn(part, done.stderr)
 
     def test_no_technology_is_imported_from_project_cwd_or_pythonpath(self):
@@ -154,7 +156,7 @@ def starter(project, about):
 
     def test_bad_module_is_named_and_forbidden_imports_and_writes_are_rejected(self):
         for bad in (EXAMPLE.replace("def recognise", "def missing"), EXAMPLE.replace(", tracked", ""),
-                    EXAMPLE.replace(", tracked", ", tracked=None"), EXAMPLE.replace("ORDER = 40", ""),
+                    EXAMPLE.replace(", tracked", ", tracked=None"), EXAMPLE.replace(f"ORDER = {NEXT_ORDER}", ""),
                     "import subprocess as process", "from importlib import import_module", "import another_package",
                     "from . import maven", "from builtins import __import__ as get", "__import__('sys')",
                     "def hidden():\n    import subprocess", "from pathlib import Path\nPath('x').write_text('x')"):

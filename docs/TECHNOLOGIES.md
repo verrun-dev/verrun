@@ -6,11 +6,12 @@ There is no registration list. Keep helpers shared by two or more modules in `ve
 
 ## Module contract
 
-Optional `BUILD_SCRIPT_LANGUAGES` metadata is a tuple of (file suffix, display language) pairs. Init categorises matching files as build scripts and counts them under the given language. Longer suffixes take priority; duplicate suffixes are rejected.
+Use optional `BUILD_SCRIPT_LANGUAGES` tuples of (suffix, language) pairs to label build scripts.
+Longer suffixes take priority. Each suffix must be unique.
 
 ```python
 __all__ = ["recognise"]
-ORDER = 40
+ORDER = 50
 
 def recognise(root, names, read, project, tracked):
     if "example.build" not in names:
@@ -19,7 +20,7 @@ def recognise(root, names, read, project, tracked):
 ```
 
 - Give the file an importable name and a unique integer `ORDER`. Lower numbers run first.
-  Maven uses 10, unittest 20, pytest 25 and Gradle 30. A tie or invalid module stops discovery and names the file.
+  Maven uses 10, unittest 20, pytest 25, Gradle 30 and Yarn with Vitest 40. Discovery reports conflicts by file.
 - Use the five parameters shown above. `root` is a Path and `project` is the cleaned folder name.
   `names` lists readable candidates. `tracked` includes excluded names too, or can be None.
 - Get text from `read(name)`. Treat None as unreadable. If a complete file matters, check for the
@@ -34,27 +35,26 @@ def recognise(root, names, read, project, tracked):
 ## Optional starter
 
 Provide `starter(project, about)`, a `STARTER` label and a unique integer `STARTER_ORDER`.
-The menu uses a separate order, currently Python 10 and Maven 20. The function returns the files
-it owns and a mapping of all files to their text. Include source, a passing test, any build file
-and the appropriate ignore rules. The engine validates the returned ownership and relative file paths;
-it refuses overlapping files or writes to .verrun. Verify that your proposal recognises the generated project.
+The menu offers unittest, Maven, pytest, Gradle and Yarn in that order. Return the files the starter
+owns and a mapping of all files to their text. Include source, a passing test, build files and ignore rules.
+The engine refuses overlapping paths or writes to `.verrun`. Test discovery on the generated files.
+The Yarn Classic starter uses `--pure-lockfile` in fresh copies. Run `yarn install` locally, commit
+`yarn.lock` and run `verrun init --review-checks` to adopt a frozen install. Yarn Berry uses `--immutable`.
 
 ## Review and verification
 
 - Modules ship as trusted engine code. Use standard library imports and `verrun.proposal_common` only.
   Keep subprocess, importlib, builtins and dynamic imports out of modules. Run no commands and write no files.
   Source checks help enforce the convention. Init and review-checks run proposal, metadata and starter operations
-  in a disposable isolated-mode Python subprocess. It retains the user’s OS permissions: this is not a sandbox
-  and does not authorize untrusted extensions.
+  in a disposable isolated-mode Python subprocess with the user's OS permissions. Install only trusted code.
 - The owner accepts the proposal. The engine runs commands and decides RED and GREEN.
   Both runs need JUnit XML and a stable module, suite, class and test identity.
   RED uses an explicit `selector_kind` when configured: `jvm_class`, `python_module` or `file_path`.
-  The selector chooses a target; the report records its actual test owner and logical method separately.
+  The selector chooses a target. The report records its actual test owner and method separately.
   Legacy project settings remain supported. The pytest proposal asks the project’s own process to emit
   xunit2 XML and preserves configured plugins.
 - Test each match, refusal and non-match, priority in mixed projects and any starter.
   See `tests/test_technology_discovery.py` for a package extended with a single file,
   and `tests/test_technologies.py` for the contract covered by TECHNOLOGIES.md.
 
-The synthetic cross-producer contract is in `tests/test_evidence_contract.py`. It runs without any
-external test framework, build tool, network access or model calls.
+The synthetic tests in `tests/test_evidence_contract.py` use no external tools, network or models.

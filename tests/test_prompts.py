@@ -78,6 +78,8 @@ VARIANTS = {
     "review-progress": ("final-review", "code_reviewer", "standard", refinement(), True, (), {}),
     "progress-tests": ("tests", "test_writer", "standard", refinement(), True, (TEST_FILE,), {}),
     "verify-regressions": ("final-review", "code_reviewer", "standard", refinement(), True, (), {}),
+    "tests-preserve": ("tests", "test_writer", "standard", refinement(verification="preserve"),
+                       True, (TEST_FILE,), {}),
     "tests-green-with-plan": ("tests", "test_writer", "standard", refinement(**GREEN), True, (TEST_FILE,), {}),
     "tests-green-without-plan-stage": ("tests", "test_writer", "fast",
                                        refinement(pipeline="fast", risk="low", findings=[], **GREEN), False,
@@ -153,6 +155,27 @@ class GoldenPromptTest(PromptFixture):
     def test_every_golden_file_belongs_to_a_variant(self):
         self.assertEqual(sorted(path.stem for path in GOLDEN.glob("*.txt")), sorted(VARIANTS))
 
+    def test_large_changes_and_approved_test_phases_reach_the_provider(self):
+        flow = self.flow("standard", refinement(verification="preserve"))
+        self.assertIn("preserve", flow.route_context()["Verification"])
+        self.assertIn("before_green", self.render("refine").decode())
+        for stage in ("implement", "correct"):
+            properties = flow.schema_for(stage, (PROD_FILE,), role="developer")["properties"]
+            normal, move = properties["changes"]["items"]["anyOf"]
+            self.assertEqual(set(normal["required"]), {"before", "after", "path"})
+            self.assertEqual(move["properties"]["op"]["enum"], ["move_block"])
+            self.assertEqual(set(move["properties"]), set(move["required"]))
+            self.assertFalse(move["additionalProperties"])
+            self.assertEqual(move["properties"].keys() - normal["properties"].keys(),
+                             {"op", "source_path", "source_after", "start", "end"})
+            self.assertIn("<<MOVED_BLOCK>>", self.render("implement").decode())
+            self.assertIn("SCOPE_REQUIRED", self.render("implement-correction").decode())
+            update = properties["test_updates"]["items"]
+            self.assertIn("phase", update["required"])
+            self.assertEqual(set(update["properties"]["phase"]["enum"]), {"before_red", "before_green"})
+        refinement_schema = flow.schema_for("refine", ())["properties"]["refinement"]
+        self.assertEqual(refinement_schema["properties"]["test_updates"]["items"], update)
+
     def test_the_variants_reach_every_branch(self):
         prompts = {name: self.render(name).decode() for name in VARIANTS}
         expected = {
@@ -168,6 +191,7 @@ class GoldenPromptTest(PromptFixture):
             "review-progress": "previous_findings_resolved",
             "progress-tests": "regression test for each",
             "verify-regressions": "regressions_verified",
+            "tests-preserve": "characterisation",
             "tests-green-with-plan": "Write the tests the approved plan describes",
             "tests-green-without-plan-stage": "the specification's acceptance criteria call for",
             "tests-security": "Include adversarial regression cases",

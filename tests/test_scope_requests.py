@@ -119,6 +119,42 @@ class ScopeRequests(AutoRun):
         self.assertIn("Large scope", self.asked[0][2])
         self.assertTrue(self.committed())
 
+    def from_review(self, mixed):
+        self.terminal, self.look = True, "y"
+        path = legacy.TEST_PATH.replace("T.kt", "Edge.kt")
+        entries = [dict(CREATE, path=path, reason="Cover Unicode separately")]
+        if mixed:
+            entries.append(CREATE)
+            self.providers.detail.update(verification="green", red_suite=None)
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if self.stages().count("final-review") == 1 and result.data["stage"] == "final-review":
+                result.data.update(verdict="SCOPE_REQUIRED", changes=[], scope_request=entries)
+            elif self.stages().count("tests") == 2 and result.data["stage"] == "tests":
+                result.data["changes"] = [{"path": path, "before": "",
+                                           "after": legacy.expected_test().replace("class T", "class Edge")}]
+            elif result.data["stage"] == "correct":
+                result.data["changes"] = [{"path": EXTRA, "before": "", "after": "class Helper\n"}]
+            return result
+
+        self.providers.invoke = invoke
+        code, output = self.auto(*NEW, "--max-calls", "10")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages().count("correct"), int(mixed))
+        self.assertEqual(self.stages().count("final-review"), 2)
+        self.assertEqual(self.state()["corrections"], 0)
+        self.assertIn(path, self.state()["edits"])
+        self.assertIn(legacy.TEST_PATH, self.state()["edits"])
+        self.assertEqual(EXTRA in self.state()["edits"], mixed)
+
+    def test_final_review_needing_only_an_extra_test_repeats_red_without_another_developer(self):
+        self.from_review(False)
+
+    def test_final_review_needing_tests_and_production_runs_both_writers_before_green(self):
+        self.from_review(True)
+
     def test_scope_retry_is_charged_to_the_typed_budget(self):
         self.request()
         self.terminal, self.look = True, "y"

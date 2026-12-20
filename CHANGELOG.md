@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refactor with `preserve` to keep the baseline test inventory, verify optional characterisation tests and transfer large blocks using `move_block`.
+- Choose `before_red` or `before_green` for each approved test update. Later scope extensions keep open findings and route additions to the appropriate writers.
+- Discover Yarn and Vitest alongside other one-file technology plugins. Empty repositories now also offer pytest, Gradle and TypeScript starters.
+
 - Approve additional files and exact test updates during an automatic run. Unattended requests pause at the current checkpoint without spending a correction.
 - Independent reviews track open findings by ID and must explain new blockers on later rounds. Security and code reviewers can share one correction.
 - Project lessons inform each role within a five-item, 1 KiB limit. Use `approve ID --lessons` after completion to review and explicitly accept changes.

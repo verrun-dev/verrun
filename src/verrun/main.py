@@ -307,7 +307,8 @@ class Auto:
         if label == "baseline" and not asked:
             refined = flow.data.get("refinement") or {}
             rules = flow.cfg["file_rules"]
-            if not refined.get("test_files") and any(
+            preserve = flow.task.get("kind") == "refactor" and refined.get("verification") == "preserve"
+            if not preserve and not refined.get("test_files") and any(
                     rules.category(path) == "production" for path in refined.get("implementation_files") or []):
                 return "the task changes production code and names no test file, so no test would show the change"
         if calls is not None and not self.within(flow, planned=calls):

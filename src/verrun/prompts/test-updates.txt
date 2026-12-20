@@ -1,4 +1,4 @@
-The owner approved these exact changes of existing test lines with the scope. The controller makes them itself: a change whose new lines carry the task's RED marker in an assertion's failure message before the RED check, where the changed test must fail on that assertion, and every other change when the new tests are written and before the checks run with the change. No writer makes, repeats or extends them, and every other existing test line stays as it is.
+The owner approved these exact changes of existing test lines with the scope. The controller makes them itself. An explicit test_updates.phase controls timing. before_red supplies the failing proof, and before_green applies only after RED or before GREEN on a route without RED. For older entries without a phase the controller uses the marker rule: a change whose new lines carry the task's RED marker in an assertion's failure message before the RED check, where the changed test must fail on that assertion, and every other change when the new tests are written and before the checks run with the change. No writer makes, repeats or extends them, and every other existing test line stays as it is.
 
 ${updates}
 

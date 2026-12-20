@@ -182,6 +182,40 @@ class AutoBuildConsentTest(PythonProject):
         self.assertTrue(all(item["actor"].startswith("automatic") for item in state["approvals"].values()))
         self.assertIn(FIX, self.git("show", f"verrun/F001:{PRODUCTION}") + "\n")
 
+    def test_preserve_moves_a_large_block_through_the_real_gates(self):
+        source = self.root / PRODUCTION
+        dest = "src/helpers.py"
+        block = "def double(a):\n" + "    # Keep this exact line.\n" * 700 + "    return a * 2\n"
+        self.assertGreater(len(block), 16000)
+        source.write_text(source.read_text().split("def double")[0] + block)
+        self.git("add", PRODUCTION)
+        self.git("commit", "-qm", "add the original block")
+        original = self.models.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            answer = original(role, model, prompt, cwd, schema)
+            stage = answer.data["stage"]
+            if stage == "refine":
+                answer.data["refinement"].update(verification="preserve", test_files=[], red_suite=None,
+                                                 implementation_files=[PRODUCTION, dest])
+            elif stage == "implement":
+                self.assertIn("<<MOVED_BLOCK>>", prompt)
+                answer.data["changes"] = [{"op": "move_block", "source_path": PRODUCTION,
+                                           "start": "def double(a):", "end": "    return a * 2\n",
+                                           "source_after": "from helpers import double\n", "path": dest,
+                                           "before": "", "after": "<<MOVED_BLOCK>>"}]
+            return answer
+
+        self.models.invoke = invoke
+        code, output = self.automatic("new", "refactor", "Move double to helpers without changing it", "--no-check")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.models.stages, ["refine", "implement", "final-review"])
+        self.assertIn("preserve the baseline test inventory", output)
+        self.assertEqual(self.git("show", f"verrun/F001:{dest}") + "\n", block)
+        self.assertIn("from helpers import double", self.git("show", f"verrun/F001:{PRODUCTION}"))
+        self.assertIn(block, source.read_text())
+        self.assertTrue(any(gate.get("baseline_inventory") for gate in self.state()["gates"]))
+
     def test_extension_after_red_verifies_again_under_the_new_scope_without_another_build_question(self):
         original = self.models.invoke
         def invoke(role, model, prompt, cwd, schema):

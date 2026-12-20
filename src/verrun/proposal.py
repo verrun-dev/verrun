@@ -38,5 +38,4 @@ def _proposals(root, names, read, tracked, *, first):
             reasons.append(found)
     if matches:
         return matches
-    return "; ".join(reasons) or ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python "
-                                  "project tested with unittest")
+    return "; ".join(reasons) or "no installed technology recognises this project's build and tests"

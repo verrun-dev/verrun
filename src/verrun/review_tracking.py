@@ -24,7 +24,8 @@ class ReviewRound:
         self.security = role == "security_reviewer"
         saved = data.get("finding_registry", {}).get(phase, {}).get(role, {})
         # An owner-approved scope addition can produce a new candidate without spending a correction.
-        same = saved.get("candidate") == candidate
+        self.extensions = len(data.get("scope_extensions", []))
+        same = saved.get("candidate") == candidate and saved.get("extensions", 0) == self.extensions
         self.number = max(number, saved.get("round", 0) + int(not same))
         self.candidate = candidate
         # An interrupted pair of reviews, or a correction awaiting budget, can re-enter the
@@ -59,7 +60,7 @@ class ReviewRound:
             security=self.security)
         slots = self.data.setdefault("finding_registry", {}).setdefault(self.phase, {})
         slots[self.role] = {"round": self.number, "candidate": self.candidate,
-                            "before": self.before, "entries": entries}
+                            "extensions": self.extensions, "before": self.before, "entries": entries}
         # A reviewer's approval (or notes alone) must never erase a still-open blocker.
         active = open_findings(entries, role=self.role)
         unresolved = [item for item in active if item["first_round"] < self.number]

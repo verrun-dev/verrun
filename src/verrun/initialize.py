@@ -462,7 +462,11 @@ def commands_in(name, text):
                   if target in {"test", "tests", "check", "build", "lint", "format", "all"}]
     elif name.rsplit("/", 1)[-1] == "package.json":
         try:
-            scripts = json.loads(text).get("scripts", {})
+            package = json.loads(text)
+            scripts = package.get("scripts", {})
+            # A declared package manager owns its commands. Its proposal supplies the exact runner.
+            if not isinstance(scripts, dict) or not str(package.get("packageManager", "npm@")).startswith("npm@"):
+                return []
         except (json.JSONDecodeError, AttributeError):
             scripts = {}
         found += ["npm test" if script == "test" else f"npm run {script}" for script in scripts
@@ -1012,7 +1016,7 @@ def offer_starter(root, ask, out, written):
     out("Verrun can put a small working project here to start from. Choose one:")
     starters = proposal_runtime.starters()
     choices = {module.STARTER: module for module in starters}
-    out("Bring your own Gradle or other project, or press Enter to skip the starter.\n")
+    out("Press Enter to skip the starter and use your own project.\n")
     answer = ui.ask_choice(ask, "Your choice", [*choices, "skip"], default="skip", out=out, attempts=1)
     if answer not in choices:
         return False

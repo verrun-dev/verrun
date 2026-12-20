@@ -46,11 +46,12 @@ REFINEMENT = {
         **{k: {"type": "array", "items": {"type": "string"}} for k in
            ("paths", "test_files", "implementation_files", "findings")},
         "red_suite": {"type": ["string", "null"],
-                      "description": "For RED: the selector required by this project's configured test runner. Null for GREEN."},
+                      "description": "For RED use the configured test selector. For preserve use the optional characterisation selector. Otherwise null."},
         "test_updates": {
             "type": "array",
-            "items": {"type": "object", "additionalProperties": False, "required": ["path", "before", "after", "reason"],
-                      "properties": {key: {"type": "string"} for key in ("path", "before", "after", "reason")}}},
+            "items": {"type": "object", "additionalProperties": False, "required": ["path", "before", "after", "reason", "phase"],
+                      "properties": {**{key: {"type": "string"} for key in ("path", "before", "after", "reason")},
+                                     "phase": {"type": "string", "enum": list(PHASES)}}}},
     },
 }
 REFINEMENT["required"] = list(REFINEMENT["properties"])
@@ -281,6 +282,9 @@ def validate_refinement(root, cfg, task, detail, spec):
     # leaves the repository stays refused, and files to write are never rewritten: those must be exact.
     detail = {**detail, "paths": list(dict.fromkeys(plain_path(path) for path in detail["paths"]))}
     validate_scope(root, cfg, detail)
+    for item in updates:
+        if item.get("phase") == "before_red":
+            marked_update(item, f"[{task['id']} regression]")
     prod = detail["implementation_files"]
     require(detail["outcome"] != "ready" or prod, "A ready specification requires concrete implementation scope")
     require(detail["outcome"] != "ready" or (risk != "security" and task["kind"] != "security")
@@ -340,6 +344,8 @@ def validate_scope(root, cfg, detail):
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
     # Only a check with reports counts tests. Where none has, tests a task wrote would never be seen to run.
     checks = cfg["quality"].get("checks") or []
+    require(detail["verification"] != "preserve" or any(check.get("reports") for check in checks),
+            "Verification preserve requires a GREEN check with reports for the baseline test inventory")
     require(not tests or not checks or any("reports" in check for check in checks),
             "Test files need a check that reports tests: no check in [[quality.checks]] has reports")
     require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
@@ -384,6 +390,49 @@ def validate_scope(root, cfg, detail):
 
 class RefusedTestUpdate(Blocked):
     """A proposed change of existing test lines that no person is asked to approve."""
+
+
+def marker_in_message(line, marker):
+    """True when the marker sits inside a quoted string literal before any comment, where an assertion message can
+    carry it to the test report. Supports both double- and single-quoted literals with backslash escapes."""
+    index, length = 0, len(line)
+    while index < length:
+        character = line[index]
+        if character == "#":
+            break
+        if character == "/" and index + 1 < length and line[index + 1] == "/":
+            break
+        if character in ('"', "'"):
+            quote = character
+            start = index + 1
+            index = start
+            parts = []
+            while index < length:
+                current = line[index]
+                if current == "\\" and index + 1 < length:
+                    parts.append(line[index + 1])
+                    index += 2
+                    continue
+                if current == quote:
+                    if marker in "".join(parts):
+                        return True
+                    index += 1
+                    break
+                parts.append(current)
+                index += 1
+            else:
+                break
+            continue
+        index += 1
+    return False
+
+
+def marked_update(item, marker):
+    marked = [line for line in item["after"].splitlines() if marker in line]
+    valid = bool(marked) and all(marker_in_message(line, marker) for line in marked)
+    if item.get("phase") == "before_red" and not valid:
+        raise RefusedTestUpdate(f"{item['path']}: phase before_red requires {marker} in a failure message string literal")
+    return valid
 
 
 def validate_test_updates(root, tests, updates):

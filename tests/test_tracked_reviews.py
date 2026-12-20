@@ -89,6 +89,14 @@ class TrackedReviewsTest(unittest.TestCase):
         self.data["finding_registry"]["final"][CODE]["entries"][0]["last_evidence"] = "Different evidence"
         self.assertNotEqual(approval_digests(self.data, "final"), digest)
 
+    def test_more_read_context_on_identical_code_cannot_drop_an_open_finding(self):
+        self.review(findings=[ISSUE])
+        self.data["scope_extensions"] = [{"read_context": "README.md"}]
+        current = self.flow.review_round(FINAL, CODE)
+        self.assertIn("CR-001", current.context())
+        with self.assertRaises(Blocked):
+            current.validate([], [])
+
     def test_retry_freezes_inputs_and_only_increments_ids_for_new_blockers(self):
         schema = self.next_round()
         payload = self.answer(previous_findings=[dict(CLOSED, evidence="Checked\n   the regression")],

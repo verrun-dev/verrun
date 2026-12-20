@@ -360,8 +360,7 @@ class ShapeTest(Folder):
     def test_what_is_not_verified_end_to_end_gets_no_proposal_and_a_reason(self):
         cases = {
             "top": ({"a.py": "", "tests/test_a.py": "import unittest\n"}, "modules at the top of the repository"),
-            "node": ({"package.json": "{}", "index.js": ""},
-                     "neither a Maven project, a Gradle project with the wrapper, nor a Python project"),
+            "node": ({"package.json": "{}", "index.js": ""}, "no installed technology recognises"),
             "maven-no-tests": ({"pom.xml": POM.format(modules=""), "src/main/java/A.java": ""}, "no Kotlin or Java tests"),
         }
         for name, (files, reason) in cases.items():
@@ -491,7 +490,7 @@ class InitTest(Folder):
     def test_a_repository_of_another_shape_is_told_why_and_keeps_the_reading_settings(self):
         shutil.rmtree(self.repo / "tests")
         code, out = self.verrun("init")
-        self.assertIn("No build and test checks are proposed for this repository: it is neither", out)
+        self.assertIn("No build and test checks are proposed for this repository: no installed technology", out)
         self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
 
 

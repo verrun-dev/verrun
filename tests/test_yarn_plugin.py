@@ -1,13 +1,18 @@
-"""Tests for the staged Yarn + Vitest technology module (src/verrun/yarn_plugin.py)."""
+"""Installed Yarn and Vitest proposals and their TypeScript starter."""
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import plugin_contract, technologies, yarn_plugin
+from verrun import check, initialize, plugin_contract, proposal, proposal_runtime, readiness, technologies
+from verrun.technologies import yarn
 from verrun.core import load_config
+from verrun.providers import ProcessResult
 
 MARK = "[yarn plugin]"
 
@@ -24,24 +29,34 @@ def run_recognise(root, tracked=None):
         file = root / name
         return file.read_text(encoding="utf-8") if file.is_file() else None
 
-    return yarn_plugin.recognise(root, names, read, root.name, tracked_set)
+    return yarn.recognise(root, names, read, root.name, tracked_set)
 
 
 class YarnPluginTest(unittest.TestCase):
+    def test_starter_discovery_does_not_recommend_a_different_package_manager(self):
+        _, files = yarn.starter("shop", "")
+        self.assertNotIn("npm test", initialize.commands_in("package.json", files["package.json"]))
+        self.assertEqual(initialize.commands_in("package.json", '{"scripts":{"test":"example"}}'), ["npm test"])
+
     def test_module_passes_technology_ast_and_signature_checks(self):
-        path = Path(yarn_plugin.__file__)
+        path = Path(yarn.__file__)
         technologies.check_source(path)
-        technologies.validate_function(yarn_plugin, "recognise", technologies.PARAMETERS)
-        technologies.validate_function(yarn_plugin, "starter", ("project", "about"))
-        self.assertEqual(yarn_plugin.__all__, ["recognise"], MARK)
-        self.assertIsInstance(yarn_plugin.ORDER, int, MARK)
-        self.assertIsInstance(yarn_plugin.STARTER_ORDER, int, MARK)
-        self.assertTrue(yarn_plugin.STARTER.strip(), MARK)
+        technologies.validate_function(yarn, "recognise", technologies.PARAMETERS)
+        technologies.validate_function(yarn, "starter", ("project", "about"))
+        self.assertEqual(yarn.__all__, ["recognise"], MARK)
+        recognisers, starters = technologies.discover()
+        self.assertIn(yarn.recognise, recognisers)
+        self.assertIn(yarn, starters)
+        self.assertTrue(yarn.STARTER.strip(), MARK)
 
     def test_starter_roundtrips_through_plugin_contract_recognise_and_load_config(self):
-        own, files = yarn_plugin.starter("ShopApp", "Simple storefront helper.")
+        starter, = (item for item in proposal_runtime.starters() if item.module == yarn.__name__)
+        own, files = starter.starter("shop-app", "Simple storefront helper.")
         checked_own, checked_files = plugin_contract.validate("starter", [list(own), files])
-        self.assertEqual(tuple(checked_own), own, MARK)
+        self.assertEqual(checked_own, own, MARK)
+        self.assertTrue({"package.json", "tsconfig.json", "src/words.test.ts", "src/words.ts"} <= set(own))
+        self.assertNotIn("yarn.lock", files, "no fictitious lock that would make the first install fail")
+        self.assertEqual(json.loads(files["package.json"])["packageManager"], "yarn@1.22.22")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "shop-app"
             root.mkdir()
@@ -49,21 +64,27 @@ class YarnPluginTest(unittest.TestCase):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
-            proposal = run_recognise(root)
-            self.assertIsInstance(proposal, dict, f"{MARK} {proposal}")
-            validated = plugin_contract.validate("proposal", proposal)
-            self.assertIn("Yarn Berry", validated["shape"], MARK)
-            self.assertIn("--immutable", validated["text"], MARK)
+            names = [name for name in files if initialize.readable(name)]
+            validated = proposal_runtime.run_proposal(root, names, list(files))
+            self.assertEqual(validated, run_recognise(root))
+            self.assertIn("Yarn Classic", validated["shape"], MARK)
+            self.assertIn("--pure-lockfile", validated["text"], MARK)
             self.assertIn('build_paths = [".yarn/cache/', validated["text"], MARK)
             self.assertIn('test_patterns = ["*.test.ts"]', validated["text"], MARK)
             cfg_path = root / "verrun.toml"
             cfg_path.write_text(validated["text"], encoding="utf-8")
             cfg = load_config(cfg_path, include_local=False)
-            self.assertEqual(cfg["quality"]["prepare"][0]["argv"], ["yarn", "install", "--immutable"], MARK)
+            prepare, = cfg["quality"]["prepare"]
+            self.assertEqual(prepare["argv"], ["yarn", "install", "--pure-lockfile"], MARK)
+            self.assertEqual(prepare["inputs"], ["package.json"])
             self.assertEqual(cfg["quality"]["red"]["failure_text"], "attribute_or_body", MARK)
             self.assertEqual(cfg["quality"]["red"]["report_identity"], "classname_path", MARK)
             self.assertTrue(cfg["file_rules"].writable_test("src/words.test.ts"), MARK)
             self.assertTrue(cfg["file_rules"].writable_production("src/words.ts"), MARK)
+            (root / "yarn.lock").write_text("# yarn lockfile v1\n")
+            locked = proposal_runtime.run_proposal(root, names, [*files, "yarn.lock"])
+            self.assertIn("--frozen-lockfile", locked["text"])
+            self.assertNotIn("--pure-lockfile", locked["text"])
 
     def test_recognises_yarn_classic_and_berry_with_tracked_releases(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,8 +105,49 @@ class YarnPluginTest(unittest.TestCase):
             (root / ".yarn/releases/yarn-4.5.0.cjs").write_text("// release\n")
             berry = run_recognise(root)
             self.assertIn("Yarn Berry", berry["shape"], MARK)
+            self.assertIn("--immutable", berry["text"])
             self.assertIn('".yarn/releases/"', berry["text"], MARK)
             plugin_contract.validate("proposal", berry)
+
+    def test_empty_repository_can_check_the_starter_and_a_later_lock_invalidates_readiness(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+            answers = iter((yarn.STARTER, "", "y", "y"))
+            self.assertEqual(initialize.init(root, ask=lambda _: next(answers), out=lambda _: None,
+                                             run=lambda *_: self.fail("Unexpected program")), 0)
+            cfg = load_config(root / initialize.SHARED)
+            local = root / cfg["verrun"]["local_directory"]
+            seen = []
+
+            def command(argv, cwd, *, label, **options):
+                self.assertNotEqual(cwd.resolve(), root)
+                self.assertFalse((cwd / "yarn.lock").exists())
+                seen.append(label)
+                if label == "YARN-INSTALL":
+                    self.assertEqual(argv, ["yarn", "install", "--pure-lockfile"])
+                    (cwd / "node_modules").mkdir()
+                else:
+                    self.assertEqual(label, "VITEST")
+                    self.assertTrue((cwd / "node_modules").is_dir())
+                    (cwd / "reports").mkdir()
+                    (cwd / "reports/junit.xml").write_text(
+                        '<testsuite name="src/words.test.ts" tests="1" failures="0" errors="0">'
+                        '<testcase classname="src/words.test.ts" name="counts words"/></testsuite>')
+                return ProcessResult(argv, 0, 0.01, "", "")
+
+            with patch("verrun.quality.run_process", side_effect=command):
+                first = check.run(root, cfg, local, local / "cache")
+                self.assertTrue(first["passed"], first)
+                self.assertIsNone(first["readiness"])
+                subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgsign=false", "commit", "-qm", "Starter"], cwd=root, check=True)
+                self.assertTrue(check.run(root, cfg, local, local / "cache")["passed"])
+            self.assertEqual(seen, ["YARN-INSTALL", "VITEST"] * 2)
+            self.assertEqual(readiness.read(root, cfg, local)[0], "current")
+            (root / "yarn.lock").write_text("# yarn lockfile v1\n")
+            self.assertEqual(readiness.read(root, cfg, local)[0], "stale")
 
     def test_returns_none_without_yarn_lock_and_explains_missing_vitest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -97,6 +159,26 @@ class YarnPluginTest(unittest.TestCase):
             (root / "yarn.lock").write_text("# yarn lockfile v1\n")
             self.assertIsInstance(run_recognise(root), str, MARK)
             self.assertIn("Vitest", run_recognise(root), MARK)
+
+    def test_only_the_exact_starter_manifest_allows_a_lockless_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, files = yarn.starter(root.name, "")
+            self.assertIsInstance(yarn.recognise(root, list(files), files.get, root.name, None), dict)
+            files["package.json"] = files["package.json"].replace("vitest run", "vitest run --coverage")
+            self.assertIsNone(yarn.recognise(root, list(files), files.get, root.name, None))
+            self.assertIsInstance(proposal.propose(root, [*files, "yarn.lock"], files.get), dict)
+
+    def test_vitest_config_at_the_root_is_part_of_the_build_and_not_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"package.json": '{"packageManager":"yarn@4.5.0","devDependencies":{"vitest":"2.1.9"}}',
+                     "src/lib.mts": "", "src/lib.test.mts": "", "vitest.config.ts": ""}
+            found = plugin_contract.validate(
+                "proposal", proposal.propose(root, list(files), files.get, [*files, "yarn.lock"]))
+            self.assertIn("Yarn Berry", found["shape"])
+            self.assertIn('"vitest.config.ts"', found["text"])
+            self.assertIn('test_patterns = ["*.test.mts"]', found["text"])
 
 
 if __name__ == "__main__":

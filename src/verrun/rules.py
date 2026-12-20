@@ -17,7 +17,7 @@ from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity, json_sha, now,
                    profile, project_document, require, require_sources_outside_build_folders, relative_path, safe_path,
                    selected, sha, writer_edits)  # noqa: F401 (writer_edits is re-exported)
-from .intake import only_adds_lines, validate_scope, with_test_updates
+from .intake import marked_update, marker_in_message, only_adds_lines, validate_scope, with_test_updates
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from .quality import belongs, selector_file
@@ -440,41 +440,6 @@ def findings_digest(review):
     return json_sha({"findings": review["findings"], "returned_verdict": review.get("returned_verdict")})
 
 
-def marker_in_message(line, marker):
-    """True when the marker sits inside a quoted string literal before any comment, where an assertion message can
-    carry it to the test report. Supports both double- and single-quoted literals with backslash escapes."""
-    index, length = 0, len(line)
-    while index < length:
-        character = line[index]
-        if character == "#":
-            break
-        if character == "/" and index + 1 < length and line[index + 1] == "/":
-            break
-        if character in ('"', "'"):
-            quote = character
-            start = index + 1
-            index = start
-            parts = []
-            while index < length:
-                current = line[index]
-                if current == "\\" and index + 1 < length:
-                    parts.append(line[index + 1])
-                    index += 2
-                    continue
-                if current == quote:
-                    if marker in "".join(parts):
-                        return True
-                    index += 1
-                    break
-                parts.append(current)
-                index += 1
-            else:
-                break
-            continue
-        index += 1
-    return False
-
-
 def validate_result(data, binding, stage, allowed, *, scope_requested=False):
     require(isinstance(data, dict) and set(data) == {*SCHEMA["required"], *BINDING_FIELDS},
             "Missing or invalid agent deliverable")
@@ -844,14 +809,7 @@ class Rules:
         if phase == "before_red":
             require(on_red_file,
                     f"{item['path']}: phase before_red is only allowed for the RED test file on verification red")
-            marked = [line for line in item["after"].split("\n") if marker in line]
-            require(bool(marked) and all(marker_in_message(line, marker) for line in marked),
-                    f"{item['path']}: phase before_red requires {marker} in a failure message string literal")
-            return True
-        if not on_red_file:
-            return False
-        marked = [line for line in item["after"].split("\n") if marker in line]
-        return bool(marked) and all(marker_in_message(line, marker) for line in marked)
+        return on_red_file and marked_update(item, marker)
 
     def with_updates(self, path, text=None, before_red=None):
         """The baseline text of a test file, or text, with its approved changes made."""
@@ -982,7 +940,7 @@ class Rules:
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
             for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
-                        "dropped_tests", "failures_seen", "red_tests", "set_aside", "scope_implementation", "learning_candidates",
+                        "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
                         "correction_history", "before_updates", "updates_made", "red_test_text", "derived"):
                 self.data.pop(key, None)
             binding = self.approval_value("baseline")
@@ -1056,7 +1014,7 @@ class Rules:
         for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
-                    "set_aside", "scope_implementation", "learning_candidates", "correction_history", "before_updates", "updates_made",
+                    "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
                     "red_test_text", "derived", "pending_scope", "scope_extensions"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,

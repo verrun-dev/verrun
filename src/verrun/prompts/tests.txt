@@ -1,0 +1,1 @@
+Cover the complete use case across approved test files. Preserve existing assertions and leave every approved test_updates.phase replacement to the controller. Request missing scope with SCOPE_REQUIRED before proposing any edits.

@@ -1,12 +1,33 @@
 """Opt-in proposal for a project whose own pytest runner writes xunit2 XML."""
 import re
 
-from verrun.proposal_common import ROOT_FILES, array, classification, existing, header
+from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
 
 __all__ = ["recognise"]
 ORDER = 25
+STARTER_ORDER = 25
+STARTER = "Python with pytest"
 BUILD_FILES = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
                "requirements.txt", "requirements-dev.txt")
+
+
+def starter(project, about):
+    files = {
+        "pyproject.toml": '[tool.pytest.ini_options]\nminversion = "7.0"\npythonpath = ["src"]\n',
+        "src/words.py": "def word_count(text):\n    return len(text.split())\n",
+        "tests/test_words.py": '''from words import word_count
+
+
+def test_counts_words_split_on_whitespace():
+    assert word_count("one two  three") == 3
+''',
+    }
+    return tuple(files), {
+        **files,
+        **starter_documents(project, about, "src/", "tests/", "python3 -m pytest tests",
+                            "build/, __pycache__/ and .pytest_cache/"),
+        ".gitignore": "build/\n__pycache__/\n.pytest_cache/\n",
+    }
 
 
 def recognise(root, names, read, project, tracked):

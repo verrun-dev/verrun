@@ -1,0 +1,1 @@
+Verification = "preserve". Keep all observable behavior, existing tests and the baseline test inventory intact. Optional characterisation tests must pass against the original code and again in full GREEN. This refactor has no failing RED requirement.

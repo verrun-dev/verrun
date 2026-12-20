@@ -1,6 +1,7 @@
 """A model can request a scope extension. Only the owner can authorize it."""
 from copy import deepcopy
 
+from .call_budget import PENDING_IMPLEMENTATION
 from .core import Blocked, json_sha, now, require, safe_path
 from .intake import REFINEMENT, validate_refinement
 from .rules import OWNER, SCOPE_REQUEST_SCHEMA, validate_result, validate_scope_request
@@ -123,6 +124,10 @@ def resume_at(flow, request):
     stage = data["resume_stage"]
     if stage == "PLAN_REVIEW":
         data["reviews"].pop(data["review_round"], None)
+    writing = any(item["operation"] != "read_context" and item["path"] in flow.task["implementation_files"]
+                  for item in request["entries"])
+    if stage == "TEST_IMPLEMENTATION" and writing and data.get("correction_reason"):
+        data[PENDING_IMPLEMENTATION] = {"reason": data["correction_reason"]}
     if stage not in {"IMPLEMENTATION", "FINAL_REVIEW"}:
         return stage
     data.pop("security_final_review", None)
@@ -132,21 +137,26 @@ def resume_at(flow, request):
         data["edits"].pop(path, None)
     for key in ("verified_candidate", "final_review", "red_test_text", "red_tests"):
         data.pop(key, None)
-    if stage == "FINAL_REVIEW":
-        data["correction_reason"] = "Apply the additional scope approved by the owner."
     new_tests = any(item["path"] in flow.task["test_files"] and item["operation"] in {"create_file", "add_tests"}
                     for item in request["entries"])
-    # The scope belongs to the policy hash. Renew the RED proof under the new policy even
-    # if the writer needs no more tests. Never put production edits into the RED tree.
+    developer = stage == "IMPLEMENTATION" or writing
+    if stage == "FINAL_REVIEW" and (writing or new_tests):
+        data["correction_reason"] = "Apply the additional scope approved by the owner."
+    # Renew RED under the expanded policy with only the test edits. The existing mixed
+    # review path restores production and calls the developer only when still needed.
     if flow.red_route():
         production = {path: text for path, text in data["edits"].items() if path not in flow.task["test_files"]}
-        if production:
-            data["scope_implementation"] = production
+        if production or stage == "FINAL_REVIEW":
+            data["set_aside"] = production
             for path in production:
                 data["edits"].pop(path)
+    if developer and ("set_aside" in data or new_tests and data.get("correction_reason")):
+        data[PENDING_IMPLEMENTATION] = {"reason": data["correction_reason"]}
     if new_tests:
         return "TEST_IMPLEMENTATION"
-    return "RED_VERIFICATION" if flow.red_route() else "IMPLEMENTATION"
+    if flow.red_route():
+        return "RED_VERIFICATION"
+    return "IMPLEMENTATION" if developer else "GREEN_VERIFICATION"
 
 
 def approve(flow, confirm):

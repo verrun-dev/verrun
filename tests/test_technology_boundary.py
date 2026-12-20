@@ -17,20 +17,17 @@ LIMITS = {
     "core.py": 4,
     "initialize.py": 14,
     "onboarding.py": 1,
-    "proposal.py": 3,
     "proposal_common.py": 2,
     "quality.py": 46,
     "rules.py": 1,
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
     "workflow.py": 4,
-    # A technology module that waits outside technologies/ until tests/test_technologies.py lists it. Remove this
-    # entry when the file moves to technologies/yarn.py, where every module may name its tools.
-    "yarn_plugin.py": 22,
 }
 # Search for build tools and test frameworks, including executable and configuration names.
 SIGNAL = re.compile(
     r"maven|(?<![a-z])mvnw?(?![a-z])|pom\.xml|surefire|gradle|pytest|junit|testng|mockito|"
+    r"yarn\.lock|\.yarnrc\.yml|['\"]yarn['\"]|"
     r"(?<![a-z])(?:msbuild|dotnet|nunit|xunit|vitest|jest|mocha|cmake|bazel|cargo|sbt|ant)(?![a-z])",
     re.IGNORECASE)
 
@@ -74,7 +71,7 @@ class TechnologyBoundaryTest(unittest.TestCase):
                              ["nested/new.py:1 (mvn)", "new.py:1 (mvn)", "technologies/__init__.py:1 (mvn)"])
 
     def test_detects_build_tools_and_test_frameworks(self):
-        for example in ('["mvn", "verify"]', 'uses_gradle', 'pytest', 'JUnit', 'pom.xml', 'MSBuild'):
+        for example in ('["mvn", "verify"]', 'uses_gradle', 'pytest', 'JUnit', 'pom.xml', 'MSBuild', 'yarn.lock'):
             with self.subTest(example=example):
                 self.assertRegex(example, SIGNAL)
         for example in ('python3', 'test_one.py', 'import unittest', 'from unittest.mock import patch'):
