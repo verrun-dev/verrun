@@ -3,10 +3,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import proposal_runtime
+from verrun import initialize, proposal_runtime
 from verrun.core import load_config, selected
 from verrun.intake import validate_scope
 from verrun.quality import red_command
@@ -48,6 +49,18 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual(step["report_stdout"], step["reports"] if step is quality["red"]
                                      else step["reports"]["tests"])
                 self.assertEqual(red_command(detail, quality["red"])[0][-1], "./...")
+
+    def test_init_accepts_only_explicit_build_paths_and_warns_for_directories(self):
+        files = {"go.mod": "module demo\n", "calc.go": "package calc", "calc_test.go": "package calc"}
+        proposal = self.proposal(files)
+        self.assertIsInstance(proposal, dict)
+        output = []
+        with patch.object(initialize, "tracked", return_value=list(files)), \
+                patch.object(initialize, "ignored", return_value=False) as ignored:
+            self.assertTrue(initialize.offer_checks(self.root, None, output.append, accept=True))
+        self.assertIn("Git does not ignore build/ here", "\n".join(output))
+        ignored.assert_called_once_with(self.root, "build/x")
+        self.assertEqual((self.root / ".verrun/verrun.toml").read_text(), proposal["text"])
 
     def test_unsupported_shapes_give_reasons(self):
         base = {"go.mod": "module demo\n", "calc.go": "", "calc_test.go": ""}

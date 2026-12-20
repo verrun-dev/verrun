@@ -355,7 +355,10 @@ def offer_checks(root, ask, out, accept=False):
     out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
         else f"Proposed {SHARED}, nothing written yet:\n")
     out("\n".join("    " + line for line in found["text"].splitlines()))
-    unignored = [folder for folder in tomllib.loads(found["text"])["quality"]["build_directories"]
+    quality = tomllib.loads(found["text"])["quality"]
+    folders = list(quality.get("build_directories", []))
+    folders.extend(path[:-1] for path in quality.get("build_paths", []) if path.endswith("/"))
+    unignored = [folder for folder in dict.fromkeys(folders)
                  if folder != "__pycache__" and not ignored(root, f"{folder}/x")]
     if unignored:
         out(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
