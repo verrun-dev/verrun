@@ -25,7 +25,7 @@ from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
                       plain_lines, reported_quota)
 from .intake import (RefusedTestUpdate, added_lines, MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
-                     plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
+                     allows_multiple_test_folders, plan_reason, planned_instead, unapproved_modified_files, unapproved_new_files,
                      changed_existing_test_lines, PLAN_FILES, plan_file_conflicts, validate_plan_files,
                      validate_refinement, declared_suite)
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
@@ -1191,9 +1191,14 @@ class Workflow(Rules):
         documents = [*rules.documentation_files,
                      *(f"{listed(list(rules.documentation_extensions))} files under {'/'.join(directory)}"
                        for directory in rules.documentation_directories)]
+        locations = [f"under {folders(rules.test_directories)}"] if rules.test_directories else []
+        if rules.test_patterns:
+            locations.append(f"matching {listed(rules.test_patterns)}")
+        test_scope = f"{source} files {listed(locations)}"
+        if not allows_multiple_test_folders(self.cfg["quality"]):
+            test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
         return {
-            "test_scope": f"{source} files under {folders(rules.test_directories)}, all under one top folder"
-                          + (f" ({listed(modules)})" if modules else ""),
+            "test_scope": test_scope,
             "implementation_scope": f"{source} files under {folders(rules.production_directories)}"
                                     + (f", or the documentation {listed(documents)}" if documents else ""),
         }

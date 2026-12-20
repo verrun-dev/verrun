@@ -354,6 +354,10 @@ def plain_path(path):
     return path if plain == "." or plain.startswith("../") or plain == ".." else plain
 
 
+def allows_multiple_test_folders(quality):
+    return not quality.get("modules") and quality.get("red", {}).get("selector_kind") == "file_path"
+
+
 def validate_scope(root, cfg, detail):
     """The files a refinement reads and may change, checked against today's workspace, paths and
     classification. Used for a new refinement and again before a saved one is reused for a new baseline."""
@@ -399,31 +403,23 @@ def validate_scope(root, cfg, detail):
                         f"{item['path']}: phase before_red is only allowed for the RED test file on verification red")
     except Blocked as error:
         raise RefusedTestUpdate(str(error)) from None
-    if detail["verification"] == "red":
-        suite = detail.get("red_suite")
+    suite = detail.get("red_suite")
+    red = detail["verification"] == "red"
+    if red or (detail["verification"] == "preserve" and suite is not None):
+        label = "RED" if red else "A characterisation suite"
         valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
                                             else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
-        require(valid and tests
-                and len({path.split("/")[0] for path in tests}) == 1
-                and (not modules or tests[0].split("/")[0] in modules),
-                "RED requires a named test suite, and test files in one configured module or top folder")
-        # The suite is bound to one approved test file: RED runs that file, and only its failures count.
-        held = red_file(tests, suite, kind)
-        # A file that declares a package is reported as package.Name; a bare name would only fail later, at RED.
-        declared = declared_suite(root, held)
-        require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared, f"RED suite must be the full name of the test suite: {declared}")
-    elif detail["verification"] == "preserve" and detail.get("red_suite") is not None:
-        suite = detail["red_suite"]
-        valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
-                                            else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
-        require(valid and tests
-                and len({path.split("/")[0] for path in tests}) == 1
-                and (not modules or tests[0].split("/")[0] in modules),
-                "A characterisation suite requires a named test suite and test files in one configured module or top folder")
+        if allows_multiple_test_folders(cfg["quality"]):
+            require(valid, f"{label} requires the path of one approved test file")
+        else:
+            require(valid and len({path.split("/")[0] for path in tests}) == 1,
+                    f"{label} requires a named test suite, and test files in one configured module or top folder")
+        # The selector still has to identify exactly one approved file.
         held = red_file(tests, suite, kind)
         declared = declared_suite(root, held)
+        label = "RED" if red else "Characterisation"
         require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared,
-                f"Characterisation suite must be the full name of the test suite: {declared}")
+                f"{label} suite must be the full name of the test suite: {declared}")
 
 
 class RefusedTestUpdate(Blocked):

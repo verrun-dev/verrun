@@ -13,11 +13,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from verrun.intake import validate_scope
+from verrun.workflow import Workflow
 from verrun.classification import file_rules
 from verrun.core import Blocked, build_output, load_config, sources_in_build_folders
 from verrun.evidence.junit import JUnitParser
 from verrun.providers import ProcessResult
-from verrun.quality import Quality, module_of
+from verrun.quality import Quality, module_of, red_command
 
 MARK = "[technology keys]"
 SETTINGS = textwrap.dedent('''\
@@ -181,6 +183,30 @@ class EndToEndTest(unittest.TestCase):
             (cwd / "reports/red.xml").write_text(RED_XML)
             return ProcessResult(argv, 1, 0.1, "", "")
         return run
+
+    def test_file_selector_allows_multiple_test_folders_but_runs_only_the_selected_file(self):
+        self.cfg = load(SETTINGS.replace('prefixes = ["src/",', 'prefixes = ["src/", "tests/",')
+                        .replace('test_directories = []', 'test_directories = ["tests"]'))
+        detail = dict(self.task, paths=[], implementation_files=["src/cart.ts"], verification="red",
+                      test_files=["tests/cart.test.ts", "src/cart.test.ts"])
+        validate_scope(self.work, self.cfg, detail)
+        argv, _ = red_command(detail, self.cfg["quality"]["red"])
+        self.assertEqual(argv[3], "src/cart.test.ts")
+        self.assertNotIn("tests/cart.test.ts", argv)
+        wording = Workflow.scope_wording(self)["test_scope"]
+        self.assertIn("tests", wording)
+        self.assertIn("*.test.ts", wording)
+        self.assertNotIn("one top folder", wording)
+        with self.assertRaises(Blocked):
+            validate_scope(self.work, self.cfg, dict(detail, red_suite="tests/unapproved.test.ts"))
+        self.cfg["quality"]["modules"] = ["tests", "src"]
+        with self.assertRaisesRegex(Blocked, "one configured module"):
+            validate_scope(self.work, self.cfg, detail)
+
+    def test_pattern_only_project_can_explain_its_test_scope_during_refinement(self):
+        wording = Workflow.scope_wording(self)["test_scope"]
+        self.assertIn("*.test.ts", wording)
+        self.assertNotIn("one top folder", wording)
 
     def test_red_prepares_once_reads_the_body_and_owns_the_colocated_test(self):
         quality = Quality(self.cfg, cache=self.root / "cache")

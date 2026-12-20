@@ -40,6 +40,7 @@
 
 ### Refactoring and test updates
 
+- File-based RED selection now supports tests across folders in projects without configured modules.
 - The refiner sees the registered task kind and looks for assertions affected by changed business rules. Interactive `--auto` presents the exact replacements for a single approval.
 - `verrun new refactor` can use `preserve` without a failing RED test. Optional additive characterisation tests must pass on the original code and again in full GREEN, which must retain the complete baseline test inventory.
 - `move_block` transfers code blocks larger than 16,000 characters verbatim using the `<<MOVED_BLOCK>>` placeholder, including mixed line endings.
