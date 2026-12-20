@@ -152,7 +152,7 @@ For a transfer larger than 16,000 characters, the writer can use `op = "move_blo
 
 The refiner, planner, tester, developer and reviewers receive relevant lessons from `.verrun/lessons.toml` by role and file path. Each selection is limited to five lessons and 1,024 bytes.
 
-After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
+After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
 To review later or manage existing lessons, run `verrun approve ID --lessons` at a terminal. Review the proposed rules and usage updates in the diff. Lessons unused for 30 tasks can be retired with your consent. Only a confirmed change writes the file. Commit it separately to share it with others.
 

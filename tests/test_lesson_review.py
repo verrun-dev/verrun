@@ -161,10 +161,24 @@ class LessonReviewTest(unittest.TestCase):
         self.assertEqual(self.auto_result(flow), [])
         self.assertFalse(self.file.exists())
 
+    def test_inline_yes_publishes_the_proposed_lesson(self):
+        self.auto_result(self.completed(), " Yes ")
+        self.assertEqual(self.flow().data["learning_candidates"][0]["status"], "accepted")
+        self.assertEqual(lessons.load_lessons(self.root)[0]["rule"], CANDIDATE["rule"])
+
+    def test_inline_approve_publishes_the_proposed_lesson(self):
+        self.auto_result(self.completed(), "approve")
+        self.assertEqual(self.flow().data["learning_candidates"][0]["status"], "accepted")
+
+    def test_explicit_approve_accepts_the_same_confirmation(self):
+        self.completed()
+        self.approve(" APPROVE ")
+        self.assertEqual(self.flow().data["learning_candidates"][0]["status"], "accepted")
+
     def test_declining_lost_terminal_and_save_errors_leave_the_delivery_successful(self):
         flow = self.completed()
         before = flow.state.file.read_bytes()
-        for response in ("", "\n", "n", "approve", KeyboardInterrupt(), EOFError(), Blocked("No terminal")):
+        for response in ("", "\n", "n", "approve later", KeyboardInterrupt(), EOFError(), Blocked("No terminal")):
             with self.subTest(response=response):
                 self.assertEqual(len(self.auto_result(flow, response)), 1)
                 self.assertFalse(self.file.exists())

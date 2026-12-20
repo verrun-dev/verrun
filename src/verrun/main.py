@@ -1357,7 +1357,7 @@ def verified_delivery(flow):
 def offer_lessons(flow):
     """An optional owner decision after delivery cannot change a successful command's exit status."""
     def confirm(question):
-        return terminal_answer(question).strip().lower() == "y" and at_terminal() and not ui.in_ci()
+        return affirmative(terminal_answer(question)) and at_terminal() and not ui.in_ci()
 
     try:
         if flow.data.get("learning_candidates") and not ui.in_ci() and at_terminal():
@@ -1877,7 +1877,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
         if command == "approve" and args.lessons:
             require(at_terminal(), "Approving repository lessons requires a human terminal")
-            lesson_review.publish(flow, lambda question: terminal_answer(question).strip().lower() in {"y", "yes"})
+            lesson_review.publish(flow, lambda question: affirmative(terminal_answer(question)) and at_terminal())
             return 0
         if auto and flow.data["stage"] == "COMPLETED":
             return auto_result(flow)

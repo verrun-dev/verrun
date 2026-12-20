@@ -49,6 +49,7 @@
 
 ### Reviews and project lessons
 
+- Both interactive `--auto` and `approve ID --lessons` accept `y`, `yes` or `approve` to save the displayed lesson diff.
 - Reviewers reserve blockers for concrete defects, requirement violations, security issues and missing test evidence. Style preferences are notes.
 - Plan and final reviewers track open findings by ID, such as `CR-001`. Later reviews must close them explicitly and mark new blockers as `introduced` or `missed`.
 - When the budget covers both reviews, security and code reviewers assess the same verified candidate and their findings go to the writers in one correction round.
