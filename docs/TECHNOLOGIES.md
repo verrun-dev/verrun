@@ -39,7 +39,7 @@ The menu offers unittest, Maven, pytest, Gradle and Yarn in that order. Return t
 owns and a mapping of all files to their text. Include source, a passing test, build files and ignore rules.
 The engine refuses overlapping paths or writes to `.verrun`. Test discovery on the generated files.
 The Yarn Classic starter uses `--pure-lockfile` in fresh copies. Run `yarn install` locally, commit
-`yarn.lock` and set `--frozen-lockfile` in `[[quality.prepare]]` instead of `--pure-lockfile`. Yarn Berry uses `--immutable`.
+`yarn.lock` and run `verrun init --review-checks` to switch to `--frozen-lockfile`. Yarn Berry uses `--immutable`.
 
 ## Review and verification
 

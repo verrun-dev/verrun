@@ -398,7 +398,7 @@ git add -A
 git commit -m "Start the project"
 ```
 
-The Yarn starter pins direct dependencies and uses `yarn install --pure-lockfile` so the first check can run without a lockfile. For reproducible installs, run `yarn install` in the checkout and commit `yarn.lock`. In `[[quality.prepare]]`, change the install flag to `--frozen-lockfile` and include `"yarn.lock"` in `inputs`. Commit the updated settings and run `verrun check` again.
+The Yarn starter pins direct dependencies and uses `yarn install --pure-lockfile` so the first check can run without a lockfile. For reproducible installs, run `yarn install` in the checkout and commit `yarn.lock`. Run `verrun init --review-checks` and review the switch to `--frozen-lockfile` and the addition of `yarn.lock` to the install inputs. Commit the updated settings and run `verrun check` again.
 
 ### Starting in an existing codebase
 
@@ -445,7 +445,7 @@ Provider consent flags cover model use only. Unattended candidate checks require
 
 ### Reviewing an existing configuration
 
-`verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches `[[quality.checks]]` entries by name and also compares `[quality.red]`, `[workspace]` and `[classification]`. Review `[[quality.prepare]]` and other settings separately. This command runs no project code and calls no model.
+`verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches checks and preparation steps by name within `[[quality.checks]]` and `[[quality.prepare]]`. It compares `modules`, `build_directories`, `build_paths`, `runtime_programs` and `cache_env` in `[quality]`, plus `[quality.red]`, `[workspace]` and `[classification]`. This command runs no project code and calls no model.
 
 The display uses `-` for your value and `+` for the proposed value. It keeps custom checks and shows additions or complex changes for manual editing. Answer `y` in a terminal to apply the proposed single-line replacements. Verrun checks the file for concurrent changes, validates the result and restores the original if loading fails. The command lists open tasks that need `verrun approve ID --baseline`. It grants no approvals. Without a terminal, on a refusal or with `--json`, the file stays unchanged.
 

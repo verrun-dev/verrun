@@ -3,7 +3,7 @@
 init proposes [quality], [workspace] and [classification] once and never looks again. This reads the same proposal
 for the repository as it is now, compares it with .verrun/verrun.toml value by value, and changes the file only with
 a yes: each differing value is replaced in the text of the file, and every other line stays byte for byte. No command
-of the project is run, no model is called, and nothing outside the four tables below is touched.
+of the project is run, no model is called, and nothing outside the tables below is touched.
 """
 import json
 import re
@@ -15,8 +15,9 @@ from .cli import cli
 from .core import atomic_write
 
 SHARED = initialize.SHARED
-TABLES = ("quality.red", "workspace", "classification")
-CHECKS = "quality.checks"
+TABLES = ("quality", "quality.red", "workspace", "classification")
+QUALITY_FIELDS = {"modules", "build_directories", "build_paths", "runtime_programs", "cache_env"}
+ARRAYS = ("quality.checks", "quality.prepare")
 HEADER = re.compile(r"^\s*(\[\[?)\s*([^\[\]#]+?)\s*\]\]?\s*(#.*)?$")
 UNTESTED = re.compile(r"no test files under src/test in (.+?):")
 
@@ -27,9 +28,17 @@ def dig(document, dotted):
     return document if isinstance(document, dict) else {}
 
 
-def checks_of(document):
-    entries = dig(document, "quality").get("checks")
-    return [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+def entries_of(document):
+    """Match commands by table and name, retaining the position in each file for line edits."""
+    found = {}
+    for table in ARRAYS:
+        parent, key = table.rsplit(".", 1)
+        entries = dig(document, parent).get(key)
+        if isinstance(entries, list):
+            for index, entry in enumerate(entries):
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    found[table, entry["name"]] = index, entry
+    return found
 
 
 def groups_of(value):
@@ -55,6 +64,9 @@ def why(table, key, accepted, today, evidence):
 def table_differences(table, loc_accepted, loc_today, accepted, today, evidence):
     found = []
     for key in sorted(set(accepted) | set(today)):
+        # Compare [quality] settings only once. Nested tables and owner policy have their own scope.
+        if table == "quality" and key not in QUALITY_FIELDS:
+            continue
         if key in accepted and key in today and accepted[key] == today[key]:
             continue
         found.append({"table": table, "key": key, "in_accepted": key in accepted, "in_today": key in today,
@@ -65,17 +77,19 @@ def table_differences(table, loc_accepted, loc_today, accepted, today, evidence)
 
 
 def compare(accepted, today, evidence):
-    """The differences, the checks that are only the owner's, and the checks only today's proposal has."""
-    mine = {entry.get("name"): (index, entry) for index, entry in enumerate(checks_of(accepted))}
-    new = {entry["name"]: (index, entry) for index, entry in enumerate(checks_of(today))}
+    """The differences and the named commands found on only one side of the comparison."""
+    mine, new = entries_of(accepted), entries_of(today)
     found = []
-    for name, (index, entry) in new.items():
-        if name in mine:
-            found += table_differences(f"{CHECKS}[{name}]", (CHECKS, mine[name][0]), (CHECKS, index),
-                                       mine[name][1], entry, evidence)
+    for (table, name), (index, entry) in new.items():
+        if (table, name) in mine:
+            old_index, old_entry = mine[table, name]
+            found += table_differences(f"{table}[{name}]", (table, old_index), (table, index),
+                                       old_entry, entry, evidence)
     for table in TABLES:
         found += table_differences(table, (table, 0), (table, 0), dig(accepted, table), dig(today, table), evidence)
-    return found, [name for name in mine if name and name not in new], [name for name in new if name not in mine]
+    kept = [key for key in mine if key not in new]
+    added = {key: entry for key, (_, entry) in new.items() if key not in mine}
+    return found, kept, added
 
 
 def segment(lines, header, nth):
@@ -87,7 +101,7 @@ def segment(lines, header, nth):
             continue
         if start is not None:
             return start, number
-        if re.sub(r"\s+", "", found.group(2)) == header and (found.group(1) == "[[") == (header == CHECKS):
+        if re.sub(r"\s+", "", found.group(2)) == header and (found.group(1) == "[[") == (header in ARRAYS):
             seen += 1
             start = number if seen == nth else None
     return (start, len(lines)) if start is not None else None
@@ -269,21 +283,19 @@ def _review(root, engine, ask, as_json, out):
     if as_json:
         out(json.dumps({"proposal": today["shape"], "differences": [
             {key: item[key] for key in ("table", "key", "accepted", "today", "in_accepted", "in_today", "why", "writable")}
-            for item in found], "yours_kept": kept, "only_in_todays_proposal": added}, indent=2))
+            for item in found], "yours_kept": [name for _, name in kept],
+            "only_in_todays_proposal": [name for _, name in added]}, indent=2))
         return 0
     if not found and not added:
-        out("The accepted checks are what init proposes today." + "".join(f"\nYours, kept: {name}" for name in kept))
+        out("The accepted checks are what init proposes today." + "".join(f"\nYours, kept: {name}" for _, name in kept))
         return 0
     out(ui.wrap(f"Compared {SHARED} with the proposal for {today['shape']}.") + "\n")
     out("\n\n".join(text_of_difference(item) for item in found))
-    for name in kept:
-        out(f"\n{CHECKS}[{name}] · yours, kept: today's proposal has no check by that name, and it is never "
-            "proposed for removal")
+    for table, name in kept:
+        out(f"\n{table}[{name}] · yours, kept: today's proposal has no entry by that name in this table.")
     by_hand = [by_hand_text(item) for item in found if not item["writable"]]
-    for name in added:
-        entry = next(entry for entry in checks_of(todays) if entry["name"] == name)
-        by_hand.append(f"  [[quality.checks]] name = {json.dumps(name)}: today's proposal has a check by that name "
-                       f"that your file does not; its lines: {json.dumps(entry)}")
+    for (table, name), entry in added.items():
+        by_hand.append(f"  [[{table}]] name = {json.dumps(name)}: today's proposal includes {json.dumps(entry)}")
     if by_hand:
         out("\nChange by hand:\n" + "\n".join(by_hand))
     writable = [item for item in found if item["writable"]]

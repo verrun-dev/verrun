@@ -6,6 +6,7 @@
 
 ### Getting started and build tools
 
+- `init --review-checks` now compares build settings and preparation steps, including module lists and Yarn lockfile changes.
 - `verrun init` guides you through setup and offers a first build check, even before a starter's first commit.
 - Empty repositories now offer starters for Python with unittest or pytest, Java with Maven or Gradle, and TypeScript with Yarn and Vitest.
 - `init` asks which technology to use when several match, even with `--accept-proposal`. Importing `unittest.mock` alone no longer selects unittest.

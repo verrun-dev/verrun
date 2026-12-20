@@ -1,6 +1,6 @@
 """verrun init --review-checks: the accepted checks against what init proposes today.
 
-Small Maven and Python repositories are built in a temporary folder and read by the real proposal code. No command of
+Small projects are built in a temporary folder and read by the real proposal code. No command of
 the project is run and no model is called. What is proved: what is shown, what is written only with a yes and how,
 what is refused, and that every other line of the file stays byte for byte.
 """
@@ -17,10 +17,11 @@ import sys
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
-from verrun import check, initialize, review_checks
+from verrun import check, initialize, intake, review_checks
 from verrun import main as app
 from verrun.cli import cli
 from verrun.core import ENGINE
+from verrun.technologies import yarn
 
 POM = "<project><modelVersion>4.0.0</modelVersion>{modules}</project>\n"
 SHARED = ".verrun/verrun.toml"
@@ -195,6 +196,84 @@ class ReportsTest(Repository):
         self.assertEqual((item["table"], item["key"], item["writable"]), ("quality.checks[MAVEN]", "reports", True))
         self.assertEqual(sorted(item["accepted"]), ["m1", "m2", "m3"])
         self.assertEqual(list(item["today"]), ["m1"])
+
+
+class QualityReviewTest(Repository):
+    def test_new_module_enters_reports_workspace_and_test_scope_together(self):
+        self.maven()
+        self.accept()
+        self.maven(tested=("m1", "warehouse"), modules=("m1", "m2", "m3", "warehouse"))
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        cfg = initialize.load_project(self.root, ENGINE)
+        self.assertIn("warehouse", cfg["quality"]["modules"])
+        self.assertIn("warehouse", cfg["quality"]["checks"][0]["reports"])
+        intake.validate_scope(self.root, cfg, {"paths": [], "verification": "red", "red_suite": "WarehouseTest",
+                                              "test_files": ["warehouse/src/test/java/WarehouseTest.java"],
+                                              "implementation_files": ["warehouse/src/main/java/A.java"]})
+
+    def test_first_kotlin_module_adds_gradle_build_directory_and_module(self):
+        for path in ("gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar",
+                     "app/build.gradle.kts", "app/src/test/java/AppTest.java"):
+            self.put(path)
+        (self.root / "gradlew").chmod(0o755)
+        self.put("settings.gradle.kts", 'include("app")\n')
+        self.commit()
+        self.accept()
+        self.put("settings.gradle.kts", 'include("app", "warehouse")\n')
+        self.put("warehouse/build.gradle.kts")
+        self.put("warehouse/src/test/kotlin/StockTest.kt")
+        self.commit()
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        quality = initialize.load_project(self.root, ENGINE)["quality"]
+        self.assertEqual(quality["modules"], ["app", "warehouse"])
+        self.assertIn(".kotlin", quality["build_directories"])
+        self.assertIn("warehouse", quality["checks"][0]["reports"])
+
+    def starter(self):
+        _, files = yarn.starter(self.root.name, "")
+        for name, content in files.items():
+            self.put(name, content)
+        self.commit()
+
+    def test_committed_lock_updates_install_by_name_and_preserves_the_owners_step(self):
+        self.starter()
+        extra = '[[quality.prepare]]\nname = "MINE"\nargv = ["make", "setup"]\n\n'
+        original = self.accept(change=("[[quality.prepare]]", extra + "[[quality.prepare]]"))
+        self.put("yarn.lock", "# yarn lockfile v1\n")
+        self.commit()
+        code, output = self.review(as_json=True)
+        self.assertEqual((code, self.shared().decode()), (0, original))
+        self.assertEqual([(d["table"], d["key"], d["writable"]) for d in json.loads(output)["differences"]],
+                         [("quality.prepare[YARN-INSTALL]", "argv", True),
+                          ("quality.prepare[YARN-INSTALL]", "inputs", True)])
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        first, install = initialize.load_project(self.root, ENGINE)["quality"]["prepare"]
+        self.assertEqual(first, {"name": "MINE", "argv": ["make", "setup"]})
+        self.assertEqual(install["argv"], ["yarn", "install", "--frozen-lockfile"])
+        self.assertEqual(install["inputs"], ["package.json", "yarn.lock"])
+        self.assertIn(extra, self.shared().decode())
+
+    def test_quality_settings_are_compared_once_without_nested_tables_or_owner_policy(self):
+        self.starter()
+        today = self.today().replace("[quality]\n", "[quality]\nrequire_all_java_versions = false\n")
+        self.accept(today.replace('build_directories = [', 'build_directories = ["scratch", ')
+                    .replace('build_paths = [', 'build_paths = ["temp/build/", ')
+                    .replace('runtime_programs = [', 'runtime_programs = ["other", ')
+                    .replace('COREPACK_HOME = "corepack"', 'COREPACK_HOME = "other"'))
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, self.shared().decode()), (0, today), output)
+        self.assertEqual(output.count("differs from today's proposal"), 4, output)
+
+    def test_an_unmatched_prepare_step_is_kept_and_new_step_is_manual(self):
+        self.starter()
+        original = self.accept(change=('name = "YARN-INSTALL"', 'name = "MINE"'))
+        code, output = self.review(ask=YES)
+        self.assertEqual((code, self.shared().decode()), (0, original))
+        self.assertIn("quality.prepare[MINE] · yours, kept", output)
+        self.assertIn('[[quality.prepare]] name = "YARN-INSTALL"', output)
 
 
 class WritingTest(Repository):
