@@ -714,7 +714,12 @@ class Quality:
             before = tree_state(workspace, folders)
             result, record = self.process(entry["argv"], workspace, evidence, name)
             after = tree_state(workspace, folders)
-            stray = sorted(item for item in before.keys() | after.keys() if before.get(item) != after.get(item))
+            # A fresh install can create the parent of a declared output. Keep checking every
+            # sibling, changed directory, link and file outside those outputs.
+            created_parents = {item for item in after.keys() - before.keys()
+                               if after[item][0] == "d" and any(path.startswith(item + "/") for path in folders)}
+            stray = sorted(item for item in before.keys() | after.keys()
+                           if before.get(item) != after.get(item) and item not in created_parents)
             require(not stray, f"Prepare step {name} wrote outside its outputs and the build folders: "
                                + ", ".join(shown_name(item) for item in stray[:3]))
             said = clean_stream(result.stdout) + "\n" + clean_stream(result.stderr)

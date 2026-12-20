@@ -6,6 +6,7 @@
 
 ### Getting started and build tools
 
+- A preparation step can create missing parent directories for declared build outputs. Unlisted files beside them still stop the check.
 - `doctor` checks whether the configured Python interpreter can find modules such as pytest before a build.
 - Yarn Berry treats Plug’n’Play files as root outputs and preserves versioned Zero-Installs archives in build copies.
 - `init` finds root build files and all tested Maven and Gradle modules beyond the 5,000-path overview.

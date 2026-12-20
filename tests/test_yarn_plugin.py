@@ -135,6 +135,36 @@ class YarnPluginTest(unittest.TestCase):
         self.assertTrue(build_output(".yarn/cache/generated.zip", folders))
         self.assertIn("YARN_CACHE_FOLDER", cfg["quality"]["cache_env"])
 
+    def test_berry_first_install_may_create_parents_of_build_paths_but_not_other_files(self):
+        root = self.berry_repository()
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        cfg = load_config(root / initialize.SHARED)
+        local = root / cfg["verrun"]["local_directory"]
+        extra = None
+
+        def run(argv, cwd, *, label, **options):
+            if label == "YARN-INSTALL":
+                (cwd / ".yarn").mkdir()
+                (cwd / ".yarn/install-state.gz").write_bytes(b"install state")
+                (cwd / ".pnp.cjs").write_text("// generated")
+                if extra:
+                    (cwd / extra).write_text("unexpected")
+            else:
+                self.assertEqual(label, "VITEST")
+                (cwd / "reports").mkdir()
+                (cwd / "reports/junit.xml").write_text(
+                    '<testsuite name="src/lib.test.ts" tests="1" failures="0" errors="0">'
+                    '<testcase classname="src/lib.test.ts" name="import"/></testsuite>')
+            return ProcessResult(argv, 0, 0.01, "", "")
+
+        with patch("verrun.quality.run_process", side_effect=run):
+            result = check.run(root, cfg, local, local / "cache")
+            self.assertTrue(result["passed"], result["stopped"])
+            extra = ".yarn/unapproved.js"
+            result = check.run(root, cfg, local, local / "cache")
+            self.assertFalse(result["passed"])
+            self.assertIn(extra, result["stopped"])
+
     def test_berry_zero_install_copies_and_protects_versioned_archives(self):
         root = self.berry_repository()
         archive = ".yarn/cache/vitest.zip"
