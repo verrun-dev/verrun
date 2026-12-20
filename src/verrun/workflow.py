@@ -964,7 +964,7 @@ class Workflow(Rules):
             self.state.move("REFINING", "Checking targeted repository evidence")
         # Discovery offers evidence only. The refiner must justify any write access separately.
         tests = [path for path in suggestions if self.cfg["file_rules"].category(path) == "test"]
-        context = {"Targeted discovery": evidence}
+        context = {"Registered task kind": self.task["kind"], "Targeted discovery": evidence}
         if tests:
             context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
         other = [path for path in suggestions if path not in tests]
@@ -2023,6 +2023,21 @@ class Workflow(Rules):
     def characterisation_hash(self):
         return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.characterisation_edits()})
 
+    def negative_red_edits(self, edits):
+        """Replay RED with all test additions, omitting only the approved changes made after RED."""
+        tests = {path: text for path, text in edits.items() if path in self.task["test_files"]}
+        if not self.test_updates(before_red=False):
+            return tests
+        # A later expectation can legitimately fail on the original code. First require that GREEN
+        # ran exactly the locked RED tests plus the approved updates, including every writer addition.
+        require(self.data.get("red_test_text") and self.updates_made() == "all",
+                "Negative RED requires locked tests and all approved test updates")
+        self.require_red_tests()
+        original = self.tests_before_updates()
+        expected = {**original, **{path: self.with_updates(path, original.get(path)) for path in self.updated_paths()}}
+        require(tests == expected, "Negative RED found an unapproved difference in the GREEN tests")
+        return self.tests_in_red()
+
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
@@ -2116,7 +2131,7 @@ class Workflow(Rules):
                 check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
                 negative = directory / "negative"
-                test_edits = {path: text for path, text in edits.items() if path in self.task["test_files"]}
+                test_edits = self.negative_red_edits(edits)
                 self.make_snapshot(negative, test_edits)
                 negative_names = set(self.data["baseline"]["manifest"]) | set(test_edits)
                 negative_before = read_manifest(negative, negative_names)[1]

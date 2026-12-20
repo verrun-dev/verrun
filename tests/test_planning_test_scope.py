@@ -29,6 +29,16 @@ class PlanningTestScope(Fixture):
         self.assertFalse(self.flow.test_updates())
         self.assertEqual(self.stages(), ["refine"])
 
+    def test_refiner_knows_the_registered_kind_for_an_ambiguous_request(self):
+        self.flow.task["kind"] = "refactor"
+        self.assertIsNone(self.run_quietly(self.flow.refine))
+        prompt = self.prompt("refine")
+        self.assertIn("Registered task kind:\nrefactor", prompt)
+        self.assertIn('verification = "preserve"', prompt)
+        self.assertIn("before_red", prompt)
+        self.assertIn("before_green", prompt)
+        self.assertEqual(self.flow.test_updates(), [UPDATE])
+
     def test_plan_distinguishes_four_operations_and_keeps_exact_updates(self):
         for path in (REFERENCE, OTHER):
             (self.root / path).write_text("class Example\n")

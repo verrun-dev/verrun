@@ -774,7 +774,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             calls = None
             try:
                 calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
-                summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls)
+                summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls,
+                                                 auto_lines=lines and not large)
                 planned[:] = [calls] if calls is not None and summary else []
             except (VerrunError, KeyError, OSError):
                 # The explanation is a convenience. The exact identity can always be approved as it is.

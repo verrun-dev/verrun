@@ -1096,7 +1096,7 @@ def mention_lines(flow):
     return lines
 
 
-def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
+def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lines=False):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
     calls: the model calls a scope approval also says yes to, as the caller will count them.
@@ -1110,6 +1110,14 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None):
                  "an existing test line:",
                  *test_update_lines(flow.root, updates, [item for item in updates if flow.made_before_red(item)])]
                 if updates else [])
+    if auto_lines and updates and kind == "baseline" and not verbose:
+        # The owner has already accepted the automatic budget. Highlight the exact exceptions
+        # while keeping the approved files and the size of the planned batch visible.
+        scope = binding["scope"]
+        paths = ", ".join(scope["test_files"] + scope["implementation_files"])
+        return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
+                          f"Scope · {paths}", *mention_lines(flow), *existing,
+                          f"Approving also says yes to these {len(calls)} model calls within the task limit."])
     if kind == "new source baseline":
         current = identity(flow.root, flow.cfg)
         if current["fingerprint"] != binding["source_fingerprint"] or current["commit"] != binding["baseline_commit"]:

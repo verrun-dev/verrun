@@ -183,6 +183,39 @@ class DiscoveryRanksTests(unittest.TestCase):
                                  "src/cart_total.py"],
                          "[F096 regression] at most four test files, and no fifth one pads the unused places")
 
+    def test_additional_matching_tests_are_inspection_hints_only(self):
+        files = {**SOURCE, **{f"tests/test_{n:02}.py": ZETA for n in range(20)}}
+        root = self.scratch(files)
+        paths, evidence = self.discover(root)
+        self.assertEqual(len(paths), 8)
+        self.assertEqual(len(test_paths(paths)), 4)
+        self.assertIn("tests/test_04.py", evidence)
+        self.assertNotIn("tests/test_04.py", paths)
+        self.assertIn("tests/test_15.py", evidence)
+        self.assertNotIn("tests/test_16.py", evidence)
+        self.assertEqual(evidence.count(ASSERTING), 4)
+
+    def test_missing_search_program_still_exposes_relevant_test_hints(self):
+        root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA, "tests/test_plain.py": PLAIN})
+        with patch("verrun.intake.shutil.which", return_value=None):
+            paths, evidence = self.discover(root)
+        self.assertEqual(paths, TODAY)
+        self.assertIn("tests/test_zeta.py", evidence)
+        self.assertNotIn("tests/test_plain.py", evidence)
+
+    def test_oversized_search_command_falls_back_to_test_inspection(self):
+        root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA})
+        run = subprocess.run
+
+        def limited(command, *args, **kwargs):
+            if command[0] == "rg":
+                raise OSError("Argument list too long")
+            return run(command, *args, **kwargs)
+
+        with patch("verrun.intake.subprocess.run", side_effect=limited):
+            _, evidence = self.discover(root)
+        self.assertIn("tests/test_zeta.py", evidence)
+
     def test_listed_file_turned_into_a_pipe_is_not_read(self):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA, "tests/test_pipe.py": ZETA})
         pipe = root / "tests" / "test_pipe.py"

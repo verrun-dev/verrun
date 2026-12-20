@@ -121,8 +121,8 @@ def duplicate_part(task, text):
     return "same text" if task.get("intake_hash") == sha(text.strip().encode()) else "same first line"
 
 
-def _test_places(root, cfg, code, matches, terms):
-    """Up to four test files that hold request words in their text, the rarer words counting more."""
+def _ranked_tests(root, cfg, code, matches, terms):
+    """Test files that hold request words in their text, the rarer words counting more."""
     if not any(cfg["file_rules"].category(path) == "test" for path in matches):
         return []
     held = {}
@@ -143,7 +143,7 @@ def _test_places(root, cfg, code, matches, terms):
         score = math.fsum(math.log(1 + len(code) / frequency[term]) for term in terms if term in words)
         if score > 0:
             scored.append((-score, path))
-    return [path for _, path in sorted(scored)[:4]]
+    return [path for _, path in sorted(scored)]
 
 
 def discovery(root, cfg, task, spec):
@@ -152,21 +152,33 @@ def discovery(root, cfg, task, spec):
     terms = list(dict.fromkeys(word.lower() for word in re.findall(r"[A-Za-z][\w-]{2,}", spec)
                               if word.lower() not in {"the", "for", "and", "with", "feature", "support", "request", "http"}))
     terms = terms[:14]
-    matches = []
-    if shutil.which("rg") and terms and code:
+    hits = None
+    if terms and code and shutil.which("rg"):
         pattern = "|".join(r"\b" + re.escape(word) + r"\b" for word in terms)
-        result = subprocess.run(["rg", "-il", "-m", "3", "-e", pattern, "--", *code], cwd=root,
-                                capture_output=True, text=True, timeout=15)
-        if result.returncode == 0:
-            matches = result.stdout.splitlines()
-    ranked = sorted(set(matches) | set(code), key=lambda p: (
+        try:
+            result = subprocess.run(["rg", "-il", "-m", "3", "-e", pattern, "--", *code], cwd=root,
+                                    capture_output=True, text=True, timeout=15)
+            if result.returncode in (0, 1):
+                hits = set(code).intersection(result.stdout.splitlines())
+        except (OSError, subprocess.TimeoutExpired):
+            # A large repository can exceed the OS command length limit. Scan tests only below.
+            pass
+    matches = hits or set()
+    ranked = sorted(code, key=lambda p: (
         -sum(word in Path(p).stem.lower() for word in terms), p not in matches, p))
-    chosen = _test_places(root, cfg, code, matches, terms) if matches else []
+    candidates = hits if hits is not None else [p for p in code if cfg["file_rules"].category(p) == "test"]
+    ranked_tests = _ranked_tests(root, cfg, code, candidates, terms) if terms else []
     paths = ranked[:8]
     if matches:
+        chosen = ranked_tests[:4]
         fill = [p for p in ranked if cfg["file_rules"].category(p) != "test"][:8 - len(chosen)]
         paths = chosen + fill
     excerpts = []
+    # Keep the eight excerpt slots. Offer more paths to inspect without granting write access.
+    extra = [p for p in ranked_tests[:16] if p not in paths and p.isprintable()
+             and len(p.encode()) <= 128 and redact(p) == p]
+    if extra:
+        excerpts.append("Other matching tests to inspect (unapproved)\n" + "\n".join(extra))
     for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".verrun/BACKLOG.md", *paths]:
         source = safe_path(root, path)
         if not source.is_file():

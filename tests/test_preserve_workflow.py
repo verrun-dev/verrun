@@ -195,12 +195,22 @@ class PreserveWorkflowTest(unittest.TestCase):
         self.assertEqual(shown.count("Made before GREEN"), 1)
         self.assertIn("phase: before_red", self.flow.test_updates_wording("tests"))
         self.assertIn("phase: before_green", self.flow.test_updates_wording("implement"))
+        self.flow.data["edits"][TEST] = MORE
         self.flow.use_test_updates(before_red=True)
-        self.assertEqual(self.flow.data["edits"][TEST], TESTS.replace(before["before"], before["after"]))
+        red = MORE.replace(before["before"], before["after"])
+        self.assertEqual(self.flow.data["edits"][TEST], red)
         self.flow.lock_red_tests()
         self.flow.use_test_updates()
         self.flow.require_red_tests()
         self.assertIn(later["after"], self.flow.data["edits"][TEST])
+        final = self.flow.data["edits"][TEST]
+        self.assertEqual(self.flow.negative_red_edits({TEST: final}), {TEST: red})
+        for changed in (final.replace("[F001 regression]", "missing"), final + "\n# unapproved\n"):
+            with self.assertRaisesRegex(Blocked, "unapproved difference"):
+                self.flow.negative_red_edits({TEST: changed})
+        self.flow.data["red_test_text"][TEST] = "changed"
+        with self.assertRaisesRegex(Blocked, "not the test text"):
+            self.flow.negative_red_edits({TEST: final})
         detail["test_updates"] = [{**before, "after": "    assert value() == 2  # [F001 regression]"}]
         with self.assertRaisesRegex(RefusedTestUpdate, "failure message"):
             validate_refinement(self.root, self.cfg, self.flow.task, detail, SPEC)

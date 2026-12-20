@@ -216,6 +216,90 @@ class AutoBuildConsentTest(PythonProject):
         self.assertIn(block, source.read_text())
         self.assertTrue(any(gate.get("baseline_inventory") for gate in self.state()["gates"]))
 
+    def reward_rule(self, *, late):
+        """Two existing assertions in the same suite change. Only one supplies the RED proof."""
+        old = """import unittest
+from calc import points
+
+
+class Rewards(unittest.TestCase):
+    def test_rate(self):
+        self.assertEqual(points(1), 2)
+
+    def test_total(self):
+        self.assertEqual(points(20), 40)
+
+    def test_zero(self):
+        self.assertEqual(points(0), 0)
+"""
+        source = "def points(amount):\n    return amount * 2\n"
+        (self.root / PRODUCTION).write_text(source)
+        (self.root / TEST).write_text(old)
+        self.git("add", PRODUCTION, TEST)
+        self.git("commit", "-qm", "Two reward points per euro")
+        updates = [
+            dict(path=TEST, phase="before_red", reason="The rate rises to three points per euro",
+                 before="        self.assertEqual(points(1), 2)",
+                 after=f'        self.assertEqual(points(1), 3, "{MARKER} new rate")'),
+            dict(path=TEST, phase="before_green", reason="Apply the revised rate to an order",
+                 before="        self.assertEqual(points(20), 40)", after="        self.assertEqual(points(20), 60)"),
+        ]
+        original = self.models.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            answer = original(role, model, prompt, cwd, schema)
+            data, stage = answer.data, answer.data["stage"]
+            if stage == "refine":
+                data["report"] = "# F001 · Rewards\n" + "".join(
+                    f"\n## {heading}\n\nAward three points per euro, including zero for an empty order.\n"
+                    for heading in HEADINGS)
+                data["refinement"].update(title="Award three reward points per euro", findings=[],
+                                          pipeline="standard" if late else "fast", test_updates=[] if late else updates)
+            elif stage == "plan":
+                data["plan_files"] = [{"path": PRODUCTION, "change": "modify"},
+                                      {"path": TEST, "change": "add_tests" if late else "change_tests"}]
+            elif stage == "review":
+                data.update(verdict="APPROVED", findings=[])
+            elif stage == "tests":
+                data["changes"] = []
+                if late and self.models.stages.count("tests") == 1:
+                    data.update(verdict="SCOPE_REQUIRED", test_updates=updates, scope_request=[
+                        dict(operation="update_existing_test", path=TEST, reason="The old assertions fix the old rate")])
+            elif stage == "implement":
+                data["changes"] = [dict(path=PRODUCTION, before=source, after=source.replace("* 2", "* 3"))]
+            return answer
+
+        self.models.invoke = invoke
+        code, output = self.automatic("new", "refactor", "Refactor rewards and raise the rate to three points per euro")
+        self.assertEqual(code, 0, output)
+        (_, initial), (question, stages) = self.questions
+        self.assertEqual(initial, [])
+        self.assertEqual(stages[-1], "tests" if late else "refine")
+        expected = old
+        for item in updates:
+            for part in (item["reason"], "-" + item["before"], "+" + item["after"]):
+                self.assertIn(part, question)
+            expected = expected.replace(item["before"], item["after"])
+        self.assertIn("before_red" if late else "Made before RED", question)
+        self.assertIn("before_green" if late else "Made before GREEN", question)
+        state = self.state()
+        self.assertEqual((state["stage"], state["pipeline"], state["corrections"]), ("COMPLETED", "standard", 0))
+        self.assertEqual(state["approvals"]["baseline"]["actor"], "terminal owner")
+        for kind in ("baseline", "plan", "final"):
+            self.assertEqual(state["approvals"][kind]["binding"]["scope"]["test_updates"], updates)
+        red, green = state["gates"][0], state["gates"][-1]
+        self.assertEqual((red["tests"], red["failures"], green["tests"], green["accepted_red"]), (3, 1, 3, 1))
+        self.assertEqual(green["negative_red"]["records"][0]["red_tests"], red["red_tests"])
+        self.assertEqual(self.git("show", f"verrun/F001:{TEST}") + "\n", expected)
+        self.assertEqual(self.git("show", f"verrun/F001:{PRODUCTION}") + "\n", source.replace("* 2", "* 3"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_refactor_rule_change_approves_exact_test_diff_once_and_commits(self):
+        self.reward_rule(late=False)
+
+    def test_refactor_rule_change_approved_at_test_stage_continues_directly_to_commit(self):
+        self.reward_rule(late=True)
+
     def test_extension_after_red_verifies_again_under_the_new_scope_without_another_build_question(self):
         original = self.models.invoke
         def invoke(role, model, prompt, cwd, schema):

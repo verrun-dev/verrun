@@ -65,6 +65,9 @@ class OwnerAnswersTest(AskedAtTheTerminal):
         self.assertEqual((self.state()["stage"], self.committed()), ("COMPLETED", True), f"{MARK} {output}")
         summary = self.asked[0][2]
         self.shown(summary, f"{MARK} the question shows the exact changed lines")
+        self.assertIn("Scope · ", summary)
+        self.assertNotIn("You approve the plan before any code is written.", summary)
+        self.assertNotIn("Any model call beyond these asks you first.", summary)
         self.assertIn(REASON, summary, f"{MARK} the question says why the owner is asked")
         self.assertIn(NOTICE, summary, f"{MARK} and that nothing is approved without an answer")
         self.assertGreater(summary.index(NOTICE), summary.index(ADDED_LINE), f"{MARK} the notice comes after the diff")
