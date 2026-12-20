@@ -24,18 +24,20 @@ def propose_all(root, names, read, tracked=None):
     return _proposals(root, names, read, tracked, first=False)
 
 
-def _proposals(root, names, read, tracked, *, first):
+def _proposals(root, names, read, tracked, *, first, external=()):
     project = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(root).name).strip("-") or "project"
     reasons = []
     matches = []
-    for recognise in recognisers():
+    for recognise in (*recognisers(), *external):
         found = recognise(Path(root), names, read, project, tracked)
         if isinstance(found, dict):
             if first:
                 return found
             matches.append(found)
-        elif found:
+        elif isinstance(found, str) and found.strip() and found.isprintable():
             reasons.append(found)
+        elif found is not None:
+            raise ValueError("Expected a proposal, a reason or None")
     if matches:
         return matches
     return "; ".join(reasons) or "no installed technology recognises this project's build and tests"

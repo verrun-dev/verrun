@@ -6,11 +6,13 @@ extensions are supported; their subprocess retains the user's OS permissions.
 from dataclasses import dataclass
 from functools import cache
 import json
+import os
 from pathlib import Path
+import re
 import tempfile
 import sys
 
-from .core import Blocked
+from .core import Blocked, require
 from . import plugin_contract
 from .providers import environment, run_process
 
@@ -18,7 +20,51 @@ BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
              "from verrun.proposal_runtime import worker; worker()")
 
 
+def installed_allowlist():
+    """Only the owner's environment may opt into external packages, never project settings."""
+    setting = os.environ.get("VERRUN_TECHNOLOGIES", "").strip()
+    requested = [item.strip() for item in setting.split(",")] if setting else []
+    require(len(requested) == len(set(requested)) and all(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*", item) for item in requested),
+        "VERRUN_TECHNOLOGIES expects unique distribution:entry names separated by commas")
+    return requested
+
+
+def installed_recognisers(root, requested):
+    """Worker only. Check the origin of each package before any of its top-level code runs."""
+    if not requested:
+        return ()
+    from importlib.machinery import PathFinder
+    from importlib.metadata import entry_points
+
+    entries = entry_points(group="verrun.technologies")
+    result = []
+    for key in requested:
+        distribution, name = key.split(":")
+        entry, = (ep for ep in entries if ep.name == name and ep.dist.name == distribution)
+        location = Path(entry.dist.locate_file("")).resolve()
+        require(not location.is_relative_to(root), "A technology cannot be installed in the project")
+        # Resolve dotted modules without importing their parents. Reject shadows, editable
+        # installs and symlinks, including a package linking back to untrusted repository code.
+        search = None
+        parts = entry.module.split(".")
+        for index in range(1, len(parts) + 1):
+            spec = PathFinder.find_spec(".".join(parts[:index]), search)
+            require(spec is not None and spec.origin, "Missing installed technology source")
+            origin = Path(spec.origin)
+            require(origin.resolve() == origin and origin.is_relative_to(location)
+                    and not origin.is_relative_to(root), "Unexpected installed technology location")
+            search = spec.submodule_search_locations
+            require(search is not None or index == len(parts), "Expected a technology package")
+        recognise = entry.load()
+        require(callable(recognise), "A technology entry point must be callable")
+        result.append(recognise)
+    return tuple(result)
+
+
 def request(operation, **values):
+    if operation in {"proposal", "proposals"}:
+        values["external"] = installed_allowlist()
     command = [sys.executable, "-I", "-B", "-c", BOOTSTRAP, str(Path(__file__).resolve().parent.parent)]
     try:
         with tempfile.TemporaryDirectory(prefix="verrun-proposal-", dir="/tmp") as directory:
@@ -30,7 +76,9 @@ def request(operation, **values):
                                     input_text=json.dumps({"operation": operation, **values}),
                                     progress=False, quiescent=True)
         if completed.code:
-            raise Blocked("Installed proposal extension process failed")
+            requested = ", ".join(values.get("external", []))
+            hint = f". Check installed VERRUN_TECHNOLOGIES entries ({requested})" if requested else ""
+            raise Blocked("Installed proposal extension process failed" + hint)
         return plugin_contract.validate(operation, json.loads(completed.stdout,
                                          object_pairs_hook=plugin_contract.object_from_pairs))
     except (OSError, ValueError) as error:
@@ -42,7 +90,7 @@ def worker():
     operation = request["operation"]
     if operation in {"proposal", "proposals"}:
         from .initialize import LIMITS, readable, text_of
-        from .proposal import propose, propose_all
+        from .proposal import _proposals
         root = Path(request["root"])
         names = request["names"]
         allowed = set(names)
@@ -57,8 +105,8 @@ def worker():
             opened.add(name)
             return text_of(root, name, LIMITS["document"])
 
-        collect = propose_all if operation == "proposals" else propose
-        result = collect(root, names, read, request["tracked"])
+        result = _proposals(root, names, read, request["tracked"], first=operation == "proposal",
+                            external=installed_recognisers(root, request.get("external", [])))
     else:
         from . import technologies
         if operation == "metadata":

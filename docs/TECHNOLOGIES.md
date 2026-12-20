@@ -1,13 +1,12 @@
 # Adding a technology to Verrun
 
-To add a build proposal, add **one file** under `src/verrun/technologies/`, plus tests and documentation.
-The installed package discovers its direct Python modules when it first needs proposals or starters.
-There is no registration list. Keep helpers shared by two or more modules in `verrun.proposal_common`.
+Add one recogniser under `src/verrun/technologies/` with tests and documentation. Discovery reads
+direct modules from the installed engine. Keep generic helpers in `verrun.proposal_common`.
+Use private sibling files for a family, such as `_js.py` for Vitest and `_jvm.py` for Java and Kotlin.
+Import them by absolute name, e.g. `from verrun.technologies._js import node_project`.
+Private helpers share the source checks, import only stdlib and proposal_common, and never register.
 
 ## Module contract
-
-Use optional `BUILD_SCRIPT_LANGUAGES` tuples of (suffix, language) pairs to label build scripts.
-Longer suffixes take priority. Each suffix must be unique.
 
 ```python
 __all__ = ["recognise"]
@@ -19,42 +18,43 @@ def recognise(root, names, read, project, tracked):
     return "its example build has no supported test reports"
 ```
 
-- Give the file an importable name and a unique integer `ORDER`. Lower numbers run first.
-  Maven uses 10, unittest 20, pytest 25, Gradle 30 and Yarn with Vitest 40. Discovery reports conflicts by file.
-- Use the five parameters shown above. `root` is a Path and `project` is the cleaned folder name.
-  `names` lists readable candidates. `tracked` includes excluded names too, or can be None.
-- Get text from `read(name)`. Treat None as unreadable. If a complete file matters, check for the
-  `[... cut at N bytes]` suffix as the Gradle module does.
-- Return a dict with `shape`, `text` (the proposed TOML), `evidence` and `commands` for a match.
-  `propose()` returns the first match. Init uses `propose_all()` and requires an explicit choice between
-  multiple matches, even with `--accept-proposal`. The engine rejects extra keys, malformed settings,
-  missing GREEN JUnit XML, mismatched commands and settings outside project, quality, workspace and
-  classification. No proposal can set a gate result. Return a reason for unsupported layouts or None
-  for unrelated repositories. With no match, init joins reasons or uses the fallback sentence.
+- Use a unique integer `ORDER` and an importable filename without a leading underscore.
+  Lower numbers run first. Optional `BUILD_SCRIPT_LANGUAGES` maps suffixes to labels as a tuple of pairs.
+- `root` is a Path and `project` the cleaned folder name. `names` lists readable candidates.
+  `tracked` includes excluded names too, or can be None. Call `read(name)` for text and handle None
+  or a final `[... cut at N bytes]`. Run no commands, write no files and use no dynamic imports.
+- Return None for no match, one printable reason for an unsupported layout or a dict with
+  `shape`, `text` (proposed TOML), `evidence` and `commands` (the exact GREEN checks).
+  The controller validates all proposals. Init requires a choice even with `--accept-proposal`
+  if several match. Only project, quality, workspace and classification settings are allowed.
+- An optional starter supplies `starter(project, about)`, a `STARTER` label and a unique integer
+  `STARTER_ORDER`. Return the files it owns and a mapping of all files to their text. Test that
+  discovery recognises the generated files. The engine rejects overlapping paths or writes to `.verrun`.
 
-## Optional starter
+## Trusted external packages
 
-Provide `starter(project, about)`, a `STARTER` label and a unique integer `STARTER_ORDER`.
-The menu offers unittest, Maven, pytest, Gradle and Yarn in that order. Return the files the starter
-owns and a mapping of all files to their text. Include source, a passing test, build files and ignore rules.
-The engine refuses overlapping paths or writes to `.verrun`. Test discovery on the generated files.
-The Yarn Classic starter uses `--pure-lockfile` in fresh copies. Run `yarn install` locally, commit
-`yarn.lock` and run `verrun init --review-checks` to switch to `--frozen-lockfile`. Yarn Berry uses `--immutable`.
+Install a reviewed distribution in Verrun's Python environment outside the project. Register a
+callable with the same five arguments in its `pyproject.toml` under `[project.entry-points."verrun.technologies"]`,
+e.g. `widget = "acme_widget:recognise"`. Opt in from the owner's shell using the exact distribution
+name and entry name. Separate multiple pairs with commas in the order they should run.
 
-## Review and verification
+    VERRUN_TECHNOLOGIES=acme-widget:widget verrun init
 
-- Modules ship as trusted engine code. Use standard library imports and `verrun.proposal_common` only.
-  Keep subprocess, importlib, builtins and dynamic imports out of modules. Run no commands and write no files.
-  Source checks help enforce the convention. Init and review-checks run proposal, metadata and starter operations
-  in a disposable isolated-mode Python subprocess with the user's OS permissions. Install only trusted code.
-- The owner accepts the proposal. The engine runs commands and decides RED and GREEN.
-  Both runs need JUnit XML and a stable module, suite, class and test identity.
-  RED uses an explicit `selector_kind` when configured: `jvm_class`, `python_module` or `file_path`.
-  The selector chooses a target. The report records its actual test owner and method separately.
-  Legacy project settings remain supported. The pytest proposal asks the project’s own process to emit
-  xunit2 XML and preserves configured plugins.
-- Test each match, refusal and non-match, priority in mixed projects and any starter.
-  See `tests/test_technology_discovery.py` for a package extended with a single file,
-  and `tests/test_technologies.py` for the contract covered by TECHNOLOGIES.md.
+No package is enabled by the repository. External proposals run after built-ins in the disposable
+Python worker used by init and review-checks. The worker has the user's OS permissions. Only install
+trusted packages. Missing, ambiguous, linked or malformed entries block proposal generation.
+The controller validates JSON across the process boundary. Technology code never judges RED or GREEN.
 
-The synthetic tests in `tests/test_evidence_contract.py` use no external tools, network or models.
+## Verification
+
+RED and GREEN need stable module, suite, class and test identities. Maven, Gradle, unittest, pytest
+and Vitest use JUnit XML. Go uses JSON on stdout, .NET uses TRX and Rust uses nextest JUnit XML.
+See [evidence formats](evidence-formats.md) for supported layouts. Declare each install step's
+own outputs and keep tracked inputs outside those paths. Test every match and refusal in isolation.
+
+- npm uses `npm ci` with a package lock. pnpm uses `pnpm install --frozen-lockfile`.
+  Both need Vitest as a direct dependency of a single package and run the installed local entry point.
+- The Yarn Classic starter uses `--pure-lockfile`. Commit `yarn.lock` and run `verrun init --review-checks`
+  for `--frozen-lockfile`. Berry uses `--immutable` and preserves tracked Zero-Installs archives.
+- See `tests/test_technologies.py` for the TECHNOLOGIES.md contract and `tests/test_external_proposals.py`
+  for an example distribution and synthetic worker tests.
