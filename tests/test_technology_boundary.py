@@ -18,7 +18,7 @@ LIMITS = {
     "core.py": 3,
     "initialize.py": 14,
     "onboarding.py": 0,
-    "proposal_common.py": 2,
+    "proposal_common.py": 0,
     "quality.py": 4,  # legacy XML compatibility only
     "rules.py": 1,
     "scope_mentions.py": 1,
@@ -55,11 +55,11 @@ class TechnologyBoundaryTest(unittest.TestCase):
     def test_existing_files_also_fail_on_the_first_excess_line(self):
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder)
-            path = package / "proposal_common.py"
-            path.write_text("mvn test and Maven\ngradle\n")
+            path = package / "core.py"
+            path.write_text("mvn test and Maven\ngradle\npytest\n")
             self.assertEqual(list(new_locations(package)), [])
             path.write_text(path.read_text() + "pytest\n")
-            self.assertEqual(list(new_locations(package)), ["proposal_common.py:3 (pytest)"])
+            self.assertEqual(list(new_locations(package)), ["core.py:4 (pytest)"])
 
     def test_reports_the_new_location_and_allows_only_direct_technology_modules(self):
         with tempfile.TemporaryDirectory() as folder:
