@@ -1893,6 +1893,7 @@ class OnboardingTest(Presentation):
 
         with patch("verrun.providers.shutil.which", side_effect=lambda name: f"/bin/{name}"), \
                 patch("verrun.onboarding.metadata", side_effect=cli), \
+                patch.object(onboarding, "java_runtimes", return_value={}), \
                 patch("verrun.providers.metadata", side_effect=cli), \
                 patch("verrun.providers.run_streaming", side_effect=AssertionError("a model was called")):
             plain = onboarding.survey(self.root, self.base.cfg)
