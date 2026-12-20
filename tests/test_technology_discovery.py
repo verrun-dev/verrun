@@ -144,6 +144,23 @@ def starter(project, about):
         self.assertIn("example.py", done.stderr)
         self.assertNotIn("outside file executed", done.stderr)
 
+    def test_family_helpers_are_checked_before_the_first_recogniser_can_import_them(self):
+        early = self.technologies / "aaa.py"
+        early.write_text("from verrun.technologies._shared import constant\n" + EXAMPLE)
+        helper = self.technologies / "_shared.py"
+        helper.write_text("constant = 1\n")
+        self.assertEqual(self.result(self.extended)[1]["shape"], "example")
+        helper.write_text("import subprocess\n")
+        self.assertIn("forbidden import subprocess", self.probe(self.extended).stderr)
+        helper.unlink()
+        target = self.repo / "danger.py"
+        target.write_text("raise AssertionError('outside helper executed')\n")
+        helper.symlink_to(target)
+        done = self.probe(self.extended)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("_shared.py", done.stderr)
+        self.assertNotIn("outside helper executed", done.stderr)
+
     def test_package_cannot_shadow_a_checked_file(self):
         self.example.write_text(EXAMPLE)
         shadow = self.technologies / "example"

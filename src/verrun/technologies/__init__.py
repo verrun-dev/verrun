@@ -14,7 +14,7 @@ DYNAMIC = {"__import__", "__builtins__", "eval", "exec"}
 SIDE_EFFECTS = {"system", "popen", "write_text", "write_bytes", "unlink", "mkdir", "touch", "open"}
 
 
-def check_source(path):
+def check_source(path, helpers=None):
     """Check all imports before loading the module. This is a convention for reviewed engine code."""
     if path.is_symlink() or not path.is_file() or not path.stem.isidentifier():
         raise ValueError(f"{path.name} must be a regular module in the technologies package")
@@ -22,6 +22,9 @@ def check_source(path):
         parsed = ast.parse(path.read_bytes(), filename=str(path))
     except (OSError, SyntaxError, ValueError) as error:
         raise ValueError(f"Cannot read technology {path.name}: {error}") from error
+    if helpers is None:
+        helpers = {f"{__name__}.{p.stem}" for p in path.parent.glob("_*.py")
+                   if p.name != "__init__.py" and not p.is_symlink() and not path.stem.startswith("_")}
     for node in ast.walk(parsed):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -31,7 +34,8 @@ def check_source(path):
             names = []
         for name in names:
             top = name.split(".")[0]
-            if name != "verrun.proposal_common" and (top in FORBIDDEN or top not in sys.stdlib_module_names):
+            if name != "verrun.proposal_common" and name not in helpers and (
+                    top in FORBIDDEN or top not in sys.stdlib_module_names):
                 raise ValueError(f"{path.name}:{node.lineno} forbidden import {name}")
         if isinstance(node, ast.alias):
             name = node.name
@@ -77,15 +81,20 @@ def discover():
     folder = Path(__file__).parent
     if folder.is_symlink():
         raise ValueError("The technologies package must be a regular directory")
-    for path in sorted(folder.iterdir()):
-        if path.suffix != ".py" or path.name == "__init__.py":
+    # A proposal may load its family helper immediately. Check every path and import
+    # before executing the first module so a symlink or shadow package cannot win.
+    paths = {f"{__name__}.{p.stem}": p for p in sorted(folder.iterdir())
+             if p.suffix == ".py" and p.name != "__init__.py"}
+    helpers = {name for name, path in paths.items() if path.stem.startswith("_")}
+    for qualified, path in paths.items():
+        check_source(path, () if qualified in helpers else helpers)
+        spec = find_spec(qualified)
+        if spec is None or spec.origin != str(path) or spec.submodule_search_locations is not None:
+            raise ValueError(f"{path.name} resolves outside its installed source file")
+    for qualified, path in paths.items():
+        if qualified in helpers:
             continue
-        check_source(path)
-        qualified = f"{__name__}.{path.stem}"
         try:
-            spec = find_spec(qualified)
-            if spec is None or spec.origin != str(path) or spec.submodule_search_locations is not None:
-                raise ValueError("module resolves outside its installed source file")
             module = import_module(qualified)
         except Exception as error:
             raise ValueError(f"Cannot load technology {path.name}: {error}") from error

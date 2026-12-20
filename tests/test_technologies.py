@@ -1,7 +1,7 @@
 """init's proposals come from one module per technology, discovered in the installed package.
 
 Every technology module has one public function, recognise(root, names, read, project, tracked), and imports only
-the standard library and proposal_common. propose tries them in order: the first dict wins, a sentence becomes part
+the standard library, family helpers and proposal_common. propose tries them in order: the first dict wins, a sentence becomes part
 of the reason, and None adds nothing. No test calls a model or runs a build.
 """
 import ast
@@ -29,6 +29,10 @@ FALLBACK = "no installed technology recognises this project's build and tests"
 RECOGNISERS, STARTERS = technologies.discover()
 TECHNOLOGY_MODULES = {Path(inspect.getfile(fn)).relative_to(PACKAGE).as_posix(): inspect.getmodule(fn)
                       for fn in RECOGNISERS}
+
+
+HELPERS = {f"verrun.technologies.{path.stem}": path for path in (PACKAGE / "technologies").glob("_*.py")
+           if path.name != "__init__.py"}
 
 
 def tree(root, files):
@@ -69,11 +73,11 @@ def common(level, module, names):
     return level == 0 and module == "verrun.proposal_common"
 
 
-def wrong_imports(path, common_allowed):
+def wrong_imports(path, common_allowed, helpers=()):
     parsed, found = imports(path)
     wrong = [(level, module, names) for level, module, names in found
              if not (common_allowed and common(level, module, names))
-             and not (level == 0 and module and standard(module))]
+             and not (level == 0 and module and (module in helpers or standard(module)))]
     aliased = [(level, module, names) for level, module, names in found if "__import__" in names]
     calls = [node.id for node in ast.walk(parsed)
              if isinstance(node, ast.Name) and node.id in {"__import__", "__builtins__"}]
@@ -87,7 +91,7 @@ class TechnologyModulesTest(unittest.TestCase):
         self.assertIsInstance(proposal.recognisers(), tuple, f"{MARKER} discovery returns a tuple")
         self.assertEqual(proposal.recognisers(), RECOGNISERS)
         self.assertEqual(set(TECHNOLOGY_MODULES), {path.relative_to(PACKAGE).as_posix()
-                         for path in (PACKAGE / "technologies").glob("*.py") if path.name != "__init__.py"})
+                         for path in (PACKAGE / "technologies").glob("*.py") if not path.name.startswith("_")})
         order = [module.ORDER for module in TECHNOLOGY_MODULES.values()]
         self.assertEqual(order, sorted(set(order)))
         self.assertEqual(len(order), len(proposal.recognisers()))
@@ -126,11 +130,14 @@ class TechnologyModulesTest(unittest.TestCase):
                                  f"{MARKER} {module.__name__} makes recognise its only public name")
                 self.assertTrue(callable(module.recognise), f"{MARKER} {module.__name__}.recognise is a function")
 
-    def test_technology_modules_import_only_the_standard_library_and_proposal_common(self):
+    def test_only_recognisers_may_import_private_family_helpers(self):
+        for path in HELPERS.values():
+            with self.subTest(helper=path.name):
+                self.assertEqual(wrong_imports(path, common_allowed=True), [])
         for name in TECHNOLOGY_MODULES:
             with self.subTest(module=name):
-                self.assertEqual(wrong_imports(PACKAGE / name, common_allowed=True), [],
-                                 f"{MARKER} {name} imports only the standard library and proposal_common, and "
+                self.assertEqual(wrong_imports(PACKAGE / name, common_allowed=True, helpers=HELPERS), [],
+                                 f"{MARKER} {name} imports only the standard library and checked helpers, and "
                                  "neither importlib, subprocess, builtins nor __import__ under any name")
 
     def test_proposal_common_imports_only_the_standard_library(self):
