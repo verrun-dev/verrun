@@ -3,8 +3,8 @@ import json
 from pathlib import Path
 import re
 
-from verrun.proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header,
-                                   report_lines, resources, starter_documents)
+from verrun.proposal_common import (CUT, JVM, RED_NOTES, ROOT_FILES, TOO_LONG, array, classification,
+                                   existing, header, jvm_sources, report_lines, resources, starter_documents)
 
 __all__ = ["recognise"]
 ORDER = 30
@@ -22,8 +22,6 @@ QUOTED = r"""(?:"[^"$\\\n]+"|'[^'$\\\n]+')"""
 STRING = r""""[^"\n]*"|'[^'\n]*'"""
 PROJECT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"  # a folder at the top that can also name a group of reports
 UNREADABLE = "its {name} could not be read: it is no plain text, or it holds text that looks like a credential"
-TOO_LONG = "its {name} is too long to be read whole, and a part of a build script is not a basis for the checks"
-CUT = re.compile(r"\n\[\.\.\. cut at \d+ bytes\]\Z")  # how init marks a file it did not read to its end
 
 STARTER_SCRIPTS = {
     "settings.gradle.kts": 'rootProject.name = "words"\n',
@@ -195,8 +193,7 @@ def recognise(root, names, read, project, tracked):
             name.endswith("AndroidManifest.xml") for name in names):
         return "it is an Android project, which has other test tasks and source folders"
     bases = [module + "/" for module in modules] or [""]
-    extensions = sorted({Path(name).suffix for name in names if Path(name).suffix in JVM
-                         and any(name.startswith(base + "src/") for base in bases)})
+    tests, extensions, tested = jvm_sources(names, tracked, modules)
     added, said = resources(names, bases)
     folders = [*GRADLE_FOLDERS, *([".kotlin"] if ".kt" in extensions else [])]
     prefixes = ["src/"] if installed else [
@@ -209,11 +206,8 @@ def recognise(root, names, read, project, tracked):
                 "where Gradle writes what it builds and the checks leave files out of a copy")
     if modules and any(name.startswith("src/") and Path(name).suffix in JVM for name in names):
         return "its root project has source of its own beside its Gradle projects"
-    tests = [name for name in names if any(name.startswith(base + "src/test/") for base in bases)
-             and Path(name).suffix in JVM]
     if not tests:
         return "it has a Gradle build and no Kotlin or Java tests under src/test"
-    tested = [module for module in modules if any(name.startswith(module + "/src/test/") for name in tests)]
     versions = sorted({int(number) for number in
                        re.findall(r"\b(?:jvmToolchain|JavaLanguageVersion\.of)\(\s*(\d+)\s*\)", blanked(texts))})
     version = versions[0] if len(versions) == 1 and versions[0] >= GRADLE_RUNS_ON else None

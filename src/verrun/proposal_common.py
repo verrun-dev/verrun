@@ -5,10 +5,13 @@ module. It imports only the standard library.
 """
 import json
 from pathlib import Path
+import re
 
 ROOT_FILES = ("README.md", "AGENTS.md", "CHANGELOG.md", ".gitignore")
 # What a repository may hold, beside files under .verrun/, and still be offered a starter.
 STARTER_ALLOWED = ("README.md", "AGENTS.md", "LICENSE", "LICENSE.md", ".gitignore")
+TOO_LONG = "its {name} is too long to be read whole, and a part of a build script is not a basis for the checks"
+CUT = re.compile(r"\n\[\.\.\. cut at \d+ bytes\]\Z")  # how init marks a file it did not read to its end
 JVM = {".kt": "Kotlin", ".java": "Java"}
 RESOURCES = (".properties", ".yml", ".yaml", ".xml", ".sql", ".json", ".html", ".txt")
 RED_NOTES = {
@@ -19,6 +22,27 @@ RED_NOTES = {
 
 def array(values):
     return "[" + ", ".join(json.dumps(value) for value in values) + "]"
+
+
+def jvm_sources(names, tracked, modules):
+    """Index declared modules in one pass. Excluded tests count for reports but never appear as examples."""
+    readable, declared = set(names), set(modules)
+    tests, tested, extensions = [], set(), set()
+    for name in names if tracked is None else tracked:
+        module, path = "", name
+        if modules:
+            module, _, path = name.partition("/")
+            if module not in declared:
+                continue
+        if not path.startswith("src/") or (suffix := Path(name).suffix) not in JVM:
+            continue
+        if path.startswith("src/test/"):
+            tested.add(module)
+            if name in readable:
+                tests.append(name)
+        if name in readable:
+            extensions.add(suffix)
+    return tests, sorted(extensions), [module for module in modules if module in tested]
 
 
 def report_lines(modules, pattern):
@@ -50,9 +74,11 @@ def classification(root, extensions, production, tests):
 
 def resources(names, bases):
     """The resource extensions tracked under src/main/resources, in the order of RESOURCES, and why they are named."""
-    found = {base + "src/main/resources/": {Path(name).suffix for name in names
-                                           if name.startswith(base + "src/main/resources/")} & set(RESOURCES)
-             for base in bases}
+    found = {base + "src/main/resources/": set() for base in bases}
+    for name in names:
+        base, folder, _ = name.partition("src/main/resources/")
+        if folder and base + folder in found and (suffix := Path(name).suffix) in RESOURCES:
+            found[base + folder].add(suffix)
     added = [extension for extension in RESOURCES if any(extension in held for held in found.values())]
     if not added:
         return [], None

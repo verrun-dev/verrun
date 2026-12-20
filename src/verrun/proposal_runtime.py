@@ -46,8 +46,17 @@ def worker():
         root = Path(request["root"])
         names = request["names"]
         allowed = set(names)
+        # Limit actual file reads independently of the path inventory used to plan checks.
+        opened = set()
+
         def read(name):
-            return text_of(root, name, LIMITS["document"]) if name in allowed and readable(name) else None
+            if name not in allowed or not readable(name):
+                return None
+            if name not in opened and len(opened) >= LIMITS["names"]:
+                return None
+            opened.add(name)
+            return text_of(root, name, LIMITS["document"])
+
         collect = propose_all if operation == "proposals" else propose
         result = collect(root, names, read, request["tracked"])
     else:

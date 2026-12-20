@@ -402,7 +402,7 @@ The Yarn starter pins direct dependencies and uses `yarn install --pure-lockfile
 
 ### Starting in an existing codebase
 
-Init lists languages, build files, CI, source and tests. It distinguishes commands found in files from suggestions and runs neither during discovery. It considers tracked files and new files Git would add, skipping build output, caches, Verrun state and likely secrets. The overview considers up to 5,000 candidate paths. Its text budget is 16 KiB per README or agent document, 8 KiB per other file and 48 KiB total.
+Init lists languages, build files, CI, source and tests. It distinguishes commands found in files from suggestions and runs neither during discovery. It considers tracked files and new files Git would add, skipping build output, caches, Verrun state and likely secrets. The overview considers up to 5,000 candidate paths, prioritising root files and build descriptors. Check proposals use the full path inventory to identify tested modules, including those beyond the overview. Its text budget is 16 KiB per README or agent document, 8 KiB per other file and 48 KiB total.
 
 If several build configurations match, select the one you want by number. A project can use both unittest and pytest, for example. Even `--accept-proposal` needs an explicit choice when several match. Init preserves an existing build configuration. If you decline a proposal or none matches, a new shared file enables reading and drafting. Configure [the build checks](#the-build-checks-are-configuration) before running a complete task.
 

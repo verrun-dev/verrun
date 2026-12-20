@@ -1,10 +1,9 @@
 """The proposal for a Maven project. Nothing here runs a command or writes a file."""
 import json
-from pathlib import Path
 import re
 
-from verrun.proposal_common import (JVM, RED_NOTES, ROOT_FILES, array, classification, existing, header, report_lines, resources,
-                              starter_documents)
+from verrun.proposal_common import (CUT, JVM, RED_NOTES, ROOT_FILES, TOO_LONG, array, classification,
+                                   existing, header, jvm_sources, report_lines, resources, starter_documents)
 
 __all__ = ["recognise"]
 ORDER = 10
@@ -114,16 +113,15 @@ def recognise(root, names, read, project, tracked):
     pom = read("pom.xml")
     if pom is None:
         return "its pom.xml could not be read as text"
+    if CUT.search(pom):
+        return TOO_LONG.format(name="pom.xml")
     modules = re.findall(r"<module>\s*([^<\s]+)\s*</module>", pom)
     if any("/" in module or not (root / module / "pom.xml").is_file() for module in modules):
         return "its Maven modules are not folders at the top of the repository"
     bases = [module + "/" for module in modules] or [""]
-    tests = [name for name in names if any(name.startswith(base + "src/test/") for base in bases)
-             and Path(name).suffix in JVM]
+    tests, extensions, tested = jvm_sources(names, tracked, modules)
     if not tests:
         return "it has a pom.xml and no Kotlin or Java tests under src/test"
-    extensions = sorted({Path(name).suffix for name in names if Path(name).suffix in JVM
-                         and any(name.startswith(base + "src/") for base in bases)})
     added, said = resources(names, bases)
     version, tag = java_version(pom)
     java = [f"java = {version}"] if version else []
@@ -131,7 +129,6 @@ def recognise(root, names, read, project, tracked):
     reports = "target/surefire-reports/TEST-*.xml"
     red = ["mvn", "-B", "-ntp", *(["-pl", "{module}"] if modules else []), "clean", "test", "-Dtest={class}"]
     verify = ["mvn", "-B", "-ntp", "clean", "verify"]
-    tested = [module for module in modules if any(name.startswith(module + "/src/test/") for name in tests)]
     untested = [module for module in modules if module not in tested]
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),

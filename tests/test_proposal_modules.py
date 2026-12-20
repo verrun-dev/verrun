@@ -8,10 +8,12 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
+from verrun import initialize, proposal_runtime
 from verrun.proposal import propose
 
 MARKER = "[F060 regression] Maven reports for tested modules:"
@@ -65,6 +67,65 @@ def check_reports(found):
 
 def untested_lines(found, *modules):
     return [line for line in found["evidence"] if "reports" in line and all(module in line for module in modules)]
+
+
+class LargeProjectTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+
+    def inventory(self, files, prefix):
+        tree(self.root, files)
+        paths = sorted([*files, *(f"{prefix}/{i}.txt" for i in range(5001))])
+        with patch.object(initialize, "tracked", return_value=paths):
+            return initialize.candidates(self.root), paths
+
+    def test_overview_keeps_root_and_module_build_files_without_raising_the_limit(self):
+        builds = {"pom.xml", "package.json", "pyproject.toml", "settings.gradle.kts", "zebra/build.gradle"}
+        _, paths = self.inventory(dict.fromkeys(builds, ""), "apps")
+        with patch.object(initialize, "tracked", return_value=paths):
+            overview = initialize.discover(self.root)
+        self.assertEqual(overview["files"], initialize.LIMITS["names"])
+        self.assertEqual(set(overview["groups"]["build"]), builds)
+
+    def test_python_and_yarn_proposals_see_sources_and_tests_beyond_the_overview(self):
+        files = {"pyproject.toml": "[tool.pytest.ini_options]\n", "tests/test_app.py": "", "src/app.py": "",
+                 "package.json": '{"devDependencies":{"vitest":"1"}}', "yarn.lock": "", "src/app.ts": "",
+                 "tests/app.test.ts": ""}
+        matches = proposal_runtime.run_proposals(self.root, *self.inventory(files, "docs"))
+        self.assertIsInstance(matches, list, matches)
+        self.assertEqual({settings(item)["quality"]["checks"][0]["name"] for item in matches}, {"PYTEST", "VITEST"})
+
+    def test_late_maven_tests_are_not_mistaken_for_an_untested_module(self):
+        files = maven_modules({"api", "web"})
+        found = proposal_runtime.run_proposal(self.root, *self.inventory(files, "web/src/main"))
+        self.assertIsInstance(found, dict, found)
+        self.assertEqual(check_reports(found), {name: f"{name}/{SUREFIRE}" for name in ("api", "web")})
+
+    def test_late_gradle_tests_keep_their_reports_and_language(self):
+        files = {**WRAPPER, "settings.gradle.kts": 'include("api", "zebra")\n',
+                 "api/build.gradle": "", "api/src/test/java/AppTest.java": "",
+                 "zebra/build.gradle.kts": "", "zebra/src/test/kotlin/AppTest.kt": ""}
+        found = proposal_runtime.run_proposal(self.root, *self.inventory(files, "zebra/src/main"))
+        self.assertIsInstance(found, dict, found)
+        self.assertEqual(check_reports(found), {name: f"{name}/{GRADLE_REPORTS}" for name in ("api", "zebra")})
+        self.assertIn(".kt", settings(found)["classification"]["source_extensions"])
+
+    def test_report_groups_include_tracked_tests_even_when_their_text_is_excluded(self):
+        files = maven_modules({"api"})
+        excluded = "web/src/test/java/PasswordTest.java"
+        tree(self.root, files)
+        found = propose(self.root, list(files), files.__getitem__, [*files, excluded])
+        self.assertEqual(check_reports(found), {name: f"{name}/{SUREFIRE}" for name in ("api", "web")})
+        self.assertNotIn(excluded, " ".join(found["evidence"]))
+
+    def test_partial_module_declarations_do_not_produce_a_partial_check(self):
+        files = maven_modules({"api", "web"})
+        files["pom.xml"] = files["pom.xml"].replace("<module>web", " " * initialize.LIMITS["document"] + "<module>web")
+        found = proposal_runtime.run_proposal(self.root, *self.inventory(files, "zzz"))
+        self.assertIsInstance(found, str)
+        self.assertIn("too long", found)
 
 
 class MavenModuleReportsTest(unittest.TestCase):

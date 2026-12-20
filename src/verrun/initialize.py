@@ -398,8 +398,12 @@ def tracked(root):
 
 
 def candidates(root):
-    """The files among them that init may read: no secret, no binary, nothing in a folder of build output."""
-    return [name for name in tracked(root) if readable(name)][:LIMITS["names"]]
+    """All readable paths for proposals. Only the overview samples this inventory."""
+    names = [name for name in tracked(root) if readable(name)]
+    if len(names) > LIMITS["names"]:
+        # Keep build descriptors and root files ahead of the general sample.
+        names.sort(key=lambda name: (name.rsplit("/", 1)[-1] not in BUILD_FILES, "/" in name))
+    return names
 
 
 def text_of(root, name, limit):
@@ -529,7 +533,7 @@ def document_state(root, name):
 
 def discover(root):
     """What the repository holds, read without running anything, and the evidence for it."""
-    names = candidates(root)
+    names = candidates(root)[:LIMITS["names"]]
     documents = {name: document_state(root, name) for name in DOCUMENTS}
     groups = {key: [name for name in names if kind(name) == key] for key in ("build", "ci", "tests", "sources")}
     depth = lambda name: (name.count("/"), name)
