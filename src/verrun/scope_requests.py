@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from .call_budget import PENDING_IMPLEMENTATION
 from .core import Blocked, json_sha, now, require, safe_path
-from .intake import REFINEMENT, validate_refinement
+from .intake import CHANGELOG, REFINEMENT, validate_refinement
 from .rules import OWNER, SCOPE_REQUEST_SCHEMA, validate_result, validate_scope_request
 
 
@@ -52,6 +52,10 @@ def combined(requests):
     return Requested(list(entries.values()), updates)
 
 
+def changelog_entry():
+    return {"path": CHANGELOG, "operation": "modify_file", "reason": "Automatically included for production changes"}
+
+
 def proposed(flow, entries, updates):
     detail = deepcopy(flow.data["refinement"])
     approved = set(detail["implementation_files"] + detail["test_files"])
@@ -76,7 +80,11 @@ def proposed(flow, entries, updates):
     if updates:
         detail.setdefault("test_updates", []).extend(updates)
     checked = validate_refinement(flow.root, flow.cfg, flow.task, detail, flow.spec_path.read_text())
-    require(checked == detail, "The request must name every additional file, including any required changelog")
+    # The same controller-owned addition as at initial refinement. No other implicit scope changes.
+    if checked != detail:
+        require(checked == {**detail, "implementation_files": [*detail["implementation_files"], CHANGELOG]},
+                "The request must name every additional file")
+        validate_scope_request(flow.cfg, [changelog_entry()], root=flow.root)
     for item in updates:
         flow.made_before_red(item)  # also validate explicit markers before showing the question
     return checked
@@ -163,12 +171,18 @@ def approve(flow, confirm):
     data = flow.data
     require(data["stage"] == "PAUSED", "Scope request is no longer pending")
     pending = deepcopy(data["pending_scope"])
-    verify(flow, pending)
+    shown = verify(flow, pending)
     request = pending["request"]
-    if not confirm(question(flow, request)):
+    named = {item["path"] for item in request["entries"] if item["operation"] != "read_context"}
+    additions = set(shown["implementation_files"]) - set(data["refinement"]["implementation_files"])
+    automatic = [changelog_entry()] if CHANGELOG in additions - named else []
+    if not confirm(question(flow, {**request, "entries": request["entries"] + automatic})):
         return False
     require(pending == data.get("pending_scope"), "Scope request changed during confirmation")
     detail = verify(flow, pending)
+    require(detail == shown, "Proposed scope changed during confirmation")
+    if automatic:
+        pending["automatic"] = automatic
     old = data["approvals"]
     if any(item["operation"] != "read_context" for item in request["entries"]):
         flow.undo_test_updates()

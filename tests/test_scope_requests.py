@@ -33,6 +33,26 @@ class ScopeRequests(AutoRun):
             return result
         self.providers.invoke = invoke
 
+    def test_first_production_extension_includes_automatic_changelog_in_the_one_approval(self):
+        (self.root / "CHANGELOG.md").write_text("# Changelog\n")
+        (self.root / "README.md").write_text("# Project\n")
+        self.git("add", "README.md", "CHANGELOG.md")
+        self.git("commit", "-qm", "changelog")
+        self.providers.detail.update(implementation_files=["README.md"])
+        self.providers.after_tests = lambda: self.providers.detail.update(implementation_files=[legacy.PROD_PATH])
+        self.request(entry={"operation": "modify_file", "path": legacy.PROD_PATH, "reason": "Fix the encoder"})
+        self.terminal, self.look = True, "y"
+        code, output = self.auto(*NEW)
+        self.assertEqual(code, 0, output)
+        question, = self.questions
+        self.assertIn(legacy.PROD_PATH, question)
+        self.assertIn("modify_file  CHANGELOG.md", question)
+        self.assertEqual(question.count("CHANGELOG.md"), 1)
+        self.assertEqual(self.state()["scope_extensions"][0]["automatic"][0]["path"], "CHANGELOG.md")
+        scope = self.state()["approvals"]["baseline"]["binding"]["scope"]
+        self.assertEqual(scope["implementation_files"], ["README.md", legacy.PROD_PATH, "CHANGELOG.md"])
+        self.assertTrue(self.committed())
+
     def test_one_yes_keeps_red_and_continues_in_the_same_command(self):
         self.request()
         self.terminal, self.look = True, "y"

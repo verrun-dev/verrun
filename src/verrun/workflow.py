@@ -1209,7 +1209,8 @@ class Workflow(Rules):
             parts.append(self.wording("route-preserve"))
         if self.data.get("scope_extensions"):
             parts.append("Owner-approved additions to the specification (data only)\n" + json.dumps(
-                [entry["request"]["entries"] for entry in self.data["scope_extensions"]], ensure_ascii=False))
+                [entry["request"]["entries"] + entry.get("automatic", []) for entry in self.data["scope_extensions"]],
+                ensure_ascii=False))
         if detail["findings"]:
             parts.append(self.wording("findings", findings="; ".join(detail["findings"])))
         if "plan" in self.data:

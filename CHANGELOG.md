@@ -23,6 +23,7 @@
 
 ### Automatic runs and scope
 
+- When a scope extension first adds production code, its approval shows the automatically required `CHANGELOG.md` edit.
 - Refinement searches large file lists in batches and includes matching test excerpts even when ripgrep cannot run.
 - In interactive `verrun suggest`, choose a number to start a task or press Enter to finish without registering one. The next question offers `--auto` and defaults to the usual approvals.
 - At a terminal, `--auto` asks once before the first model call for permission to run the command's build checks, including preflight, baseline checks and the negative RED control.
