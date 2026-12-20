@@ -562,7 +562,7 @@ class Quality:
             return "baseline"
         if name in derived:
             return "derive"
-        if name in {entry["name"] for entry in self.cfg.get("quality", {}).get("prepare", [])}:
+        if name.removesuffix("-OTHER") in {entry["name"] for entry in self.cfg.get("quality", {}).get("prepare", [])}:
             return "prepare"
         return "check"
 
@@ -711,19 +711,43 @@ class Quality:
                           report_identity=rule.get("report_identity", "default"),
                           source_prefix=rule.get("source_prefix", ""))
 
+    def preparation_key(self, workspace, entries):
+        """Re-use preparation only inside this copy while its declared inputs and outputs still match."""
+        inputs, outputs = {}, {}
+        for step in entries:
+            for name in step.get("inputs", ()):
+                path = safe_path(workspace, name)
+                require(path.is_file(), f"Prepare step {step['name']} needs {shown_name(name)}")
+                inputs[name] = sha(path.read_bytes())
+            for name in step.get("outputs", ()):
+                path = safe_path(workspace, name.rstrip("/"))
+                # Some tools choose between several possible outputs. Remember which ones they produced.
+                if path.exists():
+                    require(path.is_dir() if name.endswith("/") else path.is_file(),
+                            f"Prepare step {step['name']} produced the wrong type for {shown_name(name)}")
+                    info = path.stat()
+                    outputs[name] = (info.st_ino, info.st_mtime_ns, info.st_size)
+        return setup_digest(self.cfg), inputs, outputs
+
     def prepare(self, workspace, evidence, suffix=""):
         """Runs [[quality.prepare]] once in a fresh working copy, such as installing its dependencies. Returns None
         when every step passed or there are none, else the records to stop with: a failure is a blocked build
         environment, never something a writer can correct. A step may write only build output."""
         entries = self.cfg["quality"].get("prepare", [])
-        prepared = self.__dict__.setdefault("prepared", set())  # set here too for a subclass that skips __init__
-        key = (Path(workspace).resolve(), suffix)
-        if not entries or key in prepared:
+        if not entries:
             return None
-        folders = self.cfg["quality"]["build_directories"]
+        prepared = self.__dict__.setdefault("prepared", {})
+        key = (Path(workspace).resolve(), suffix)
+        if prepared.get(key) == self.preparation_key(workspace, entries):
+            return None
+        prepared.pop(key, None)
         records = []
         for entry in entries:
             name = entry["name"] + suffix
+            # Hide only this step's outputs. A root file is distinct from a folder name at any depth.
+            folders = self.cfg["quality"]["build_directories"]
+            if "outputs" in entry:
+                folders = [path if "/" in path else "./" + path for path in entry["outputs"]]
             before = tree_state(workspace, folders)
             result, record = self.process(entry["argv"], workspace, evidence, name)
             after = tree_state(workspace, folders)
@@ -747,7 +771,7 @@ class Quality:
                 records.append(record)
                 return records
             records.append(record)
-        prepared.add(key)
+        prepared[key] = self.preparation_key(workspace, entries)
         return None
 
     def red(self, task, workspace, evidence):
@@ -977,6 +1001,8 @@ class Quality:
                                 ignore=ignore_build_outputs(workspace, options["build_directories"]))
                 names = files(copy)
                 unbuilt = read_manifest(copy, names)[0]
+                if stop := self.prepare(copy, evidence, "-OTHER"):
+                    return records + stop
             directory, failed, waiting, busy = workspace, None, [], {}
             try:
                 for check, runnable in zip(first, available):

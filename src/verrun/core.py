@@ -334,7 +334,9 @@ def prepare_entries(quality, taken):
         except Blocked as error:
             raise Blocked(f"{where}: argv: {error}") from None
         for path in entry.get("inputs", []) if strings(entry.get("inputs", [])) else [None]:
-            require(path is not None and anchored_build_path(path), f"{where}: inputs lists repository files")
+            require(path is not None and anchored_build_path(path) and not path.endswith("/")
+                    and not build_output(path, quality["build_directories"]),
+                    f"{where}: inputs lists repository files outside build output")
         for path in entry.get("outputs", []) if strings(entry.get("outputs", [])) else [None]:
             require(path is not None and anchored_build_path(path), f"{where}: outputs lists repository paths")
             require(build_output(path.removesuffix("/"), quality["build_directories"]),

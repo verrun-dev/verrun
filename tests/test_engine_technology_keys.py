@@ -160,6 +160,8 @@ class EndToEndTest(unittest.TestCase):
         self.root = Path(scratch.name)
         self.work = self.root / "work"
         (self.work / "src").mkdir(parents=True)
+        (self.work / "package.json").write_text("{}")
+        (self.work / "yarn.lock").write_text("locked")
         (self.work / "src/cart.ts").write_text("export const fee = 0\n")
         (self.work / "src/cart.test.ts").write_text("test('adds the fee')\n")
         (self.work / ".yarn/releases").mkdir(parents=True)
