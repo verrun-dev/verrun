@@ -551,6 +551,112 @@ class LockfileDeletionAndMigrationTest(Repository):
         self.assertIsInstance(today, dict, today)
         self.assertEqual(today["shape"], "a TypeScript/JavaScript project using npm and Vitest")
 
+    def test_yarn_classic_and_berry_migrate_to_npm_and_pnpm_preserving_custom_entries_and_comments(self):
+        cases = (
+            ("classic-to-npm", None, False, "package-lock.json", '{"name": "shop", "lockfileVersion": 3}\n', "NPM-INSTALL"),
+            ("classic-to-pnpm", None, False, "pnpm-lock.yaml", 'lockfileVersion: "9.0"\n', "PNPM-INSTALL"),
+            ("berry-to-npm", '{"name": "shop", "packageManager": "yarn@4.6.0", "devDependencies": {"vitest": "2.1.9"}}\n',
+             True, "package-lock.json", '{"name": "shop", "lockfileVersion": 3}\n', "NPM-INSTALL"),
+            ("berry-to-pnpm", '{"name": "shop", "packageManager": "yarn@4.6.0", "devDependencies": {"vitest": "2.1.9"}}\n',
+             True, "pnpm-lock.yaml", 'lockfileVersion: "9.0"\n', "PNPM-INSTALL"),
+        )
+        for label, package, is_berry, new_lock, new_lock_text, target_name in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as folder:
+                    repo = Path(folder).resolve() / label
+                    repo.mkdir()
+                    git(repo, "init", "-q", "-b", "main")
+                    old_root = self.root
+                    self.root = repo
+                    try:
+                        self.js_repo(package=package)
+                        if is_berry:
+                            self.put(".yarnrc.yml", "nodeLinker: pnp\n")
+                            self.commit()
+                        text = self.today()
+                        text = text.replace(
+                            "[[quality.prepare]]",
+                            '# keep owner block comment\n[[quality.prepare]]\nname = "MINE"\nargv = ["node", "-v"]\n\n[[quality.prepare]]',
+                            1,
+                        )
+                        text = text.replace(
+                            'argv = ["yarn", "install",',
+                            'argv = ["yarn", "install",',
+                        )
+                        for line in text.splitlines():
+                            if line.startswith('argv = ["yarn", "install"'):
+                                text = text.replace(line, line + "  # keep trailing note", 1)
+                                break
+                        text += '\n[[quality.checks]]\nname = "LINT"\nargv = ["node", "--check", "src/a.ts"]\n'
+                        self.accept(text)
+                        (self.root / "yarn.lock").unlink()  # no git rm
+                        if is_berry:
+                            (self.root / ".yarnrc.yml").unlink()
+                            self.put("package.json", '{"name": "shop", "devDependencies": {"vitest": "2.1.9"}}\n')
+                        self.put(new_lock, new_lock_text)
+                        before = self.shared()
+
+                        # --json, "n", and Enter show differences without modifying .verrun/verrun.toml.
+                        code, json_out = self.review(ask=YES, as_json=True)
+                        self.assertEqual((code, self.shared()), (0, before), json_out)
+                        diffs = json.loads(json_out)["differences"]
+                        keys = {(item["table"], item["key"]) for item in diffs}
+                        self.assertIn(("quality.prepare[YARN-INSTALL]", "name"), keys)
+                        self.assertIn(("quality.prepare[YARN-INSTALL]", "argv"), keys)
+                        self.assertIn(("quality.prepare[YARN-INSTALL]", "inputs"), keys)
+                        self.assertIn(("quality.prepare[YARN-INSTALL]", "outputs"), keys)
+                        self.assertIn(("quality.prepare[YARN-INSTALL]", "failure_output"), keys)
+                        self.assertIn(("quality", "build_paths"), keys)
+                        self.assertIn(("quality", "cache_env"), keys)
+                        self.assertIn(("quality", "runtime_programs"), keys)
+                        self.assertIn(("workspace", "files"), keys)
+
+                        for decline in ("n", ""):
+                            code, declined = self.review(ask=lambda _: decline)
+                            self.assertEqual((code, self.shared()), (0, before), declined)
+                            self.assertIn("Nothing was written.", declined)
+
+                        # Confirming "y" migrates YARN-INSTALL safely and keeps custom entries and comments.
+                        code, applied = self.review(ask=YES)
+                        self.assertEqual(code, 0, applied)
+                        updated = self.shared().decode()
+                        self.assertIn(f'name = "{target_name}"', updated)
+                        self.assertIn("# keep owner block comment", updated)
+                        self.assertIn("# keep trailing note", updated)
+                        self.assertIn('name = "MINE"', updated)
+                        self.assertIn('name = "LINT"', updated)
+                        loaded = initialize.load_project(self.root, ENGINE)
+                        self.assertEqual([step["name"] for step in loaded["quality"]["prepare"]], ["MINE", target_name])
+                        self.assertEqual([item["name"] for item in loaded["quality"]["checks"]], ["VITEST", "LINT"])
+
+                        # Follow-up review is clean while custom entries remain reported as yours, kept.
+                        code, after = self.review(ask=None)
+                        self.assertEqual(code, 0, after)
+                        self.assertIn("The accepted checks are what init proposes today.", after)
+                        self.assertIn("Yours, kept: MINE", after)
+                        self.assertIn("Yours, kept: LINT", after)
+                    finally:
+                        self.root = old_root
+
+    def test_pre_write_validation_never_touches_settings_file_when_custom_step_breaks(self):
+        self.js_repo()
+        text = self.today().replace(
+            "[[quality.prepare]]",
+            '[[quality.prepare]]\nname = "MINE"\nargv = ["node", "-v"]\noutputs = [".yarn/cache/custom"]\n\n[[quality.prepare]]',
+            1,
+        )
+        self.accept(text)
+        (self.root / "yarn.lock").unlink()
+        self.put("package-lock.json", '{"name": "shop", "lockfileVersion": 3}\n')
+        target = self.root / SHARED
+        before_bytes = target.read_bytes()
+        before_ino = target.stat().st_ino
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Not written: the changed file did not load", output)
+        self.assertEqual(target.read_bytes(), before_bytes)
+        self.assertEqual(target.stat().st_ino, before_ino, "invalid candidate must never replace the file on disk")
+
 
 class CommandLineTest(Repository):
     def test_the_flag_reaches_the_command_and_json_alone_is_refused(self):

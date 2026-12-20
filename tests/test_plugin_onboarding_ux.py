@@ -685,6 +685,27 @@ class NewUserOnboardingObservationsTest(PluginSandboxBase):
                 self.assertEqual(review_checks.run(self.repo, ENGINE, out=with_var.append), 0)
             self.assertIn("The accepted checks are what init proposes today.", "\n".join(with_var))
 
+    def test_yarn_to_pnpm_migration_without_git_rm_updates_safely_in_review_checks(self):
+        env = install_fake_tools(self.scratch / "bin")
+        with patch.dict(os.environ, env, clear=True):
+            self.write_repo("package.json", '{"name": "web", "devDependencies": {"vitest": "2.1.9"}}\n')
+            self.write_repo("yarn.lock", "# yarn lockfile v1\n")
+            self.write_repo("src/app.ts", "export const ok = true;\n")
+            self.write_repo("src/app.test.ts", 'import { expect, it } from "vitest";\nit("ok", () => expect(true).toBe(true));\n')
+            self.write_repo("README.md", "# Web\n")
+            self.write_repo("AGENTS.md", "# Agents\n")
+            self.commit_all()
+
+            self.assertEqual(initialize.init(self.repo, ENGINE, accept=True, out=lambda _: None), 0)
+            (self.repo / "yarn.lock").unlink()
+            self.write_repo("pnpm-lock.yaml", 'lockfileVersion: "9.0"\n')
+
+            out = []
+            self.assertEqual(review_checks.run(self.repo, ENGINE, ask=lambda _: "y", out=out.append), 0, "\n".join(out))
+            cfg = load_config(self.repo / ".verrun/verrun.toml", include_local=False)
+            self.assertEqual(cfg["quality"]["prepare"][0]["name"], "PNPM-INSTALL")
+            self.assertEqual(cfg["quality"]["prepare"][0]["argv"], ["pnpm", "install", "--frozen-lockfile"])
+
 
 if __name__ == "__main__":
     unittest.main()

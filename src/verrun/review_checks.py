@@ -6,7 +6,9 @@ a yes: each differing value is replaced in the text of the file, and every other
 of the project is run, no model is called, and nothing outside the tables below is touched.
 """
 import json
+from pathlib import Path
 import re
+import tempfile
 import tomllib
 from typing import NamedTuple
 
@@ -18,6 +20,7 @@ SHARED = initialize.SHARED
 TABLES = ("quality", "quality.red", "workspace", "classification")
 QUALITY_FIELDS = {"modules", "build_directories", "build_paths", "runtime_programs", "cache_env"}
 ARRAYS = ("quality.checks", "quality.prepare")
+INSTALL_STEPS = frozenset({"YARN-INSTALL", "NPM-INSTALL", "PNPM-INSTALL"})
 HEADER = re.compile(r"^\s*(\[\[?)\s*([^\[\]#]+?)\s*\]\]?\s*(#.*)?$")
 UNTESTED = re.compile(r"no test files under src/test in (.+?):")
 
@@ -79,16 +82,27 @@ def table_differences(table, loc_accepted, loc_today, accepted, today, evidence)
 def compare(accepted, today, evidence):
     """The differences and the named commands found on only one side of the comparison."""
     mine, new = entries_of(accepted), entries_of(today)
+    old_installs = [(key, value) for key, value in mine.items()
+                    if key not in new and key[0] == "quality.prepare" and key[1] in INSTALL_STEPS]
+    new_installs = [(key, value) for key, value in new.items()
+                    if key not in mine and key[0] == "quality.prepare" and key[1] in INSTALL_STEPS]
+    pair = (old_installs[0], new_installs[0]) if len(old_installs) == 1 and len(new_installs) == 1 else None
+    paired_old = {pair[0][0]} if pair else set()
+    paired_new = {pair[1][0]} if pair else set()
     found = []
     for (table, name), (index, entry) in new.items():
         if (table, name) in mine:
             old_index, old_entry = mine[table, name]
             found += table_differences(f"{table}[{name}]", (table, old_index), (table, index),
                                        old_entry, entry, evidence)
+        elif (table, name) in paired_new:
+            (_, old_name), (old_index, old_entry) = pair[0]
+            found += table_differences(f"{table}[{old_name}]", (table, old_index), (table, index),
+                                       old_entry, entry, evidence)
     for table in TABLES:
         found += table_differences(table, (table, 0), (table, 0), dig(accepted, table), dig(today, table), evidence)
-    kept = [key for key in mine if key not in new]
-    added = {key: entry for key, (_, entry) in new.items() if key not in mine}
+    kept = [key for key in mine if key not in new and key not in paired_old]
+    added = {key: entry for key, (_, entry) in new.items() if key not in mine and key not in paired_new}
     return found, kept, added
 
 
@@ -277,10 +291,27 @@ def write(root, engine, expected, found, today_text, out):
             lines[start] = item["line"].replace("\n", ending or "\n") + ending
             for number in range(start + 1, stop):
                 lines[number] = ""
-    atomic_write(path, "".join(lines).encode(), path.stat().st_mode & 0o777)
+    candidate = "".join(lines).encode()
+    # Validate the complete candidate configuration against local overrides before touching the file on disk.
+    try:
+        with tempfile.TemporaryDirectory(prefix="verrun-review-checks-") as folder:
+            copy = Path(folder)
+            (copy / ".verrun").mkdir(mode=0o700)
+            (copy / SHARED).write_bytes(candidate)
+            local = root / initialize.LOCAL_FILE
+            if local.is_file() and not local.is_symlink():
+                (copy / initialize.LOCAL_FILE).write_bytes(local.read_bytes())
+            initialize.load_project(copy, engine)
+    except Exception as error:
+        out(f"Not written: the changed file did not load ({error}). The old content is back.")
+        return 1
+    if (root / ".verrun").is_symlink() or path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+        out(f"Not written: {SHARED} changed after it was compared. Run --review-checks again.")
+        return 1
+    atomic_write(path, candidate, path.stat().st_mode & 0o777)
     try:
         initialize.load_project(root, engine)
-    except Exception as error:  # the engine's own loader decides: whatever it refuses, the old content goes back
+    except Exception as error:  # defense in depth: if the live checkout still refuses, restore the original
         atomic_write(path, before, path.stat().st_mode & 0o777)
         out(f"Not written: the changed file did not load ({error}). The old content is back.")
         return 1
