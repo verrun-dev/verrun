@@ -394,7 +394,7 @@ def following(flow, attention):
     if attention:
         return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
     if stage in INTERRUPTED:
-        # The saved runs are ordered by directory name, so the blocking event says what stopped the task.
+        # Older saved runs may be in directory order. The blocking event identifies the stop.
         if stage == "BLOCKED" and (stopped_reason(data) or "").endswith(": quota"):
             spent = max((run for run in data.get("runs", []) if run.get("failure_kind") == "quota"),
                         key=lambda run: run.get("finished_at", ""), default={})

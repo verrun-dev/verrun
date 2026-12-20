@@ -350,6 +350,8 @@ def call_time(record, fallback=0):
 
 def chronological_runs(directory):
     """Call directory names start with stage names. Times can tie within one second."""
+    if not directory.exists():  # Registered tasks have no run directory until the first lock.
+        return []
     runs = []
     for folder in directory.iterdir():
         path = folder / "result.json"

@@ -1344,6 +1344,9 @@ class StatusTest(Presentation):
     def test_status_reads_as_text_and_ends_with_the_exact_next_command(self):
         self.ok("new", "bug", "Keep path encoding stable")
         status = self.ok("status")
+        task = json.loads(self.ok("status", "F001", "--json"))["tasks"][0]
+        self.assertEqual(task["model_calls"]["total"], 0)
+        self.assertFalse((self.root / ".verrun/local/F001").exists())
         for expected in ("F001 · Keep path encoding stable", "Registered, not refined yet", "standard · bug · P1",
                          "Next model  refiner: codex / gpt-6.2-sol", "Now         Refine",
                          "./verrun setup\n", "./verrun refine F001\n"):
