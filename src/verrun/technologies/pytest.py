@@ -15,8 +15,9 @@ def recognise(root, names, read, project, tracked):
         return None
     texts = [read(name) or "" for name in tests[:20]]
     configs = "\n".join(read(name) or "" for name in BUILD_FILES if name in names)
-    if not (any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts)
-            or "pytest.ini" in names or re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs)):
+    declared = (any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts)
+                or "pytest.ini" in names or re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs))
+    if not declared and not any(re.search(r"^def\s+test_\w+\s*\(", text, re.M) for text in texts):
         return None
     folders = sorted({name.split("/")[0] for name in tests if "/" in name})
     if len(folders) != 1 or any("/" not in name for name in tests):
@@ -46,7 +47,8 @@ def recognise(root, names, read, project, tracked):
         "[workspace]", f"files = {array(existing(root, (*ROOT_FILES, *BUILD_FILES)))}",
         f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
         *classification(root, [".py"], production, [folder])]
+    reason = "pytest is declared or imported by the project" if declared else "Top-level test functions can run with pytest"
     return {"shape": "a Python project tested with pytest", "text": "\n".join(text) + "\n",
-            "evidence": [f"pytest is declared or imported by the project; {len(tests)} test files in {folder}/",
+            "evidence": [f"{reason} · {len(tests)} test files in {folder}/",
                          "The project's pytest process writes xunit2 reports; configured plugins remain enabled."],
             "commands": [" ".join(green)]}

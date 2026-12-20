@@ -251,7 +251,9 @@ class Presentation(resilience.Fixture):
         patches = [patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", side_effect=confirm)]
         if screen:
             patches.append(patch("verrun.main.Display", return_value=screen))
-        with patches[0], patches[1], patch("verrun.main.terminal_answer", side_effect=answer), \
+        # The injected gates never execute project code and can run without an owner at a terminal.
+        with patches[0], patches[1], patch("verrun.main.unattended_execution_available", return_value=True), \
+                patch("verrun.main.terminal_answer", side_effect=answer), \
                 patch("verrun.main.model_confirm", side_effect=models), \
                 patch("verrun.main.at_terminal", side_effect=lambda: self.terminal), \
                 redirect_stdout(out), redirect_stderr(self.err):

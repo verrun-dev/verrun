@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- GREEN checks the original test inventory alongside the candidate on a cold run and reuses matching, hash-verified baseline evidence on later runs. Each GREEN keeps its own evidence.
+
+- `--auto` verifies the approved commit, its parent and contents on the local task branch before reporting success, including when resuming a completed task.
+
+- Unattended `new --auto` stops before registration and `run-all` stops before starting a task without enforced isolation. Batch previews remain available.
+
+- `init` asks which checks to use when several technologies match, including with `--accept-proposal`. Importing `unittest.mock` alone no longer selects unittest.
+
+- Align Verrun’s project roles on all affected test files, exact test updates and verification of behavior-preserving refactors. Open tasks in this repository need fresh baseline approval.
+
 - In a terminal, `--auto` asks once per command to run build checks before the first model call. Unattended runs stop before spending calls when enforced OS isolation is unavailable.
 
 - Validate installed technology proposals, metadata and starter output at the engine process boundary; refuse policy overrides, ambiguous JSON, missing JUnit evidence and unsafe starter paths.

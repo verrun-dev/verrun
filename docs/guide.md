@@ -168,7 +168,7 @@ brew install glow git-delta bat
 | `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
 | `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
 | `reverify ID --from-commit SHA [--json]` | Create a new recorded verification attempt for a local commit. Exit 0 means VERIFIED, not APPROVED; exit 1 means parked. The original task and its approval are not overwritten. |
-| `run-all --dry-run`, `run-all --priority P1` | Inspect or process tasks sequentially, with dependency checks. A pending approval or unusable task stops the batch. |
+| `run-all --dry-run`, `run-all --priority P1` | Preview the batch and its dependencies. Execution requires enforced isolation, which is unavailable in this release. |
 | `plan ID`, `review-plan ID` | Use the planning or review stages separately, in a pipeline that has them. |
 | `models [--pipeline NAME] [--catalog]` | Who runs each role (provider, model, effort) and the steps of each pipeline, as two separate lists. Catalog checks use provider metadata without inference. |
 | `pause ID`, `cancel ID` | Mark an idle task checkpoint. |
@@ -260,8 +260,8 @@ verrun reverify F001 --from-commit a1b2c3d
   It never starts an automatic correction writer. An unattended candidate check is refused without enforced OS isolation.
 - Changed tests or parent on an unplanned RED route can run fresh verification when the checkout matches the exact
   candidate parent, refinement inputs and policy remain valid, and the proposed files preserve existing test lines
-  and scope. The owner confirms the new baseline and exact candidate diff before checks. RED, GREEN, baseline
-  inventory and negative RED run anew, followed by independent review with new model-call consent. No previous
+  and scope. The owner confirms the new baseline and exact candidate diff before checks. RED, GREEN, the inventory
+  comparison and negative RED run anew, followed by independent review with new model-call consent. No previous
   approval or gate is copied. Changes to modes, scope, refinement inputs, policy, planned routes, exact existing
   test-line updates and derived files still park for fresh refinement or verification.
 - New attempt records live separately under the original task's `attempts/N` directory. No historical state or
@@ -277,6 +277,12 @@ Before reusing results, Verrun checks that every record belongs to that run and 
 directory matches the recorded file names and SHA-256 digests. A missing, linked, changed or extra file
 blocks reuse. A permitted missing optional runtime is shown in the live review and cannot be replayed.
 A tests-first preview may record a failure. It cannot satisfy RED or GREEN.
+
+For a new candidate, GREEN compares the tests that ran against the original source inventory. On a cold run
+the two sets of checks use separate copies of the source and run concurrently. Later runs can reuse the
+baseline inventory when the commit, source fingerprint, build settings, runtime, guarded policy, required checks
+and evidence version match. A missing runtime identity or a damaged cache forces a fresh baseline run.
+Each GREEN stores its own copy of the baseline evidence, so deleting the cache leaves past checkpoints intact.
 
 ### Following a task in your IDE
 
@@ -335,7 +341,7 @@ verrun new "What you want"                                                # regi
 verrun status                                                              # where it stopped, and the command that continues
 ```
 
-`--accept-proposal` writes the proposed settings. Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `--auto` stops before the first check or model call without an interactive terminal, with `--non-interactive`, or with `interactive = false`. Continue in an interactive terminal with `verrun resume F001 --auto`, using the ID printed by `new`.
+`--accept-proposal` writes a single matching configuration. If several match, run `verrun init` in a terminal and choose one by number. Provider consent flags cover model use only. Unattended candidate checks require enforced OS isolation. This version has no OS isolation backend, so `new --auto` stops before registration without an interactive terminal, with `--non-interactive`, or with `interactive = false`. For a task already registered with `new`, continue in a terminal with `verrun resume F001 --auto`, using the ID printed by `new`. Automatic success requires the local task branch to point to the verified, approved commit with the exact baseline parent, paths, modes and contents.
 
 `verrun init --review-checks` shows how the accepted checks in `.verrun/verrun.toml` differ from what init would propose for the repository today, for a project that accepted an older proposal. It runs today's proposal exactly as init does, runs no command of the project and calls no model, and compares only the keys of each `[[quality.checks]]` entry (matched by name), `[quality.red]`, `[workspace]` and `[classification]`. Each difference is shown with `-` for your value and `+` for today's, and a sentence of why where the proposal carries evidence, for example `m2 has no test`. A check that only your file has is listed as `yours, kept` and is never proposed for removal. At a terminal it then asks once, `Change these lines in .verrun/verrun.toml? [y/N]`; on yes it replaces each differing value in the text of the file, where the value stands on one line as `key = value`, and every other line, comment and blank line stays as it was. A difference it cannot change that way is listed under `Change by hand:` with the line to write. The file is checked to be a regular file that still holds what was compared, written through a temporary file, loaded by Verrun's own loader, and put back if it does not load. Afterwards it names the open tasks, which need `verrun approve ID --baseline` once. It approves nothing. Without a terminal, or on no, nothing is written and the exit code is 0; `--json` prints the differences as one document and never asks. `verrun check` points to it when a group of reports matched no file or held no test.
 

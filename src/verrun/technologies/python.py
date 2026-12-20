@@ -1,4 +1,5 @@
 """The proposal for a Python project tested with unittest. Nothing here runs a command or writes a file."""
+import ast
 import re
 
 from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
@@ -40,6 +41,25 @@ def starter(project, about):
     return own, files
 
 
+def _uses_unittest(text):
+    """Mock helpers work with any test runner. Look for the runner or a test case instead."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(item.name == "unittest" for item in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.module == "unittest" and not node.level:
+            if any(item.name in {"TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase"} for item in node.names):
+                return True
+        if isinstance(node, ast.ClassDef) and any(
+                isinstance(base, ast.Attribute) and base.attr == "TestCase"
+                and isinstance(base.value, ast.Name) and base.value.id == "unittest" for base in node.bases):
+            return True
+    return False
+
+
 def recognise(root, names, read, project, tracked):
     tests = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
     if not tests:
@@ -49,10 +69,10 @@ def recognise(root, names, read, project, tracked):
         return "its Python tests are not in one folder at the top of the repository"
     folder = folders[0]
     texts = [read(name) or "" for name in tests[:20]]
-    if any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts):
-        return "its tests use pytest, and so far Verrun verifies Python projects tested with unittest"
-    if not any(re.search(r"^\s*(import|from)\s+unittest\b", text, re.M) for text in texts):
-        return "its Python tests do not import unittest"
+    if not any(_uses_unittest(text) for text in texts):
+        if any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts):
+            return "its tests use pytest and need a pytest configuration"
+        return "its Python tests show no unittest runner or test case"
     sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")
                and name not in PYTHON_BUILD_FILES]
     if any("/" not in name for name in sources):

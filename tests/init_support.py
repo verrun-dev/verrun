@@ -98,8 +98,7 @@ def python_repository(path, *, readme=None, agents=None):
     (path / "src/calc/__init__.py").write_text("def add(a, b):\n    return a + b\n")
     (path / "tests/test_calc.py").write_text("import unittest\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n"
                                              "    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n")
-    (path / "pyproject.toml").write_text('[project]\nname = "calc"\nversion = "0.1.0"\n\n'
-                                         '[tool.pytest.ini_options]\npythonpath = ["src"]\n')
+    (path / "pyproject.toml").write_text('[project]\nname = "calc"\nversion = "0.1.0"\n')
     (path / ".gitignore").write_text("__pycache__/\n.env\n")
     (path / ".env").write_text("API_TOKEN=do-not-send-this-value\n")
     for name, text in (("README.md", readme), ("AGENTS.md", agents)):

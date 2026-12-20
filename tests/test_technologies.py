@@ -7,17 +7,19 @@ of the reason, and None adds nothing. No test calls a model or runs a build.
 import ast
 import inspect
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
-from verrun import proposal, proposal_common
-from verrun.technologies import gradle as proposal_gradle, maven as proposal_maven, python as proposal_python, pytest as proposal_pytest
-from verrun.proposal import propose
+from verrun import initialize, plugin_contract, proposal, proposal_common, proposal_runtime
+from verrun.core import Blocked
+from verrun.proposal import propose, propose_all
 
 MARKER = "[F064] one module per technology:"
 PACKAGE = SCRIPTS / "src" / "verrun"
@@ -25,8 +27,8 @@ PARAMETERS = ["root", "names", "read", "project", "tracked"]
 DENIED = {"importlib", "subprocess", "builtins"}
 FALLBACK = ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python project tested with "
             "unittest")
-TECHNOLOGY_MODULES = {"technologies/maven.py": proposal_maven, "technologies/python.py": proposal_python,
-                      "technologies/gradle.py": proposal_gradle, "technologies/pytest.py": proposal_pytest}
+TECHNOLOGY_MODULES = {Path(inspect.getfile(fn)).relative_to(PACKAGE).as_posix(): inspect.getmodule(fn)
+                      for fn in proposal.recognisers()}
 
 
 def tree(root, files):
@@ -83,9 +85,14 @@ def wrong_imports(path, common_allowed):
 class TechnologyModulesTest(unittest.TestCase):
     def test_technologies_are_maven_python_pytest_gradle_in_that_order(self):
         self.assertIsInstance(proposal.recognisers(), tuple, f"{MARKER} discovery returns a tuple")
-        self.assertEqual(proposal.recognisers(),
-                         (proposal_maven.recognise, proposal_python.recognise, proposal_pytest.recognise, proposal_gradle.recognise),
-                         f"{MARKER} discovery lists Maven, Python, pytest and Gradle, in that order")
+        self.assertEqual(set(TECHNOLOGY_MODULES), {path.relative_to(PACKAGE).as_posix()
+                         for path in (PACKAGE / "technologies").glob("*.py") if path.name != "__init__.py"})
+        names = [Path(name).stem for name in TECHNOLOGY_MODULES]
+        known = ["maven", "python", "pytest", "gradle"]
+        self.assertEqual([name for name in names if name in known], known)
+        order = [module.ORDER for module in TECHNOLOGY_MODULES.values()]
+        self.assertEqual(order, sorted(set(order)))
+        self.assertEqual(len(order), len(proposal.recognisers()))
 
     def test_every_recognise_has_the_same_five_parameters(self):
         for module in TECHNOLOGY_MODULES.values():
@@ -182,6 +189,13 @@ class ProposeOrderTest(unittest.TestCase):
         self.assertEqual(self.run_with(lambda *given: None, lambda *given: None), FALLBACK,
                          f"{MARKER} with no sentence at all the fallback sentence is the reason")
 
+    def test_all_matches_are_reported_in_discovery_order(self):
+        first, second = {"shape": "first"}, {"shape": "second"}
+        with mock.patch.object(proposal, "recognisers", return_value=(
+                lambda *args: first, lambda *args: "unsupported", lambda *args: second)):
+            self.assertEqual(propose_all(self.folder, [], lambda name: None), [first, second])
+        self.assertEqual(propose_all(self.folder, [], lambda name: None), FALLBACK)
+
 
 class ProposeExamplesTest(unittest.TestCase):
     def setUp(self):
@@ -205,6 +219,71 @@ class ProposeExamplesTest(unittest.TestCase):
     def test_nothing_recognised_gives_the_fallback_sentence(self):
         self.assertEqual(propose(self.folder, [], lambda name: None), FALLBACK,
                          f"{MARKER} a repository that fits none of them gets the fallback sentence")
+
+    def test_mock_helpers_do_not_choose_the_runner(self):
+        for text in ("from unittest import mock", "import unittest.mock", "from unittest.mock import patch"):
+            with self.subTest(text=text):
+                files = {"src/a.py": "", "tests/test_a.py": text + "\n\ndef test_a():\n    assert True\n"}
+                for config in ({}, {"pytest.ini": "[pytest]\n"}):
+                    names = {**files, **config}
+                    matches = propose_all(self.folder, list(names), names.get)
+                    self.assertEqual([item["shape"] for item in matches], ["a Python project tested with pytest"])
+                    self.assertIn("python -m pytest", dict(initialize.suggestions(list(names), names)))
+        for text in ("import unittest as ut", "from unittest import mock, TestCase",
+                     "import unittest.mock\nclass Tests(unittest.TestCase): pass"):
+            files = {"src/a.py": "", "tests/test_a.py": text}
+            self.assertIn("with unittest", propose(self.folder, list(files), files.get)["shape"])
+
+
+class AmbiguousProposalTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = tree(Path(folder.name).resolve(), {
+            "src/calc.py": "", "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+            "tests/test_calc.py": "import unittest\nclass TestCalc(unittest.TestCase): pass\n"})
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.output = []
+        self.shared = self.root / initialize.SHARED
+
+    def test_accept_proposal_cannot_guess_and_displays_both_matches(self):
+        with self.assertRaisesRegex(Blocked, "--accept-proposal"):
+            initialize.offer_checks(self.root, None, self.output.append, accept=True)
+        text = "\n".join(self.output)
+        self.assertIn("1. a Python project tested with unittest", text)
+        self.assertIn("2. a Python project tested with pytest", text)
+        self.assertFalse(self.shared.exists())
+        self.assertFalse(initialize.offer_checks(self.root, None, self.output.append))
+        self.assertFalse(self.shared.exists())
+
+    def test_only_the_selected_configuration_is_written_and_updated_with_new_documents(self):
+        for response in ("", "yes", "0", "3"):
+            with self.subTest(response=response):
+                self.assertFalse(initialize.offer_checks(self.root, lambda _: response, self.output.append))
+                self.assertFalse(self.shared.exists())
+        self.assertTrue(initialize.offer_checks(self.root, lambda _: "2", self.output.append, accept=True))
+        self.assertEqual(tomllib.loads(self.shared.read_text())["quality"]["checks"][0]["name"], "PYTEST")
+        (self.root / "README.md").write_text("# Test\n")
+        initialize.include_documents(self.root, ["README.md"], self.output.append)
+        data = tomllib.loads(self.shared.read_text())
+        self.assertIn("README.md", data["workspace"]["files"])
+        self.assertEqual(data["quality"]["checks"][0]["name"], "PYTEST")
+
+    def test_regular_acceptance_requires_selection_and_confirmation(self):
+        answers = iter(["2", "n"])
+        self.assertFalse(initialize.offer_checks(self.root, lambda _: next(answers), self.output.append))
+        self.assertFalse(self.shared.exists())
+        answers = iter(["1", "yes"])
+        self.assertTrue(initialize.offer_checks(self.root, lambda _: next(answers), self.output.append))
+        self.assertEqual(tomllib.loads(self.shared.read_text())["quality"]["checks"][0]["name"], "UNITTEST")
+
+    def test_all_proposals_must_pass_validation_before_any_is_offered(self):
+        names = initialize.candidates(self.root)
+        first, second = proposal_runtime.run_proposals(self.root, names, names)
+        for value in ([], [first, "reason"], [first, {**second, "passed": True}]):
+            with self.assertRaises(Blocked):
+                plugin_contract.validate("proposals", value)
+        self.assertIn("multiple", proposal_runtime.run_proposal(self.root, names, names))
 
 
 class TechnologiesDocumentTest(unittest.TestCase):

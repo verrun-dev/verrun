@@ -1125,7 +1125,9 @@ class PhaseThreeTest(unittest.TestCase):
             original(["run-all", "--dry-run"], self.root)
             self.assertIn(f"waiting for {first}", output.getvalue())
             self.assertEqual(calls, [])
-            original(["run-all", "--subscription-only"], self.root)
+            # The fake batch runner above only writes state and never starts a build.
+            with patch.object(app, "unattended_execution_available", return_value=True):
+                original(["run-all", "--subscription-only"], self.root)
         self.assertEqual(calls, [first, second])
         with self.assertRaisesRegex(Blocked, "out-of-scope"):
             apply_edit_contract(self.root, {}, [{"path": "../unrelated", "before": "", "after": "hi"}],

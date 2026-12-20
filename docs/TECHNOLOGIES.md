@@ -25,11 +25,11 @@ def recognise(root, names, read, project, tracked):
 - Get text from `read(name)`. Treat None as unreadable. If a complete file matters, check for the
   `[... cut at N bytes]` suffix as the Gradle module does.
 - Return a dict with `shape`, `text` (the proposed TOML), `evidence` and `commands` for a match.
-  The first dict wins. The calling engine rejects extra result keys, configuration outside the project,
-  quality, workspace and classification fields, malformed settings, absent GREEN JUnit XML
-  reports and displayed commands that differ from configured checks. No proposal can set a gate result.
-  Return a sentence to explain an unsupported layout, or None for an unrelated repo.
-  If no module matches, init joins the reasons or uses the existing fallback sentence.
+  `propose()` returns the first match. Init uses `propose_all()` and requires an explicit choice between
+  multiple matches, even with `--accept-proposal`. The engine rejects extra keys, malformed settings,
+  missing GREEN JUnit XML, mismatched commands and settings outside project, quality, workspace and
+  classification. No proposal can set a gate result. Return a reason for unsupported layouts or None
+  for unrelated repositories. With no match, init joins reasons or uses the fallback sentence.
 
 ## Optional starter
 

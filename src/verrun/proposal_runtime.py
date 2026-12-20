@@ -40,15 +40,16 @@ def request(operation, **values):
 def worker():
     request = json.load(sys.stdin)
     operation = request["operation"]
-    if operation == "proposal":
+    if operation in {"proposal", "proposals"}:
         from .initialize import LIMITS, readable, text_of
-        from .proposal import propose
+        from .proposal import propose, propose_all
         root = Path(request["root"])
         names = request["names"]
         allowed = set(names)
         def read(name):
             return text_of(root, name, LIMITS["document"]) if name in allowed and readable(name) else None
-        result = propose(root, names, read, request["tracked"])
+        collect = propose_all if operation == "proposals" else propose
+        result = collect(root, names, read, request["tracked"])
     else:
         from . import technologies
         if operation == "metadata":
@@ -65,7 +66,17 @@ def worker():
 
 
 def run_proposal(root, names, tracked):
-    return request("proposal", root=str(Path(root).resolve()), names=list(names), tracked=list(tracked))
+    """A unique proposal for callers without a choice prompt, including init --review-checks."""
+    found = run_proposals(root, names, tracked)
+    if isinstance(found, str):
+        return found
+    if len(found) > 1:
+        return "multiple build configurations match (" + ", ".join(item["shape"] for item in found) + ")"
+    return found[0]
+
+
+def run_proposals(root, names, tracked):
+    return request("proposals", root=str(Path(root).resolve()), names=list(names), tracked=list(tracked))
 
 
 @cache

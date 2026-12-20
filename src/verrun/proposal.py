@@ -1,10 +1,6 @@
 """A proposed verrun.toml for a repository init reads: its checks, workspace and classification.
 
-Nothing here runs a command. A proposal is text with the evidence for each part, shown to the owner, and it
-becomes the project's settings only when the owner says yes at a terminal. Three shapes are recognised: a Maven
-project, a Gradle project of Java or Kotlin on the JVM that has the Gradle wrapper, and a Python project tested
-with unittest. Anything else gets no proposal, and init keeps the settings that only let Verrun read the
-repository.
+Nothing here runs a command. Init shows all matching proposals to the owner before accepting any one of them.
 """
 from pathlib import Path
 import re
@@ -20,13 +16,27 @@ def propose(root, names, read, tracked=None):
     """names: the files Git tracks or would track that init may read. read: name -> text or None, never a secret.
     tracked: all the files Git tracks or would track, also those whose content is never read, or None.
     Returns a proposal, or the reason there is none as a sentence that completes "No proposal: ..."."""
+    return _proposals(root, names, read, tracked, first=True)
+
+
+def propose_all(root, names, read, tracked=None):
+    """All matching proposals in discovery order, or the same explanation as propose if none matches."""
+    return _proposals(root, names, read, tracked, first=False)
+
+
+def _proposals(root, names, read, tracked, *, first):
     project = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(root).name).strip("-") or "project"
     reasons = []
+    matches = []
     for recognise in recognisers():
         found = recognise(Path(root), names, read, project, tracked)
         if isinstance(found, dict):
-            return found
-        if found:
+            if first:
+                return found
+            matches.append(found)
+        elif found:
             reasons.append(found)
+    if matches:
+        return matches
     return "; ".join(reasons) or ("it is neither a Maven project, a Gradle project with the wrapper, nor a Python "
                                   "project tested with unittest")

@@ -54,6 +54,14 @@ def proposal(value):
     return value
 
 
+def proposals(value):
+    if line(value):
+        return value
+    require(isinstance(value, list) and value and all(isinstance(item, dict) for item in value),
+            "Expected a nonempty list of installed proposals")
+    return [proposal(item) for item in value]
+
+
 def metadata(value):
     require(isinstance(value, dict) and set(value) == {"languages", "starters"},
             "Invalid installed technology metadata")
@@ -91,6 +99,6 @@ def starter(value):
 
 
 def validate(operation, value):
-    validators = {"proposal": proposal, "metadata": metadata, "starter": starter}
+    validators = {"proposal": proposal, "proposals": proposals, "metadata": metadata, "starter": starter}
     require(operation in validators, "Unknown installed proposal operation")
     return validators[operation](value)
