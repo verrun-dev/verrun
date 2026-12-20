@@ -8,18 +8,20 @@ from datetime import datetime, timezone
 import difflib
 import json
 import re
+import shlex
 
 import subprocess
 import time
 
 from . import chosen, commit
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, identity, read_manifest, safe_path, sha, writer_edits
+from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, read_manifest, safe_path, sha, writer_edits
 from .display import effort_text
 from .intake import with_test_updates
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
 from . import scope_mentions
 from .providers import effort_of, redact
+from .quality import red_command, required
 from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
 from .timing import read_timing
@@ -282,6 +284,38 @@ def command(flow, verb, *extra, live=False):
     """
     more = getattr(flow, "auto_flags", None) if live and verb in AUTOMATIC else None
     return " ".join([cli(), verb, flow.task["id"], *extra, *(more() if more else [])])
+
+
+def worktree_lines(flow, path, head=None):
+    """Local diagnostic commands. The engine still verifies an imported commit on fresh copies."""
+    options, data = flow.cfg["quality"], flow.data
+    lines = ["Local checks run project code in this folder.", f"  cd {shlex.quote(str(path))}"]
+    if flow.red_route() and flow.task.get("red_suite") and options.get("red"):
+        argv, _ = red_command(flow.task, options["red"])
+        lines += ["RED · run with test changes only, before the fix", "  " + shlex.join(engine_argv(argv))]
+    else:
+        lines.append("RED · no RED check for this scope")
+    lines.append("GREEN · run with the full change")
+    for check in [*options.get("derived", []), *options["checks"]]:
+        if required(check, flow.task):
+            lines += [f"  # {printable(check['name'])}", "  " + shlex.join(engine_argv(check["argv"]))]
+    reviews = []
+    pending = data.get("blocking_review") or {}
+    if pending.get("candidate") == flow.candidate_hash():
+        reviews.append(pending["review"])
+    for key in ("security_final_review", "final_review"):
+        review = data.get(key) or {}
+        if review.get("binding", {}).get("diff_hash") == flow.candidate_hash():
+            reviews.append(review)
+    if effective_stage(data) in {"PLAN_REVIEW", "CHANGES_REQUIRED"}:
+        reviews.extend(data["reviews"].get(data.get("review_round"), {}).values())
+    findings = dict.fromkeys(printable(redact(shown_finding(f))) for r in reviews for f in blocking_findings(r))
+    if findings:
+        lines.extend(["Open blocking findings", *(f"  - {item}" for item in findings)])
+    if data.get("approvals", {}).get("baseline") and not data.get("engine_commit"):
+        lines += [f"To propose a local commit with parent {data['baseline']['commit']}, run in the original checkout",
+                  "  " + command(flow, "resume", "--from-commit", head or "SHA")]
+    return lines
 
 
 KEEP = object()  # baseline_outlook: the saved refinement can be kept
@@ -594,8 +628,7 @@ def timing_rows(timing):
     return [("Activity", activity), ("Time", f"{recorded} · {models}")]
 
 
-# The reasons after which a resume and a higher --max-calls give no new correction: the correction limit
-# (workflow.py:2068), the RED retry limit (workflow.py:1714) and the plan revision limit (workflow.py:2150).
+# The owner may grant one more round only at a verified final-review stop.
 LIMIT_STOPS = ("Correction limit reached", "RED assertion was not demonstrated after", "Plan revision limit reached")
 CALL_LIMIT = re.compile(r"Model call limit reached: (\d+) of (\d+) used")  # LimitReached, workflow.py:62
 EXTRA_CALLS = re.compile(r"Waiting for your yes to (\d+) model call")  # Workflow.spend, workflow.py
@@ -609,13 +642,17 @@ def one_line(text):
 
 
 def limit_stop(data):
-    """A task blocked at a limit that no resume and no higher --max-calls moves on."""
+    """A task blocked at a correction or revision limit."""
     return data.get("stage") == "BLOCKED" and (stopped_reason(data) or "").startswith(LIMIT_STOPS)
 
 
 def limit_next(flow):
-    """Look at it, then finish it by hand or give it up: the commands that can succeed after a limit stop."""
+    """Offer a single targeted correction only for a review of this verified candidate."""
     data = flow.data
+    if (review := flow.review_at_limit()) and review["candidate"] == data.get("verified_candidate") == flow.candidate_hash():
+        return {"text": "Inspect the findings. At a terminal you can approve one extra correction and review.",
+                "commands": [command(flow, "diff"), command(flow, "resume"),
+                             command(flow, "close", "--delivered-by-hand"), command(flow, "cancel")]}
     if data.get("edits") or data.get("exported_diff"):
         look, what = command(flow, "diff"), "the findings and the candidate"
     elif data.get("plan"):
@@ -1226,6 +1263,8 @@ def report_markdown(flow, info, *, verbose=False):
              f"- **Status:** {info['status']}",
              *(f"- **{label}:** {value}" for label, value in timing_rows(info["timing"])),
              f"- **Pipeline:** {info['pipeline']} ({info['review_independence']} review independence)"]
+    if adopted := data.get("adoption"):
+        lines.append(f"- Manual proposal from `{adopted['commit']}` · previous attempt in `{adopted['archive']}`")
     if info["stopped"]:
         lines.append(f"- **Stopped:** {info['stopped']}")
     lines.append(f"- **Next:** {info['next']['text']}")

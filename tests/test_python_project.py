@@ -94,7 +94,7 @@ class PythonProject(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.STDOUT).decode().strip()
 
-    def cli(self, *argv, answer=True, model_answer=True):
+    def cli(self, *argv, answer=True, model_answer=True, tty=False, reply="y\n"):
         def build(root, cfg, task, state, args):
             quality = Quality(cfg, root / cfg["verrun"]["local_directory"] / "cache/checks")
             for name in ("red", "green"):
@@ -103,8 +103,8 @@ class PythonProject(unittest.TestCase):
 
         out = StringIO()
         with patch("verrun.main.flow_for", side_effect=build), patch("verrun.main.terminal_confirm", return_value=answer), \
-                patch("verrun.main.model_confirm", return_value=model_answer), patch("verrun.main.terminal_answer", return_value="y\n"), \
-                patch("verrun.main.at_terminal", return_value=False), redirect_stdout(out), redirect_stderr(out):
+                patch("verrun.main.model_confirm", return_value=model_answer), patch("verrun.main.terminal_answer", return_value=reply), \
+                patch("verrun.main.at_terminal", return_value=tty), redirect_stdout(out), redirect_stderr(out):
             code = app.main(list(argv), self.root)
         return code, out.getvalue()
 
@@ -288,6 +288,57 @@ class WholeFlowTest(PythonProject):
         self.assertIn(MARKER, self.git("show", f"verrun/F001:{TEST}"))
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("symbolic-ref", "--short", "HEAD")), (before, "main"))
         self.assertEqual(self.models.stages, ["refine", "tests", "implement", "final-review"], "the commit called no model")
+
+
+class ManualProposalTest(PythonProject):
+    def test_worktree_to_resume_earns_new_evidence_and_review_even_for_the_same_patch(self):
+        self.ok("new", "bug", "add subtracts instead of adding")
+        self.ok("refine", "F001")
+        self.ok("run", "F001")
+        prior = self.state()
+        self.assertIn("final", prior["approvals"])
+        folder = self.root / ".verrun/local/F001"
+        before = (folder / "state.json").read_bytes()
+        shown = self.ok("worktree", "F001")
+        self.assertIn("--output build/red.xml tests/test_calc.py", shown)
+        self.assertIn("--output build/tests.xml --discover tests", shown)
+        self.assertNotIn("{engine_unittest_junit}", shown)
+        tree = self.root.parent / "calc-verrun/F001"
+        self.git("-C", str(tree), "commit", "-am", "propose the same patch by hand")
+        proposal = self.git("-C", str(tree), "rev-parse", "HEAD")
+        args = ("resume", "F001", "--from-commit", proposal)
+        self.assertIn(" ".join(args), self.ok("worktree", "F001"))
+        self.records.clear()
+        self.models.stages.clear()
+        for tty, reply, ref in ((False, "yes", proposal), (True, "", proposal), (True, "y", "HEAD")):
+            code, output = self.cli(*args[:-1], ref, tty=tty, reply=reply)
+            self.assertEqual(code, 1, output)
+            self.assertEqual(before, (folder / "state.json").read_bytes())
+            self.assertFalse((folder / "attempts").exists())
+            self.assertEqual((self.records, self.models.stages), ([], []))
+
+        code, output = self.cli(*args, tty=True, answer=False)
+        self.assertEqual(code, 0, output)
+        self.assertIn("+    return a + b", output)
+        data = self.state()
+        self.assertEqual(data["stage"], "FINAL_APPROVAL_REQUIRED", output)
+        self.assertNotIn("final", data["approvals"])
+        self.assertEqual(data["adoption"]["commit"], proposal)
+        archive = folder / data["adoption"]["archive"]
+        self.assertEqual((archive / "state.json").read_bytes(), before)
+        self.assertTrue((archive / prior["exported_diff"]["path"]).is_file())
+        self.assertIn(proposal, data["autonomy"]["takeover"][-1]["note"])
+        self.assertEqual(self.models.stages, ["final-review"])
+        self.assertEqual(self.gates()[0], ("TEST-RED", True))
+        self.assertEqual(self.gates()[-1], ("UNITTEST", True))
+        self.assertTrue(self.records[-1]["negative_red"]["accepted"])
+        self.assertEqual(data["edits"], prior["edits"])
+        self.assertTrue({g["evidence"] for g in prior["gates"]}.isdisjoint(g["evidence"] for g in data["gates"]))
+        self.ok("approve", "F001")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertIn(proposal, self.ok("report", "F001"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), prior["baseline"]["commit"])
+        self.assertEqual(self.git("-C", str(tree), "rev-parse", "HEAD"), proposal)
 
 
 class ReverifyTest(PythonProject):

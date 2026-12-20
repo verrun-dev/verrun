@@ -206,8 +206,10 @@ class CorrectionLimitTest(StopBlock):
         self.assertEqual(code, app.STOPPED, output)
         found, labels = self.assertBlockLast(output, after="Automatic run stopped for you")
         self.assertIn(f"F001 · {CORRECTION}", found[0], f"{MARK} STOPPED names the task and the reason: {found[0]}")
-        self.assertEqual(self.expected(), self.commands(labels), f"{MARK} look, close or cancel: {output}")
-        self.assertNotIn("resume", "\n".join(found), f"{MARK} the block suggests no resume: {output}")
+        expected = self.expected()
+        expected.insert(1, f"{cli()} resume F001")
+        self.assertEqual(expected, self.commands(labels), f"{MARK} offer one owner-approved review round: {output}")
+        self.assertIn("one extra correction", self.next_of()["text"])
         self.ok("diff", "F001")
 
     def test_status_ends_with_stopped_safe_and_next_and_offers_no_resume(self):

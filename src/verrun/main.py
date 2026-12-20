@@ -156,7 +156,7 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, risk deep, a change of existing test lines "
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, scope over 6 files, risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and a second round of model calls beyond the approved ones.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
@@ -258,6 +258,8 @@ class Auto:
         risk = (flow.data.get("refinement") or {}).get("risk")
         if label == "new source baseline":
             return "the source, the specification or the Verrun rules changed since the last approval"
+        if label == "baseline" and (warning := flow.scope_warning()):
+            return warning
         if risk in PERSON_RISKS and not asked:
             return f"the task's risk is {risk}, which a person approves"
         if label == "baseline" and flow.test_updates() and not asked and not lines:
@@ -302,6 +304,17 @@ class Auto:
                          f"{approved} approved · {rule} · why: {reason}")
             return allowed
         return answer
+
+
+def confirm_revision(number, reviews):
+    return affirmative(terminal_answer(
+        f"Start plan revision {number} and {reviews} independent reviews ({reviews + 1} model calls)? [y/N] "))
+
+
+def confirm_correction(review):
+    return affirmative(terminal_answer(
+        f"GREEN passed. The {review} reached the correction limit. "
+        "Allow one extra correction with the usual model budget, GREEN and independent review? [y/N] "))
 
 
 def ask_for_more(flow):
@@ -737,6 +750,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 progress.say("[VERRUN] The source changed while this approval was prepared. Nothing was approved; "
                              "run the command again.")
                 return False
+            if not auto and label in {"baseline", "new source baseline"} and (warning := flow.scope_warning()):
+                progress.say(f"[VERRUN] {warning}.")
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
                                                                  lines=lines and label == "baseline")] if reason]
@@ -1000,6 +1015,8 @@ def build_parser():
                                   "remembered for the task, and for claude it also authorizes Claude")
             sub.add_argument("--model", help="model for --provider instead of its default_model")
         if name == "resume":
+            sub.add_argument("--from-commit", metavar="SHA",
+                             help="review a local commit on the approved baseline and verify it as a manual proposal")
             sub.add_argument("--recheck", action="store_true",
                              help="after failed build checks, build the same candidate again without a model call")
         if name == "approve":
@@ -1078,6 +1095,7 @@ def report(flow, screen, args):
     saved = (flow.state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(flow.root).as_posix()
     if args.json:
         emit({**info, "chosen_for_you": views.chosen_for_you(flow), "technical": views.technical(flow),
+              **({"adoption": flow.data["adoption"]} if flow.data.get("adoption") else {}),
               "benchmark": views.measurements(flow, info),
               "runs": flow.data["runs"], "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
     else:
@@ -1233,6 +1251,8 @@ def worktree_command(flow, screen, args):
               else f"Could not start {VIEWERS[viewer]}. Open the folder yourself.")
     elif args.open:
         print(f"Open the folder in your editor, or choose one with {cli()} config diff-viewer intellij|vscode.")
+    head = worktree.proposal_head(shown["path"], flow.data["baseline"]["commit"]) if shown["moved"] else None
+    print("\n".join(views.worktree_lines(flow, shown["path"], head)))
     print(f"Remove it with {views.command(flow, 'worktree', '--remove')}")
     return 0
 
@@ -1448,6 +1468,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     args = parser.parse_args(argv)
     if args.command in {"run", "resume"} and args.auto and args.interactive is True:
         parser.error("argument --auto: not allowed with argument --interactive")
+    importing = args.command == "resume" and args.from_commit is not None
+    if importing and (args.recheck or args.auto or args.dry_run or args.interactive is False):
+        parser.error("resume --from-commit requires interactive verification without --auto, --recheck or --dry-run")
     if args.command == "report" and bool(args.task) == args.stats:
         parser.error("report takes a task ID, or --stats for the totals of all tasks, but not both")
     if getattr(args, "json", False):
@@ -1735,6 +1758,30 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
         if command == "close":
             return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
+        if importing:
+            # A refused import, including a stale baseline, must leave the previous attempt untouched.
+            def confirm_import(sha, diff):
+                print(f"Manual proposal {sha} on {flow.data['baseline']['commit']}", flush=True)
+                print("\n".join(progress.printable(line) for line in diff.splitlines()), flush=True)
+                return affirmative(terminal_answer(
+                    "\nArchive this attempt and check the proposed code? This can run project commands, "
+                    "corrections and independent review. Final approval comes later. [y/N] "))
+
+            try:
+                require(interactive_enabled(cfg, args) and at_terminal(),
+                        "resume --from-commit requires an interactive terminal")
+                if not flow.providers.subscription:
+                    setup_required(SUBSCRIPTION_REASON, typed)
+                    return 1
+                flow.choose_provider(args.provider, args.model)
+                if not flow.adopt(args.from_commit, confirm_import):
+                    print("Manual proposal declined. The current attempt is unchanged.")
+                    return 1
+            except KeyboardInterrupt:
+                return 130
+            except (VerrunError, OSError, subprocess.SubprocessError) as error:
+                print(f"[VERRUN] Cannot import this commit. {error}", file=sys.stderr)
+                return 1
         try:
             if command in {"pause", "cancel"}:
                 # Before the identity check: stopping a task approves nothing, so it never needs a new
@@ -1817,7 +1864,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.build_terminal = at_terminal
             if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
                 was = flow.data["stage"]
-                state.move(flow.data["resume_stage"], "Explicit resume")
+                extra = None
+                if command == "resume" and not auto and not getattr(args, "recheck", False):
+                    attended = interactive_enabled(cfg, args) and at_terminal()
+                    extra = flow.resume_review(lambda review: attended and confirm_correction(review))
+                    if extra is False:
+                        progress.say("[VERRUN] No extra correction approved. The review checkpoint is saved.")
+                        return 1
+                if extra is None:
+                    state.move(flow.data["resume_stage"], "Explicit resume")
                 # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
                 if not auto:
                     flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
@@ -1859,6 +1914,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.extra_allowed = lambda calls: auto.allows(flow, calls)
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
+            if interactive and at_terminal():
+                flow.confirm_revision = confirm_revision
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
                 if not interactive:
                     describe(flow, verbose=verbose)

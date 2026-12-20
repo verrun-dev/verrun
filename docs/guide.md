@@ -123,6 +123,7 @@ The approvals go through the same checks as yours and are stored as automatic, w
 It stops and leaves the task for you when:
 
 - the refinement is not `ready`;
+- the proposed scope exceeds six files. Review the list with `verrun show ID` and approve it yourself or narrow the task.
 - the task's risk is `deep`, which `--auto` never approves. A task registered as kind `security` that the refinement rates `deep` keeps risk `deep` and every duty of security work: the plan, the independent security review of the plan and of the candidate, and adversarial tests. Risk `security` is approved automatically; its independent security review of the plan and of the candidate still runs and has to end in `APPROVED`. At a terminal, with interactive use on, each approval of a `deep` task is asked of you right there and stored as yours, not as automatic. Without a terminal, or with `interactive = false`, the run stops and names `verrun approve`;
 - the specification [changes existing test lines](#changing-existing-tests) and nobody can be asked: you approve the exact lines yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there. At a terminal with interactive use on, Verrun shows the diff and asks you to approve it. Your yes is recorded as your approval and the run continues. Plan and final approvals stay automatic for tasks below deep risk. A deep-risk task still asks you at each approval. Without a terminal, with `--non-interactive` or with `interactive = false`, the run stops and names `verrun approve`;
 - the task changes production code and names no test file, and `--auto` would approve the scope itself: you approve the scope yourself with `verrun approve ID`, and `verrun resume ID --auto` goes on from there. Where you answer that approval at a terminal, you are asked right there and the run goes on;
@@ -134,7 +135,14 @@ It stops and leaves the task for you when:
 
 Apart from those questions, nobody is asked in an automatic run. Without the consents the run needs it stops before any model call, keeps the task where it is and prints `verrun setup` and the command that continues. No setting turns `--auto` on: it holds for the command you typed, and the commands it prints to continue repeat it. A `--max-calls N` you typed is repeated unchanged, never raised or dropped, and it is a hard total: no model call starts that would take the task past it, approved or not. When the next step needs a call beyond it, the run stops with `[VERRUN] Model call limit reached`, the task and candidate saved and nothing started. To go on, type the command again with a higher `--max-calls` yourself. Steps that need no model call, such as the final approval and the local commit, still run within a used-up limit. A result Verrun reuses is not a call. A round of a correction or a plan revision and the reviews after it starts only when all of it fits under `--max-calls`; otherwise nothing of it starts, and the Next line says how many calls the round needs.
 
-The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `verrun status` shows why it stopped and the command that continues, and both end with a block of three parts: STOPPED (YOUR DECISION when an approval waits for you), SAFE and NEXT. After a correction, RED-retry or plan-revision limit NEXT offers no `resume`, which would give no new correction, but a look at the candidate (`verrun diff`, or `show --plan` or `show` when none is saved), `close --delivered-by-hand` and `cancel`.
+The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `verrun status` shows why it stopped and the command that continues. Both end with STOPPED (YOUR DECISION when an approval waits for you), SAFE and NEXT.
+
+Refinement can suggest tests and documents from the last 100 local commits. Only files you approve enter scope.
+At an interactive terminal, plan revision 2 and later revisions ask before spending calls. Each follow-up final
+review receives the complete candidate diff and a short summary of changes since the previous review.
+If GREEN passed and a final review reached the correction limit, run `verrun resume ID` at a terminal to
+choose one additional correction. Enter leaves the task stopped. A yes counts as a personal intervention.
+Normal call limits, GREEN and independent review still apply. This option does not extend RED or plan limits.
 
 **Required:** Python 3.11+, Git, Maven, JDK 11 and 21, and at least one signed-in official CLI (`codex`, `claude` or `agy`). macOS and Linux terminals work directly; Windows contributors can use WSL.
 
@@ -165,6 +173,7 @@ brew install glow git-delta bat
 | `config`, `config diff-viewer NAME`, `config worktree on\|off` | Show your personal settings, choose where you review a candidate, or turn the IDE worktree on. |
 | `commit ID [--message "first line"]` | Put the approved candidate on its own branch, `verrun/ID`, as one local commit. Nothing is merged or pushed. See [Committing an approved candidate](#committing-an-approved-candidate). |
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
+| `resume ID --from-commit SHA` | Inspect a local proposal and start fresh checks under the task's approved scope and plan. |
 | `report ID [--verbose] [--json]` | Progress, changes, model calls, build checks, approvals and history as one document. |
 | `report ID --compare-commit SHA [--json]` | Compare a local commit with the saved candidate. Exit 0 means the parent, files and modes match and the candidate has a saved GREEN run with passing tests. Exit 1 means a difference, missing test evidence or an inconclusive comparison. Review and final approval are shown separately. Even `CHANGES_REQUIRED` can accompany exit 0. |
 | `reverify ID --from-commit SHA [--json]` | Create a new recorded verification attempt for a local commit. Exit 0 means VERIFIED, not APPROVED; exit 1 means parked. The original task and its approval are not overwritten. |
@@ -302,12 +311,24 @@ The worktree is a view. What it means in practice:
 - A file you change there is left as you changed it and is not part of the candidate. Verrun says so, and the final approval screen says whether the worktree shows exactly what you approve.
 - `verrun worktree ID --remove` removes it, unless it holds anything Verrun did not write. Files Git ignores count too, such as a local `.env` or a notes folder. Then it lists them and removes nothing. The same check runs before a worktree is replaced after a new baseline. Editor and build output that Git ignores (`.idea`, `*.iml`, `target`, `.DS_Store`) does not count and is deleted with the worktree.
 - A file the candidate adds is new to Git, so IntelliJ IDEA lists it under Unversioned Files in the Commit window, not among the changed files, and `git diff HEAD` there does not show it. `git status` does.
-- Do not commit or stage in the worktree. Answering yes when an IDE offers to add new files to Git stages them. After a commit or staging there, its local changes are no longer the candidate, so Verrun stops writing it, never calls it the candidate, does not remove it, and names the one `git reset` command that puts it back and keeps every file.
+- Staging or committing in the worktree stops automatic updates. Verrun leaves that folder in place. It shows how to reset the index while keeping your files.
 - Verrun keeps a record of what it wrote, in `.verrun/local/ID/worktree.json`. If that file is missing or unreadable while the folder exists, Verrun leaves the folder alone and says so. Delete the folder and the file yourself and it is written again. None of this stops a task.
 - `verrun worktree ID` and `verrun diff ID --open` do not write the worktree while a run of the same task is working. The run keeps it up to date.
 - A worktree is not a sandbox. Building or running tests there runs the generated code as you, like any other code you open.
 
 `verrun worktree ID` creates or updates the worktree for one task without the setting, and `--open` opens it in your editor. A task that needs a new baseline gets a new worktree after you approve the baseline.
+
+For a manual fix, inspect the open blocking findings and local commands printed by `verrun worktree ID`.
+Run RED on the test changes alone when required and GREEN on the full patch. Make a single local commit
+whose only parent is the approved baseline commit. Keep the original checkout at that clean baseline.
+Include only approved writer files, with existing test lines preserved except for the exact approved
+`test_updates`. Leave generated files out. Verrun regenerates them during GREEN.
+
+In the original checkout, run `verrun resume ID --from-commit SHA` and inspect the diff before answering.
+On acceptance Verrun archives the previous state, approvals and evidence under the task's `attempts/N`,
+records a manual takeover, and starts verification. The usual correction and review loop ends in a new
+final approval. The local checks you ran supply no approval or evidence. A committed or cancelled task
+cannot accept a proposal.
 
 ### What invalidates an approval
 

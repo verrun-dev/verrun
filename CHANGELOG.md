@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Refinement suggests test and documentation files that often changed with the proposed source files in local Git history.
+- Scopes over six files stop for an owner decision. Interactive plan revisions ask before the second and later rounds.
+- Follow-up reviews show changes since the previous review alongside the full candidate diff.
+- After GREEN and a review correction limit, interactive `resume ID` offers one more targeted correction under the usual model budget and checks.
+- `worktree ID` shows local check commands and open blocking findings.
+- `resume ID --from-commit SHA` archives the old attempt and verifies a local proposal through fresh checks, review and final approval.
+
 - GREEN checks the original test inventory alongside the candidate on a cold run and reuses matching, hash-verified baseline evidence on later runs. Each GREEN keeps its own evidence.
 
 - `--auto` verifies the approved commit, its parent and contents on the local task branch before reporting success, including when resuming a completed task.
