@@ -211,6 +211,18 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(file_rules({**PYTHON, "documentation_files": [], "documentation_directories": []})
                          .writable_documentation("README.md"), False)
 
+    def test_explicit_root_sources_allow_a_flat_package_without_opening_the_whole_root(self):
+        flat = {**PYTHON, "production_directories": [], "test_directories": [], "test_patterns": ["*_test.py"]}
+        rules = file_rules({**flat, "production_files": ["app.py"]})
+        self.assertTrue(rules.writable_production("app.py"))
+        self.assertTrue(rules.writable_test("app_test.py"))
+        for path in ("other.py", "dir/app.py", "app_test.py", ".env", "README.md"):
+            self.assertFalse(rules.writable_production(path))
+        for invalid in (None, ["app.py", "app.py"], ["src/app.py"], ["*.py"], ["app_test.py"],
+                        ["app.txt"], [".env.py"], ["../app.py"], ["app.py/"], []):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                file_rules({**flat, "production_files": invalid})
+
     def test_extensions(self):
         for value in ("py", ".", ".p y", "*.py", ".py/"):
             with self.subTest(value=value):

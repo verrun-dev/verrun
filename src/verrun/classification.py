@@ -14,7 +14,7 @@ import re
 CATEGORIES = ("production", "test", "documentation", "other")
 FIELDS = ("source_extensions", "production_directories", "test_directories",
           "documentation_extensions", "documentation_files", "documentation_directories")
-OPTIONAL = ("test_patterns",)  # file name patterns of tests that live beside the code, such as *.test.ts
+OPTIONAL = ("test_patterns", "production_files")
 # A project without source files, production code or tests has nothing for the test and code writers to do.
 NON_EMPTY = ("source_extensions", "production_directories", "test_directories")
 EXTENSION = re.compile(r"(\.[A-Za-z0-9]+)+")
@@ -36,6 +36,7 @@ class FileRules:
     documentation_files: tuple[str, ...]
     documentation_directories: tuple[Directory, ...]
     test_patterns: tuple[str, ...] = ()
+    production_files: tuple[str, ...] = ()
 
     def category(self, path: str) -> str:
         """production, test, documentation or other: what statistics and the checks for production changes go by.
@@ -46,7 +47,7 @@ class FileRules:
         """
         if inside(path, self.test_directories) or self.test_name(path):
             return "test"
-        if inside(path, self.production_directories):
+        if path in self.production_files or inside(path, self.production_directories):
             return "production"
         if path.endswith(self.documentation_extensions):
             return "documentation"
@@ -96,8 +97,9 @@ def file_rules(section: object) -> FileRules:
         raise ValueError(f"Unknown setting [classification].{name}"
                          + (f": did you mean {hint[0]}?" if hint else f". Known settings: {', '.join(FIELDS)}"))
     patterns = test_patterns(section.get("test_patterns", []))
-    values = {name: strings(section, name, optional_empty=bool(patterns) and name == "test_directories")
-              for name in FIELDS}
+    files = strings(section, "production_files") if "production_files" in section else []
+    allow_empty = {"test_directories": bool(patterns), "production_directories": bool(files)}
+    values = {name: strings(section, name, optional_empty=allow_empty.get(name, False)) for name in FIELDS}
     rules = FileRules(
         source_extensions=tuple(extension("source_extensions", v) for v in values["source_extensions"]),
         production_directories=tuple(directory("production_directories", v) for v in values["production_directories"]),
@@ -108,6 +110,7 @@ def file_rules(section: object) -> FileRules:
         documentation_directories=tuple(directory("documentation_directories", v)
                                         for v in values["documentation_directories"]),
         test_patterns=patterns,
+        production_files=tuple(files),
     )
     check_consistency(rules)
     return rules
@@ -187,6 +190,10 @@ def check_consistency(rules: FileRules) -> None:
                 raise ValueError(f'[classification] Ambiguous classification: source extension "{source}" overlaps '
                                  f'documentation extension "{documentation}". Change source_extensions or '
                                  "documentation_extensions so that no file name can end with both")
+    for name in rules.production_files:
+        if (len(relative_parts("production_files", name)) != 1 or set(name) & set("*?[]")
+                or name.startswith(".env") or not rules.writable_production(name)):
+            raise ValueError(f"[classification].production_files: {name!r} must name one root source file outside tests")
     for production in rules.production_directories:
         if production in rules.test_directories:
             raise ValueError(f"[classification]: {'/'.join(production)} is both a production and a test directory")
