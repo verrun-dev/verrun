@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align Verrun’s project roles on all affected test files, exact test updates and verification of behavior-preserving refactors. Open tasks in this repository need fresh baseline approval.
+
 - In a terminal, `--auto` asks once per command to run build checks before the first model call. Unattended runs stop before spending calls when enforced OS isolation is unavailable.
 
 - Validate installed technology proposals, metadata and starter output at the engine process boundary; refuse policy overrides, ambiguous JSON, missing JUnit evidence and unsafe starter paths.
