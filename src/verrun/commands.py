@@ -43,7 +43,7 @@ More:
   reverify ID           create a new immutable verification attempt (--from-commit SHA)
   worktree ID           the candidate as a folder for your IDE
   serve --stdio         JSON-RPC task status, events, diffs and approvals for an IDE
-  run-all               run the open tasks in order
+  run-all --isolated    run open tasks in order with offline OS isolation
   pause ID   cancel ID   close ID --delivered-by-hand
 
 Every command takes --help. Model calls need your yes; the build checks, Git and reports never call a model.
@@ -142,6 +142,9 @@ def build_parser():
     for name in ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
                  "run-all", "report", "reverify", "pause", "cancel", "close"):
         sub = commands.add_parser(name)
+        if name == "run-all":
+            sub.add_argument("--isolated", action="store_true",
+                             help="allow automatic tasks in private, offline OS sandboxes, with local commits")
         if name != "run-all":
             sub.add_argument("task", nargs="?" if name == "report" else None)
         else:

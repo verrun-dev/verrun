@@ -26,7 +26,7 @@ from . import (check, commit, initialize, metrics, precheck, progress, readiness
                suggest, ui, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review
 from . import scope_requests
-from .build_execution import BuildPermit, setup_digest
+from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
                    safe_path, sha)
@@ -150,6 +150,7 @@ class Auto:
     person: bool = False       # the owner sits at this command's terminal and interactive use is on
     permit: BuildPermit | None = None
     consent_setup: str | None = None
+    executor: IsolatedExecution | None = None
 
     def budget(self, flow):
         """A total over the task's history. The refiner can select either pipeline."""
@@ -165,7 +166,9 @@ class Auto:
 
     def allow_builds(self, flow):
         """Bind one terminal answer to this task and build setup across chained CLI steps."""
-        if not self.person or not flow.cfg["verrun"].get("interactive", True) or not at_terminal():
+        isolated = (self.executor is not None and flow.quality.execution is self.executor
+                    and self.executor.isolated and self.executor.mode == "isolated")
+        if not isolated and (not self.person or not flow.cfg["verrun"].get("interactive", True) or not at_terminal()):
             progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
                          f"Continue in an interactive terminal with {views.command(flow, 'resume', *self.flags())}")
             return False
@@ -181,6 +184,12 @@ class Auto:
             except Blocked:
                 progress.say("[VERRUN] The task or build settings changed after consent. Start the command again.")
                 return False
+            flow.quality.permit = self.permit
+            return True
+        if isolated:
+            # Only run-all --isolated supplies this executor. Never infer a permit from a settings file.
+            self.consent_setup = setup
+            self.permit = BuildPermit(flow.root, key, digest, uuid4().hex, execution_mode=mode)
             flow.quality.permit = self.permit
             return True
         quality = flow.cfg["quality"]
@@ -886,7 +895,9 @@ def flow_for(root, cfg, task, state, args):
     providers = Providers(cfg, subscription=subscription, claude=claude)
     providers.retry_agent = getattr(args, "retry_agent", False)
     automatic = getattr(args, "automatic_run", None)
-    quality = Quality(cfg, check_cache(root, cfg), root=root, task_id=task.get("id"),
+    executor = automatic.executor if automatic else None
+    quality = Quality(cfg, executor.cache if executor else check_cache(root, cfg), root=root, task_id=task.get("id"),
+                      **({"execution": executor} if executor else {}),
                       permit=automatic.permit if automatic else None,
                       require_permit=bool(automatic or getattr(args, "auto", False)))
     flow = Workflow(root, cfg, task, state, providers, quality)
@@ -1107,9 +1118,9 @@ def worktree_command(flow, screen, args):
 STOPPED = 2  # the exit code of an automatic run that stopped for a person; 0 is a commit, 1 a failed command
 
 
-def unattended_execution_available():
-    """The local executor has no enforced OS isolation for unattended candidates."""
-    return False
+def unattended_execution_available(isolated=False):
+    """Ordinary local runs never acquire unattended permissions."""
+    return isolated and IsolatedExecution.available()
 
 
 def verified_delivery(flow):
@@ -1260,8 +1271,10 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
         return STOPPED
     first = model_block("1 planned call before there is a specification to approve", [refiner])
     print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
-    flags = ["--" + name for name in ("subscription-only", "authorize-claude")
+    flags = ["--" + name for name in ("subscription-only", "authorize-claude", "retry-agent")
              if getattr(args, name.replace("-", "_"), False)]
+    if args.pipeline:
+        flags += ["--pipeline", args.pipeline]
     code = main(["refine", task["id"], *flags], root, session=session, chained=True, typed=typed, carried=auto)
     state = State(state.directory, task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
@@ -1542,9 +1555,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         pending = sorted(((key, task) for key, task in cfg["tasks"].items()
                           if not args.priority or task.get("priority", "P2") == args.priority),
                          key=lambda pair: (pair[1].get("priority", "P2"), pair[0]))
-        completed = {key for key, task in cfg["tasks"].items()
-                     if State(safe_path(local, task["id"]), task).data["stage"] == "COMPLETED"}
-        pending = [(key, task) for key, task in pending if key not in completed]
+        stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
+                  for key, task in cfg["tasks"].items()}
+        completed = {key for key, stage in stages.items() if stage == "COMPLETED"}
+        pending = [(key, task) for key, task in pending if stages[key] not in CLOSED]
         if args.dry_run:
             for key, task in pending:
                 stage = State(safe_path(local, task["id"]), task).data["stage"]
@@ -1552,9 +1566,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
                              + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
             return 0
-        if pending and not unattended_execution_available():
+        if pending and not unattended_execution_available(args.isolated):
             progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
-                         "OS isolation. Run individual tasks in an interactive terminal.")
+                         "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
             return STOPPED
         while pending:
             eligible = next(((key, task) for key, task in pending
@@ -1567,7 +1581,21 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                      if getattr(args, opt.replace("-", "_"), False)]
             if args.pipeline:
                 flags += ["--pipeline", args.pipeline]
-            result = main(["run", key, "--non-interactive", *flags], root)
+            if args.isolated:
+                # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
+                stage = State(safe_path(local, task["id"]), task).data["stage"]
+                if stage in INTERRUPTED:
+                    progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
+                    return STOPPED
+                require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
+                executor = IsolatedExecution()
+                try:
+                    auto = Auto(typed, executor=executor)
+                    result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
+                finally:
+                    executor.cleanup()
+            else:
+                result = main(["run", key, "--non-interactive", *flags], root)
             if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
                 progress.say(f"[VERRUN] Batch stopped at {key}")
                 return result or 1
@@ -1664,6 +1692,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     state.command = "cancel" if command == "close" else command  # the lock record names the cancel it ends as
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
+        if auto and auto.executor and state.data["stage"] in INTERRUPTED:
+            progress.say(f"[VERRUN] {task['id']} was interrupted. Review it before resuming.")
+            return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         flow = flow_for(root, cfg, task, state, args)
@@ -1855,7 +1886,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 flow.extra_allowed = lambda calls: auto.allows(flow, calls)
             elif interactive:
                 flow.more_calls = ask_for_more(flow)
-            if interactive and at_terminal():
+            if interactive and (not auto or auto.person) and at_terminal():
                 flow.confirm_revision = confirm_revision
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
                 if not interactive:
