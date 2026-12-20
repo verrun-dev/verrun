@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from . import (__version__, check, commit, initialize, metrics, precheck, progress, readiness, review_checks,
                scope_mentions, suggest, ui, views, worktree, reverify)
-from . import lesson_review
+from . import diagnostics, lesson_review
 from . import scope_requests
 from .build_execution import BuildPermit, setup_digest
 from .cli import INSTALLED, cli, started_as, use
@@ -1019,6 +1019,8 @@ def build_parser():
             report_mode = sub.add_mutually_exclusive_group()
             report_mode.add_argument("--stats", action="store_true",
                                      help="totals over every saved task, from the saved state only; takes no task ID")
+            report_mode.add_argument("--debug", action="store_true",
+                                     help="inspect saved checkpoint counts, stops and open IDs without writing a report")
             report_mode.add_argument("--compare-commit", metavar="SHA",
                                      help="compare a local commit with the task's saved candidate and GREEN evidence")
         if name == "show":
@@ -1830,6 +1832,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if args.pipeline and args.pipeline not in cfg["pipelines"]:
         raise Blocked(f"Unknown pipeline: {args.pipeline}")
     directory = safe_path(local, task["id"])
+    if command == "report" and args.debug:
+        result = diagnostics.snapshot(directory, task["id"])
+        emit(result) if args.json else print("\n".join(diagnostics.lines(result)))
+        return 0
     if command == "report" and args.compare_commit is not None:
         return compare_commit(root, directory, task, args)
     if command == "reverify":
