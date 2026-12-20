@@ -21,8 +21,10 @@ These examples use the development version on `main`. Install it with
 
 From the root of a Git repository, follow three steps in a terminal.
 
-1. **Set up** with `verrun init`. In an empty directory, run `git init` first. Choose a starter for Python (unittest or pytest), Java (Maven or Gradle), TypeScript (Yarn and Vitest) or Go. In an existing codebase, choose among matching builds and review the proposed commands. Continue to provider setup.
-2. **Check** with `verrun check`, or accept the same offer during setup. It runs the project's checks without a model. Review and commit the starter or setup files before starting a task.
+1. **Set up** with `verrun init`. In an empty folder, run `git init` first and choose a starter for Python (`unittest` or `pytest`), Java (`Maven` or `Gradle`), TypeScript (`Yarn` and `Vitest`) or Go. In an existing repository, review the proposed build commands and choose explicitly if several technologies match. Continue to provider setup.
+   - If you generated a starter, review the files and make the first commit (`git add -A && git commit -m "Start the project"`) before starting a task or saving a baseline check.
+   - If `init` reports **Context only** (for example, a missing lockfile or omitted `VERRUN_TECHNOLOGIES`), add the prerequisite or set `VERRUN_TECHNOLOGIES=dist:entry` and run `verrun init` again to upgrade `.verrun/verrun.toml` in place.
+2. **Check** with `verrun check`, or accept the same offer during setup. It runs the project's checks without a model.
 3. **Start a task** with `verrun suggest`. Pick a number and opt into `--auto`, or describe the change yourself with one of these commands.
 
 ```sh
@@ -33,8 +35,13 @@ verrun new bug "Treat a line containing only tabs as empty" --auto
 
 **Existing projects.** Verrun recognises Python unittest and pytest, Maven and Gradle,
 JavaScript and TypeScript with Vitest (npm, pnpm or Yarn), Go modules, C# test projects
-and Rust integration tests with nextest. See [supported layouts and proof formats](docs/evidence-formats.md)
-and the [offline plugin walkthrough](docs/plugin-quickstart.md).
+and Rust integration tests with nextest. When a lockfile changes, a file is deleted from the
+working tree (even before `git rm`), or a module gains tests, run `verrun init --review-checks`
+to review the exact diff: it picks the accepted build automatically when unambiguous, prompts
+in a terminal (or lists `choices` in `--json`) when several match, migrates Yarn/npm/pnpm
+install steps while keeping custom checks and comments, and validates before writing. See
+[supported layouts and proof formats](docs/evidence-formats.md) and the
+[offline plugin walkthrough](docs/plugin-quickstart.md).
 
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
@@ -239,7 +246,7 @@ One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemin
 | An approval means one thing | It covers one exact scope or change. If the source, the specification or the rules change, you are asked again |
 | Runs are bounded | Automatic runs respect the task's total call limit |
 
-> **Verrun is not a sandbox.** Your build and tests run as ordinary processes on your machine, as you, with the generated code in them. Use it only on repositories you would build yourself.
+> **Verrun is not a sandbox for ordinary checks.** Interactive checks and `verrun check` run as ordinary processes on your machine, as you, with the generated code in them. Use them only on repositories you would build yourself. On `main`, [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs offline batch builds inside an OS sandbox on supported macOS and Linux systems.
 
 Verrun does not host models, merge branches or push commits. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
 

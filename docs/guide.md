@@ -382,7 +382,7 @@ Use the same three steps in a new Git repository or an existing checkout. Run th
 
 ### Starting from an empty repository
 
-Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The five built-in choices each include a small word counter and a passing test.
+Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The six built-in choices each include a small word counter and a passing test.
 
 | Starter | What you need for the first check |
 | --- | --- |
@@ -408,7 +408,7 @@ The Yarn starter pins direct dependencies and uses `yarn install --pure-lockfile
 
 Init lists languages, build files, CI, source and tests. It distinguishes commands found in files from suggestions and runs neither during discovery. It considers tracked files and new files Git would add, skipping build output, caches, Verrun state and likely secrets. The overview considers up to 5,000 candidate paths, prioritising root files and build descriptors. Check proposals use the full path inventory to identify tested modules, including those beyond the overview. Its text budget is 16 KiB per README or agent document, 8 KiB per other file and 48 KiB total.
 
-If several build configurations match, select the one you want by number. A project can use both unittest and pytest, for example. Even `--accept-proposal` needs an explicit choice when several match. Init preserves an existing build configuration. If you decline a proposal or none matches, a new shared file enables reading and drafting. Configure [the build checks](#the-build-checks-are-configuration) before running a complete task.
+If several build configurations match, select the one you want by number. A project can use both unittest and pytest, for example. Even `--accept-proposal` needs an explicit choice when several match. Init preserves an existing build configuration. If you decline a proposal or none matches, init writes **Context only** settings (`build_verification = "unsupported"`) for reading and drafting. Add the missing build prerequisite (such as a lockfile or `.config/nextest.toml`, or pass `VERRUN_TECHNOLOGIES=dist:entry` for a trusted external plugin) and run `verrun init` again to upgrade that file in place, or configure [the build checks](#the-build-checks-are-configuration) manually.
 
 For a large checkout, compare `[workspace]` with the files your build reads, including shared libraries, build logic and fixtures. Check the test report groups for every module you expect to run. Verify those settings with `verrun check`, then narrow the first request to one area.
 
@@ -449,9 +449,13 @@ Provider consent flags cover model use only. Unattended candidate checks require
 
 ### Reviewing an existing configuration
 
-`verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches checks and preparation steps by name within `[[quality.checks]]` and `[[quality.prepare]]`. It compares `modules`, `build_directories`, `build_paths`, `runtime_programs` and `cache_env` in `[quality]`, plus `[quality.red]`, `[workspace]` and `[classification]`. This command runs no project code and calls no model.
+`verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches checks and preparation steps by name within `[[quality.checks]]` and `[[quality.prepare]]`. It compares `modules`, `build_directories`, `build_paths`, `runtime_programs` and `cache_env` in `[quality]`, plus `[quality.red]`, `[workspace]` and `[classification]`. Tracked files deleted from the working tree are ignored even before `git rm`. This command runs no project code and calls no model.
 
-The display uses `-` for your value and `+` for the proposed value. It keeps custom checks and shows additions or complex changes for manual editing. Answer `y` in a terminal to apply the proposed single-line replacements. Verrun checks the file for concurrent changes, validates the result and restores the original if loading fails. The command lists open tasks that need `verrun approve ID --baseline`. It grants no approvals. Without a terminal, on a refusal or with `--json`, the file stays unchanged.
+- **Multiple matching proposals:** If several technologies match, `init --review-checks` selects your accepted configuration automatically only when exactly one proposal's check and preparation entries match. When matches remain ambiguous, it asks in a terminal (Enter or `n` skips without writing) and returns `choices` in `--json` without modifying the file.
+- **Switching JS package managers (Yarn, npm, pnpm):** When a single built-in install step (`YARN-INSTALL`, `NPM-INSTALL`, `PNPM-INSTALL`) is replaced by another after updating the lockfile and any `"packageManager"` field, `init --review-checks` proposes migrating that step in place alongside `build_paths`, `cache_env`, `runtime_programs` and `workspace.files`. Custom checks, custom preparation steps and comments are preserved.
+- **External plugins:** If the accepted checks came from a trusted external package, pass the same `VERRUN_TECHNOLOGIES=distribution:entry` variable in the shell when running `init --review-checks`.
+
+The display uses `-` for your value and `+` for the proposed value. It keeps custom checks and shows additions or complex changes for manual editing. Answer `y` in a terminal to apply the proposed replacements. Verrun validates the complete candidate configuration against `.verrun/verrun.local.toml` in a temporary copy before touching `.verrun/verrun.toml`, checks for concurrent edits, and restores the original if a post-write check fails. The command lists open tasks that need `verrun approve ID --baseline`. It grants no approvals. Without a terminal, on a refusal (`n` or Enter) or with `--json`, the file stays unchanged.
 
 ## Personal settings
 
@@ -779,6 +783,11 @@ For a project with accepted checks, use `verrun init --review-checks` instead.
 **npm and pnpm.** For one package with Vitest and a committed lockfile, init proposes
 `npm ci` or `pnpm install --frozen-lockfile`. Both run the installed local Vitest
 entry point in the build copy. Select explicitly if several package managers match.
+To migrate between Yarn, npm and pnpm, replace the lockfile (and update or remove
+any `"packageManager"` field in `package.json`), then run `verrun init --review-checks`.
+Deleted tracked lockfiles are detected even before `git rm`. Custom checks, custom
+prepare steps and comments are preserved, and the complete configuration is validated
+before writing.
 
 **Go, C# and Rust.** See [native test evidence](evidence-formats.md) for a single
 Go module, a .NET project with the TRX logger or a Rust package with separate
