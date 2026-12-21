@@ -269,24 +269,27 @@ def _vertical_examples(root, cfg, names, spec):
     feature = set(feature)
     if not feature & request:
         return []
-    chosen = []
+    chosen, missing = [], []
     for role in _EXAMPLE_ROLES:
         options = [(words, path) for kind, words, mod, path in examples if kind == role and mod == module
                    and (words & feature or not words)]
         if options:
             _, path = min(options, key=lambda item: (-len(item[0] & feature), item[1]))
             chosen.append(f"{role}: {path}")
+        else:
+            missing.append(role)
+    if missing:
+        chosen.append("No eligible tracked example for: " + ", ".join(missing))
     return chosen
 
 
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
-    names = set(names)
     contracts = openapi.roots(cfg, names)
-    hidden = set(contracts) | openapi.inputs(root, cfg, names, contracts)
+    hidden = set(contracts) | openapi.inputs(root, cfg, set(names), contracts)
     code = []
-    for path in sorted(names - hidden):
-        if cfg["file_rules"].is_source(path):
+    for path in names:
+        if path not in hidden and cfg["file_rules"].is_source(path):
             try:
                 safe_path(root, path)
                 code.append(path)

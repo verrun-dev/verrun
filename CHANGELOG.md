@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Show bounded, unapproved vertical examples from tracked project layers during refinement discovery.
+- Show bounded, unapproved vertical examples from tracked project layers during refinement discovery and identify layers with no eligible example.
 - Protect registered Flyway and Liquibase migration history, require exact owner consent for destructive changes, and require passing integration reports before verification.
 - Constrain later-review schemas to valid blocker origins and open finding IDs, and require an explicit closure list even when empty.
 - Before full GREEN, use the approved RED selector on the candidate when it uniquely selects a test file and the build permit covers RED. Report test failures and blocked build environments separately, with evidence for the owner.
