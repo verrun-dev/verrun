@@ -49,6 +49,7 @@ and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` 
 as read-only inputs for the build copy. When a matched Vitest test explicitly references
 `openapi.yaml` in its source sample, discovery also proposes that root file as a read-only
 entry in `[workspace].files` if it is Git-indexed and is a readable regular file.
+For example, a test in `src/services/` can use `resolve(__dirname, '../../openapi.yaml')`.
 Review and accept the proposed entries with `verrun init` or `verrun init --review-checks`.
 Keep secrets out of the workspace.
 

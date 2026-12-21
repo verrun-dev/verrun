@@ -290,6 +290,27 @@ class JavaScriptProposalsTest(unittest.TestCase):
                 self.assertFalse(rules.writable_production("openapi.yaml"))
                 self.assertFalse(rules.writable_test("openapi.yaml"))
 
+    def test_vitest_resolves_openapi_from_test_directory_only_at_root(self):
+        name = "src/services/chatService.test.ts"
+        root = self.staged_vitest_repo(files={"openapi.yaml": self.OPENAPI_YAML, name: ""})
+        for function, path, expected in (
+                ("resolve", "../../openapi.yaml", True),
+                ("path.resolve", "../../openapi.yaml", True),
+                ("join", "../../openapi.yaml", True),
+                ("path.join", "../../openapi.yaml", True),
+                ("resolve", "../openapi.yaml", False),
+                ("resolve", "openapi.yaml", False),
+                ("resolve", "../../../openapi.yaml", False),
+                ("resolve", "/openapi.yaml", False),
+                ("resolve", r"..\..\openapi.yaml", False),
+                ("resolve", "../../other.yaml", False),
+                ("resolveOther", "../../openapi.yaml", False)):
+            with self.subTest(function=function, path=path):
+                self.put_project_file(root, name, f"readFileSync({function}(__dirname, '{path}'), 'utf8')")
+                proposed = self.openapi_proposal_without_content_reads(root)
+                files = tomllib.loads(proposed["text"])["workspace"]["files"]
+                self.assertEqual("openapi.yaml" in files, expected)
+
     def test_vitest_omits_ineligible_openapi_inputs(self):
         for case in ("absent", "deleted", "untracked", "indexed symlink", "working-tree symlink",
                      "nonregular", "unreadable", "nested only"):

@@ -145,14 +145,21 @@ def _uses_root_openapi(names, tests):
     read = getattr(names, "_read_sample", None)
     if indexed_regular is None or read is None or not indexed_regular("openapi.yaml"):
         return False
-    reference = re.compile(r"""(['"`])(?:\./)?openapi\.yaml\1""")
+    # Match the whole __dirname call first so a nested file isn't treated as a direct root input.
+    reference = re.compile(
+        r"""(?<![\w$.])(?:path\.)?(?:resolve|join)\s*\(\s*__dirname\s*,\s*"""
+        r"""(['"`])(?P<parents>(?:\.\./)*)(?:\./)?openapi\.yaml\1\s*\)"""
+        r"""|(['"`])(?:\./)?openapi\.yaml\3"""
+    )
     for name in tests:
         try:
             sample = read(name)
         except OSError:
             continue
-        if sample and reference.search(sample):
-            return True
+        for match in reference.finditer(sample or ""):
+            parents = match["parents"]
+            if parents is None or parents.count("/") == name.count("/"):
+                return True
     return False
 
 
