@@ -1,0 +1,100 @@
+"""The POM is data. Only project declarations select modules and the JDK."""
+from pathlib import Path
+import sys
+import tempfile
+import tomllib
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.technologies import maven
+
+
+class MavenMetadataTest(unittest.TestCase):
+    def propose(self, pom, *, module='api', link=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            if link is None:
+                (root / module).mkdir()
+                (root / module / "pom.xml").write_text("<project/>")
+            else:
+                (root / module).symlink_to(link, target_is_directory=True)
+            names = ["pom.xml", f"{module}/pom.xml", f"{module}/src/test/kotlin/ApiTest.kt", "src/test/java/MainTest.java"]
+            return maven.recognise(root, names, lambda name: pom, "shop", names)
+
+    def test_real_modules_and_version_survive_commented_examples(self):
+        for namespace in ("", ' xmlns="http://maven.apache.org/POM/4.0.0"'):
+            with self.subTest(namespace=namespace):
+                proposal = self.propose(f"""<project{namespace}>
+                    <!-- <java.version>11</java.version>
+                         <modules><module>old</module></modules> -->
+                    <description><![CDATA[<module>example</module>]]></description>
+                    <properties><java.version>21</java.version></properties>
+                    <modules><module>api</module></modules></project>""")
+                self.assertIsInstance(proposal, dict)
+                cfg = tomllib.loads(proposal["text"])["quality"]
+                self.assertEqual(cfg["modules"], ["api"])
+                self.assertEqual(cfg["red"]["java"], 21)
+                self.assertEqual(cfg["checks"][0]["java"], 21)
+                self.assertEqual(set(cfg["checks"][0]["reports"]), {"api"})
+
+    def test_only_active_project_properties_set_java(self):
+        result = self.propose("""<project><properties><!-- <java.version>11</java.version> -->
+            <maven.compiler.release>17</maven.compiler.release></properties>
+            <build><plugins><plugin><configuration><java.version>22</java.version>
+            </configuration></plugin></plugins></build></project>""")
+        self.assertEqual(tomllib.loads(result["text"])["quality"]["red"]["java"], 17)
+
+    def test_unusable_or_ambiguous_metadata_does_not_silently_drop_modules(self):
+        for pom in ("<project><!-- unclosed", "<!DOCTYPE project><project/>",
+                    "<project><modules><module>..</module></modules></project>",
+                    "<project><modules><module>api</module><module>api</module></modules></project>",
+                    "<project><profiles><profile><modules><module>api</module></modules></profile></profiles></project>"):
+            with self.subTest(pom=pom):
+                self.assertIsInstance(self.propose(pom), str)
+
+    def test_module_paths_cannot_redirect_the_probe_or_change_the_selector(self):
+        template = "<project><modules><module>{}</module></modules></project>"
+        for name in ("-DskipTests", "api,other", "!excluded", "group:artifact"):
+            with self.subTest(name=name):
+                self.assertIsInstance(self.propose(template.format(name), module=name), str)
+        with tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "pom.xml").write_text("<project/>")
+            self.assertIsInstance(self.propose(template.format("api"), link=outside), str)
+
+    def test_compiler_release_wins_over_a_generic_version_hint(self):
+        result = self.propose('''<project><properties><java.version>17</java.version>
+            <maven.compiler.release>21</maven.compiler.release></properties></project>''')
+        self.assertEqual(tomllib.loads(result["text"])["quality"]["red"]["java"], 21)
+
+    def test_discovery_does_not_request_reports_from_a_commented_module_still_on_disk(self):
+        from verrun.proposal_runtime import run_proposals
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            files = {
+                "pom.xml": """<project><modules><!-- <module>old</module> --><module>api</module></modules>
+                    <profiles><profile><properties><java.version>11</java.version></properties></profile></profiles>
+                    </project>""",
+                "api/pom.xml": "<project/>", "api/src/test/java/ApiTest.java": "",
+                "old/pom.xml": "<project/>", "old/src/test/java/OldTest.java": "",
+            }
+            for name, text in files.items():
+                (root / name).parent.mkdir(exist_ok=True, parents=True)
+                (root / name).write_text(text)
+            found = run_proposals(root, sorted(files), sorted(files))
+            self.assertIsInstance(found, list)
+            cfg = tomllib.loads(found[0]["text"])["quality"]
+            self.assertEqual(cfg["modules"], ["api"])
+            self.assertEqual(cfg["checks"][0]["reports"], {"api": "api/target/surefire-reports/TEST-*.xml"})
+            self.assertNotIn("java", cfg["red"])
+
+    def test_linked_module_descriptor_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "api").mkdir()
+            (root / "real.xml").write_text("<project/>")
+            (root / "api/pom.xml").symlink_to(root / "real.xml")
+            pom = "<project><modules><module>api</module></modules></project>"
+            names = ["pom.xml", "api/pom.xml", "api/src/test/java/ApiTest.java"]
+            self.assertIsInstance(maven.recognise(root, names, lambda name: pom, "shop", names), str)

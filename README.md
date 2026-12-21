@@ -43,6 +43,10 @@ install steps while keeping custom checks and comments, and validates before wri
 [supported layouts and proof formats](docs/evidence-formats.md) and the
 [offline plugin walkthrough](docs/plugin-quickstart.md).
 
+Maven discovery reads the root POM as XML. It ignores comments and example text,
+prefers a numeric `maven.compiler.release` over `java.version`, and expects literal
+top-level module folders. If profiles change the module list, configure checks explicitly.
+
 Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
 Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
 and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files

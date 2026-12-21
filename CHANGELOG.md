@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Maven discovery reads project XML, ignores commented modules and JDK hints, and refuses unsafe module selectors.
 - A paused automatic run explains the minimum total for a refused round when its saved evidence still matches.
 - GREEN reports all whitespace failures before scheduling candidate builds, dependent checks or extra copies.
 - Proposal workers and validation use the private build temp directory and explain when it cannot be created.

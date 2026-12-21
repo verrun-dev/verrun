@@ -4,6 +4,7 @@ import re
 
 from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classification,
                                    existing, header, report_lines, starter_documents)
+from verrun.technologies._pom import project_metadata
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 
 __all__ = ["recognise"]
@@ -100,14 +101,6 @@ def starter(project, about):
     return own, files
 
 
-def java_version(pom):
-    for tag in ("java.version", "maven.compiler.release", "maven.compiler.target"):
-        found = re.search(rf"<{re.escape(tag)}>\s*(\d+)\s*</{re.escape(tag)}>", pom)
-        if found and int(found.group(1)) >= 11:
-            return int(found.group(1)), tag
-    return None, None
-
-
 def recognise(root, names, read, project, tracked):
     if "pom.xml" not in names:
         return None
@@ -116,15 +109,22 @@ def recognise(root, names, read, project, tracked):
         return "its pom.xml could not be read as text"
     if CUT.search(pom):
         return TOO_LONG.format(name="pom.xml")
-    modules = re.findall(r"<module>\s*([^<\s]+)\s*</module>", pom)
-    if any("/" in module or not (root / module / "pom.xml").is_file() for module in modules):
-        return "its Maven modules are not folders at the top of the repository"
+    try:
+        metadata = project_metadata(pom)
+    except ValueError as error:
+        return str(error)
+    modules = metadata.modules
+    for module in modules:
+        folder = root / module
+        descriptor = folder / "pom.xml"
+        if folder.is_symlink() or descriptor.is_symlink() or not descriptor.is_file():
+            return "its Maven modules are not folders at the top of the repository"
     bases = [module + "/" for module in modules] or [""]
     tests, extensions, tested = jvm_sources(names, tracked, modules)
     if not tests:
         return "it has a pom.xml and no Kotlin or Java tests under src/test"
     added, said = resources(names, bases)
-    version, tag = java_version(pom)
+    version, tag = metadata.version, metadata.property_name
     java = [f"java = {version}"] if version else []
     assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
     reports = "target/surefire-reports/TEST-*.xml"
