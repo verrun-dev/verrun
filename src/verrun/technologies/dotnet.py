@@ -23,10 +23,32 @@ def _read_project(text):
 
 
 def _is_test(path, descriptor):
-    return (PurePosixPath(path).stem.lower().endswith(("tests", "test"))
-            or any((node.text or "").strip().lower() == "true" for node in descriptor.iter("IsTestProject"))
-            or any(node.get("Include", "").lower() == "microsoft.net.test.sdk"
-                   for node in descriptor.iter("PackageReference")))
+    """Return None if deciding would depend on evaluating MSBuild conditions."""
+    declared = set()
+    sdk = False
+    for group in descriptor:
+        for node in group.iter():
+            tag = node.tag.lower()
+            flag = tag == "istestproject"
+            reference = (tag == "packagereference"
+                         and node.get("Include", "").strip().lower() == "microsoft.net.test.sdk")
+            if not (flag or reference):
+                continue
+            expected = "PropertyGroup" if flag else "ItemGroup"
+            if (group.tag != expected or node not in group
+                    or "Condition" in group.attrib or "Condition" in node.attrib):
+                return None
+            if reference:
+                sdk = True
+            else:
+                declared.add((node.text or "").strip().lower())
+    if declared:
+        if declared == {"true"}:
+            return True
+        if declared == {"false"} and not sdk:
+            return False
+        return None
+    return sdk or PurePosixPath(path).stem.lower().endswith(("tests", "test"))
 
 
 def recognise(root, names, read, project, tracked):
@@ -46,7 +68,10 @@ def recognise(root, names, read, project, tracked):
         descriptor = _read_project(read(path))
         if descriptor is None:
             return f"{path} needs a readable SDK-style C# project"
-        if _is_test(path, descriptor):
+        is_test = _is_test(path, descriptor)
+        if is_test is None:
+            return f"{path} has ambiguous test project settings. Configure its checks explicitly"
+        if is_test:
             if descriptor.find(".//TargetFrameworks") is not None:
                 return "multiple target frameworks could overwrite the same test report"
             tests.append(path)

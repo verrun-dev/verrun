@@ -30,6 +30,85 @@ class DotnetTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
+    def test_explicit_false_keeps_test_named_helper_in_production(self):
+        import tomllib
+
+        helper_source = "tests/ContractTests/Contracts.cs"
+        helper = PROJECT.replace(
+            "</PropertyGroup>",
+            "<IsTestProject> FaLsE </IsTestProject></PropertyGroup>"
+            "<PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup>",
+        )
+        data = plugin_contract.proposal(self.propose({
+            "tests/ContractTests/ContractTests.csproj": helper,
+            helper_source: "",
+        }))
+        self.assertIsInstance(data, dict, f"[F003 regression] expected a VSTest proposal, got {data!r}")
+
+        path = self.root / "verrun.toml"
+        path.write_text(data["text"])
+        cfg = load_config(path, include_local=False)
+        validate_scope(self.root, cfg, {
+            "red_suite": "Shop.Tests.CartTests", "red_marker": "[F003 regression]",
+            "test_files": ["tests/Shop.Tests/CartTests.cs"],
+            "implementation_files": [helper_source], "paths": [], "verification": "red",
+        })
+
+        quality = tomllib.loads(data["text"])["quality"]
+        command = ["dotnet", "test", "tests/Shop.Tests/Shop.Tests.csproj", "--nologo",
+                   "--disable-build-servers", "--results-directory", "reports"]
+        red = quality["red"]
+        self.assertEqual(red["argv"], [*command, "--logger", "trx;LogFileName=red.trx",
+                                      "--filter", "FullyQualifiedName~{suite}"])
+        self.assertEqual(red["reports"], "reports/red.trx")
+        self.assertEqual(red["report_format"], "trx")
+        green, = quality["checks"]
+        self.assertEqual(green["argv"], [*command, "--logger", "trx;LogFileName=tests.trx"])
+        self.assertEqual(green["reports"], {"tests": "reports/tests.trx"})
+        self.assertEqual(green["report_format"], "trx")
+
+    def test_refuse_ambiguous_test_project_declarations(self):
+        helper = "src/Contracts/Contracts.csproj"
+        condition = "Condition=\"'$(Configuration)' == 'Debug'\""
+        false_value = "<IsTestProject>false</IsTestProject>"
+        true_value = "<IsTestProject>true</IsTestProject>"
+        false_group = f"<PropertyGroup>{false_value}</PropertyGroup>"
+        sdk_reference = '<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.0.0" />'
+        cases = (
+            ("opposing literals", f"<PropertyGroup>{false_value}{true_value}</PropertyGroup>"),
+            ("false with test SDK", f"{false_group}<ItemGroup>{sdk_reference}</ItemGroup>"),
+            ("false with conditional test SDK",
+             f"{false_group}<ItemGroup {condition}>{sdk_reference}</ItemGroup>"),
+            ("conditional property",
+             f"<PropertyGroup><IsTestProject {condition}>false</IsTestProject></PropertyGroup>"),
+            ("conditional property group", f"<PropertyGroup {condition}>{false_value}</PropertyGroup>"),
+            ("conditional branch",
+             f"{false_group}<Choose><When {condition}><PropertyGroup>{true_value}</PropertyGroup></When></Choose>"),
+            ("nonliteral property", "<PropertyGroup><IsTestProject>$(RunAsTest)</IsTestProject></PropertyGroup>"),
+        )
+        for case, fragment in cases:
+            with self.subTest(case=case):
+                result = self.propose({helper: PROJECT.replace("</Project>", f"{fragment}</Project>")})
+                self.assertIsInstance(result, str, f"[F003 regression] expected a refusal for {case}")
+                self.assertIn(Path(helper).name, result,
+                              f"[F003 regression] expected the refusal for {case} to identify {helper}")
+
+    def test_accept_test_name_or_test_sdk_without_explicit_declaration(self):
+        named_project = "tests/Shop.Tests/Shop.Tests.csproj"
+        sdk_project = "tests/Shop.Tests/ShopChecks.csproj"
+        sdk_descriptor = PROJECT.replace(
+            "</Project>",
+            '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.0.0" /></ItemGroup></Project>',
+        )
+        for project, descriptor in ((named_project, PROJECT), (sdk_project, sdk_descriptor)):
+            with self.subTest(project=project):
+                files = {path: content for path, content in BASE.items() if path != named_project}
+                files[project] = descriptor
+                result = proposal.propose(self.root, list(files), files.get, list(files))
+                data = plugin_contract.proposal(result)
+                self.assertIsInstance(data, dict, data)
+                self.assertTrue(data["commands"][0].startswith(f"dotnet test {project} "))
+
     def test_native_result_belongs_to_selected_class_and_matches_green(self):
         data = plugin_contract.proposal(self.propose())
         self.assertIsInstance(data, dict, data)
