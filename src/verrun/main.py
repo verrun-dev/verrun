@@ -947,6 +947,14 @@ def flow_for(root, cfg, task, state, args):
                       require_permit=bool(automatic or getattr(args, "auto", False)))
     flow = Workflow(root, cfg, task, state, providers, quality)
     flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not quality.require_permit
+    if interactive_enabled(cfg, args) and (automatic is None or automatic.person):
+        def confirm_destructive_migration(binding, diff):
+            if not at_terminal():
+                return False
+            progress.say("\n".join(progress.printable(line) for line in diff.splitlines()))
+            return terminal_confirm("destructive database migration", binding)
+
+        flow.confirm_destructive_migration = confirm_destructive_migration
     return flow
 
 

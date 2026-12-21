@@ -451,6 +451,28 @@ Provider consent flags cover model use only. Unattended candidate checks require
 
 `verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches checks and preparation steps by name within `[[quality.checks]]` and `[[quality.prepare]]`. It compares `modules`, `build_directories`, `build_paths`, `runtime_programs` and `cache_env` in `[quality]`, plus `[quality.red]`, `[workspace]` and `[classification]`. Tracked files deleted from the working tree are ignored even before `git rm`. This command runs no project code and calls no model.
 
+### Database migrations and integration evidence
+
+Register each independently deployed migration history in `.verrun/verrun.toml`. Add migration folders and extensions to the production file classification when writers need to edit them.
+
+```toml
+[quality]
+integration_reports = ["target/failsafe-reports/TEST-*.xml"]
+
+[[quality.migrations]]
+tool = "flyway"
+locations = ["src/main/resources/db/migration"]
+
+[[quality.migrations]]
+tool = "liquibase"
+locations = ["src/main/resources/db/changelog"]
+master = "src/main/resources/db/changelog/master.xml"
+```
+
+Use one Flyway registration for locations that share a version history. Verrun discovers standard `V1__name.sql` files in those locations and requires new versions to follow the approved history. For Liquibase, add a new XML changelog with a changeSet and make it reachable from the master through static includes. XML changelogs can reference UTF-8 SQL through `sqlFile`. XML include paths can be relative to the changelog when explicitly marked. Historical files are immutable, and the master can only extend its existing entries. Ambiguous metadata and SQL requiring dynamic interpretation are refused. Custom Flyway naming, repeatable migrations, custom Liquibase executors, and non-XML changelog formats are outside the supported layouts.
+
+Register the JUnit report patterns in the checks that run the integration tests. Verrun also uses the report requirements it discovers for Maven Failsafe and Gradle `integrationTest`. Integration-sensitive changes need a fresh run with at least one test and zero skips, failures, and errors in each required report group. A destructive change such as `DROP TABLE` or `TRUNCATE` requires the deep route and a separate terminal approval of the exact migration diff before GREEN. The task stops for the owner with `MISSING_EVIDENCE` when reports are absent or invalid, `CONFIGURATION_REQUIRED` when a required group lacks a configured JUnit check, and `ENVIRONMENT_FAILURE` when the build reports that Docker or Testcontainers is unavailable.
+
 - **Multiple matching proposals:** If several technologies match, `init --review-checks` selects your accepted configuration automatically only when exactly one proposal's check and preparation entries match. When matches remain ambiguous, it asks in a terminal (Enter or `n` skips without writing) and returns `choices` in `--json` without modifying the file.
 - **Switching JS package managers (Yarn, npm, pnpm):** When a single built-in install step (`YARN-INSTALL`, `NPM-INSTALL`, `PNPM-INSTALL`) is replaced by another after updating the lockfile and any `"packageManager"` field, `init --review-checks` proposes migrating that step in place alongside `build_paths`, `cache_env`, `runtime_programs` and `workspace.files`. Custom checks, custom preparation steps and comments are preserved.
 - **External plugins:** If the accepted checks came from a trusted external package, pass the same `VERRUN_TECHNOLOGIES=distribution:entry` variable in the shell when running `init --review-checks`.

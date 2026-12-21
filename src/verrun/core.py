@@ -54,7 +54,8 @@ def relative_path(value):
 
 
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
-                "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare"}
+                "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare", "migrations",
+                "integration_reports"}
 DERIVED_KEYS = {"name", "argv", "paths"}
 PREPARE_KEYS = {"name", "argv", "inputs", "outputs", "failure_output"}
 REPORT_KEYS = {"reports", "report_format", "report_stdout"}
@@ -214,6 +215,14 @@ def quality_checks(quality):
     require(strings(paths) and len(set(paths)) == len(paths) and all(valid_build_path(path) for path in paths),
             "build_paths lists folders ending in / or files, each a plain path from the repository root")
     folders.extend(path for path in paths if path not in folders)
+    from .migrations import validate_options
+    validate_options(quality)
+    integration = quality.get("integration_reports", [])
+    require(strings(integration) and len(set(integration)) == len(integration),
+            "integration_reports lists distinct XML report patterns")
+    for pattern in integration:
+        report_files("integration_reports", pattern, folders)
+        require(pattern.endswith(".xml"), "integration_reports requires XML")
     programs = quality.get("runtime_programs", [])
     require(strings(programs) and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", item) for item in programs),
             "runtime_programs lists program names, such as node, found on PATH")
@@ -225,7 +234,8 @@ def quality_checks(quality):
                 "A check has name and argv, and may have " + ", ".join(sorted(CHECK_KEYS - {"name", "argv"})))
         name = check["name"]
         require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*", name) and name not in seen
-                and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE")),
+                and not name.startswith("DIFF") and not name.endswith(("-RED", "-BASELINE"))
+                and name != "INTEGRATION-EVIDENCE",
                 f"Invalid or repeated check name: {name!r}")
         check_command(name, check)
         # Without reports the exit code decides. An empty table is refused: leaving the setting out is how to say it.
@@ -319,7 +329,7 @@ def prepare_entries(quality, taken):
     whatever a step writes is never part of the candidate; inputs name the files it reads."""
     entries = quality.get("prepare", [])
     require(isinstance(entries, list), "quality.prepare is a list of tables: write [[quality.prepare]] for each step")
-    taken = set(taken) | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"}
+    taken = set(taken) | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION", "INTEGRATION-EVIDENCE"}
     for entry in entries:
         keys = set(entry) if isinstance(entry, dict) else set()
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -389,7 +399,7 @@ def derived_entries(cfg):
     entries = quality.get("derived", [])
     require(isinstance(entries, list), "quality.derived is a list of tables: write [[quality.derived]] for each command")
     taken = ({check["name"] for check in quality["checks"]} | {item["name"] for item in quality.get("prepare", [])}
-             | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION"})
+             | {"RED-IN-GREEN", "TESTS-BEFORE-IMPLEMENTATION", "INTEGRATION-EVIDENCE"})
     scripts = [item["argv"][0].removeprefix("./") for item in [*quality["checks"], quality["red"]]
                if "/" in item["argv"][0]]
     for entry in entries:
@@ -702,7 +712,9 @@ def profile(cfg, role):
 
 
 def selected(cfg, name):
-    return name in cfg["workspace"]["files"] or any(name.startswith(p) for p in cfg["workspace"]["prefixes"])
+    locations = (location for layout in cfg.get("quality", {}).get("migrations", []) for location in layout["locations"])
+    return (name in cfg["workspace"]["files"] or any(name.startswith(p) for p in cfg["workspace"]["prefixes"])
+            or any(name.startswith(location + "/") for location in locations))
 
 
 def git_read(root, *args):

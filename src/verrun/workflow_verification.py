@@ -4,13 +4,14 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
-from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path
-from . import baseline_cache, checkpoints, openapi, targeted_green
-from . import progress
+from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
+from . import baseline_cache, checkpoints, migrations, openapi, progress, targeted_green, verification_coverage as coverage
 from .intake import declared_suite
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, ignore_build_outputs, red_file, red_file_new, required
+from .providers import redact
+from .rules import OWNER
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
 BUILTIN_GREEN = Quality.green
@@ -125,6 +126,37 @@ def parallel_green(candidate, quality, baseline, original):
 
 
 class Verification:
+    def integration_coverage(self, edits, *, migration=False):
+        options = self.cfg["quality"]
+        manifest = self.data["baseline"]["manifest"]
+        return coverage.task_coverage(self.root, options, manifest, edits, self.task, migration=migration)
+
+    def migration_gate(self, edits, *, ask=False):
+        base = self.data["baseline"]
+        options = self.cfg["quality"]
+        changed, destructive = migrations.inspect(self.root, options, base["manifest"], edits)
+        if destructive:
+            require((self.data.get("refinement") or {}).get("risk") == "deep",
+                    "Destructive migrations require an approved deep task")
+            binding = {**self.binding(), "policy_hash": self.data["policy_hash"], "destructive": destructive,
+                       "files": {name: sha(edits[name].encode()) for name in changed}}
+            approval = {"actor": OWNER, "binding": binding}
+            saved = self.data.get("destructive_migration_approval", {})
+            if any(saved.get(key) != value for key, value in approval.items()):
+                require(ask and self.confirm_destructive_migration is not None,
+                        "Destructive migration requires explicit owner consent for the exact SQL and changelog")
+                require(self.has_approval("baseline") and (not self.planned() or self.has_approval("plan")),
+                        "An approved deep scope and plan are required before consenting to destructive SQL")
+                diff = self.diff_text(changed)
+                require(diff and diff == redact(diff), "The migration diff cannot be safely shown for owner consent")
+                candidate = self.candidate_hash()
+                require(self.confirm_destructive_migration(binding, diff) is True,
+                        "Owner consent for the destructive migration was declined")
+                require(self.candidate_hash() == candidate, "The migration candidate changed during owner confirmation")
+                self.data["destructive_migration_approval"] = {**approval, "at": now()}
+                self.state.save()
+        return bool(changed)
+
     def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
         return checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
                                            self.data["policy_hash"], stage=stage, candidate=candidate,
@@ -202,6 +234,9 @@ class Verification:
                     return records
             else:
                 results = baseline()
+            if self.quality.integration_patterns is not None:
+                require(not any(r.get("environment_failure") for r in results),
+                        "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable")
             # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
             # against the original. Only a passing candidate needs the complete baseline inventory.
             require(checkpoints.reusable({"records": results}, "green") and
@@ -278,8 +313,20 @@ class Verification:
 
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         options = self.cfg["quality"]
+        edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
+        green = stage == "green" and not characterisation
         if isinstance(self.quality, Quality):
             self.require_build(self.quality, "probe", entering_stage=True)
+        migration = self.migration_gate(edits, ask=True) if green else any(
+            migrations.under(path, layout["locations"]) for layout in options.get("migrations", [])
+            for path in self.task.get("implementation_files", []))
+        integration = self.integration_coverage(edits, migration=migration)
+        checks = [check for check in options["checks"] if required(check, self.task)]
+        if integration and green:
+            require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
+            require(isinstance(self.quality, Quality), "MISSING_EVIDENCE: integration requires engine-collected reports")
+        if isinstance(self.quality, Quality):
+            self.quality.integration_patterns = set(integration.required.values()) if integration else None
         runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
@@ -300,15 +347,15 @@ class Verification:
                 and (stage != "green" or not isinstance(self.quality, Quality)
                      or baseline_cache.runtime_valid(runtime_identity))):
             records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint())
-            label = "characterisation" if characterisation else stage
-            self.data.setdefault("reused", []).append("check:" + label)
-            progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
-            return records
+            if not (integration and green) or any(r["gate"] == coverage.INTEGRATION_GATE for r in records):
+                label = "characterisation" if characterisation else stage
+                self.data.setdefault("reused", []).append("check:" + label)
+                progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
+                return records
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
             directory = Path(temporary).resolve()
             work, original = directory / "candidate", directory / "baseline"
             # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.
-            edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
             self.make_snapshot(work, edits)
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(edits)
@@ -357,6 +404,12 @@ class Verification:
                             require(owner is None, f"{path} is written by derived {owner}; change its sources")
                         manifest = self.data["baseline"]["manifest"]
                         ran, found, left = self.quality.derive(work, evidence, original, manifest)
+                        require(not any(migrations.under(path, layout["locations"])
+                                        for layout in options.get("migrations", []) for path in found),
+                                "Registered migrations must be writer changes")
+                        require(self.integration_coverage({**edits, **{path: text for path, (_, text) in found.items()}},
+                                                          migration=migration) == integration,
+                                "Derived changes to integration coverage require explicit configuration")
                         for path, (_, text) in found.items():
                             # Store an independent file with the same mode that a commit would have.
                             atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
@@ -391,6 +444,14 @@ class Verification:
                         check_snapshot()
                     records = ([*made[0], stop] if stop
                                else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
+            if characterisation:
+                require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
+                        "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
+            if integration and green:
+                status, problem = coverage.task_evidence(integration, checks, records, evidence)
+                records.append({"gate": coverage.INTEGRATION_GATE, "passed": status == "VERIFIED",
+                                "integration_status": status, "required_reports": sorted(integration.required.values()),
+                                **({"reason": problem} if problem else {})})
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
@@ -405,6 +466,8 @@ class Verification:
                 control_quality = self.quality.subrun()
                 self.require_build(control_quality, "red")
                 control = control_quality.red(task, negative, negative_evidence)
+                require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in control),
+                        "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable during negative RED")
                 found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
                 require(bool(control) and all(r["passed"] for r in control)
                         and found == {json_sha(item) for item in accepted},
@@ -511,6 +574,8 @@ class Verification:
         for record in self.quality_run(TESTS_FIRST_STAGE, suite, source):
             if record not in self.data["gates"]:
                 self.data["gates"].append(record)
+            require(record.get("integration_status") != "ENVIRONMENT_FAILURE",
+                    "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
         self.data.pop("tests_first_stale", None)
         self.state.save()
         return None

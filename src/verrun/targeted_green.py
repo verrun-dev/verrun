@@ -59,6 +59,8 @@ def failure(quality, task, workspace, evidence):
                 raise
         record.update(counts)
         build_profile(argv, uses).after_reports(record, result)
+        if quality.docker_unavailable(result, failures):
+            record.update(environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
     if record.get("environment_failure"):
         return dict(record, **counts, passed=False, targeted_evidence=EVIDENCE,
                     build_said=build_said(argv, uses, result))

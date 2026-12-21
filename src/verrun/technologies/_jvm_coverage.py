@@ -23,3 +23,12 @@ def removes_integration_reports(accepted, proposed):
     return any(re.search(r"(?:^|/)(?:failsafe-reports|test-results/integrationTest)/", pattern)
                and pattern not in today[check["name"]]
                for check in accepted if check["name"] in today for pattern in check.get("reports", {}).values())
+
+
+INTEGRATION_SIGNALS = {"Maven Failsafe", "Gradle integrationTest"}
+
+
+def integration_input(name):
+    return (re.search(r"(?:^|/)(?:src/(?:it|integrationTest)/|pom\.xml$|build\.gradle(?:\.kts)?$|"
+                  r"settings\.gradle(?:\.kts)?$|gradle/libs\.versions\.toml$)", name)
+            or re.search(r"(?:^|/)src/test/.*(?:/IT[^/]*|IT|ITCase)\.(?:java|kt)$", name))

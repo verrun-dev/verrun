@@ -19,6 +19,7 @@ from .corrections import NO_CORRECTION
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import scope_requests
+from . import verification_coverage as coverage
 from .cli import cli
 from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
@@ -592,6 +593,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
         self.auto = False  # --auto was typed on this command; never saved
         self.confirm_scope = None
+        self.confirm_destructive_migration = None
         self.scope_budget = None
         self.build_terminal = None  # set only after the owner grants this command permission to run checks
         self.extra_allowed = None  # set by an automatic run: whether it says yes to n calls beyond the approved
@@ -777,6 +779,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return value
 
     def approve(self, *args, **kwargs):
+        if (args[0] if args else kwargs.get("kind")) == "final" and self.data.get("verified_candidate"):
+            edits = self.data["edits"]
+            migration = self.migration_gate(edits)
+            if self.integration_coverage(edits, migration=migration):
+                self.quality_summary()
         if self.data.get("lesson_context") and (args[0] if args else kwargs.get("kind")) == "final":
             self.collect_runs()  # include the last review's lesson usage when COMPLETED is saved
         approved = super().approve(*args, **kwargs)
@@ -1627,6 +1634,14 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         names = [record["gate"] for record in records]
         diffs = sum(name.startswith("DIFF-") for name in names)
         directory = safe_path(self.state.directory, folder)
+        edits = self.data["edits"]
+        migration = self.migration_gate(edits)
+        if integration := self.integration_coverage(edits, migration=migration):
+            checks = [check for check in self.cfg["quality"]["checks"] if required(check, self.task)]
+            require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
+            status, problem = coverage.task_evidence(integration, checks, records, directory)
+            require(coverage.INTEGRATION_GATE in names and status == "VERIFIED",
+                    f"MISSING_EVIDENCE: {problem or 'integration verification gate is missing'}")
         complete = len(names) == len(set(names)) and directory.is_dir()
         if real:
             options = self.cfg["quality"]
@@ -2324,6 +2339,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         elif stage == "RED_VERIFICATION":
             records = self.quality_run("red")
             require(records, "RED assertion was not demonstrated")
+            require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
+                    "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
             require(not any(r.get("environment_failure") for r in records),
                     "RED could not run: build environment or dependency resolution is blocked; inspect local evidence")
             if not all(r["passed"] for r in records):
@@ -2457,6 +2474,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 before = self.quality_run("green", characterisation=True)
                 require(self.preserved_inventory(before), "No additional characterisation tests ran on the baseline")
             records = self.quality_run("green")
+            if integration := next((record for record in records
+                                    if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]), None):
+                raise Blocked(f"{integration['integration_status']}: {integration['reason']}. "
+                              f"Evidence: {self.shown(integration['evidence'])}")
             require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")
             if failure := next((r for r in records if not r["passed"] and r.get("targeted_evidence")), None):

@@ -21,6 +21,7 @@ from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
+from .verification_coverage import DOCKER_UNAVAILABLE
 
 
 def shown_name(name):
@@ -387,6 +388,7 @@ class Quality:
         self.task_id = task_id
         self.permit = permit
         self.require_permit = require_permit
+        self.integration_patterns = None
         self.execution = execution or LocalExecution()
         if self.execution.isolated:
             require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
@@ -399,7 +401,14 @@ class Quality:
                         require_permit=self.require_permit)
         other.attended = self.attended
         other.cancel = self.cancel
+        other.integration_patterns = self.integration_patterns
         return other
+
+    def docker_unavailable(self, result, failures=()):
+        if self.integration_patterns is None:
+            return False
+        return any(DOCKER_UNAVAILABLE.search(text) for text in (
+            result.stdout, result.stderr, *(failure.get("message") or "" for failure in failures)))
 
     def operation(self, name, red=False):
         """The kind of process a check name starts, as a permit names it."""
@@ -468,14 +477,22 @@ class Quality:
             env.update(HOME=str(home), TMPDIR=str(scratch), PYTHONNOUSERSITE="1")
             profile = build_profile(argv, uses)
             details = profile.configure(env, runtime, home, scratch, cwd, self.execution, run_process)
-            result = self.execution.run(engine_argv(argv), cwd, runner=run_process, env=env, label=name,
-                                        timeout=settings["timeout_seconds"], heartbeat=settings["heartbeat_seconds"],
-                                        cancel=self.cancel, quiescent=True)
+            try:
+                result = self.execution.run(engine_argv(argv), cwd, runner=run_process, env=env, label=name,
+                                            timeout=settings["timeout_seconds"], heartbeat=settings["heartbeat_seconds"],
+                                            cancel=self.cancel, quiescent=True)
+            except Blocked as error:
+                if (self.integration_patterns is not None and Path(argv[0]).name == "docker"
+                        and isinstance(error.__cause__, FileNotFoundError)):
+                    raise Blocked("ENVIRONMENT_FAILURE: the Docker executable is unavailable") from error
+                raise
         for stream in ("stdout", "stderr"):
             atomic_write(evidence / f"{name}.{stream}.log", redact(getattr(result, stream)).encode())
         record = {"gate": name, "command": argv, "exit_code": result.code, "seconds": result.duration,
                   **details}
         profile.before_reports(record, result)
+        if result.code and self.docker_unavailable(result):
+            record.update(environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
         # A whitespace check takes no time and exits 1 for every changed file: its result line says more.
         if not name.startswith("DIFF-"):
             progress.say(f"[{name}] Exit {result.code} · {result.duration}s" + (progress.RED_ENDING if red else ""))
@@ -623,6 +640,8 @@ class Quality:
         self.clear(workspace, [reports])
         result, record = self.process(argv, workspace, evidence, name, self.runtime(rule, runtimes), rule.get("uses", ()),
                                       red=True)
+        if record.get("integration_status"):
+            return [dict(record, passed=False)]
         self.capture_stdout(workspace, rule, result)
         counts, failures = self.collect(workspace, reports, evidence, "red-xml",
                                         report_format=rule.get("report_format", DEFAULT_FORMAT))
@@ -630,6 +649,8 @@ class Quality:
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
         build_profile(argv, rule.get("uses", ())).after_reports(record, result)
+        if self.docker_unavailable(result, failures):
+            record.update(passed=False, environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
         if record["passed"]:
             accepted = []
             for item, status in self.cases.get("red-xml", []):
@@ -649,14 +670,21 @@ class Quality:
         reports = check.get("reports", {})
         self.clear(directory, reports.values())
         result, record = self.process(check["argv"], directory, evidence, name, runtime, uses)
+        if record.get("integration_status"):
+            return dict(record, passed=False, reports={}, failure_details=[])
         self.capture_stdout(directory, check, result)
         totals = dict(tests=0, failures=0, errors=0, skipped=0)
         groups, failures, seen = {}, [], set()
         ran = self.ran[name] = []
         for label, pattern in reports.items():
             group = f"{name}-" + label.replace("/", "-")
-            counts, failed = self.collect(directory, pattern, evidence, group, seen,
-                                          report_format=check.get("report_format", DEFAULT_FORMAT))
+            try:
+                counts, failed = self.collect(directory, pattern, evidence, group, seen,
+                                              report_format=check.get("report_format", DEFAULT_FORMAT))
+            except Blocked as error:
+                if pattern in (self.integration_patterns or ()):
+                    raise Blocked(f"MISSING_EVIDENCE: {error}") from error
+                raise
             ran += self.cases.get(group, [])
             groups[label] = counts
             failures += failed
@@ -671,6 +699,8 @@ class Quality:
             del record["tests"]
         profile = build_profile(check["argv"], uses)
         profile.after_reports(record, result)
+        if not record["passed"] and self.docker_unavailable(result, failures):
+            record.update(environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
         if check.get("output"):
             record["expected_output"] = printed
         if not record["passed"] and (hint := profile.hint(result.stdout)):
@@ -860,8 +890,12 @@ class Quality:
                         if not records[-1]["passed"]:
                             failed = name
                             # workflow always makes the snapshot: the folder guard only matters for callers in tests.
-                            if (outside(task, records[-1]["failure_details"])
-                                    or ("build_said" in records[-1] and before.is_dir())):
+                            latest = records[-1]
+                            integration_stop = self.integration_patterns is not None and (
+                                latest.get("environment_failure") or
+                                self.integration_patterns.intersection(check.get("reports", {}).values()))
+                            if not integration_stop and (outside(task, latest["failure_details"])
+                                    or ("build_said" in latest and before.is_dir())):
                                 records[-1]["baseline"] = self.baseline(check, before, evidence, runtime)
                         elif users[name]:
                             busy[directory] = pool.submit(self.after, users[name], directory, evidence, runtime)

@@ -13,7 +13,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from . import baseline_cache, checkpoints, initialize, readiness, ui, verification_coverage
+from . import baseline_cache, checkpoints, readiness, ui, verification_coverage
 from .build_execution import setup_digest
 from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
@@ -55,6 +55,7 @@ class TreeQuality(Quality):
             super().__init__(cfg, subrun.cache, root=subrun.root, task_id=subrun.task_id,
                              permit=subrun.permit, execution=subrun.execution, require_permit=subrun.require_permit)
             self.attended, self.cancel = subrun.attended, subrun.cancel
+            self.integration_patterns = subrun.integration_patterns
         self.names, self.before = names, before
         self.finished, self.changed, self.written = [], set(), set()
 
@@ -128,7 +129,8 @@ def entry(record, check, evidence, suite_names=None):
             "seconds": record["seconds"], "command": record["command"], "jdk": record.get("jdk"),
             "printed_expected_output": record.get("expected_output"),
             "could_not_fetch": bool(record.get("environment_failure")), "groups": groups,
-            "failures": record["failure_details"]}
+            "failures": record["failure_details"],
+            **({"integration_status": record["integration_status"]} if "integration_status" in record else {})}
 
 
 def source_identity(root, cfg):
@@ -185,10 +187,14 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
             snapshot(root, work, base)
             require(source_identity(root, cfg) == base, "Source changed during copying")
             copied = {name for name, info in base["manifest"].items() if info["kind"] != "M"}
-            coverage = verification_coverage.repository(work, copied.union(initialize.candidates(root)))
+            coverage = verification_coverage.repository(work, copied)
+            integration = verification_coverage.integration_requirements(
+                coverage, options, migration=bool(options.get("migrations")), detect_containers=False)
             setup_problem = coverage.setup_problem(options["checks"])
             quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1],
                                   subrun=quality.subrun() if quality is not None else None)
+            if integration:
+                quality.integration_patterns = set(coverage.required.values())
             key = None if setup_problem else inventory_key(root, cfg, base, quality)
             checks = {check["name"]: check for check in options["checks"]}
             records = []
@@ -213,6 +219,17 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                 coverage, found["checks"], checks)
             if evidence_problem and all(item["passed"] for item in found["checks"]):
                 found["stopped"] = found["stopped"] or evidence_problem
+            integration_status = None
+            if integration:
+                if setup_problem:
+                    integration_status, problem = "CONFIGURATION_REQUIRED", setup_problem
+                elif (found["stopped"] or "").startswith(("ENVIRONMENT_FAILURE:", "MISSING_EVIDENCE:")):
+                    integration_status, problem = found["stopped"].split(": ", 1)
+                else:
+                    integration_status, problem = verification_coverage.task_evidence(
+                        coverage, options["checks"], records, evidence)
+                if problem:
+                    found["stopped"] = f"{integration_status}: {problem}"
             try:
                 quality.compare(work)
             except VerrunError as error:
@@ -236,7 +253,10 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     reported = any(verification_coverage.clean_group(group)
                    for item in found["checks"] for group in item.get("groups", ()))
     status = "MANUAL CONFIGURATION" if setup_problem else "VERIFIED" if found["passed"] and reported else "UNVERIFIED"
-    found["verification_coverage"] = coverage.describe(status, setup_problem or evidence_problem)
+    if integration_status and integration_status != "VERIFIED":
+        status = integration_status
+    found["verification_coverage"] = coverage.describe(status, found["stopped"] if integration else
+                                                       setup_problem or evidence_problem)
     if base["commit"] and (found["checks"] or found["stopped"]):
         written = readiness.write(local, cfg, base, found, began, readiness.moment())
         found["readiness"] = written.relative_to(root).as_posix()
@@ -263,7 +283,9 @@ def check_lines(item, *, badges=False):
         state = ui.badge("ok" if item["passed"] else "error", state)
     lines = [f"  {item['name']}  {state} · exit {item['exit_code']} · "
              f"{item['seconds']}s" + (f" · {item['jdk']}" if item["jdk"] else "")]
-    if item["could_not_fetch"]:
+    if item.get("integration_status") == "ENVIRONMENT_FAILURE":
+        lines.append("    ENVIRONMENT_FAILURE · Docker or Testcontainers is unavailable")
+    elif item["could_not_fetch"]:
         lines.append(f"    {fetcher(item)} could not fetch an artifact: a task would stop here for you, not for a writer")
     if item["printed_expected_output"] is False:
         lines.append("    the command did not print the text its output setting requires")
