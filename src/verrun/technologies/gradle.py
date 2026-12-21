@@ -5,6 +5,7 @@ import re
 
 from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classification,
                                    existing, header, report_lines, starter_documents)
+from verrun.technologies._pom import descriptor, module_tests
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 
 __all__ = ["recognise"]
@@ -17,6 +18,7 @@ GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
 GRADLE_BUILDS = ("build.gradle.kts", "build.gradle")
 GRADLE_WRAPPER = ("gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar")
 GRADLE_FOLDERS = ["build", ".gradle"]  # where Gradle writes in a project folder; the Kotlin plugin adds .kotlin
+GRADLE_IT = "build/test-results/integrationTest/TEST-*.xml"
 GRADLE_REPORTS = "build/test-results/test/TEST-*.xml"
 GRADLE_RUNS_ON = 17  # the oldest JDK a current Gradle itself starts on; an older toolchain is found by Gradle
 QUOTED = r"""(?:"[^"$\\\n]+"|'[^'$\\\n]+')"""
@@ -266,3 +268,36 @@ def recognise(root, names, read, project, tracked):
         evidence.append("The Gradle build declares a Testcontainers dependency")
     return {"shape": "a Gradle project", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(verify)]}
+
+
+def describe_coverage(names, read, found):
+    settings = sorted(names.intersection(GRADLE_SETTINGS))
+    builds = sorted(names.intersection(GRADLE_BUILDS))
+    if settings or builds:
+        found.signals.append("Gradle test")
+        if len(settings) > 1 or len(builds) > 1:
+            raise ValueError("its Gradle build has competing descriptors and needs manual report configuration")
+        settings_text = descriptor(read, settings[0]) if settings else ""
+        modules = gradle_modules(settings_text)
+        if isinstance(modules, str):
+            raise ValueError(modules)
+        scripts = builds + [f"{module}/{name}" for module in modules for name in GRADLE_BUILDS
+                            if f"{module}/{name}" in names]
+        if "gradle/libs.versions.toml" in names:
+            scripts.append("gradle/libs.versions.toml")
+        texts = {name: descriptor(read, name) for name in scripts}
+        integration, containers = gradle_signals([settings_text, *texts.values()], names)
+        if containers and "Testcontainers dependency" not in found.signals:
+            found.signals.append("Testcontainers dependency")
+        if integration:
+            found.signals.append("Gradle integrationTest")
+            bases = ["", *(module + "/" for module in modules)]
+            it_bases = [base for base in bases if module_tests(names, base, "src/integrationTest/")
+                        or gradle_signals([texts.get(base + name, "") for name in GRADLE_BUILDS], ())[0]]
+            if not it_bases or (modules and "" in it_bases):
+                raise ValueError("Gradle integrationTest needs manual report configuration for its projects")
+            unit_bases = [base for base in bases if module_tests(names, base, "src/test/")] or it_bases
+            found.required.update({base.replace("/", "-") + "gradle-unit": base + GRADLE_REPORTS
+                                   for base in unit_bases})
+            found.required.update({base.replace("/", "-") + "gradle-integration": base + GRADLE_IT
+                                   for base in it_bases})

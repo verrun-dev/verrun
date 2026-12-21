@@ -20,19 +20,18 @@ from .providers import environment, redact, run_process
 BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
              "from verrun.proposal_runtime import worker; worker()")
 BUILD_METADATA_LIMIT = 131_072
-BUILD_METADATA = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
 
 
 def build_metadata_reader(root, names):
     """Give the built-in JVM readers a separate budget for complete build descriptors."""
     from .initialize import LIMITS, readable
+    from .technologies._jvm_coverage import is_build_descriptor
 
     allowed = set(names)
     opened = set()
 
     def read(name):
-        if (name not in allowed or not readable(name)
-                or (name.rsplit("/", 1)[-1] not in BUILD_METADATA and name != "gradle/libs.versions.toml")):
+        if name not in allowed or not readable(name) or not is_build_descriptor(name):
             return None
         if name not in opened and len(opened) >= LIMITS["names"]:
             return None

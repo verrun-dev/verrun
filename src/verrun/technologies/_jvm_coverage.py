@@ -1,0 +1,25 @@
+"""Static JVM build descriptors and their declared test report groups."""
+from pathlib import PurePosixPath
+import re
+
+REPORT_SETUP = "Configure a separate JUnit report group for "
+BUILD_METADATA = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+
+
+def is_build_descriptor(name):
+    return name.rsplit("/", 1)[-1] in BUILD_METADATA or name == "gradle/libs.versions.toml"
+
+
+def keeps_integration_enabled(check):
+    argv = check.get("argv", [])
+    if not argv or PurePosixPath(argv[0]).name not in {"mvn", "mvnw"}:
+        return False
+    return [arg for arg in argv[1:] if arg == "-DskipITs" or arg.startswith("-DskipITs=")] == ["-DskipITs=false"]
+
+
+def removes_integration_reports(accepted, proposed):
+    """Protect accepted integration coverage even when a declaration cannot be found statically."""
+    today = {check["name"]: set(check.get("reports", {}).values()) for check in proposed}
+    return any(re.search(r"(?:^|/)(?:failsafe-reports|test-results/integrationTest)/", pattern)
+               and pattern not in today[check["name"]]
+               for check in accepted if check["name"] in today for pattern in check.get("reports", {}).values())

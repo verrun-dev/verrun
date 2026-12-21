@@ -199,3 +199,18 @@ def maven_reports(projects, names):
         raise ValueError(MANUAL_MAVEN + " because no separate unit test sources were identified")
     return {**{base.replace("/", "-") + "unit": base + SUREFIRE for base in units},
             **{base.replace("/", "-") + "integration": base + FAILSAFE for base in integration}}
+
+
+def describe_coverage(names, read, found):
+    if "pom.xml" in names:
+        projects = maven_layout(names, read)
+        found.signals.append("Maven Surefire")
+        if any(project.testcontainers for project in projects.values()):
+            found.signals.append("Testcontainers dependency")
+        if any(project.failsafe for project in projects.values()):
+            found.signals.append("Maven Failsafe")
+        if any(project.skip_its == "literal" for project in projects.values()):
+            found.problem = SKIP_LITERAL
+        found.skip_override = [base + FAILSAFE for base, project in projects.items()
+                               if project.skip_its == "property"]
+        found.required.update(maven_reports(projects, names))

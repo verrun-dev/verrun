@@ -287,3 +287,13 @@ def build_profile(argv, uses=()):
     if "maven" in uses:
         return BuildProfile("maven", settings=True, virtual_home=True)
     return PROFILES.get(Path(argv[0]).name, BuildProfile(virtual_home="gradle" in uses))
+
+
+def describe_repository_coverage(names, read, coverage):
+    from .technologies import _pom, gradle
+    try:
+        _pom.describe_coverage(names, read, coverage)
+        gradle.describe_coverage(names, read, coverage)
+    except ValueError as error:
+        coverage.problem = coverage.problem or str(error)
+    return coverage
