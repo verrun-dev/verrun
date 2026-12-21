@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import copy
+from functools import cache
 from io import StringIO
 import json
 from pathlib import Path
@@ -564,25 +565,35 @@ class VerificationTest(unittest.TestCase):
                 validate_result(mapping, BASE_ID, "rereview", ())
 
 
+@cache
+def workflow_seed():
+    """Build the baseline once per test process. Each test owns a complete copy, including .git."""
+    seed = tempfile.TemporaryDirectory()
+    root = Path(seed.name)
+    for path in (PROD_PATH, TEST_PATH):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / PROD_PATH).write_text("committed\n")
+    (root / TEST_PATH).write_text(OLD_TEST)
+    (root / "AGENTS.md").write_text("fixture\n")
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "fixture"], cwd=root, check=True)
+    (root / PROD_PATH).write_text("dirty original\n")
+    (root / "consumer-tests/src").mkdir(parents=True)
+    (root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
+    # Only the public Verrun files, so the suite behaves the same in a clean checkout.
+    shutil.copytree(PROJECT / ".verrun", root / ".verrun",
+                    ignore=shutil.ignore_patterns("local", "runs", "verrun.local.toml"))
+    return seed
+
+
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
-        for path in (PROD_PATH, TEST_PATH):
-            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / PROD_PATH).write_text("committed\n")
-        (self.root / TEST_PATH).write_text(OLD_TEST)
-        (self.root / "AGENTS.md").write_text("fixture\n")
-        self.git("init", "--quiet")
-        self.git("add", ".")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
-        (self.root / PROD_PATH).write_text("dirty original\n")
-        (self.root / "consumer-tests/src").mkdir(parents=True)
-        (self.root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
-        # Only the public Verrun files, so the suite behaves the same in a clean checkout.
-        shutil.copytree(PROJECT / ".verrun", self.root / ".verrun",
-                        ignore=shutil.ignore_patterns("local", "runs", "verrun.local.toml"))
+        shutil.copytree(workflow_seed().name, self.root, dirs_exist_ok=True)
         self.providers = FakeProviders()
         self.quality = FakeQuality()
         self.cfg = copy.deepcopy(CFG)
