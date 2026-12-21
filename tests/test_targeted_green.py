@@ -1,0 +1,243 @@
+"""Exercise candidate verification with fresh reports from a synthetic build executor."""
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.build_execution import BuildPermit, LocalExecution, OPERATIONS, setup_digest
+from verrun.core import Blocked, State, load_config, read_manifest
+from verrun.providers import ProcessFailure, ProcessResult
+from verrun.quality import Quality
+from verrun.targeted_green import failure, selected_file
+from verrun.workflow import Workflow
+
+
+SOURCE = "src/calc.py"
+TEST = "tests/test_calc.py"
+FIXED = "value = 1\n"
+FOCUSED = "TARGETED-GREEN"
+MAVEN_UNAVAILABLE = (
+    "[ERROR] Failed to execute goal on project calc: Could not resolve dependencies for project x:calc:jar:1: "
+    "Could not transfer artifact x:tool:jar:1 from/to central: Connection refused -> [Help 1]"
+)
+
+
+class TargetedGreenTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        for name in (SOURCE, TEST):
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).write_text("value = 0\n")
+        cfg = load_config(Path(__file__).parent / "fixtures/python-project/.verrun/verrun.toml", include_local=False)
+        task = {"id": "F001", "directory": ".verrun/local/tasks/F001"}
+        local = root / cfg["verrun"]["local_directory"]
+        state = State(local / "F001", task)
+        fingerprint, manifest = read_manifest(root, [SOURCE, TEST])
+        baseline = dict(commit="a" * 40, fingerprint=fingerprint, manifest=manifest, untracked=[])
+        state.data.update(baseline=baseline, task_hash="spec", stage="RED_VERIFICATION",
+                          refinement=dict(outcome="ready", risk="low", verification="red", red_suite="test_calc",
+                                          test_files=[TEST], implementation_files=[SOURCE]),
+                          edits={TEST: "regression = True\n"})
+        self.permit = BuildPermit(root, task["id"], setup_digest(cfg), "command")
+        self.execution = LocalExecution(root / "scratch")
+        self.quality = Quality(cfg, root=root, task_id=task["id"], permit=self.permit, execution=self.execution)
+        self.flow = Workflow(root, cfg, task, state, Mock(), self.quality)
+        self.flow.diff_text = Mock(return_value="candidate diff")
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+        self.approve()
+        state.save()
+        self.enterContext(patch("verrun.workflow.identity", return_value=baseline))
+        self.enterContext(patch.object(self.execution, "runtime_identity",
+                                       return_value=[{"python3": [sys.executable, 1]}, {}]))
+        self.enterContext(patch.object(self.execution, "run", side_effect=self.report))
+        self.calls = []
+        self.outcome = "passed"
+        self.flow.implement("RED_VERIFICATION")
+        self.assertEqual(self.flow.data["stage"], "IMPLEMENTATION")
+        self.flow.data["edits"][SOURCE] = FIXED
+        self.flow.data["stage"] = "GREEN_VERIFICATION"
+        self.calls.clear()
+
+    def approve(self):
+        self.flow.data["approvals"]["baseline"] = {"binding": self.flow.approval_value("baseline")}
+
+    def report(self, argv, cwd, *, label, **options):
+        self.calls.append((label, cwd.name))
+        if label == "mvn-version":
+            return ProcessResult(argv, 0, 0, "Apache Maven", "")
+        if label == "PREPARE":
+            return ProcessResult(argv, 1, 0, "", "dependency cache unavailable")
+        if label.startswith("DIFF-"):
+            return ProcessResult(argv, 3 if self.outcome == "bad diff" else 0, 0, "", "")
+        red = label == "TEST-RED"
+        focused = label == FOCUSED
+        if focused:
+            self.assertEqual((cwd / SOURCE).read_text(), FIXED)
+            self.assertEqual((cwd / TEST).read_text(), "regression = True\n")
+            self.assertEqual(argv[-1], TEST)
+            self.assertFalse((cwd / "build/red.xml").exists())
+            if self.outcome == "compiler":
+                return ProcessResult(argv, 1, 0, "", "compile failed")
+            if self.outcome == "timeout":
+                raise ProcessFailure("timeout", label)
+            if self.outcome == "refused":
+                raise Blocked("executor refused focused check")
+            if self.outcome == "maven unavailable":
+                return ProcessResult(argv, 1, 0, "", MAVEN_UNAVAILABLE)
+            if self.outcome == "dotnet unavailable":
+                return ProcessResult(argv, 1, 0, "", "error NU1301: Unable to load the service index")
+        if label == "UNITTEST":
+            self.assertFalse((cwd / "build/red.xml").exists(), "focused build output leaked into full GREEN")
+        path = cwd / "build" / ("red.xml" if red or focused else "tests.xml")
+        path.parent.mkdir(exist_ok=True)
+        failure = red or (focused and self.outcome == "failure")
+        error = focused and self.outcome == "error"
+        if focused and self.outcome == "invalid":
+            path.write_text("<testsuite")
+        elif focused and self.outcome == "empty":
+            path.write_text('<testsuite name="test_calc" tests="0" errors="0" failures="0"/>')
+        else:
+            problem = ('<failure type="AssertionError" message="[F001 regression] wrong sum"/>' if failure else
+                       '<error type="RuntimeError" message="unexpected error"/>' if error else "")
+            path.write_text(
+                f'<testsuite name="test_calc" tests="2" errors="{int(error)}" failures="{int(failure)}">'
+                '<testcase classname="Calc" name="test_existing"/>'
+                f'<testcase classname="Calc" name="test_sum">{problem}</testcase></testsuite>')
+        return ProcessResult(argv, int(red or error or (focused and self.outcome == "invalid")), 0, "", "")
+
+    def test_parsed_failure_stops_for_owner_before_full_green_or_model_retry(self):
+        self.outcome = "failure"
+        with patch.object(self.flow, "prepare"), \
+                self.assertRaisesRegex(Blocked, r"TARGETED-GREEN.*resume F001.*targeted-green"):
+            self.flow.advance(stop="FINAL_REVIEW")
+        self.assertEqual([label for label, _ in self.calls], ["DIFF-1", "DIFF-2", FOCUSED])
+        record = self.flow.data["gates"][-1]
+        self.assertEqual((record["gate"], record["tests"], record["failures"], record["exit_code"]),
+                         (FOCUSED, 2, 1, 0))
+        self.assertNotIn("environment_failure", record)
+        self.assertEqual(json.loads(self.flow.state.file.read_text())["gates"][-1], record)
+        self.assertFalse(record["passed"])
+        self.assertFalse(self.flow.data.get("verified_candidate"))
+        self.assertEqual(self.flow.data["corrections"], 0)
+        self.assertEqual(self.flow.providers.mock_calls, [])
+        evidence = self.flow.state.directory / record["evidence"]
+        self.assertTrue((evidence / "targeted-green/reports/red.xml").is_file())
+        self.assertFalse((evidence / "baseline-inventory").exists())
+        self.assertFalse((evidence / "negative-red").exists())
+
+    def test_parsed_test_errors_also_stop_early(self):
+        self.outcome = "error"
+        records = self.flow.quality_run("green")
+        self.assertEqual((records[-1]["gate"], records[-1]["failures"], records[-1]["errors"]), (FOCUSED, 0, 1))
+        self.assertNotIn("environment_failure", records[-1])
+        self.assertNotIn("UNITTEST", [label for label, _ in self.calls])
+
+    def test_build_environment_failure_with_no_selected_tests_stops_without_a_model_retry(self):
+        quality = self.flow.cfg["quality"]
+        rule = quality["red"]
+        evidence_paths = set()
+        for outcome, changes, log, output in (
+            ("maven unavailable", {"argv": ["mvn", "test", "-Dtest", "{test_file}"], "uses": ["maven"]},
+             FOCUSED, MAVEN_UNAVAILABLE),
+            ("dotnet unavailable", {"argv": ["dotnet", "test", "{test_file}"]}, FOCUSED, "error NU1301"),
+            ("prepare unavailable", {}, "PREPARE", "dependency cache unavailable"),
+        ):
+            with self.subTest(outcome=outcome):
+                self.outcome = outcome
+                self.calls.clear()
+                with patch.dict(rule, changes), patch.dict(quality, {"prepare": [
+                    {"name": "PREPARE", "argv": ["install"]}] if log == "PREPARE" else []}):
+                    self.quality.permit = replace(self.permit, setup_digest=setup_digest(self.flow.cfg))
+                    self.approve()
+                    with patch.object(self.flow, "prepare"), self.assertRaisesRegex(
+                            Blocked, r"Build environment.*resume F001.*targeted-green") as blocked:
+                        self.flow.advance(stop="FINAL_REVIEW")
+                expected = ["DIFF-1", "DIFF-2"]
+                if outcome == "maven unavailable":
+                    expected.append("mvn-version")
+                self.assertEqual([label for label, _ in self.calls], [*expected, log])
+                record = self.flow.data["gates"][-1]
+                self.assertTrue(record["environment_failure"])
+                self.assertEqual(record["tests"], 0)
+                self.assertFalse(record["passed"])
+                self.assertEqual(json.loads(self.flow.state.file.read_text())["gates"][-1], record)
+                folder = "targeted-green/prepare" if log == "PREPARE" else "targeted-green"
+                self.assertEqual(record["targeted_evidence"], folder)
+                self.assertIn(self.flow.shown(record["evidence"] + "/" + folder), str(blocked.exception))
+                self.assertNotIn(record["evidence"], evidence_paths)
+                evidence_paths.add(record["evidence"])
+                evidence = self.flow.state.directory / record["evidence"] / folder
+                self.assertIn(output, (evidence / f"{log}.stderr.log").read_text())
+                self.assertFalse((evidence / "reports").exists())
+                self.assertEqual(self.flow.data["stage"], "GREEN_VERIFICATION")
+                self.assertEqual(self.flow.data["corrections"], 0)
+                self.assertEqual(self.flow.providers.mock_calls, [])
+
+    def test_executor_refusal_is_propagated(self):
+        self.outcome = "refused"
+        with self.assertRaisesRegex(Blocked, "executor refused focused check"):
+            self.flow.quality_run("green")
+        self.assertEqual([label for label, _ in self.calls], ["DIFF-1", "DIFF-2", FOCUSED])
+
+    def test_focused_java_probe_requires_build_permission(self):
+        quality = self.flow.cfg["quality"]
+        with patch.dict(quality["red"], java=21), patch("verrun.targeted_green.java_runtimes") as probe:
+            self.quality.permit = replace(self.permit, setup_digest=setup_digest(self.flow.cfg),
+                                          allowed_operations=OPERATIONS - {"probe"})
+            with self.assertRaisesRegex(Blocked, "does not cover probe"):
+                failure(self.quality, self.flow.task, self.flow.root, self.flow.state.directory / "java-evidence")
+        probe.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_success_and_indeterminate_outcomes_keep_full_inventory_and_negative_red(self):
+        for index, outcome in enumerate(("passed", "compiler", "timeout", "invalid", "empty")):
+            with self.subTest(outcome=outcome):
+                self.outcome = outcome
+                self.flow.data["quality_checkpoints"] = {}
+                self.calls.clear()
+                record = self.flow.quality_run("green")[-1]
+                self.assertTrue(record["passed"])
+                self.assertEqual(self.calls[:3], [("DIFF-1", "candidate"), ("DIFF-2", "candidate"),
+                                                  (FOCUSED, "targeted")])
+                expected = [("UNITTEST", "candidate"), ("TEST-RED", "negative")]
+                if index == 0:
+                    expected.append(("UNITTEST", "inventory-baseline"))
+                self.assertCountEqual(self.calls[3:], expected)
+                self.assertEqual(record["baseline_inventory"]["reduced"], [])
+                self.assertEqual(record["negative_red"]["accepted"], 1)
+                self.assertEqual(set(self.quality.inventories), {"UNITTEST-tests"})
+
+    def test_invalid_diff_stops_before_focused_execution(self):
+        self.outcome = "bad diff"
+        self.flow.quality_run("green")
+        self.assertEqual([label for label, _ in self.calls], ["DIFF-1", "DIFF-2"])
+
+    def test_selector_must_identify_one_file_and_be_used_in_the_command(self):
+        task, rule = self.flow.task, self.flow.cfg["quality"]["red"]
+        self.assertEqual(selected_file(task, rule), TEST)
+        self.assertIsNone(selected_file(dict(task, test_files=[TEST, "other/test_calc.py"]), rule))
+        self.assertIsNone(selected_file(task, dict(rule, argv=["go", "test", "./..."])))
+
+    def test_legacy_caller_without_permit_keeps_full_green_and_negative_red(self):
+        self.quality.permit = None
+        record = self.flow.quality_run("green")[-1]
+        self.assertTrue(record["passed"])
+        self.assertEqual(record["negative_red"]["accepted"], 1)
+        self.assertNotIn(FOCUSED, [label for label, _ in self.calls])
+
+    def test_permit_without_red_cannot_start_the_focused_command(self):
+        self.quality.permit = replace(self.permit, allowed_operations=OPERATIONS - {"red"})
+        with self.assertRaisesRegex(Blocked, "does not cover red"):
+            self.flow.quality_run("green")
+        self.assertNotIn(FOCUSED, [label for label, _ in self.calls])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,12 +5,12 @@ import shutil
 import tempfile
 import threading
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path
-from . import baseline_cache, checkpoints
+from . import baseline_cache, checkpoints, targeted_green
 from . import progress
 from .intake import declared_suite
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
-from .quality import Quality, red_file, red_file_new, required
+from .quality import Quality, ignore_build_outputs, red_file, red_file_new, required
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
 BUILTIN_GREEN = Quality.green
@@ -252,6 +252,30 @@ class Verification:
         require(tests == expected, "Negative RED found an unapproved difference in the GREEN tests")
         return self.tests_in_red()
 
+    def focused_green(self, work, directory, evidence):
+        permit = self.quality.permit
+        rule = self.cfg["quality"].get("red") or {}
+        if (permit is None or not {"red", "check"} <= permit.allowed_operations
+                or not self.data["approvals"].get("baseline") or not self.has_approval("baseline")):
+            return None
+        selected = targeted_green.selected_file(self.task, rule)
+        if not selected or not safe_path(work, selected).is_file():
+            return None
+        # This is a candidate check that runs the RED command, so it needs both permissions.
+        quality = self.quality.subrun()
+        self.require_build(quality, "red")
+        self.require_build(quality, "check")
+        focused = directory / "targeted"
+        folders = self.cfg["quality"]["build_directories"]
+        names = set(self.data["baseline"]["manifest"]) | set(self.data["edits"])
+        shutil.copytree(work, focused, symlinks=True, ignore=ignore_build_outputs(work, folders))
+        before = read_manifest(focused, names)[1]
+        failure = targeted_green.failure(quality, self.task, focused, evidence / targeted_green.EVIDENCE)
+        changed, written = tree_changes(focused, names, before, folders)
+        require(not changed, "Focused GREEN command changed candidate files")
+        require(not written, "Focused GREEN command wrote files outside build outputs")
+        return failure
+
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         options = self.cfg["quality"]
         if isinstance(self.quality, Quality):
@@ -352,8 +376,15 @@ class Verification:
                     check_snapshot()
                     return results
 
-                records = (candidate() if made and not all(r["passed"] for r in made[0])
-                           else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
+                if made and not all(r["passed"] for r in made[0]):
+                    records = candidate()
+                else:
+                    stop = None
+                    if native and not characterisation and accepted and self.quality.permit:
+                        stop = self.focused_green(work, directory, evidence)
+                        check_snapshot()
+                    records = ([*made[0], stop] if stop
+                               else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
