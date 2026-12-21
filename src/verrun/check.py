@@ -13,7 +13,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from . import baseline_cache, checkpoints, readiness, ui
+from . import baseline_cache, checkpoints, initialize, readiness, ui, verification_coverage
 from .build_execution import setup_digest
 from .cli import cli
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
@@ -170,6 +170,8 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
              "checks": [], "changed_source_files": [], "written_outside_build_directories": [], "stopped": None,
              "red": RED, "logs": None, "seconds": 0.0, "passed": False, "readiness": None}
     if found["source_problem"]:
+        found["verification_coverage"] = verification_coverage.Coverage().describe("UNVERIFIED",
+                                                                                  found["source_problem"])
         return found
     home = safe_path(local, FOLDER)
     home.mkdir(parents=True, exist_ok=True)
@@ -182,16 +184,23 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
         try:
             snapshot(root, work, base)
             require(source_identity(root, cfg) == base, "Source changed during copying")
+            copied = {name for name, info in base["manifest"].items() if info["kind"] != "M"}
+            coverage = verification_coverage.repository(work, copied.union(initialize.candidates(root)))
+            setup_problem = coverage.setup_problem(options["checks"])
             quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1],
                                   subrun=quality.subrun() if quality is not None else None)
-            key = inventory_key(root, cfg, base, quality)
+            key = None if setup_problem else inventory_key(root, cfg, base, quality)
             checks = {check["name"]: check for check in options["checks"]}
-            try:
-                with redirect_stdout(ui.progress_stream(quiet)):
-                    records = quality.green({"production_changed": True}, work, evidence, Path(temporary) / "none", {})
-            except VerrunError as error:
-                # A check that could not finish, or a report that could not be read: the checks before it are kept.
-                records, found["stopped"] = quality.finished, str(error)
+            records = []
+            if setup_problem:
+                found["stopped"] = setup_problem
+            else:
+                try:
+                    with redirect_stdout(ui.progress_stream(quiet)):
+                        records = quality.green({"production_changed": True}, work, evidence, Path(temporary) / "none", {})
+                except VerrunError as error:
+                    # Keep completed checks when a later command or report could not be read.
+                    records, found["stopped"] = quality.finished, str(error)
             # Preparation can stop the build before the first named check. Retain its failure so that
             # the previous passing readiness record cannot outlive a failed run on the same source.
             for record in records:
@@ -200,6 +209,10 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                     break
             found["checks"] = [entry(record, checks[record["gate"]], evidence, quality.suite_names) for record in records
                                if record["gate"] in checks]
+            evidence_problem = None if setup_problem else verification_coverage.evidence_problem(
+                coverage, found["checks"], checks)
+            if evidence_problem and all(item["passed"] for item in found["checks"]):
+                found["stopped"] = found["stopped"] or evidence_problem
             try:
                 quality.compare(work)
             except VerrunError as error:
@@ -220,6 +233,10 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     found["seconds"] = round(time.monotonic() - started, 1)
     found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
         found["stopped"] or found["changed_source_files"] or found["written_outside_build_directories"])
+    reported = any(verification_coverage.clean_group(group)
+                   for item in found["checks"] for group in item.get("groups", ()))
+    status = "MANUAL CONFIGURATION" if setup_problem else "VERIFIED" if found["passed"] and reported else "UNVERIFIED"
+    found["verification_coverage"] = coverage.describe(status, setup_problem or evidence_problem)
     if base["commit"] and (found["checks"] or found["stopped"]):
         written = readiness.write(local, cfg, base, found, began, readiness.moment())
         found["readiness"] = written.relative_to(root).as_posix()
@@ -269,7 +286,10 @@ def check_lines(item, *, badges=False):
 
 
 def text(found):
-    lines = ["", ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
+    lines = [""]
+    if coverage := found.get("verification_coverage"):
+        lines += [verification_coverage.text(coverage), ""]
+    lines += [ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
              f"  {found['source_files']} files copied" if not found["source_problem"] else
              "  NOT USABLE · " + found["source_problem"]]
     if found["source_problem"]:

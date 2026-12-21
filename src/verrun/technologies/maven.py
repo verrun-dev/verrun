@@ -2,10 +2,10 @@
 import json
 import re
 
-from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classification,
+from verrun.proposal_common import (ROOT_FILES, array, classification,
                                    existing, header, report_lines, starter_documents)
-from verrun.technologies._pom import project_metadata
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._pom import SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, maven_layout, maven_reports
 
 __all__ = ["recognise"]
 ORDER = 10
@@ -101,60 +101,31 @@ def starter(project, about):
     return own, files
 
 
-def unsupported_tests(inventory, modules):
-    """The automatic check collects Surefire reports at one level only."""
-    declared = set(modules)
-    for name in inventory:
-        if not name.endswith(tuple(JVM)):
-            continue
-        path = name
-        if declared:
-            module, _, path = name.partition("/")
-            if module not in declared:
-                continue
-        elif not path.startswith("src/"):
-            continue
-        if path.startswith("src/it/") or "/src/it/" in path or "/src/test/" in path:
-            return True
-    return False
-
-
 def recognise(root, names, read, project, tracked):
     if "pom.xml" not in names:
         return None
-    pom = read("pom.xml")
-    if pom is None:
-        return "its pom.xml could not be read as text"
-    if CUT.search(pom):
-        return TOO_LONG.format(name="pom.xml")
+    build = getattr(names, "_read_build", read)
+    candidates = set(names)
+    inventory = set(names if tracked is None else tracked)
+
+    def read_pom(name):
+        descriptor = root / name
+        if "/" in name and (descriptor.parent.is_symlink() or descriptor.is_symlink() or not descriptor.is_file()):
+            return None
+        return build(name)
+
     try:
-        metadata = project_metadata(pom)
+        projects = maven_layout(candidates & inventory, read_pom)
+        skips = {metadata.skip_its for metadata in projects.values()}
+        if "literal" in skips:
+            return SKIP_LITERAL
+        if "property" in skips:
+            return SKIP_PROPERTY
+        enterprise = maven_reports(projects, inventory)
     except ValueError as error:
         return str(error)
-    if metadata.failsafe:
-        return "Maven Failsafe is bound in pom.xml and needs manual report configuration"
+    metadata = projects[""]
     modules = metadata.modules
-    inventory = set(names if tracked is None else tracked)
-    for module in modules:
-        folder = root / module
-        descriptor = folder / "pom.xml"
-        if folder.is_symlink() or descriptor.is_symlink() or not descriptor.is_file():
-            return "its Maven modules are not folders at the top of the repository"
-        name = f"{module}/pom.xml"
-        if name not in inventory or (child := read(name)) is None:
-            return "a declared Maven module needs a readable pom.xml in the project inventory"
-        if CUT.search(child):
-            return TOO_LONG.format(name=name)
-        try:
-            child_metadata = project_metadata(child)
-            if child_metadata.failsafe:
-                return f"Maven Failsafe is bound in {name} and needs manual report configuration"
-            if child_metadata.modules:
-                return "nested Maven modules need explicit test reports"
-        except ValueError:
-            return "a Maven module has an unsupported pom.xml"
-    if unsupported_tests(inventory, modules):
-        return "nested Maven tests or integration tests need explicit reports"
     bases = [module + "/" for module in modules] or [""]
     tests, extensions, tested = jvm_sources(names, tracked, modules)
     if not tests:
@@ -163,7 +134,9 @@ def recognise(root, names, read, project, tracked):
     version, tag = metadata.version, metadata.property_name
     java = [f"java = {version}"] if version else []
     assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
-    reports = "target/surefire-reports/TEST-*.xml"
+    reports = SUREFIRE
+    green_reports = ([f"reports.{json.dumps(label)} = {json.dumps(pattern)}"
+                      for label, pattern in enterprise.items()] if enterprise else report_lines(tested, reports))
     red = ["mvn", "-B", "-ntp", *(["-pl", "{module}"] if modules else []), "clean", "test", "-Dtest={class}"]
     verify = ["mvn", "-B", "-ntp", "clean", "verify"]
     untested = [module for module in modules if module not in tested]
@@ -177,7 +150,7 @@ def recognise(root, names, read, project, tracked):
         'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "MAVEN"', f"argv = {array(verify)}", *java, 'uses = ["maven"]',
-        *report_lines(tested, reports), "",
+        *green_reports, "",
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
@@ -189,9 +162,13 @@ def recognise(root, names, read, project, tracked):
                 (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
-    if untested:
+    if untested and not enterprise:
         evidence.append(f"no test files under src/test in {', '.join(untested)}: they write no report, so reports "
                         "names none of them; a module needs a line under reports once it gets its first test")
+    if enterprise:
+        evidence.append("Maven Failsafe is bound to the verify lifecycle and writes separate integration test reports")
+    if any(project.testcontainers for project in projects.values()):
+        evidence.append("The Maven build declares a Testcontainers dependency")
     if said:
         evidence.append(said)
     return {"shape": "a Maven project", "text": "\n".join(lines) + "\n", "evidence": evidence,

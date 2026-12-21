@@ -84,6 +84,15 @@ def without_comments(text):
     return re.sub(rf"({STRING})|//[^\n]*|/\*.*?\*/", lambda found: found.group(1) or "", text, flags=re.S)
 
 
+def gradle_signals(scripts, names):
+    text = "\n".join(without_comments(script) for script in scripts)
+    named_task = r"""\b(?:register|create|named|task)\s*(?:<[^<>\n]+>\s*)?\(?\s*["']integrationTest["']"""
+    integration = bool(re.search(r"\bintegrationTest\b", blanked(text)) or
+                       re.search(named_task, text) or
+                       any(re.search(r"(?:^|/)src/integrationTest/", name) for name in names))
+    return integration, bool(re.search(r"\borg\.testcontainers\b", text))
+
+
 def blanked(text):
     """A script with what is inside every quoted text replaced by spaces: where a statement stands, and what is
     code, can then be read without reading into a name or a pattern."""
@@ -156,6 +165,7 @@ def recognise(root, names, read, project, tracked):
     if len(settings) > 1 or len(builds) > 1:
         return f"it has both {' and '.join(settings if len(settings) > 1 else builds)} at the top of the repository"
     known = names if tracked is None else tracked
+    read = getattr(names, "_read_build", read)
     missing = [name for name in GRADLE_WRAPPER if not (root / name).is_file()
                or (tracked is not None and name not in tracked)]
     installed = bool(missing) and uses_installed_gradle(root, names, read, known)
@@ -188,6 +198,9 @@ def recognise(root, names, read, project, tracked):
     if cut:
         return TOO_LONG.format(name=cut)
     texts = "\n".join(without_comments(text) for text in read_whole.values())
+    integration, containers = gradle_signals([script, *read_whole.values()], known)
+    if integration:
+        return "Gradle integrationTest needs manual configuration for the task and for separate unit and integration reports"
     if re.search(r"multiplatform", texts, re.I) or any(re.search(r"(^|/)src/common(Main|Test)/", n) for n in names):
         return "it is a Kotlin Multiplatform project, which has other test tasks and source folders"
     if re.search(r"com\.android\b|^[ \t]*android\s*\{", texts, re.M) or any(
@@ -249,5 +262,7 @@ def recognise(root, names, read, project, tracked):
                 "another place, such as config/, must be added there"]
     if said:
         evidence.append(said)
+    if containers:
+        evidence.append("The Gradle build declares a Testcontainers dependency")
     return {"shape": "a Gradle project", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(verify)]}

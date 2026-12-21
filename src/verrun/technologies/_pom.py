@@ -1,7 +1,10 @@
 """Read literal build metadata without evaluating Maven profiles or fetching XML resources."""
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 import re
 from xml.etree import ElementTree as ET
+
+from verrun.proposal_common import CUT, TOO_LONG
 
 
 @dataclass(frozen=True)
@@ -10,6 +13,82 @@ class Project:
     version: int | None = None
     property_name: str | None = None
     failsafe: bool = False
+    skip_its: str | None = None
+    testcontainers: bool = False
+    coordinates: tuple[str, ...] = ()
+    skip_property: str = "false"
+    managed_failsafe: bool = False
+
+
+FAILSAFE_PLUGIN = "maven-failsafe-plugin"
+SUREFIRE_PLUGIN = "maven-surefire-plugin"
+PHASES = ("validate initialize generate-sources process-sources generate-resources process-resources compile "
+          "process-classes generate-test-sources process-test-sources generate-test-resources process-test-resources "
+          "test-compile process-test-classes test prepare-package package pre-integration-test integration-test "
+          "post-integration-test verify").split()
+
+
+def plugins(root, path, artifact):
+    return [plugin for plugin in root.findall(path)
+            if plugin.findtext("artifactId", "").strip() == artifact
+            and plugin.findtext("groupId", "org.apache.maven.plugins").strip() == "org.apache.maven.plugins"]
+
+
+def failsafe_settings(root, skip_property, inherited_management):
+    path = "build/plugins/plugin"
+    management = "build/pluginManagement/plugins/plugin"
+    active = plugins(root, path, FAILSAFE_PLUGIN)
+    managed = plugins(root, management, FAILSAFE_PLUGIN)
+    problem = "Maven Failsafe bindings need manual report configuration"
+    for profile in root.findall("profiles/profile"):
+        if (plugins(profile, path, FAILSAFE_PLUGIN) or (active and plugins(profile, management, FAILSAFE_PLUGIN))
+                or (active and profile.find("properties/skipITs") is not None)):
+            raise ValueError(problem + " because Maven profiles may change them")
+    if not active:
+        return False, None
+    if inherited_management:
+        raise ValueError(problem + " because the reactor parent declares Failsafe in pluginManagement")
+    if len(active) > 1 or len(managed) > 1:
+        raise ValueError(problem)
+    plugin = active[0]
+    managed_plugin = managed[0] if managed else ET.Element("plugin")
+    parent_executions = managed_plugin.findall("executions/execution")
+    executions = plugin.findall("executions/execution")
+    if executions and parent_executions:
+        raise ValueError(problem + " because pluginManagement also declares executions")
+    executions = executions or parent_executions
+    plugin_skip = plugin.findtext("configuration/skipITs", managed_plugin.findtext("configuration/skipITs"))
+    bound, skips = set(), set()
+    for execution in executions:
+        goals = {goal.text.strip() for goal in execution.findall("goals/goal") if goal.text}
+        goals &= {"integration-test", "verify"}
+        if not goals:
+            continue
+        phase = execution.findtext("phase")
+        if phase is not None and phase.strip() not in PHASES:
+            raise ValueError(problem + " because an execution phase is outside the known verify lifecycle")
+        bound.update(goals)
+        if "integration-test" in goals:
+            setting = execution.findtext("configuration/skipITs", plugin_skip)
+            value = setting.strip() if setting is not None else "${skipITs}"
+            if value == "${skipITs}":
+                value = skip_property
+                origin = "property"
+            else:
+                origin = "literal"
+            if value.lower() == "true":
+                skips.add(origin)
+            elif value.lower() != "false":
+                raise ValueError(problem + " because skipITs is computed")
+    if not bound:
+        return False, None
+    if bound != {"integration-test", "verify"}:
+        raise ValueError(problem + " because both integration-test and verify must be bound")
+    report_plugins = [plugin, managed_plugin, *plugins(root, path, SUREFIRE_PLUGIN),
+                      *plugins(root, management, SUREFIRE_PLUGIN)]
+    if any(item.find(".//configuration/reportsDirectory") is not None for item in report_plugins):
+        raise ValueError(problem + " because a report directory is customised")
+    return True, "literal" if "literal" in skips else "property" if skips else None
 
 
 class _ProjectTree(ET.TreeBuilder):
@@ -17,7 +96,12 @@ class _ProjectTree(ET.TreeBuilder):
         raise ValueError("its pom.xml declares a document type")
 
 
-def project_metadata(text):
+def coordinates(element, parent=None):
+    return tuple(element.findtext(key, parent.findtext(key, "") if parent is not None else "").strip()
+                 for key in ("groupId", "artifactId", "version"))
+
+
+def project_metadata(text, reactor=None):
     """Return literal root declarations or refuse an ambiguous module inventory."""
     try:
         root = ET.fromstring(text, parser=ET.XMLParser(target=_ProjectTree()))
@@ -26,25 +110,92 @@ def project_metadata(text):
     if root.tag not in ("project", "{http://maven.apache.org/POM/4.0.0}project"):
         raise ValueError("its pom.xml does not have a supported project root")
     ns = root.tag.removesuffix("project")
-    if root.find(f"{ns}profiles/{ns}profile/{ns}modules") is not None:
+    if ns:
+        for item in root.iter():
+            item.tag = item.tag.removeprefix(ns)
+    if root.find("profiles/profile/modules") is not None:
         raise ValueError("its Maven profiles may change the module list")
     modules = {}
-    for item in root.findall(f"{ns}modules/{ns}module"):
+    for item in root.findall("modules/module"):
         name = (item.text or "").strip()
         # One literal folder is also one -pl argument. Reject options, lists and selectors.
         if len(item) or not re.fullmatch(r"\w[\w.-]*", name) or name in modules:
             raise ValueError("its Maven modules are not folders at the top of the repository")
         modules[name] = None
-    failsafe = False
-    for plugin in root.findall(f"{ns}build/{ns}plugins/{ns}plugin"):
-        group = plugin.findtext(f"{ns}groupId", "org.apache.maven.plugins").strip()
-        artifact = plugin.findtext(f"{ns}artifactId", "").strip()
-        if group == "org.apache.maven.plugins" and artifact == "maven-failsafe-plugin":
-            goals = plugin.findall(f"{ns}executions/{ns}execution/{ns}goals/{ns}goal")
-            if any((goal.text or "").strip() in ("integration-test", "verify") for goal in goals):
-                failsafe = True
+    parent = root.find("parent")
+    inherits = (reactor is not None and parent is not None and all(reactor.coordinates)
+                and coordinates(parent) == reactor.coordinates
+                and parent.findtext("relativePath", "../pom.xml").strip() in {"..", "../", "../pom.xml"})
+    skip_property = root.findtext("properties/skipITs", reactor.skip_property if inherits else "false").strip()
+    failsafe, skip_its = failsafe_settings(root, skip_property, inherits and reactor.managed_failsafe)
+    testcontainers = any(dependency.findtext("groupId", "").strip() == "org.testcontainers"
+                         for dependency in root.findall("dependencies/dependency")
+                         + root.findall("profiles/profile/dependencies/dependency"))
+    version, property_name = None, None
     for tag in ("maven.compiler.release", "java.version", "maven.compiler.target"):
-        value = root.findtext(f"{ns}properties/{ns}{tag}", "").strip()
+        value = root.findtext(f"properties/{tag}", "").strip()
         if value.isascii() and value.isdecimal() and len(value) <= 3 and int(value) >= 11:
-            return Project(tuple(modules), int(value), tag, failsafe)
-    return Project(tuple(modules), failsafe=failsafe)
+            version, property_name = int(value), tag
+            break
+    return Project(tuple(modules), version, property_name, failsafe, skip_its, testcontainers,
+                   coordinates(root, parent), skip_property,
+                   bool(plugins(root, "build/pluginManagement/plugins/plugin", FAILSAFE_PLUGIN)))
+
+
+SUREFIRE = "target/surefire-reports/TEST-*.xml"
+FAILSAFE = "target/failsafe-reports/TEST-*.xml"
+SKIP_PROPERTY = ("Maven Failsafe has skipITs=true. Review and explicitly approve -DskipITs=false "
+                 "in the Maven verification command to enable integration tests")
+SKIP_LITERAL = "Maven Failsafe has a literal skipITs=true. Review the POM and enable integration tests"
+MANUAL_MAVEN = "Maven Failsafe is bound and needs manual report configuration"
+
+
+def descriptor(read, name):
+    text = read(name)
+    if text is None:
+        raise ValueError(f"its {name} could not be read as text")
+    if CUT.search(text):
+        raise ValueError(TOO_LONG.format(name=name))
+    return text
+
+
+def maven_layout(names, read):
+    root = project_metadata(descriptor(read, "pom.xml"))
+    projects = {"": root}
+    for module in root.modules:
+        name = f"{module}/pom.xml"
+        if name not in names:
+            raise ValueError("a declared Maven module needs a readable pom.xml in the project inventory")
+        child = project_metadata(descriptor(read, name), reactor=root)
+        if child.modules:
+            raise ValueError("nested Maven modules need explicit test reports")
+        projects[f"{module}/"] = child
+    return projects
+
+
+def module_tests(names, base, directory):
+    prefix = base + directory
+    return [name[len(prefix):] for name in names if name.startswith(prefix) and name.endswith((".java", ".kt"))]
+
+
+def maven_reports(projects, names):
+    """An enterprise check needs separate reports, including each reactor module that has unit tests."""
+    integration = [base for base, project in projects.items() if project.failsafe]
+    bases = list(projects)[1:] or [""]
+    for base in bases:
+        nested = base and any("/src/it/" in path or "/src/test/" in path
+                              for path in names if path.startswith(base) and not path[len(base):].startswith("src/")
+                              and path.endswith((".java", ".kt")))
+        if nested or (base not in integration and module_tests(names, base, "src/it/")):
+            raise ValueError("nested Maven tests or integration tests need explicit reports")
+    if not integration:
+        return {}
+    if len(projects) > 1 and "" in integration:
+        raise ValueError(MANUAL_MAVEN + " because a reactor root may pass executions to its modules")
+    units = [base for base in bases if any(
+        base not in integration or not re.fullmatch(r"(?:IT.*|.*IT|.*ITCase)\.(?:java|kt)", PurePosixPath(path).name)
+        for path in module_tests(names, base, "src/test/"))]
+    if not units:
+        raise ValueError(MANUAL_MAVEN + " because no separate unit test sources were identified")
+    return {**{base.replace("/", "-") + "unit": base + SUREFIRE for base in units},
+            **{base.replace("/", "-") + "integration": base + FAILSAFE for base in integration}}

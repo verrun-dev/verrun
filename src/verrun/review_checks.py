@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from typing import NamedTuple
 
-from . import initialize, ui
+from . import initialize, ui, verification_coverage
 from .cli import cli
 from .core import atomic_write
 
@@ -333,10 +333,14 @@ def _review(root, engine, ask, as_json, out):
         message = f"{SHARED} is a link: Verrun does not change a file through a link."
         out(json.dumps({"error": message}) if as_json else message)
         return 1
+    coverage = verification_coverage.repository(root, initialize.candidates(root))
     if not path.is_file() or initialize.context_only(root):
         message = (f"{SHARED} holds no accepted checks yet: run {initialize.command(root, engine)} init first, "
                    "then --review-checks.")
-        out(json.dumps({"error": message}) if as_json else message)
+        result = coverage.describe("UNVERIFIED", coverage.problem)
+        if not as_json:
+            out(verification_coverage.text(result))
+        out(json.dumps({"error": message, "verification_coverage": result}) if as_json else message)
         return 1
     expected = path.read_bytes()
     try:
@@ -345,6 +349,11 @@ def _review(root, engine, ask, as_json, out):
         message = f"{SHARED} could not be read: {error}"
         out(json.dumps({"error": message}) if as_json else message)
         return 1
+    accepted_checks = accepted.get("quality", {}).get("checks", [])
+    problem = coverage.setup_problem(accepted_checks)
+    result = coverage.describe("MANUAL CONFIGURATION" if problem else "UNVERIFIED", problem)
+    if not as_json:
+        out(verification_coverage.text(result))
     today = today_of(root, accepted, ask=ask, as_json=as_json, out=out)
     if isinstance(today, tuple):
         kind, reason, matches = today
@@ -354,6 +363,7 @@ def _review(root, engine, ask, as_json, out):
                 "reason": reason,
                 "choices": [{"shape": item["shape"], "commands": item["commands"]} for item in matches],
                 "differences": [],
+                "verification_coverage": result,
             }, indent=2))
         elif kind == "skipped":
             out(reason)
@@ -367,14 +377,24 @@ def _review(root, engine, ask, as_json, out):
         if today.startswith("no installed technology recognises"):
             message += ("\nIf you used a trusted external plugin, restore VERRUN_TECHNOLOGIES "
                         "in this shell and run init --review-checks again.")
-        out(json.dumps({"proposal": None, "reason": today, "differences": []}) if as_json else message)
+        out(json.dumps({"proposal": None, "reason": today, "differences": [],
+                        "verification_coverage": result}) if as_json else message)
         return 0
     todays = tomllib.loads(today["text"])
+    proposed_checks = todays["quality"]["checks"]
+    downgrade = coverage.setup_problem(proposed_checks)
+    if verification_coverage.removes_integration_reports(accepted_checks, proposed_checks):
+        downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
+    if downgrade:
+        message = downgrade + ". Review the build and report configuration by hand."
+        out(json.dumps({"proposal": None, "reason": message, "differences": [],
+                        "verification_coverage": result}) if as_json else message)
+        return 0
     found, kept, added = compare(accepted, todays, today["evidence"])
     plan(found, expected.decode(), today["text"])
     cfg = initialize.load_project(root, engine)
     if as_json:
-        out(json.dumps({"proposal": today["shape"], "differences": [
+        out(json.dumps({"proposal": today["shape"], "verification_coverage": result, "differences": [
             {key: item[key] for key in ("table", "key", "accepted", "today", "in_accepted", "in_today", "why", "writable")}
             for item in found], "yours_kept": [name for _, name in kept],
             "only_in_todays_proposal": [name for _, name in added]}, indent=2))

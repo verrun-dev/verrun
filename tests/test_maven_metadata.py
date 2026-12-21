@@ -109,7 +109,7 @@ class MavenMetadataTest(unittest.TestCase):
             ("<project/>", "src/it/java/ServiceIT.java", False),
             ("<project/>", "src/test/java/T.java", True),
             ("<!DOCTYPE project><project/>", "src/test/java/T.java", False),
-            ("<project>" + " " * 17000 + "</project>", "src/test/java/T.java", False),
+            ("<project>" + " " * 131_073 + "</project>", "src/test/java/T.java", False),
         ):
             with self.subTest(test=test, missing=missing, size=len(child)), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()

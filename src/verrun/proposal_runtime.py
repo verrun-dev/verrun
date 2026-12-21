@@ -19,6 +19,38 @@ from .providers import environment, redact, run_process
 
 BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
              "from verrun.proposal_runtime import worker; worker()")
+BUILD_METADATA_LIMIT = 131_072
+BUILD_METADATA = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+
+
+def build_metadata_reader(root, names):
+    """Give the built-in JVM readers a separate budget for complete build descriptors."""
+    from .initialize import LIMITS, readable
+
+    allowed = set(names)
+    opened = set()
+
+    def read(name):
+        if (name not in allowed or not readable(name)
+                or (name.rsplit("/", 1)[-1] not in BUILD_METADATA and name != "gradle/libs.versions.toml")):
+            return None
+        if name not in opened and len(opened) >= LIMITS["names"]:
+            return None
+        opened.add(name)
+        try:
+            path = safe_path(root, name)
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return None
+            with path.open("rb") as source:
+                data = source.read(BUILD_METADATA_LIMIT + 1)
+            if len(data) > BUILD_METADATA_LIMIT:
+                return f"\n[... cut at {BUILD_METADATA_LIMIT} bytes]"
+            decoded = data.decode("utf-8-sig")
+        except (OSError, VerrunError, UnicodeDecodeError):
+            return None
+        return decoded if "\0" not in decoded and redact(decoded) == decoded else None
+
+    return read
 
 
 def installed_allowlist():
@@ -87,11 +119,12 @@ def request(operation, **values):
 
 
 class _ProposalNames(list):
-    def __init__(self, names, read_indexed, indexed_regular, read_sample):
+    def __init__(self, names, read_indexed, indexed_regular, read_sample, read_build):
         super().__init__(names)
         self._read_indexed = read_indexed
         self._indexed_regular = indexed_regular
         self._read_sample = read_sample
+        self._read_build = read_build
 
 
 def worker():
@@ -156,7 +189,8 @@ def worker():
                 return None
             return text if redact(text) == text else None
 
-        names = _ProposalNames(names, lambda name: read(name, indexed=True), indexed_regular, read)
+        names = _ProposalNames(names, lambda name: read(name, indexed=True), indexed_regular, read,
+                               build_metadata_reader(root, names))
         result = _proposals(root, names, read, request["tracked"], first=operation == "proposal",
                             external=installed_recognisers(root, request.get("external", [])))
     else:
