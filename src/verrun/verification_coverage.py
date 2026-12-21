@@ -4,9 +4,6 @@ from dataclasses import dataclass, field
 
 from .evidence import DEFAULT_FORMAT
 from .build_profiles import describe_repository_coverage
-from .technologies._pom import SKIP_PROPERTY
-from .technologies._jvm_coverage import (INTEGRATION_SIGNALS, REPORT_SETUP, integration_input,
-                                         keeps_integration_enabled, removes_integration_reports)
 
 HEADING = "VERRUN · Repository verification"
 
@@ -19,6 +16,9 @@ class Coverage:
     skip_override: list[str] = field(default_factory=list)
 
     def setup_problem(self, checks):
+        from .technologies._jvm_coverage import REPORT_SETUP, keeps_integration_enabled
+        from .technologies._pom import SKIP_PROPERTY
+
         if self.problem:
             return self.problem
         for pattern in self.skip_override:
@@ -47,6 +47,8 @@ def clean_group(group):
 
 
 def evidence_problem(coverage, checks, configured):
+    from .technologies._jvm_coverage import keeps_integration_enabled
+
     clean = {group["pattern"] for check in checks if check["ran"] and check["passed"]
              and configured[check["name"]].get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
              for group in check["groups"] if clean_group(group)
@@ -68,6 +70,8 @@ DOCKER_UNAVAILABLE = re.compile(
 
 
 def integration_requirements(found, options, *, migration=False, detect_containers=True):
+    from .technologies._jvm_coverage import INTEGRATION_SIGNALS
+
     reports = options.get("integration_reports", [])
     found.required.update({pattern: pattern for pattern in reports})
     declared = {pattern for check in options["checks"] for pattern in check.get("reports", {}).values()
@@ -86,6 +90,7 @@ def integration_requirements(found, options, *, migration=False, detect_containe
 def task_coverage(root, options, manifest, edits, task, *, migration=False):
     """Keep the approved report obligations even if the candidate removes their declaration."""
     from .proposal_runtime import build_metadata_reader
+    from .technologies._jvm_coverage import integration_input
 
     names = {name for name, entry in manifest.items() if entry["kind"] != "M"}
     reports = options.get("integration_reports", [])
@@ -105,6 +110,8 @@ def task_coverage(root, options, manifest, edits, task, *, migration=False):
 
 def task_evidence(coverage, checks, records, evidence):
     """Use only reports collected for this candidate by a permitted, successful check."""
+    from .technologies._jvm_coverage import keeps_integration_enabled
+
     configured = {check["name"]: check for check in checks}
     required = set(coverage.required.values())
     if any(record.get("environment_failure") or record.get("missing") and

@@ -290,10 +290,10 @@ def build_profile(argv, uses=()):
 
 
 def describe_repository_coverage(names, read, coverage):
-    from .technologies import _pom, gradle
+    from .technologies import _gradle, _pom
     try:
         _pom.describe_coverage(names, read, coverage)
-        gradle.describe_coverage(names, read, coverage)
+        _gradle.describe_coverage(names, read, coverage, descriptor=_pom.descriptor, module_tests=_pom.module_tests)
     except ValueError as error:
         coverage.problem = coverage.problem or str(error)
     return coverage

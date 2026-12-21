@@ -328,6 +328,8 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 
 
 def _review(root, engine, ask, as_json, out):
+    from .technologies._jvm_coverage import removes_integration_reports
+
     path = root / SHARED
     if (root / ".verrun").is_symlink() or path.is_symlink():
         message = f"{SHARED} is a link: Verrun does not change a file through a link."
@@ -383,7 +385,7 @@ def _review(root, engine, ask, as_json, out):
     todays = tomllib.loads(today["text"])
     proposed_checks = todays["quality"]["checks"]
     downgrade = coverage.setup_problem(proposed_checks)
-    if verification_coverage.removes_integration_reports(accepted_checks, proposed_checks):
+    if removes_integration_reports(accepted_checks, proposed_checks):
         downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
     if downgrade:
         message = downgrade + ". Review the build and report configuration by hand."
