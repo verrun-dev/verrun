@@ -502,7 +502,13 @@ def validate_scope(root, cfg, detail):
     updated = [item.get("path") for item in detail.get("test_updates") or [] if isinstance(item, dict)]
     derived_refusal(cfg, [*tests, *prod, *updated])
     files = cfg["file_rules"]
-    if any(Path(path).suffix.lower() in openapi.FORMATS for path in tests + prod):
+    # An absent path already excluded by writer rules cannot become a contract edit.
+    # Existing reference inputs still get their specific diagnostic before ordinary scope checks.
+    possible_writes = {path for path in tests if files.writable_test(path)}
+    possible_writes.update(path for path in prod if files.writable_production(path)
+                           or files.writable_documentation(path) or openapi.writable(cfg, path))
+    if any(Path(path).suffix.lower() in openapi.FORMATS
+           and (path in possible_writes or safe_path(root, path).is_file()) for path in tests + prod):
         names = set(enumerate_source(root, cfg)[0])
         contracts = openapi.roots(cfg, names)
         linked = openapi.inputs(root, cfg, names, contracts)
