@@ -566,14 +566,14 @@ class VerificationTest(unittest.TestCase):
 
 
 @cache
-def workflow_seed():
-    """Build the baseline once per test process. Each test owns a complete copy, including .git."""
+def workflow_seed(test_source):
+    """Build each baseline fixture once per test process. Each test owns a complete copy, including .git."""
     seed = tempfile.TemporaryDirectory()
     root = Path(seed.name)
     for path in (PROD_PATH, TEST_PATH):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
     (root / PROD_PATH).write_text("committed\n")
-    (root / TEST_PATH).write_text(OLD_TEST)
+    (root / TEST_PATH).write_text(test_source)
     (root / "AGENTS.md").write_text("fixture\n")
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
@@ -593,7 +593,7 @@ class WorkflowTest(unittest.TestCase):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
-        shutil.copytree(workflow_seed().name, self.root, dirs_exist_ok=True)
+        shutil.copytree(workflow_seed(OLD_TEST).name, self.root, dirs_exist_ok=True)
         self.providers = FakeProviders()
         self.quality = FakeQuality()
         self.cfg = copy.deepcopy(CFG)
