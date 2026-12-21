@@ -9,6 +9,10 @@ def diff_records(process, command, workspace, evidence, before, edited):
                 str(old) if old.exists() else "/dev/null", str(workspace / name)]
         result, record = process(argv, workspace, evidence, f"DIFF-{number}")
         record["passed"] = result.code in {0, 1} and not (result.stdout.strip() or result.stderr.strip())
+        # Git can combine a change (1) and a whitespace error (2) into exit 3.
+        # A fatal process error is not something a code correction can resolve.
+        if result.code not in {0, 1, 2, 3}:
+            record["environment_failure"] = True
         yield record
 
 

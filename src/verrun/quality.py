@@ -873,13 +873,14 @@ class Quality:
         failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)
         if failed_first:
             return records + green_preflight.not_run(checks, failed_first)
-        if stop := (records if any(record.get("environment_failure") for record in records)
-                    else self.prepare(workspace, evidence)):
-            return records + stop if stop is not records else records
+        if any(record.get("environment_failure") for record in records):
+            return records
         diffs = list(green_preflight.diff_records(self.process, options["diff"], workspace, evidence, before, edited))
         records.extend(diffs)
         if failed_diff := next((item["gate"] for item in diffs if not item["passed"]), None):
             return records + green_preflight.not_run(checks, failed_diff)
+        if stop := self.prepare(workspace, evidence):
+            return records + stop
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
         runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))

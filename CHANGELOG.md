@@ -4,7 +4,7 @@
 
 - Maven discovery reads project XML, ignores commented modules and JDK hints, and refuses unsafe module selectors.
 - A paused automatic run explains the minimum total for a refused round when its saved evidence still matches.
-- GREEN reports all whitespace failures before scheduling candidate builds, dependent checks or extra copies.
+- GREEN collects every diff before build preparation and stops on whitespace or fatal Git errors. Derived files still run first.
 - Proposal workers and validation use the private build temp directory and explain when it cannot be created.
 - Vitest discovery recognizes `resolve` and `join` from `__dirname` when a test refers to the root `openapi.yaml`.
 - Distinguish context-only setup from a verified project and explain how to retry init or restore a trusted plugin.

@@ -48,3 +48,26 @@ class GreenPreflightTest(unittest.TestCase):
         records = self.run_diff((0, 0, "", ""))
         self.assertEqual([r["gate"] for r in records if r["passed"]],
                          ["DIFF-1", "DIFF-2", "BUILD", "FOLLOW", "OTHER"])
+
+    def test_bad_diff_does_not_prepare_a_build_or_check_red_again(self):
+        with patch.object(self.quality, "prepare", return_value=None) as prepare, \
+                patch.object(self.quality, "red_in_green") as red:
+            records = self.run_diff((3, 0, "trailing whitespace", ""))
+        self.assertFalse(records[0]["passed"])
+        prepare.assert_not_called()
+        red.assert_not_called()
+
+    def test_fatal_diff_diagnostic_is_an_environment_stop(self):
+        records = self.run_diff((128, 0, "", "fatal: cannot read file"))
+        self.assertTrue(records[0].get("environment_failure"))
+        self.assertFalse(records[0]["passed"])
+        self.assertTrue(records[1]["passed"])
+        self.quality.check.assert_not_called()
+
+    def test_successful_diffs_preserve_a_later_environment_failure(self):
+        failed = {"gate": "PREPARE", "passed": False, "environment_failure": True}
+        with patch.object(self.quality, "prepare", return_value=[failed]):
+            records = self.run_diff((0, 0, "", ""))
+        self.assertEqual([r["gate"] for r in records], ["DIFF-1", "DIFF-2", "PREPARE"])
+        self.assertEqual(records[-1], failed)
+        self.quality.check.assert_not_called()
