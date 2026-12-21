@@ -20,7 +20,7 @@ class MavenMetadataTest(unittest.TestCase):
             else:
                 (root / module).symlink_to(link, target_is_directory=True)
             names = ["pom.xml", f"{module}/pom.xml", f"{module}/src/test/kotlin/ApiTest.kt", "src/test/java/MainTest.java"]
-            return maven.recognise(root, names, lambda name: pom, "shop", names)
+            return maven.recognise(root, names, lambda name: pom if name == "pom.xml" else (root / name).read_text(), "shop", names)
 
     def test_real_modules_and_version_survive_commented_examples(self):
         for namespace in ("", ' xmlns="http://maven.apache.org/POM/4.0.0"'):
@@ -98,3 +98,34 @@ class MavenMetadataTest(unittest.TestCase):
             pom = "<project><modules><module>api</module></modules></project>"
             names = ["pom.xml", "api/pom.xml", "api/src/test/java/ApiTest.java"]
             self.assertIsInstance(maven.recognise(root, names, lambda name: pom, "shop", names), str)
+
+    def test_declined_reactors_cannot_hide_test_reports(self):
+        from verrun.proposal_runtime import run_proposals
+
+        parent = "<project><modules><module>core</module><module>services</module></modules></project>"
+        for child, test, missing in (
+            ("<project><modules><module>billing</module></modules></project>", "billing/src/test/java/T.java", False),
+            ("<project/>", "billing/src/test/kotlin/T.kt", False),
+            ("<project/>", "src/it/java/ServiceIT.java", False),
+            ("<project/>", "src/test/java/T.java", True),
+            ("<!DOCTYPE project><project/>", "src/test/java/T.java", False),
+            ("<project>" + " " * 17000 + "</project>", "src/test/java/T.java", False),
+        ):
+            with self.subTest(test=test, missing=missing, size=len(child)), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                files = {"pom.xml": parent, "core/pom.xml": "<project/>", "core/src/test/java/T.java": "",
+                         "services/pom.xml": child, "services/" + test: ""}
+                if test.startswith("billing/"):
+                    files["services/billing/pom.xml"] = "<project/>"
+                for name, text in files.items():
+                    (root / name).parent.mkdir(exist_ok=True, parents=True)
+                    (root / name).write_text(text)
+                if missing:
+                    del files["services/pom.xml"]
+                result = run_proposals(root, sorted(files), sorted(files))
+                self.assertIsInstance(result, str)
+                self.assertRegex(result, r"pom.xml|Maven")
+
+    def test_single_module_integration_tests_need_explicit_reports(self):
+        names = ["pom.xml", "src/test/java/UnitTest.java", "src/it/java/ApiIT.java"]
+        self.assertIsInstance(maven.recognise(Path("."), names, lambda _: "<project/>", "app", names), str)

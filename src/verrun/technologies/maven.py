@@ -101,6 +101,24 @@ def starter(project, about):
     return own, files
 
 
+def unsupported_tests(inventory, modules):
+    """The automatic check collects Surefire reports at one level only."""
+    declared = set(modules)
+    for name in inventory:
+        if not name.endswith(tuple(JVM)):
+            continue
+        path = name
+        if declared:
+            module, _, path = name.partition("/")
+            if module not in declared:
+                continue
+        elif not path.startswith("src/"):
+            continue
+        if path.startswith("src/it/") or "/src/it/" in path or "/src/test/" in path:
+            return True
+    return False
+
+
 def recognise(root, names, read, project, tracked):
     if "pom.xml" not in names:
         return None
@@ -114,11 +132,24 @@ def recognise(root, names, read, project, tracked):
     except ValueError as error:
         return str(error)
     modules = metadata.modules
+    inventory = set(names if tracked is None else tracked)
     for module in modules:
         folder = root / module
         descriptor = folder / "pom.xml"
         if folder.is_symlink() or descriptor.is_symlink() or not descriptor.is_file():
             return "its Maven modules are not folders at the top of the repository"
+        name = f"{module}/pom.xml"
+        if name not in inventory or (child := read(name)) is None:
+            return "a declared Maven module needs a readable pom.xml in the project inventory"
+        if CUT.search(child):
+            return TOO_LONG.format(name=name)
+        try:
+            if project_metadata(child).modules:
+                return "nested Maven modules need explicit test reports"
+        except ValueError:
+            return "a Maven module has an unsupported pom.xml"
+    if unsupported_tests(inventory, modules):
+        return "nested Maven tests or integration tests need explicit reports"
     bases = [module + "/" for module in modules] or [""]
     tests, extensions, tested = jvm_sources(names, tracked, modules)
     if not tests:

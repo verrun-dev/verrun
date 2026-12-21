@@ -45,7 +45,9 @@ install steps while keeping custom checks and comments, and validates before wri
 
 Maven discovery reads the root POM as XML. It ignores comments and example text,
 prefers a numeric `maven.compiler.release` over `java.version`, and expects literal
-top-level module folders. If profiles change the module list, configure checks explicitly.
+top-level module folders with readable POMs in the project inventory. Configure
+reports explicitly for nested reactors, profiles that change the module list,
+or integration tests under `src/it/`. Review existing settings with `verrun init --review-checks`.
 
 Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
 Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
