@@ -122,7 +122,9 @@ class LargeProjectTest(unittest.TestCase):
 
     def test_partial_module_declarations_do_not_produce_a_partial_check(self):
         files = maven_modules({"api", "web"})
-        files["pom.xml"] = files["pom.xml"].replace("<module>web", " " * initialize.LIMITS["document"] + "<module>web")
+        # Place the final declaration beyond the build reader's limit.
+        padding = " " * proposal_runtime.BUILD_METADATA_LIMIT
+        files["pom.xml"] = files["pom.xml"].replace("<module>web", padding + "<module>web")
         found = proposal_runtime.run_proposal(self.root, *self.inventory(files, "zzz"))
         self.assertIsInstance(found, str)
         self.assertIn("too long", found)
