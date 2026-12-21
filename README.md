@@ -12,12 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **Preview, 0.1.7.** Used on a Maven/Kotlin library, a Spring Boot application and Verrun itself, so far by its author only. Expect rough edges, and [tell us where it stopped](https://github.com/verrun-dev/verrun/issues).
+> **Preview, 0.2.0.** This release adds verified checks for more build tools, clearer stops in automatic runs, and an offline batch runner for supported systems. See the [changelog](CHANGELOG.md#020-preview-2026-12-21) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
+>
+> **Upgrading from 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
 
 ## Quick start
 
-These examples use the development version on `main`. Install it with
-`pipx install git+https://github.com/verrun-dev/verrun.git@main`. The [released preview](#get-started) has fewer starters and automation options.
+These examples use [Verrun 0.2.0](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -73,7 +74,7 @@ A successful automatic run leaves a local commit on a branch such as `verrun/F00
 
 ## Get started
 
-You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with one of these subscriptions. On `main`, you can also [set up local inference](docs/local-models.md).
+You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with one of these subscriptions. You can also [set up local inference](docs/local-models.md).
 
 | Subscription | CLI | Sign in |
 | --- | --- | --- |
@@ -87,7 +88,9 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 brew install verrun-dev/tap/verrun
 ```
 
-Or with pipx: `pipx install git+https://github.com/verrun-dev/verrun.git@v0.1.7`
+To update an existing Homebrew installation, run `brew upgrade verrun-dev/tap/verrun`.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.2.0`.
+Run `verrun --version` to confirm you are using **0.2.0**.
 
 **2. Set up your project.** Run the command at the root of your Git repository.
 
@@ -124,7 +127,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 <details>
 <summary>Good to know the first time</summary>
 
-- **No idea what to start with?** `verrun suggest` proposes up to three small tasks with one model call. Type a number to start one or press Enter to finish. On `main`, you can then choose automatic approvals.
+- **No idea what to start with?** `verrun suggest` proposes up to three small tasks with one model call. Type a number to start one or press Enter to finish. You can then choose automatic approvals.
 - **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved.
 - **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.
@@ -158,11 +161,11 @@ verrun new bug "add subtracts instead of adding" --auto --max-calls 7
 ```
 
 In a terminal, `--auto` asks once before the first check or model call. A yes allows the project's build commands to run generated code with your account's permissions for that task and setup until the command ends. A new `resume --auto` asks again. To process a queue, preview it with `verrun run-all --dry-run`.
-On `main`, [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs builds
+[`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs builds
 offline on supported macOS and Linux systems. [`verrun serve --stdio`](docs/controller.md)
 lets an IDE inspect progress and request approval of the exact candidate.
 
-On `main`, Fast allows 8 model calls and Standard 18. Four or more files in scope or a security review raise the limits to 11 and 26. The startup question shows the limits. An explicit `--max-calls` overrides them, including calls already made on the task. The example above allows seven in total.
+Fast allows 8 model calls and Standard 18. Four or more files in scope or a security review raise the limits to 11 and 26. The startup question shows the limits. An explicit `--max-calls` overrides them, including calls already made on the task. The example above allows seven in total.
 
 When a round would exceed the budget, Verrun saves the task before starting the round.
 For example, four calls already used, three approved calls still reserved and three new
@@ -186,7 +189,7 @@ The repository's example uses stand-in models. Its shortened output shows the st
 
 Verrun saves the task if the original build fails or a limit is reached. Run `verrun status` for the next command. Deep risk, changes to existing test lines and scopes above six files require an owner decision.
 
-### Larger changes on main
+### Larger changes
 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition. Approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds. Style preferences stay advisory.
 - **Changing a rule.** For example, ask `verrun new feature "Raise the reward rate from two to three points per euro and keep zero-value orders at zero" --auto`. Verrun proposes exact changes to existing assertions. Review the diff once and answer `y` to continue. A `before_red` change proves the old code fails. A `before_green` change updates a related expectation after that proof.
@@ -282,7 +285,7 @@ One subscription is enough: `verrun setup --provider codex` (or `claude`, `gemin
 | An approval means one thing | It covers one exact scope or change. If the source, the specification or the rules change, you are asked again |
 | Runs are bounded | Automatic runs respect the task's total call limit |
 
-> **Verrun is not a sandbox for ordinary checks.** Interactive checks and `verrun check` run as ordinary processes on your machine, as you, with the generated code in them. Use them only on repositories you would build yourself. On `main`, [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs offline batch builds inside an OS sandbox on supported macOS and Linux systems.
+> **Verrun is not a sandbox for ordinary checks.** Interactive checks and `verrun check` run as ordinary processes on your machine, as you, with the generated code in them. Use them only on repositories you would build yourself. [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs offline batch builds inside an OS sandbox on supported macOS and Linux systems.
 
 Verrun does not host models, merge branches or push commits. The Gradle setup is tried on one Java project; Kotlin and multi-project Gradle builds are proposed from the same rules but not yet tried. Maven runs with empty user settings, so a build that needs credentials from your `settings.xml` is not supported yet.
 

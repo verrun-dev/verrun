@@ -2,13 +2,18 @@
 
 ## Unreleased
 
+## 0.2.0 (preview), 2026-12-21
+
+- **Build and test support.** Configure C# VSTest projects, Vitest with npm, pnpm or Yarn, Go modules and Rust integration tests with nextest. Opt into installed technology plugins you trust.
+- **Automatic runs and refactors.** Approve exact test or scope changes and continue in the same terminal. For behaviour-preserving refactors, GREEN checks that the baseline test inventory is intact. On supported systems an isolated batch queue runs builds offline.
+- **Earlier diagnostics and stronger evidence.** Invalid diffs stop GREEN before the cold baseline build. Known .NET restore and SDK failures stop before a model retry. Reports show why a task paused and track approvals and verified attempts.
+
 - Stop before a model retry when .NET reports NU1301 or NETSDK1045 and no tests ran.
-- GREEN checks writer changes before code generation or a cold baseline build and cancels baseline preparation on interruption.
+- GREEN collects writer diff results before code generation or a cold baseline build. Generated files receive separate diff checks. Whitespace or fatal Git errors stop verification, and interrupted runs cancel baseline preparation.
 - Paused automatic runs include approved calls still reserved for later stages and avoid suggesting the same insufficient limit.
 - Maven setup declines nested reactors, missing module descriptors and src/it tests that need explicit reports.
 - Maven discovery reads project XML, ignores commented modules and JDK hints, and refuses unsafe module selectors.
 - A paused automatic run explains the minimum total for a refused round when its saved evidence still matches.
-- GREEN collects every diff before build preparation and stops on whitespace or fatal Git errors. Derived files still run first.
 - Proposal workers and validation use the private build temp directory and explain when it cannot be created.
 - Vitest discovery recognizes `resolve` and `join` from `__dirname` when a test refers to the root `openapi.yaml`.
 - Distinguish context-only setup from a verified project and explain how to retry init or restore a trusted plugin.
