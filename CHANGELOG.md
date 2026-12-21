@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Import local SARIF findings, register remediation tasks and distinguish verified patches from confirmed rescans.
+
 - Show subscription consent only for active external roles and report recorded human interventions by type and task.
 
 - Show bounded, unapproved vertical examples from tracked project layers during refinement discovery and identify layers with no eligible example.

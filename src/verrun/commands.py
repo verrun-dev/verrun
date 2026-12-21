@@ -39,6 +39,7 @@ More:
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
+  findings              import scanner results, inspect a finding, or register a remediation task
   report ID             the result, its checks, approvals and measurements (--compare-commit SHA)
   reverify ID           create a new immutable verification attempt (--from-commit SHA)
   worktree ID           the candidate as a folder for your IDE
@@ -109,6 +110,16 @@ def build_parser():
     status.add_argument("task", nargs="?")
     status.add_argument("--verbose", action="store_true", help=technical)
     status.add_argument("--json", action="store_true", help=machine)
+    findings = commands.add_parser("findings", help="manage repository-local SARIF 2.1.0 findings")
+    actions = findings.add_subparsers(dest="finding_action", required=True)
+    scan = actions.add_parser("import", help="import a local SARIF report")
+    scan.add_argument("file", type=Path)
+    scan.add_argument("--confirm-rescan", action="store_true",
+                      help="attest this scan ran on this repository at the recorded revision")
+    actions.add_parser("list", help="list findings and verification status")
+    for name, help_text in (("show", "show a finding"), ("plan", "preview its remediation task"),
+                            ("fix", "register its remediation task for the normal approval workflow")):
+        actions.add_parser(name, help=help_text).add_argument("finding", metavar="ID")
     commands.add_parser("backlog", help="the historical findings and the task list")
     commands.add_parser("config", help="show or change your personal settings").add_argument(
         "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",

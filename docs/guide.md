@@ -866,3 +866,25 @@ Add one Python module to the installed engine's `src/verrun/technologies/` packa
 | `../<repository>-verrun/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |
 
 The engine itself is not in your repository. In the Verrun installation, `src/verrun/prompts/` holds the prompt wording, `src/verrun/defaults/` the default settings and the generic project documents used where a project says nothing of its own, and `src/verrun/unittest_junit.py` the unittest runner.
+
+### Scanner findings
+
+Run `verrun findings import report.sarif` on a local SARIF 2.1.0 report, then
+`verrun findings list` or `verrun findings show ID`. Commands print JSON. The
+importer accepts a single repository-relative physical location per result.
+Tool, automation ID, rule, path, line and column identify an observation.
+Unsupported paths or malformed input reject the entire import. Messages,
+attachments and proposed fixes are discarded. Reports are limited to 8 MiB and
+10,000 results. The local inventory holds at most 10,000 distinct findings.
+
+`verrun findings plan ID` previews a task. `verrun findings fix ID` registers
+that task for the normal approval and verification workflow. After the linked
+task has a verified, reviewed and approved delivery touching the finding's path
+and an engine commit, its status is `PATCH_VERIFIED`.
+
+For a trusted follow-up scan of this repository, use
+`verrun findings import rescan.sarif --confirm-rescan`. `RESCAN_CONFIRMED`
+requires a successful scanner invocation, the exact verified commit in the
+scan's version control provenance, and an explicit matching absent result.
+Omission from a report provides no confirmation. A later positive finding
+reopens a confirmed result.

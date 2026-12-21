@@ -1503,6 +1503,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False) or "NO_COLOR" in os.environ)
     local = safe_path(root, cfg["verrun"]["local_directory"])
+    if command == "findings":
+        from . import findings
+        emit(findings.run(root, cfg, local, args))
+        return 0
     if command == "new" and auto and not auto.person and not unattended_execution_available():
         progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
                      "No task registered. Run new --auto in an interactive terminal.")
