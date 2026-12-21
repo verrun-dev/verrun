@@ -64,6 +64,9 @@ For .NET, Verrun looks for one VSTest project. A helper library named
 override the name. Conditional or conflicting declarations need explicit checks.
 Eligible `Directory.Build.props`, `Directory.Build.targets`, and `Directory.Packages.props`
 files in project ancestor folders are listed individually in `[workspace].files` as read-only inputs.
+If `dotnet` fails with `NU1301` or `NETSDK1045` before any tests run, Verrun stops
+before asking a model to rewrite tests. Check access to the NuGet feed or the
+installed SDK, then resume the task with `verrun resume F001` (use your task ID).
 
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
@@ -161,6 +164,12 @@ lets an IDE inspect progress and request approval of the exact candidate.
 
 On `main`, Fast allows 8 model calls and Standard 18. Four or more files in scope or a security review raise the limits to 11 and 26. The startup question shows the limits. An explicit `--max-calls` overrides them, including calls already made on the task. The example above allows seven in total.
 
+When a round would exceed the budget, Verrun saves the task before starting the round.
+For example, four calls already used, three approved calls still reserved and three new
+calls require ten in total. A limit of eight pauses the task. Run `verrun status F001`
+to inspect the stop. To raise the limit, replace `N` in `verrun resume F001 --auto --max-calls N`
+with the **total** you approve. Verrun never raises it for you.
+
 The repository's example uses stand-in models. Its shortened output shows the steps after you give permission.
 
 ```text
@@ -217,6 +226,11 @@ flowchart TD
 ```
 
 **Blue is you, purple is a model call, green is Verrun.** Every step is saved, so a stopped task continues where it was. RED is skipped for work that cannot have a failing test first, such as documentation or a behaviour-preserving refactor. The scope you approve says which applies.
+
+During GREEN, Verrun checks all files edited by the writer for whitespace errors and
+conflict markers before running generators or starting a fresh baseline build. Generated
+files get separate checks. If a diff fails, `verrun report F001 --debug` helps you
+inspect the stop. A skipped build provides no evidence that tests passed.
 
 | | Fast | Standard |
 | --- | --- | --- |
