@@ -15,7 +15,7 @@ from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_prog
                    read_manifest, relative_path, require, safe_path, sha)
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
-from . import progress
+from . import green_preflight, progress
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.junit import JUnitParser as ReportParser
@@ -872,22 +872,18 @@ class Quality:
         records = list(derived or [])
         failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)
         if failed_first:
-            return records + [{"gate": check["name"], "passed": False, "reason": f"{failed_first} failed first"}
-                              for check in checks]
+            return records + green_preflight.not_run(checks, failed_first)
         if stop := (records if any(record.get("environment_failure") for record in records)
                     else self.prepare(workspace, evidence)):
             return records + stop if stop is not records else records
+        diffs = list(green_preflight.diff_records(self.process, options["diff"], workspace, evidence, before, edited))
+        records.extend(diffs)
+        if failed_diff := next((item["gate"] for item in diffs if not item["passed"]), None):
+            return records + green_preflight.not_run(checks, failed_diff)
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
         runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))
         available = [("java" not in check or check["java"] in runtimes) for check in first]
-        for number, name in enumerate(sorted(edited), start=1):
-            old = before / name
-            result, record = self.process([*options["diff"], "--no-index", "--no-ext-diff", "--", str(old) if old.exists()
-                                           else "/dev/null", str(workspace / name)],
-                                          workspace, evidence, f"DIFF-{number}")
-            record["passed"] = result.code in {0, 1} and not (result.stdout.strip() or result.stderr.strip())
-            records.append(record)
         self.cancel = threading.Event()
         with tempfile.TemporaryDirectory(prefix="other-checks-", dir=workspace.parent) as temporary, \
                 ThreadPoolExecutor(max_workers=1) as pool:

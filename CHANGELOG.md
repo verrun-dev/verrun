@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- GREEN reports all whitespace failures before scheduling candidate builds, dependent checks or extra copies.
 - Proposal workers and validation use the private build temp directory and explain when it cannot be created.
 - Vitest discovery recognizes `resolve` and `join` from `__dirname` when a test refers to the root `openapi.yaml`.
 - Distinguish context-only setup from a verified project and explain how to retry init or restore a trusted plugin.
