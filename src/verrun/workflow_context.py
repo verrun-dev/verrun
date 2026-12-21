@@ -1,9 +1,7 @@
 """PromptContext for the task workflow."""
 import json
 from .core import assigned_role, profile, project_document
-from . import lesson_review
-from . import progress
-from . import prompts
+from . import lesson_review, openapi, progress, prompts
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
 
@@ -123,13 +121,16 @@ class PromptContext:
         production = ([f"{source} files under {folders(rules.production_directories)}"]
                       if rules.production_directories else [])
         production.extend(getattr(rules, "production_files", ()))
+        editable_contracts = "authoritative_editable" in self.cfg.get("contracts", {}).get("openapi", {}).values()
         test_scope = f"{source} files {listed(locations)}"
         if not allows_multiple_test_folders(self.cfg["quality"]):
             test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
         return {
             "test_scope": test_scope,
             "implementation_scope": listed(production)
-                                    + (f", or the documentation {listed(documents)}" if documents else ""),
+                                    + (f", or the documentation {listed(documents)}" if documents else "")
+                                    + (", or a named authoritative_editable OpenAPI contract"
+                                       if editable_contracts else ""),
         }
 
     def stage_wording(self, stage, allowed):
@@ -170,6 +171,11 @@ class PromptContext:
         elif allowed:
             parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
                                       max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
+            if any(openapi.writable(self.cfg, path) for path in allowed):
+                parts.append("The model snapshot holds an outline at each OpenAPI contract path. Exact anchor hints "
+                             "are JSON strings representing text in the original file. Use only unique nonempty "
+                             f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
+                             "Keep surrounding contract content intact.")
             if stage == "tests":
                 parts += [self.wording("tests"), *self.tests_wording(detail)]
             else:

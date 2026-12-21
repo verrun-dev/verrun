@@ -1,4 +1,5 @@
 """PlanRound for the task workflow."""
+from . import openapi
 from .core import Blocked, require
 from .intake import unapproved_modified_files, unapproved_new_files, changed_existing_test_lines, plan_file_conflicts
 from .core import derived_owner
@@ -78,6 +79,8 @@ class PlanRound:
 
     def stop_on_declared_files(self, declared, tests, implementation, approved):
         """Stops, naming every conflict of the plan's declaration in one message, before any reviewer is called."""
+        require(all(not openapi.writable(self.cfg, entry["path"]) or entry["change"] == "modify"
+                    for entry in declared), "OpenAPI contracts require a modify plan with exact anchors")
         outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation,
                                                          {item["path"] for item in self.test_updates()})
         if not (outside or test_lines or empty):

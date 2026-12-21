@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 
+from . import openapi
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, git_read, relative_path, require, safe_path, selected,
                    sha, write_json)
@@ -181,7 +182,10 @@ def _search(root, code, pattern):
 
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
-    code = [p for p in names if cfg["file_rules"].is_source(p)]
+    names = set(names)
+    contracts = openapi.roots(cfg, names)
+    hidden = set(contracts) | openapi.inputs(root, cfg, names, contracts)
+    code = [p for p in sorted(names - hidden) if cfg["file_rules"].is_source(p)]
     terms = list(dict.fromkeys(word.lower() for word in re.findall(r"[A-Za-z][\w-]{2,}", spec)
                               if word.lower() not in {"the", "for", "and", "with", "feature", "support", "request", "http"}))
     terms = terms[:14]
@@ -223,7 +227,13 @@ def discovery(root, cfg, task, spec):
     delta = git_read(root, "diff", "--no-ext-diff", "--no-textconv", "--unified=1", "HEAD",
                      "--", *paths).decode(errors="replace").splitlines() if paths else []
     delta_excerpt = "\n".join(line[:200] for line in delta[:18])
-    return paths, redact("\n\n".join([f"Relevant status:\n{status}", f"Recent relevant commits:\n{history}",
+    contract_paths = contracts[:8]
+    for path in contract_paths:
+        try:
+            excerpts.append(openapi.summary(root, cfg, path))
+        except (Blocked, OSError):
+            excerpts.append(f"OpenAPI outline unavailable for {path}")
+    return paths + contract_paths, redact("\n\n".join([f"Relevant status:\n{status}", f"Recent relevant commits:\n{history}",
                                       f"Working-tree excerpt:\n{delta_excerpt}", *excerpts]))
 
 
@@ -334,7 +344,7 @@ def validate_refinement(root, cfg, task, detail, spec):
                 for line in spec.splitlines() if line.startswith("## ")}
     missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
     require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
-    if (detail["outcome"] == "ready" and any(cfg["file_rules"].category(p) == "production" for p in prod)
+    if (detail["outcome"] == "ready" and any(production(cfg, p) for p in prod)
             and CHANGELOG not in prod
             and len(prod) < 16 and selected(cfg, CHANGELOG) and cfg["file_rules"].writable_documentation(CHANGELOG)
             and safe_path(root, CHANGELOG).is_file()):
@@ -358,6 +368,10 @@ def allows_multiple_test_folders(quality):
     return not quality.get("modules") and quality.get("red", {}).get("selector_kind") == "file_path"
 
 
+def production(cfg, path):
+    return cfg["file_rules"].category(path) == "production" or openapi.writable(cfg, path)
+
+
 def validate_scope(root, cfg, detail):
     """The files a refinement reads and may change, checked against today's workspace, paths and
     classification. Used for a new refinement and again before a saved one is reused for a new baseline."""
@@ -376,10 +390,24 @@ def validate_scope(root, cfg, detail):
     updated = [item.get("path") for item in detail.get("test_updates") or [] if isinstance(item, dict)]
     derived_refusal(cfg, [*tests, *prod, *updated])
     files = cfg["file_rules"]
+    if any(Path(path).suffix.lower() in openapi.FORMATS for path in tests + prod):
+        names = set(enumerate_source(root, cfg)[0])
+        contracts = openapi.roots(cfg, names)
+        linked = openapi.inputs(root, cfg, names, contracts)
+        require({openapi.path_key(path) for path in linked}.isdisjoint(map(openapi.path_key, tests + prod)),
+                "OpenAPI reference inputs are closed to writers")
+    else:
+        names = set()
     for path in tests:
+        openapi.allow_edit(cfg, path, tests=True)
         require(files.writable_test(path),
                 f"Test and production scope must be separate: {path} is not a source file in a test directory")
     for path in prod:
+        openapi.allow_edit(cfg, path)
+        if openapi.writable(cfg, path):
+            require(path in names and safe_path(root, path).is_file(),
+                    f"OpenAPI edits require an existing contract in the source snapshot: {path}")
+            continue
         require(files.writable_production(path) or files.writable_documentation(path),
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
@@ -766,7 +794,7 @@ def validate_edit_changes(root, edits, changes, allowed):
         require(size <= limit, f"Patch for {path} has {size} characters (limit {limit})")
 
 
-def apply_edit_contract(root, edits, changes, allowed):
+def apply_edit_contract(root, edits, changes, allowed, *, cfg=None):
     validate_edit_changes(root, edits, changes, allowed)
     loaded = {}
 
@@ -774,7 +802,18 @@ def apply_edit_contract(root, edits, changes, allowed):
         if name not in loaded:
             path = safe_path(root, name)
             # Text mode translates CRLF, including the original bytes selected by move_block.
-            loaded[name] = edits[name] if name in edits else (path.read_bytes().decode() if path.is_file() else None)
+            if name in edits:
+                loaded[name] = edits[name]
+            elif path.is_file():
+                raw = openapi.read(root, name) if cfg is not None and openapi.writable(cfg, name) else path.read_bytes()
+                try:
+                    loaded[name] = raw.decode()
+                except UnicodeError:
+                    if cfg is not None and openapi.writable(cfg, name):
+                        raise Blocked(f"OpenAPI input is not UTF-8: {name}") from None
+                    raise
+            else:
+                loaded[name] = None
         return loaded[name]
 
     grouped, resolved = {}, {}
@@ -782,6 +821,8 @@ def apply_edit_contract(root, edits, changes, allowed):
         if change.get("op") == "move_block":
             source_path, start, end, source_after, path, before, after = (
                 change[key] for key in ("source_path", "start", "end", "source_after", "path", "before", "after"))
+            require(cfg is None or not any(openapi.authority(cfg, name) for name in (source_path, path)),
+                    "OpenAPI contracts require small exact anchors in one file")
             src_old = old_of(source_path)
             require(src_old is not None, f"Move source file does not exist: {source_path}")
             require(src_old.count(start) == 1, f"Expected one exact start anchor in {source_path}")
@@ -800,6 +841,10 @@ def apply_edit_contract(root, edits, changes, allowed):
             grouped.setdefault(path, []).append((before, expanded_after))
             continue
         path, before, after = (change[key] for key in ("path", "before", "after"))
+        if cfg is not None and openapi.authority(cfg, path):
+            openapi.allow_edit(cfg, path)
+            require(before and len(before.encode()) + len(after.encode()) <= openapi.MAX_ANCHOR,
+                    f"OpenAPI edits require a small nonempty exact anchor in {path}")
         if before == after:
             continue  # Valid and without effect: nothing to apply, and nothing worth a new model call.
         grouped.setdefault(path, []).append((before, after))
@@ -808,6 +853,10 @@ def apply_edit_contract(root, edits, changes, allowed):
         hunks = grouped.get(name, [])
         spans = list(resolved.get(name, []))
         old = old_of(name)
+        contract = cfg is not None and openapi.writable(cfg, name)
+        if contract:
+            require(old is not None and safe_path(root, name).is_file(),
+                    f"OpenAPI edits require an existing contract: {name}")
         if old is None:
             require(not spans and len(hunks) == 1 and hunks[0][0] == "", f"New file requires one insertion: {name}")
             files.append({"path": name, "content": hunks[0][1]})
@@ -815,11 +864,28 @@ def apply_edit_contract(root, edits, changes, allowed):
         for before, after in hunks:
             require(before and old.count(before) == 1, f"Expected one exact anchor in {name}")
             index = old.index(before)
+            if contract:
+                require(old.find(before, index + 1) < 0, f"Expected one exact anchor in {name}")
             spans.append((index, index + len(before), after))
         spans.sort()
         require(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), f"Overlapping edit hunks in {name}")
+        if contract:
+            boundaries = zip([0, *(end for _, end, _ in spans)], [*(start for start, _, _ in spans), len(old)])
+            require(any(old[start:end].strip() for start, end in boundaries),
+                    f"OpenAPI edits must preserve content outside the anchors in {name}")
         result = old
         for start, end, after in reversed(spans):
             result = result[:start] + after + result[end:]
+        if contract:
+            offset = 0
+            for start, end, after in spans:
+                new_start = start + offset
+                new_end = new_start + len(after)
+                offset += len(after) - (end - start)
+                line_start = result.rfind("\n", 0, new_start) + 1
+                line_end = new_end if result[new_end - 1:new_end] == "\n" and after else result.find("\n", new_end)
+                snippet = result[line_start:] if line_end < 0 else result[line_start:line_end]
+                require(all(redact(line) == line for line in snippet.splitlines()),
+                        f"Credential-shaped added line in {name}")
         files.append({"path": name, "content": result})
     return files

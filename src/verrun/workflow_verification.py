@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import threading
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path
-from . import baseline_cache, checkpoints, targeted_green
+from . import baseline_cache, checkpoints, openapi, targeted_green
 from . import progress
 from .intake import declared_suite
 from .check import TreeQuality, tree_changes, validate_permit
@@ -334,6 +334,11 @@ class Verification:
                 new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
+                for path in edits:
+                    openapi.allow_edit(self.cfg, path, tests=path in self.task.get("test_files", ()))
+                generating = options.get("derived") and not characterisation
+                if not generating:
+                    openapi.verify(work, self.cfg, source_names, edits)
                 self.make_snapshot(original)
                 # Fail before any generator, dependency install or cold inventory build. Generated
                 # paths get their own checks after generation and cannot replace writer evidence.
@@ -344,7 +349,7 @@ class Verification:
                 if not all(item["passed"] for item in writer):
                     if not characterisation:
                         self.store_derived({})
-                elif options.get("derived") and not characterisation:
+                elif generating:
                     try:
                         require(edits, "No writer changes to build a candidate from")
                         for path in sorted(edits):
@@ -356,6 +361,7 @@ class Verification:
                             # Store an independent file with the same mode that a commit would have.
                             atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
                         extra = set(found) | left
+                        openapi.verify(work, self.cfg, source_names | extra, set(edits) | set(found))
                         before.update(read_manifest(work, extra)[1])
                     except (VerrunError, OSError):
                         self.store_derived({})

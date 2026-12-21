@@ -4,6 +4,7 @@
 
 - Constrain later-review schemas to valid blocker origins and open finding IDs, and require an explicit closure list even when empty.
 - Before full GREEN, use the approved RED selector on the candidate when it uniquely selects a test file and the build permit covers RED. Report test failures and blocked build environments separately, with evidence for the owner.
+- Add owner-configured OpenAPI contracts with bounded model outlines, approved exact anchor edits, and structural and local-reference checks in GREEN.
 - Discover and verify JDKs installed by Gradle in the user's toolchain directory on Linux and macOS.
 - Automatic Maven checks use the approved dependency cache, reject unsafe settings or cache paths before probing, and reuse successful version probes within a local executor when the Maven and JDK identities are unchanged.
 - Reuse verified `suggest` analysis for eligible low-risk changes when the source, request and kind still match, with the normal approvals, RED, GREEN and independent review.

@@ -13,11 +13,13 @@ import re
 import unicodedata
 import warnings
 
+from . import openapi
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity, json_sha, now,
                    profile, project_document, require, require_sources_outside_build_folders, relative_path, safe_path,
                    selected, sha, writer_edits)  # noqa: F401 (writer_edits is re-exported)
-from .intake import marked_update, marker_in_message, only_adds_lines, validate_scope, with_test_updates
+from .intake import (apply_edit_contract, marked_update, marker_in_message, only_adds_lines, validate_scope,
+                     with_test_updates)
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from .quality import belongs, selector_file
@@ -275,6 +277,10 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
         owner = derived_owner(cfg, path)
         require(owner is None, f"scope_request path {path} is written by derived {owner}")
         require(selected(cfg, path), f"scope_request path is outside workspace: {path}")
+        if operation != "read_context":
+            openapi.allow_edit(cfg, path, tests=operation in {"add_tests", "update_existing_test"})
+            require(not openapi.writable(cfg, path) or operation == "modify_file",
+                    "OpenAPI contracts must already exist and use modify_file")
         if operation == "add_tests":
             require(file_rules.writable_test(path), f"scope_request add_tests requires a test file: {path}")
         elif operation == "update_existing_test":
@@ -291,7 +297,8 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
             require(resolved is None or not resolved.exists(),
                     f"scope_request create_file path already exists: {path}")
         elif operation == "modify_file":
-            require(file_rules.writable_production(path) or file_rules.writable_documentation(path),
+            require(openapi.writable(cfg, path) or file_rules.writable_production(path)
+                    or file_rules.writable_documentation(path),
                     f"scope_request modify_file requires production or documentation file: {path}")
         require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in reason),
                 "scope_request reason must be a single line of plain text")
@@ -669,6 +676,7 @@ class Rules:
             "quality": {k: v for k, v in self.cfg["quality"].items() if k != "jdk_homes"},
             "workspace": self.cfg["workspace"],
             "classification": self.cfg["classification"],
+            "contracts": self.cfg.get("contracts", {}),
             "verrun": {k: self.cfg["verrun"][k] for k in ("require_human_approval", "max_correction_iterations")},
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
             "task": self.task,
@@ -1046,10 +1054,20 @@ class Rules:
 
     def apply(self, result, *, tests):
         proposed = {}
+        hunks = result.get("contract_hunks", [])
+        anchored = {}
+        if hunks:
+            reconstructed = apply_edit_contract(self.root, self.data["edits"], hunks,
+                                                self.task.get("implementation_files", ()), cfg=self.cfg)
+            anchored = {change["path"]: change["content"] for change in reconstructed}
         for change in result["changes"]:
             name, contents = change["path"], change["content"]
             owner = derived_owner(self.cfg, name)
             require(owner is None, f"{name} is written by derived {owner}; change the sources it follows from")
+            openapi.allow_edit(self.cfg, name, tests=tests)
+            contract = openapi.writable(self.cfg, name)
+            if contract:
+                require(anchored.get(name) == contents, f"OpenAPI changes require approved exact anchors: {name}")
             path = safe_path(self.root, name)
             actual = path.read_bytes() if path.exists() else b""
             before = self.data["edits"].get(name, actual.decode())
@@ -1083,13 +1101,14 @@ class Rules:
                     require(problem is None, problem)
                 if before:
                     self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
-            matcher = difflib.SequenceMatcher(None, before.splitlines(), contents.splitlines(), autojunk=False)
-            additions = contents.splitlines()
-            for op, _, _, start, end in matcher.get_opcodes():
-                if op in {"insert", "replace"}:
-                    for index in range(start, end):
-                        require(redact(additions[index]) == additions[index],
-                                f"Credential-shaped added line: {name}:{index + 1}")
+            if not contract:  # exact anchor application already inspected the resulting lines
+                matcher = difflib.SequenceMatcher(None, before.splitlines(), contents.splitlines(), autojunk=False)
+                additions = contents.splitlines()
+                for op, _, _, start, end in matcher.get_opcodes():
+                    if op in {"insert", "replace"}:
+                        for index in range(start, end):
+                            require(redact(additions[index]) == additions[index],
+                                    f"Credential-shaped added line: {name}:{index + 1}")
             proposed[name] = contents
         require(proposed, "No applicable source changes")
         self.data["edits"].update(proposed)

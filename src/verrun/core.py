@@ -662,6 +662,8 @@ def load_config(path, *, include_local=True):
         raise Blocked(str(error)) from None
     # Needs [workspace] and [classification], so it is read last.
     derived_entries(cfg)
+    from .openapi import check_config
+    check_config(cfg)
     return cfg
 
 

@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import progress, prompts, ui, views
+from . import openapi, progress, prompts, ui, views
 from .cli import cli
 from .core import (Blocked, VerrunError, enumerate_source, git_read, identity, now, profile, relative_path, require,
                    safe_path, selected, sha, snapshot, tree_signature, write_json)
@@ -402,6 +402,7 @@ def search(root, cfg, local, providers, kind, scope):
     try:
         write_json(schema, SCHEMA)
         snapshot(root, work, base)
+        openapi.mask_snapshot(work, cfg, base["manifest"])
         signature = tree_signature(work)
     except BaseException:  # no call was started: nothing of this run is kept
         shutil.rmtree(run_dir, ignore_errors=True)

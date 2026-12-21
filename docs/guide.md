@@ -761,6 +761,31 @@ documentation_directories = ["docs"]
 
 A category is not a permission. The report counts every file under `src/main` as production, a resource file included, but a writer may change only a source file in a production or test folder, a named documentation file or one in a documentation folder, and only inside `[workspace]`. A Markdown file anywhere else stays closed, and `CHANGELOG.md` joins a change to production code only when these rules allow it. The rules are shared: `verrun.local.toml` cannot change them, and a contradiction is refused with the setting to correct: one folder named as both production and tests, `.` or a blank folder name, or a source extension and a documentation extension where one is the ending of the other (`.ts` and `.test.ts`). A change to them or to `classification.py` invalidates approvals like any other scope change. `approve --baseline` then reuses the saved refinement only while every file in its scope is still allowed by the current rules and `[workspace]`; otherwise it says which file and why, approves nothing and the task needs `verrun refine ID` again.
 
+### OpenAPI contracts
+
+Set contract authority in the project's shared `.verrun/verrun.toml`. Each entry names one UTF-8 YAML or JSON contract in `[workspace]`. An editable contract must already exist.
+
+```toml
+[contracts.openapi]
+"api/public.yaml" = "authoritative_editable"
+"api/vendor.json" = "read_only_input"
+"api/generated.yaml" = "derived"
+"api/service.yaml" = "code_authoritative"
+```
+
+- `authoritative_editable` makes that exact file eligible for implementation scope outside test folders. The owner still approves the scope. Writers edit with unique, nonempty exact text anchors. Each anchor and its replacement together may use up to 2,048 UTF-8 bytes. The surrounding bytes, including line endings, are preserved. Existing edit limits and diff checks apply.
+- `read_only_input` makes an imported contract available as context.
+- `derived` marks a generator's output. A project can update it through a matching, approved `[[quality.derived]]` rule.
+- `code_authoritative` marks a contract that follows implementation code. Writers change the code. An existing derived rule can regenerate the contract during GREEN.
+
+Selected files named `openapi` or `swagger` with a `.yaml`, `.yml` or `.json` extension are discovered as read-only inputs unless the owner declares their authority or an existing derived rule owns them. Declare contracts with other names explicitly. Refinement shows a bounded outline. Model snapshots put a content-hashed outline at the contract path and use placeholders for local reference inputs. Short operation ID anchors may be available in the outline. Reviews receive bounded contract deltas. Builds and local candidate exports use the complete files. Verrun accepts contract changes through the anchor-edit workflow.
+
+GREEN checks the shape of changed OpenAPI 3.0 and 3.1 contracts and validates local references in affected contracts. Validation covers core document, path, operation, response and component shapes. Projects can configure additional linting or compatibility checks through their usual quality commands. Verrun interprets every parsed `$ref` key as a reference, including in examples. Local targets must be selected YAML or JSON files in the snapshot. Referenced fragments are read-only for writers. Relative references can go up to sibling directories inside the workspace. Fragments use JSON Pointer, including escaped keys and array indices. Cyclic references are allowed. Remote, absolute, linked and escaping target paths are refused. URI fragments based on named anchors and JSON Schema features that alter reference resolution, such as `$id` and `$dynamicRef`, are unsupported.
+
+The standard-library parser accepts JSON and a YAML subset with block mappings and sequences, nested flow collections, plain strings, single quotes, JSON-compatible double quotes, comments and block strings used as descriptive text. Strings required for structural validation and references must use plain or quoted scalars. YAML aliases, tags, merge keys, directives, multiple documents, multiline plain or quoted scalars and advanced numeric scalars are unsupported. Duplicate keys and unsupported contract syntax fail validation. Plain YAML mapping keys are read as strings. Quote versions such as `"1.0"` to keep them as strings.
+
+The outline is capped at 4 KiB per contract. Reference traversal permits up to 32 documents and 8 MiB per graph, 2 MiB per input, 200,000 values and 64 levels of nesting. Writers retain the regular limit of fewer than 400,000 characters per proposed file.
+
 ### How built-in proposals recognise a project
 
 **Python.** Both runners expect one top-level test folder and a separate source folder. Init looks for `test_*.py` and signs of unittest use, such as a `TestCase` subclass. Importing `unittest.mock` alone does not select unittest. The pytest proposal also recognises `*_test.py` and looks for pytest configuration, imports or top-level test functions. It runs `python3 -B -m pytest` with the project's plugins and requests xunit2 XML. RED selects the exact test file. GREEN runs the test folder. Both proposals write reports under `build/`.

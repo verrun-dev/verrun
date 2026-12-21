@@ -8,6 +8,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from .openapi import authority
 from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha, now, require, safe_path, selected, sha
 from . import checkpoints, commit
 from .commit import compare
@@ -174,6 +175,8 @@ def production_attempt(flow, comparison, state_bytes, make_flow):
     require(differences and all(item["path"] in flow.task["implementation_files"]
                                 and item["reason"] == "file content differs" for item in differences),
             "Production-only reverify requires unchanged paths and executable modes")
+    require(all(authority(flow.cfg, item["path"]) is None for item in differences),
+            "OpenAPI changes require approved exact anchors")
     new_tree = commit.tree(flow.root, comparison["commit"], local_only=True)
     blobs = commit.contents(flow.root, [new_tree[item["path"]][1] for item in differences], local_only=True)
     for item in differences:
