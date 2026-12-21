@@ -17,6 +17,7 @@
 - .NET proposals list eligible shared MSBuild files in project ancestor folders as explicit read-only inputs.
 - `verrun init` discovers Vitest projects with standard root ESLint or Playwright configs.
 - Vitest proposals include tracked root TypeScript configs reached through explicit references or relative `extends`.
+- Vitest proposals offer a readable, Git-indexed root `openapi.yaml` as a read-only workspace input when a matched test references it.
 - When a Vitest project lacks a lockfile, init names the matching file and explains how to retry.
 - Initialise Go modules with native test events, including a Go starter and explicit build paths.
 - Verify a single C# test project with the built-in TRX logger.

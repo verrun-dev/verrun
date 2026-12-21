@@ -1,7 +1,10 @@
 """The package manager installs the locked dependencies, then Vitest owns RED and GREEN."""
+import builtins
 from contextlib import redirect_stderr, redirect_stdout
+import io
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import check, initialize, proposal, proposal_runtime
 from verrun import main as app
+from verrun import review_checks
 from verrun.core import load_config
 from verrun.providers import ProcessResult
 
@@ -218,6 +222,122 @@ class JavaScriptProposalsTest(unittest.TestCase):
         self.assertTrue(matches[0]["shape"].endswith(f"using {variant} and Vitest"))
         return tomllib.loads(matches[0]["text"])
 
+    OPENAPI_YAML = "# synthetic OpenAPI fixture marker\nopenapi: 3.1.0\n"
+    OPENAPI_TEST = dedent('''\
+        import { readFileSync } from 'node:fs';
+        import { resolve } from 'node:path';
+        import { expect, test } from 'vitest';
+        test('reads the API specification', () => {
+            expect(readFileSync(resolve(process.cwd(), 'openapi.yaml'), 'utf8')).toContain('openapi:');
+        });
+        ''')
+
+    def openapi_proposal_without_content_reads(self, root):
+        payload = {"operation": "proposals", "root": str(root), "names": initialize.candidates(root),
+                   "tracked": initialize.tracked(root)}
+        output = StringIO()
+        with patch("sys.stdin", StringIO(json.dumps(payload))), redirect_stdout(output), \
+                patch("io.open", wraps=io.open) as io_open, \
+                patch("builtins.open", wraps=builtins.open) as builtin_open, \
+                patch("os.open", wraps=os.open) as os_open:
+            proposal_runtime.worker()
+        for opened in (io_open, builtin_open, os_open):
+            for call in opened.call_args_list:
+                name = call.args[0] if call.args else call.kwargs.get("file", call.kwargs.get("path"))
+                if isinstance(name, (str, bytes, os.PathLike)):
+                    self.assertNotEqual(Path(os.fsdecode(name)).name, "openapi.yaml",
+                                        "proposal discovery opened the YAML for content")
+        matches = json.loads(output.getvalue())
+        self.assertIsInstance(matches, list, matches)
+        self.assertEqual(len(matches), 1)
+        return matches[0]
+
+    def test_large_indexed_openapi_changes_only_vitest_workspace_files_for_each_manager(self):
+        fixture = self.OPENAPI_YAML.ljust(142_856) + "\n"
+        for variant, lock, manager in (
+                ("npm", "package-lock.json", "npm@10.0.0"),
+                ("pnpm", "pnpm-lock.yaml", "pnpm@9.0.0"),
+                ("Yarn Classic", "yarn.lock", "yarn@1.22.22"),
+                ("Yarn Berry", "yarn.lock", "yarn@4.5.0")):
+            with self.subTest(variant=variant):
+                manifest = json.loads(self.files["package.json"])
+                manifest["packageManager"] = manager
+                root = self.staged_vitest_repo(folder=variant, lock=lock, files={
+                    "package.json": json.dumps(manifest), "src/api.test.tsx": self.OPENAPI_TEST,
+                })
+                baseline = self.openapi_proposal_without_content_reads(root)
+                self.assertTrue(baseline["shape"].endswith(f"using {variant} and Vitest"))
+                self.put_project_file(root, "openapi.yaml", fixture)
+                initialize.git(root, "add", "--", "openapi.yaml")
+                self.assertEqual((root / "openapi.yaml").stat().st_size, 142_857)
+                proposed = self.openapi_proposal_without_content_reads(root)
+                before = tomllib.loads(baseline["text"])
+                after = tomllib.loads(proposed["text"])
+                workspace = after["workspace"]["files"]
+                self.assertCountEqual(workspace, [*before["workspace"]["files"], "openapi.yaml"],
+                                      "[F005 regression] Vitest needs the exact indexed root input once")
+                after["workspace"]["files"] = [name for name in workspace if name != "openapi.yaml"]
+                self.assertEqual(after, before)
+                self.assertEqual(proposed["commands"], baseline["commands"])
+                self.assertEqual(proposed["shape"], baseline["shape"])
+                evidence = proposed["evidence"]
+                self.assertTrue(any("openapi.yaml" in line and "read-only" in line.lower()
+                                    and "vitest" in line.lower() for line in evidence), evidence)
+                self.assertNotIn(self.OPENAPI_YAML.splitlines()[0], "\n".join(evidence))
+                settings = root / "verrun.toml"
+                settings.write_text(proposed["text"], encoding="utf-8")
+                rules = load_config(settings, include_local=False)["file_rules"]
+                self.assertFalse(rules.writable_production("openapi.yaml"))
+                self.assertFalse(rules.writable_test("openapi.yaml"))
+
+    def test_vitest_omits_ineligible_openapi_inputs(self):
+        for case in ("absent", "deleted", "untracked", "indexed symlink", "working-tree symlink",
+                     "nonregular", "unreadable", "nested only"):
+            with self.subTest(case=case):
+                root = self.staged_vitest_repo(folder=case, files={"src/api.test.tsx": self.OPENAPI_TEST})
+                api = root / "openapi.yaml"
+                if case == "nested only":
+                    self.put_project_file(root, "docs/openapi.yaml", self.OPENAPI_YAML)
+                    initialize.git(root, "add", "--", "docs/openapi.yaml")
+                elif case == "indexed symlink":
+                    api.symlink_to("tsconfig.json")
+                    initialize.git(root, "-c", "core.symlinks=true", "add", "--", "openapi.yaml")
+                elif case != "absent":
+                    self.put_project_file(root, "openapi.yaml", self.OPENAPI_YAML)
+                    if case != "untracked":
+                        initialize.git(root, "add", "--", "openapi.yaml")
+                    if case in ("deleted", "working-tree symlink", "nonregular"):
+                        api.unlink()
+                    if case == "working-tree symlink":
+                        api.symlink_to("tsconfig.json")
+                    if case == "nonregular":
+                        api.mkdir()
+
+                real_stat = Path.stat
+
+                def stat_path(path, *args, **kwargs):
+                    if case == "unreadable" and path == api:
+                        raise PermissionError("synthetic OpenAPI permission failure")
+                    return real_stat(path, *args, **kwargs)
+
+                with patch.object(Path, "stat", autospec=True, side_effect=stat_path):
+                    proposed = self.openapi_proposal_without_content_reads(root)
+                workspace = tomllib.loads(proposed["text"])["workspace"]["files"]
+                self.assertFalse(any(Path(name).name == api.name for name in workspace), workspace)
+                self.assertNotIn(api.name, "\n".join(proposed["evidence"]))
+
+    def test_tsconfig_and_non_test_references_do_not_select_openapi(self):
+        root = self.staged_vitest_repo(files={
+            "openapi.yaml": self.OPENAPI_YAML,
+            "tsconfig.json": '{"references": [{"path": "./openapi.yaml"}]}',
+        })
+        for source in ("", 'export const specPath = "openapi.yaml";\n'):
+            with self.subTest(source=source):
+                self.put_project_file(root, "src/calc.ts", source)
+                proposed = self.openapi_proposal_without_content_reads(root)
+                self.assertNotIn("openapi.yaml", tomllib.loads(proposed["text"])["workspace"]["files"])
+                self.assertNotIn("openapi.yaml", "\n".join(proposed["evidence"]))
+
     def test_tracked_tsconfig_references_change_only_workspace_files_for_each_manager(self):
         targets = {"tsconfig.app.json": "{}", "tsconfig.node.json": "{}"}
         for variant, lock, manager in (
@@ -389,6 +509,123 @@ class JavaScriptProposalsTest(unittest.TestCase):
                          "[F002 regression] review reports the newly selected workspace files")
         self.assertEqual(changes[0]["accepted"], workspace)
         self.assertCountEqual(changes[0]["today"], [*workspace, *targets])
+
+    def test_init_offers_openapi_evidence_without_writing_on_decline_or_no_answer(self):
+        root = self.staged_vitest_repo(files={"src/api.test.tsx": self.OPENAPI_TEST,
+                                             "openapi.yaml": self.OPENAPI_YAML})
+        settings = root / initialize.SHARED
+        for answer in (None, "n"):
+            with self.subTest(answer=answer):
+                output = []
+                at_prompt = []
+
+                def decline(_):
+                    self.assertFalse(settings.exists())
+                    at_prompt.extend(output)
+                    return answer
+
+                ask = None if answer is None else decline
+                self.assertFalse(initialize.offer_checks(root, ask, output.append))
+                self.assertFalse(settings.exists())
+                if ask is not None:
+                    self.assertTrue(at_prompt)
+                preview = output if ask is None else at_prompt
+                proposed = [dedent(block) for block in preview if "\n    [workspace]\n" in block]
+                self.assertEqual(len(proposed), 1)
+                workspace = tomllib.loads(proposed[0])["workspace"]["files"]
+                self.assertIn("openapi.yaml", workspace,
+                              "[F005 regression] the initial offer shows the OpenAPI workspace input")
+                self.assertTrue(any("because:" in block and "openapi.yaml" in block
+                                    and "read-only" in block.lower() and "vitest" in block.lower()
+                                    for block in preview), preview)
+
+    def test_accepted_openapi_input_is_copied_byte_for_byte_for_vitest(self):
+        root = self.staged_vitest_repo(files={"src/api.test.tsx": self.OPENAPI_TEST,
+                                             "openapi.yaml": self.OPENAPI_YAML})
+        self.assertTrue(initialize.offer_checks(root, lambda _: "y", lambda _: None))
+        cfg = load_config(root / initialize.SHARED)
+        local = root / cfg["verrun"]["local_directory"]
+        copies = []
+        called = []
+
+        def run(argv, cwd, *, label, **kwargs):
+            called.append(label)
+            self.assertNotEqual(cwd.resolve(), root.resolve())
+            if label == "NPM-INSTALL":
+                entry = cwd / "node_modules/vitest/vitest.mjs"
+                entry.parent.mkdir(parents=True)
+                entry.write_text("// runner")
+            elif label == "VITEST":
+                api = cwd / "openapi.yaml"
+                if api.is_file():
+                    copies.append(api.read_bytes())
+                (cwd / "reports").mkdir()
+                (cwd / "reports/junit.xml").write_text(
+                    '<testsuite name="src/api.test.tsx" tests="1" failures="0" errors="0">'
+                    '<testcase classname="src/api.test.tsx" name="reads the API specification"/></testsuite>')
+            return ProcessResult(argv, 0, 0.01, "", "")
+
+        with patch("verrun.quality.run_process", side_effect=run):
+            result = check.run(root, cfg, local, local / "cache")
+        self.assertTrue(result["passed"], result["stopped"])
+        self.assertEqual(called, ["NPM-INSTALL", "VITEST"])
+        self.assertEqual(copies, [self.OPENAPI_YAML.encode()],
+                         "[F005 regression] accepted Vitest workspace contains the original YAML bytes")
+        self.assertEqual(cfg["workspace"]["files"].count("openapi.yaml"), 1)
+
+    def test_review_checks_previews_and_applies_only_the_openapi_workspace_assignment(self):
+        root = self.staged_vitest_repo(files={"src/api.test.tsx": self.OPENAPI_TEST})
+        self.assertTrue(initialize.offer_checks(root, None, lambda _: None, accept=True))
+        settings = root / initialize.SHARED
+        before = settings.read_bytes()
+        workspace = tomllib.loads(before.decode())["workspace"]["files"]
+        self.assertNotIn("openapi.yaml", workspace)
+        self.put_project_file(root, "openapi.yaml", self.OPENAPI_YAML)
+        initialize.git(root, "add", "--", "openapi.yaml")
+
+        def json_review():
+            output, errors = StringIO(), StringIO()
+            with redirect_stdout(output), redirect_stderr(errors):
+                code = app.main(["init", "--review-checks", "--json"], root)
+            self.assertEqual(code, 0, errors.getvalue())
+            return json.loads(output.getvalue())["differences"]
+
+        changes = json_review()
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertEqual([(item["table"], item["key"]) for item in changes], [("workspace", "files")],
+                         "[F005 regression] review previews the OpenAPI workspace addition")
+        change, = changes
+        self.assertEqual(change["accepted"], workspace)
+        self.assertCountEqual(change["today"], [*workspace, "openapi.yaml"])
+        self.assertTrue(change["writable"])
+
+        for answer in ("n", "y"):
+            output = []
+            prompts = []
+
+            def confirm(prompt):
+                prompts.append(prompt)
+                self.assertIn('"openapi.yaml"', "\n".join(output))
+                self.assertEqual(settings.read_bytes(), before)
+                return answer
+
+            code = review_checks.run(root, initialize.ENGINE, ask=confirm, out=output.append)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(len(prompts), 1)
+            if answer == "n":
+                self.assertEqual(settings.read_bytes(), before)
+
+        after = settings.read_bytes()
+        self.assertEqual(tomllib.loads(after.decode())["workspace"]["files"], change["today"])
+        before_lines = before.splitlines(keepends=True)
+        after_lines = after.splitlines(keepends=True)
+        assignment = before_lines.index(b"[workspace]\n") + 1
+        self.assertTrue(before_lines[assignment].startswith(b"files = "))
+        self.assertTrue(after_lines[assignment].startswith(b"files = "))
+        after_lines[assignment] = before_lines[assignment]
+        self.assertEqual(after_lines, before_lines)
+        self.assertEqual(json_review(), [])
+        self.assertEqual(settings.read_bytes(), after)
 
     def test_accepted_tsconfig_references_are_copied_for_vitest_and_remain_unwritable(self):
         targets = {"tsconfig.app.json": '{"include":["src"]}\n',

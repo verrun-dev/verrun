@@ -88,9 +88,11 @@ def request(operation, **values):
 
 
 class _ProposalNames(list):
-    def __init__(self, names, read_indexed):
+    def __init__(self, names, read_indexed, indexed_regular, read_sample):
         super().__init__(names)
         self._read_indexed = read_indexed
+        self._indexed_regular = indexed_regular
+        self._read_sample = read_sample
 
 
 def worker():
@@ -115,6 +117,24 @@ def worker():
                 return set()
             return {os.fsdecode(path) for path in paths.split(b"\0") if path}
 
+        @cache
+        def indexed_regular(name):
+            # The proposal inventory also includes untracked paths. Check the exact index entry.
+            if name not in allowed or not readable(name):
+                return False
+            try:
+                path = safe_path(root, name)
+                if not stat.S_ISREG(path.stat(follow_symlinks=False).st_mode):
+                    return False
+                if not os.access(path, os.R_OK, follow_symlinks=False):
+                    return False
+                entry = git_read(root, "ls-files", "--stage", "-z", "--", f":(top,literal){name}")
+            except (OSError, VerrunError, SubprocessError, NotImplementedError):
+                return False
+            metadata, _, indexed_name = entry.partition(b"\t")
+            return (indexed_name == os.fsencode(name) + b"\0"
+                    and metadata.startswith((b"100644 ", b"100755 ")) and metadata.endswith(b" 0"))
+
         def read(name, *, indexed=False):
             if name not in allowed or not readable(name) or (indexed and name not in indexed_configs()):
                 return None
@@ -137,7 +157,7 @@ def worker():
                 return None
             return text if redact(text) == text else None
 
-        names = _ProposalNames(names, lambda name: read(name, indexed=True))
+        names = _ProposalNames(names, lambda name: read(name, indexed=True), indexed_regular, read)
         result = _proposals(root, names, read, request["tracked"], first=operation == "proposal",
                             external=installed_recognisers(root, request.get("external", [])))
     else:

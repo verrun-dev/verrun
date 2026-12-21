@@ -140,6 +140,22 @@ def _referenced_tsconfigs(names):
                 pending.append(target)
 
 
+def _uses_root_openapi(names, tests):
+    indexed_regular = getattr(names, "_indexed_regular", None)
+    read = getattr(names, "_read_sample", None)
+    if indexed_regular is None or read is None or not indexed_regular("openapi.yaml"):
+        return False
+    reference = re.compile(r"""(['"`])(?:\./)?openapi\.yaml\1""")
+    for name in tests:
+        try:
+            sample = read(name)
+        except OSError:
+            continue
+        if sample and reference.search(sample):
+            return True
+    return False
+
+
 def vitest(root, names, project, tracked, *, variant, install, inputs, runner, cache, outputs, files,
            reason, extra_prefixes=(), failures=()):
     """The manager supplies its installation contract. File selection and reports stay identical."""
@@ -171,6 +187,9 @@ def vitest(root, names, project, tracked, *, variant, install, inputs, runner, c
         *existing(root, ROOT_FILES), *files, *runner_configs, *(name for name in tests if "/" not in name),
         *_referenced_tsconfigs(names),
     ]))
+    openapi_input = _uses_root_openapi(names, tests)
+    if openapi_input and "openapi.yaml" not in workspace_files:
+        workspace_files.append("openapi.yaml")
     prefixes = [top + "/" for top in dict.fromkeys([*production, *test_dirs])]
     prefixes.extend(extra_prefixes)
     build_paths = [*outputs, "reports/"]
@@ -226,6 +245,7 @@ def vitest(root, names, project, tracked, *, variant, install, inputs, runner, c
         "evidence": [
             f"{reason} · {len(tests)} test file{'s' * (len(tests) > 1)} matched",
             f"Install with {' '.join(install)}. JUnit reports go to reports/",
+            *(["Matched tests reference openapi.yaml, a read-only Vitest input"] if openapi_input else []),
         ],
         "commands": [" ".join(green_argv)],
     }

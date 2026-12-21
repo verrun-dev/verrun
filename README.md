@@ -46,10 +46,11 @@ install steps while keeping custom checks and comments, and validates before wri
 Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
 Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
 and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files
-as read-only inputs for the build copy. Review the proposed entries with `verrun init`
-or `verrun init --review-checks`. For project data such as `openapi.yaml`, add the
-filename explicitly to `[workspace].files` with owner approval. Keep secrets out of
-the workspace.
+as read-only inputs for the build copy. When a matched Vitest test explicitly references
+`openapi.yaml` in its source sample, discovery also proposes that root file as a read-only
+entry in `[workspace].files` if it is Git-indexed and is a readable regular file.
+Review and accept the proposed entries with `verrun init` or `verrun init --review-checks`.
+Keep secrets out of the workspace.
 
 For .NET, Verrun looks for one VSTest project. A helper library named
 `ContractTests.csproj` can declare `<IsTestProject>false</IsTestProject>` to
