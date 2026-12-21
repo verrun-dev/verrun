@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop before a model retry when .NET reports NU1301 or NETSDK1045 and no tests ran.
 - GREEN checks writer changes before code generation or a cold baseline build and cancels baseline preparation on interruption.
 - Paused automatic runs include approved calls still reserved for later stages and avoid suggesting the same insufficient limit.
 - Maven setup declines nested reactors, missing module descriptors and src/it tests that need explicit reports.

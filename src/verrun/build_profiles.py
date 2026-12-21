@@ -94,6 +94,7 @@ class BuildProfile:
     summary_kind: str = "tail"
     settings: bool = False
     virtual_home: bool = False
+    environment_error: re.Pattern | None = None
 
     def configure(self, env, runtime, home, scratch, cwd, execution, runner):
         version = build_tool = None
@@ -118,6 +119,9 @@ class BuildProfile:
             record["environment_failure"] = True
 
     def after_reports(self, record, result):
+        if (self.environment_error and result.code and not record.get("tests")
+                and any(self.environment_error.search(COLOR.sub("", text)) for text in (result.stdout, result.stderr))):
+            record["environment_failure"] = True
         if (self.summary_kind == "gradle" and result.code and not record.get("tests")
                 and gradle_could_not_fetch(result.stdout, result.stderr)):
             record["environment_failure"] = True
@@ -137,7 +141,10 @@ class BuildProfile:
         return (lines(streams[1]) or lines(streams[0]))[-limit:]
 
 
-PROFILES = {"mvn": BuildProfile("maven"), "mvnw": BuildProfile("maven"),
+# An inaccessible package feed or incompatible SDK cannot be repaired by rewriting a test.
+DOTNET = BuildProfile(environment_error=re.compile(r"(?:^|:)[ \t]*error (?:NU1301|NETSDK1045):", re.M))
+PROFILES = {"dotnet": DOTNET, "dotnet.exe": DOTNET,
+            "mvn": BuildProfile("maven"), "mvnw": BuildProfile("maven"),
             "gradle": BuildProfile("gradle"), "gradlew": BuildProfile("gradle")}
 
 
