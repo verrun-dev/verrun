@@ -19,8 +19,9 @@ from .cli import cli
 from .core import (Blocked, VerrunError, enumerate_source, git_read, identity, now, profile, relative_path, require,
                    safe_path, selected, sha, snapshot, tree_signature, write_json)
 from .display import effort_text
-from .intake import KINDS, title_key
+from .intake import KINDS, RISKS, title_key
 from .metrics import engine_identity
+from .provider_adapters.local import matches, unique
 from .providers import NAMES, ProcessFailure, effort_of, redact
 from .rules import validate_findings
 from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
@@ -32,14 +33,34 @@ COMMITS, FIX_COMMITS = 30, 200  # recent commits in the prompt, and how far back
 TEXT = {"type": "string"}
 EVIDENCE = {"type": "object", "additionalProperties": False, "required": ["file", "quote", "commit"],
             "properties": {"file": TEXT, "quote": TEXT, "commit": TEXT}}
+ANALYSIS_GUIDANCE = (
+    "For analysis, return null unless this is a ready, low-risk bug fix or improvement with a fully specified "
+    "request, complete file scope and a regression test that can fail on an assertion before the fix. Inspect "
+    "callers and existing tests. The change must fit in one production file and one test file, with at most one "
+    "documentation file. The test work must only add tests without replacing or removing existing lines. "
+    "Defer if scope, risk, design, or the "
+    "test selector is uncertain. Work involving authentication, authorization, credentials, secrets, redaction, "
+    "access control or encryption needs a separate refinement. For eligible work give the assessed risk, "
+    "recommended configured pipeline and the exact RED test selector."
+)
+ANALYSIS = {
+    "description": ANALYSIS_GUIDANCE,
+    "anyOf": [{"type": "null"}, {
+        "type": "object", "additionalProperties": False, "required": ["risk", "pipeline", "red_suite"],
+        "properties": {"risk": {"type": "string", "enum": list(RISKS)}, "pipeline": TEXT, "red_suite": TEXT},
+    }],
+}
+SUGGESTION = {
+    "type": "object", "additionalProperties": False,
+    "required": ["kind", "title", "evidence", "benefit", "verification", "files", "request", "analysis"],
+    "properties": {"kind": {"type": "string", "enum": sorted(KINDS)}, "title": TEXT,
+                   "evidence": {"type": "array", "items": EVIDENCE}, "benefit": TEXT, "verification": TEXT,
+                   "files": {"type": "array", "items": TEXT}, "request": TEXT, "analysis": ANALYSIS},
+}
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["report", "suggestions"],
-    "properties": {"report": TEXT, "suggestions": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False,
-        "required": ["kind", "title", "evidence", "benefit", "verification", "files", "request"],
-        "properties": {"kind": {"type": "string", "enum": sorted(KINDS)}, "title": TEXT,
-                       "evidence": {"type": "array", "items": EVIDENCE}, "benefit": TEXT, "verification": TEXT,
-                       "files": {"type": "array", "items": TEXT}, "request": TEXT}}}}}
+    "properties": {"report": TEXT, "suggestions": {"type": "array", "items": SUGGESTION}},
+}
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
 
 
@@ -261,6 +282,71 @@ def examine(root, cfg, names, item, kind, folder):
             "test_only": test_only}
 
 
+def checkable_analysis(item):
+    return (matches(item, SUGGESTION) and item["kind"] in {"bug", "improvement"}
+            and 1 <= len(item["evidence"]) <= 6
+            and all(not entry["quote"] for entry in item["evidence"] if entry["commit"]))
+
+
+def matching_suggestion(root, cfg, local, baseline, kind, request):
+    """Read completed, controller-checked analysis and check its evidence again on the current source."""
+    home = local / FOLDER
+    if home.is_symlink() or not home.is_dir():
+        return None
+    binding = {"baseline_commit": baseline["commit"], "source_fingerprint": baseline["fingerprint"]}
+    names = baseline["manifest"]
+    matched = None
+    for run in sorted(home.glob(f"suggest-{ROLE}-*")):
+        try:
+            label = run.relative_to(root).as_posix()
+            result = safe_path(home, f"{run.name}/result.json")
+            saved = safe_path(home, f"{run.name}/answer.json")
+            if not result.is_file() or not saved.is_file():
+                continue
+            record = json.loads(result.read_bytes(), object_pairs_hook=unique)
+            if (not isinstance(record, dict) or record.get("stage") != "suggest" or record.get("role") != ROLE
+                    or type(record.get("exit_code")) is not int or record["exit_code"] != 0
+                    or not isinstance(record.get("finished_at"), str) or not record["finished_at"]
+                    or record.get("artifact_directory") != label
+                    or {"failure", "failure_kind", "unfinished"} & record.keys()
+                    or any(record.get(key) != value for key, value in binding.items())):
+                continue
+            raw = saved.read_bytes()
+            if record.get("verified_answer_sha256") != sha(raw):
+                continue
+            payload = json.loads(raw, object_pairs_hook=unique)
+            checked = record.get("verified_suggestions")
+            if (not isinstance(payload, dict) or any(payload.get(key) != value for key, value in binding.items())
+                    or not isinstance(payload.get("report"), str) or not isinstance(payload.get("suggestions"), list)
+                    or not isinstance(checked, list) or not 0 < len(checked) <= ACCEPTED
+                    or not all(type(index) is int and 0 <= index < min(ACCEPTED, len(payload["suggestions"]))
+                               for index in checked)):
+                continue
+            folder = record["path"]
+            if folder is not None:
+                relative_path(folder)
+        except (*UNREADABLE, RecursionError):
+            continue
+        for index in checked:
+            item = payload["suggestions"][index]
+            if not checkable_analysis(item) or item["kind"] != kind or record.get("type") not in (None, kind):
+                continue
+            try:
+                if clean_request(item["request"]) != request:
+                    continue
+                kept = examine(root, cfg, names, item, kind, folder)
+            except (Dropped, *UNREADABLE):
+                continue
+            if item["analysis"] is None or item["analysis"]["risk"] != "low":
+                return None
+            paths = [entry["file"] for entry in item["evidence"] if entry["file"]]
+            candidate = {**kept, "analysis": item["analysis"], "paths": paths}
+            if matched and matched[0] != candidate:
+                return None
+            matched = candidate, label
+    return matched
+
+
 def known_match(cfg, entries, title, request):
     """The registered task a suggestion would be taken for, as register compares: the same title, which register
     reads from the first line of the text, or the same text. A cancelled or completed task counts too."""
@@ -299,7 +385,15 @@ def search(root, cfg, local, providers, kind, scope):
     dirty = uncommitted(root, base, folder)
     from . import commit
     blockers = commit.startup_blockers(root, cfg)
-    prompt = prompt_for(root, cfg, local, kind, folder)
+    red = cfg["quality"].get("red", {})
+    selector = ("the repository-relative test file path" if red.get("selector_kind") == "file_path"
+                else red.get("suite", "the configured RED suite name"))
+    pipeline_policy = [prompts.fill("refine-unplanned", name=name)
+                       for name, pipeline in cfg["pipelines"].items() if not pipeline.get("plan", True)]
+    prompt = (prompt_for(root, cfg, local, kind, folder) + "\n\n" + ANALYSIS_GUIDANCE
+              + f" Pipelines: {', '.join(cfg['pipelines'])}. The RED selector is {selector}.")
+    if pipeline_policy:
+        prompt += "\n\n" + "\n".join(pipeline_policy)
     home = safe_path(local, FOLDER)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"suggest-{ROLE}-", dir=home))
@@ -328,22 +422,29 @@ def search(root, cfg, local, providers, kind, scope):
     try:
         with recorded_call(run_dir, record, work, model, timer, lambda file: file.relative_to(root).as_posix()):
             _, payload, report = answer(providers, ROLE, model, prompt, work, schema, run_dir, record, signature)
-            write_json(run_dir / "answer.json", redacted({**payload, "report": report,
-                                                            "baseline_commit": base["commit"],
-                                                            "source_fingerprint": base["fingerprint"]}))
+            saved = run_dir / "answer.json"
+            saved_answer = redacted({**payload, "report": report, "baseline_commit": base["commit"],
+                                     "source_fingerprint": base["fingerprint"]})
+            write_json(saved, saved_answer)
+            answer_digest = sha(saved.read_bytes())
             require(isinstance(payload.get("suggestions"), list), "The answer has no list of suggestions")
             entries = known_tasks(root, cfg, local)
+            verified = []
             for number, item in enumerate(payload["suggestions"], start=1):
                 try:
                     require_dropped(number <= ACCEPTED, f"more than {ACCEPTED} suggestions were returned")
                     kept = examine(root, cfg, names, item, kind, folder)
                     kept["known"] = known_match(cfg, entries, kept["title"], kept["request"])
                     found["suggestions"].append(kept)
+                    if item == saved_answer["suggestions"][number - 1] and checkable_analysis(item):
+                        verified.append(number - 1)
                 except Dropped as reason:
                     found["dropped"].append(reason_text(f"suggestion {number}: {reason}"))
                 except UNREADABLE as error:  # not the form the schema asks for, in a place no check names
                     found["dropped"].append(f"suggestion {number}: it could not be read ({type(error).__name__})")
             record.update(suggestions=len(found["suggestions"]), dropped=found["dropped"])
+            if verified:
+                record.update(verified_answer_sha256=answer_digest, verified_suggestions=verified)
     except (Blocked, ProcessFailure) as error:
         # One call was started and is recorded. No second one is made, whatever came back.
         kind_of = getattr(error, "kind", None)

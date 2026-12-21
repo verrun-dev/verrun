@@ -23,8 +23,8 @@ from .cli import cli
 from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
                       plain_lines, reported_quota)
-from .intake import (RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT, apply_edit_contract, discovery,
-                     plan_reason, planned_instead, PLAN_FILES, validate_plan_files, validate_refinement)
+from .intake import (HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
+                     discovery, plan_reason, planned_instead, PLAN_FILES, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
 from .core import derived_owner
@@ -799,6 +799,20 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if pending:
             return
         spec = self.spec_path.read_text()
+        self.owner_pipeline = pipeline
+        reused = (self.suggested_refinement(spec) if self.data["stage"] == "BACKLOG"
+                  and not provider and not getattr(self.providers, "retry_agent", False) else None)
+        if reused:
+            self.prepare()
+            content, detail, record = reused
+            artifact = self.artifact(f"history/suggest-refine-{sha(content.encode())}.md", content)
+            pending = {"artifact": artifact, "detail": detail}
+            self.data.setdefault("reused", []).append(f"suggest:{record}")
+            self.data["pending_refinement"] = pending
+            self.state.move("REFINING", "Reusing verified suggest analysis")
+            progress.say(f"[VERRUN] refine · reused verified suggestion, no model call · {record}")
+            self.finish_refinement(pending)
+            return
         suggestions, evidence = discovery(self.root, self.cfg, self.task, spec)
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
@@ -814,7 +828,6 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             context["Suggested context paths"] = "\n".join(other)
         if hints := cochange.hints(self.root, self.cfg, self.data["baseline"], suggestions):
             context["Git co-change hints (untrusted paths to inspect, no write approval)"] = hints
-        self.owner_pipeline = pipeline
         refused = []
         while True:
             item = content = None
@@ -862,6 +875,64 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.data["pending_refinement"] = pending
         self.state.save()
         self.finish_refinement(pending)
+
+    def suggested_refinement(self, spec):
+        from . import suggest
+
+        task = self.task
+        if (task.get("imported") or task.get("dependencies") or task.get("kind") not in {"bug", "improvement"}
+                or not self.cfg["quality"].get("red", {}).get("argv")):
+            return None
+        prefix = f"# {task['id']} · {task['title']}\n\n## Request\n\n"
+        if not spec.startswith(prefix) or not spec.endswith("\n"):
+            return None
+        request = spec[len(prefix):-1]
+        if sha(request.encode()) != task.get("intake_hash"):
+            return None
+        local = safe_path(self.root, self.cfg["verrun"]["local_directory"])
+        baseline = self.data["baseline"]
+        matched = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task["kind"], request)
+        if not matched:
+            return None
+        item, record = matched
+        rules = self.cfg["file_rules"]
+        files = item["files"]
+        tests = [path for path in files if rules.writable_test(path)]
+        implementation = [path for path in files if path not in tests]
+        if (len(files) > 3 or len(set(files)) != len(files) or len(tests) != 1
+                or sum(rules.writable_production(path) for path in implementation) != 1):
+            return None
+        findings = list(dict.fromkeys(item["evidence"]))
+        manifest = baseline["manifest"]
+        existing = [path for path in files if manifest.get(path, {}).get("kind") in {"F", "X"}]
+        paths = list(dict.fromkeys(item["paths"] + existing))
+        details = {**item["analysis"], "outcome": "ready", "title": item["title"], "verification": "red",
+                   "paths": paths, "findings": findings, "test_files": tests,
+                   "implementation_files": implementation, "test_updates": []}
+        if details["pipeline"] not in self.cfg["pipelines"]:
+            return None
+        try:
+            title = clean_title(item["title"])
+            sections = {
+                "Problem": "See the request under Requirements.",
+                "User value": item["benefit"],
+                "Current behavior": "\n".join(f"- {finding}" for finding in findings),
+                "Desired behavior": "See the request under Requirements.",
+                "Requirements": request,
+                "Acceptance criteria": item["verification"],
+                "Examples": "See the request and acceptance criteria.",
+                "Scope": "\n".join(f"- `{path}`" for path in files),
+                "Security and compatibility": "The suggest analysis assessed this scope as low risk.",
+                "Dependencies": "No registered task dependencies.",
+                "Out of scope": "See the request. Changes are limited to the files in the approved scope.",
+                "Uncertainties": "Reproduce the reported behavior with the approved test before changing production code.",
+            }
+            content = f"# {task['id']} · {title}\n\n" + "\n\n".join(
+                f"## {heading}\n\n{sections[heading]}" for heading in HEADINGS) + "\n"
+            detail = validate_refinement(self.root, self.cfg, task, self.chosen(details), content)
+        except Blocked:
+            return None
+        return content, detail, record
 
     def chosen(self, detail):
         """The refiner recommends a pipeline and the owner decides: an explicit --pipeline replaces the
