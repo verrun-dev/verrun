@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+from subprocess import SubprocessError
 import tempfile
 import sys
 
-from .core import Blocked, require
+from .core import Blocked, VerrunError, git_read, require, safe_path
 from . import plugin_contract
-from .providers import environment, run_process
+from .providers import environment, redact, run_process
 
 BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
              "from verrun.proposal_runtime import worker; worker()")
@@ -85,6 +87,12 @@ def request(operation, **values):
         raise Blocked("Installed proposal extension process returned no valid result") from error
 
 
+class _ProposalNames(list):
+    def __init__(self, names, read_indexed):
+        super().__init__(names)
+        self._read_indexed = read_indexed
+
+
 def worker():
     request = json.load(sys.stdin)
     operation = request["operation"]
@@ -97,14 +105,39 @@ def worker():
         # Limit actual file reads independently of the path inventory used to plan checks.
         opened = set()
 
-        def read(name):
-            if name not in allowed or not readable(name):
+        @cache
+        def indexed_configs():
+            if "tsconfig.json" not in allowed:
+                return set()
+            try:
+                paths = git_read(root, "ls-files", "-z", "--cached", "--", ":(top,glob)tsconfig*.json")
+            except (OSError, SubprocessError):
+                return set()
+            return {os.fsdecode(path) for path in paths.split(b"\0") if path}
+
+        def read(name, *, indexed=False):
+            if name not in allowed or not readable(name) or (indexed and name not in indexed_configs()):
                 return None
             if name not in opened and len(opened) >= LIMITS["names"]:
                 return None
             opened.add(name)
-            return text_of(root, name, LIMITS["document"])
+            limit = LIMITS["document"]
+            if not indexed:
+                return text_of(root, name, limit)
+            try:
+                path = safe_path(root, name)
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    return None
+                with path.open("rb") as source:
+                    data = source.read(limit + 1)
+                if len(data) > limit or b"\0" in data:
+                    return None
+                text = data.decode("utf-8-sig")
+            except (OSError, VerrunError, UnicodeDecodeError):
+                return None
+            return text if redact(text) == text else None
 
+        names = _ProposalNames(names, lambda name: read(name, indexed=True))
         result = _proposals(root, names, read, request["tracked"], first=operation == "proposal",
                             external=installed_recognisers(root, request.get("external", [])))
     else:

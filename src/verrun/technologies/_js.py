@@ -1,4 +1,5 @@
 """Shared JavaScript and TypeScript file discovery and Vitest evidence settings."""
+from collections import deque
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,8 @@ SOURCE_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs
 TEST_PATTERN_RX = re.compile(r"\.(test|spec)\.(?:[cm]?[jt]sx?)$")
 RUNNER_CONFIG = re.compile(r"(?:vite|vitest)\.config\.[cm]?[jt]s")
 TOOL_CONFIG = re.compile(r"(?:eslint|playwright)\.config\.[cm]?[jt]s")
+_ROOT_TSCONFIG = re.compile(r"tsconfig[A-Za-z0-9._-]*\.json")
+_JSONC_TOKEN = re.compile(r'"(?:[^"\\]|\\[\s\S])*"|//[^\r\n]*|/\*[\s\S]*?\*/|[ \t\r\n]+|[\s\S]')
 INSTALL_FAILURES = ("ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED")
 
 
@@ -65,6 +68,78 @@ def node_project(root, names, read, project, tracked, *, lock, install, cache, o
                   reason=f"{lock} and Vitest in package.json")
 
 
+def _invalid_json_constant(_value):
+    raise ValueError("Non-JSON constant")
+
+
+def _parse_tsconfig(raw):
+    """Normalize comments and trailing commas outside strings before strict JSON decoding."""
+    parts = []
+    previous = ""
+    trailing_comma = None
+    depth = 0
+    for match in _JSONC_TOKEN.finditer(raw):
+        token = match[0]
+        if token.startswith(("//", "/*")):
+            token = " "  # Keep adjacent JSON tokens separate.
+        elif token[0] not in " \t\r\n":
+            if token in ("[", "{"):
+                depth += 1
+                if depth > 128:
+                    raise ValueError("TypeScript configuration is too deeply nested")
+            elif token in ("]", "}"):
+                depth -= 1
+            if token in ("]", "}") and trailing_comma is not None:
+                parts[trailing_comma] = ""
+            trailing_comma = len(parts) if token == "," and previous not in ("", "[", "{", ",") else None
+            previous = token
+        parts.append(token)
+    return json.loads("".join(parts), parse_constant=_invalid_json_constant)
+
+
+def _tsconfig_links(config):
+    references = config.get("references")
+    if isinstance(references, list):
+        for reference in references:
+            if isinstance(reference, dict):
+                yield reference.get("path")
+    extends = config.get("extends")
+    if isinstance(extends, list):
+        yield from extends
+    else:
+        yield extends
+
+
+def _referenced_tsconfigs(names):
+    base = "tsconfig.json"
+    read = getattr(names, "_read_indexed", None)
+    if read is None or base not in names:
+        return
+    candidates = set(names)
+    pending = deque([base])
+    seen = {base}
+    while pending:
+        name = pending.popleft()
+        raw = read(name)
+        if raw is None:
+            continue
+        try:
+            config = _parse_tsconfig(raw)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(config, dict):
+            continue
+        if name != base:
+            yield name
+        for link in _tsconfig_links(config):
+            if not isinstance(link, str):
+                continue
+            target = link.removeprefix("./")
+            if target in candidates and target not in seen and _ROOT_TSCONFIG.fullmatch(target):
+                seen.add(target)
+                pending.append(target)
+
+
 def vitest(root, names, project, tracked, *, variant, install, inputs, runner, cache, outputs, files,
            reason, extra_prefixes=(), failures=()):
     """The manager supplies its installation contract. File selection and reports stay identical."""
@@ -94,6 +169,7 @@ def vitest(root, names, project, tracked, *, variant, install, inputs, runner, c
     green_argv = [*runner, "run", "--reporter=junit", "--outputFile=reports/junit.xml"]
     workspace_files = list(dict.fromkeys([
         *existing(root, ROOT_FILES), *files, *runner_configs, *(name for name in tests if "/" not in name),
+        *_referenced_tsconfigs(names),
     ]))
     prefixes = [top + "/" for top in dict.fromkeys([*production, *test_dirs])]
     prefixes.extend(extra_prefixes)

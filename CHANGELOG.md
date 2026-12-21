@@ -14,6 +14,7 @@
 ### Getting started and build tools
 
 - `verrun init` discovers Vitest projects with standard root ESLint or Playwright configs.
+- Vitest proposals include tracked root TypeScript configs reached through explicit references or relative `extends`.
 - When a Vitest project lacks a lockfile, init names the matching file and explains how to retry.
 - Initialise Go modules with native test events, including a Go starter and explicit build paths.
 - Verify a single C# test project with the built-in TRX logger.

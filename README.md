@@ -43,6 +43,14 @@ install steps while keeping custom checks and comments, and validates before wri
 [supported layouts and proof formats](docs/evidence-formats.md) and the
 [offline plugin walkthrough](docs/plugin-quickstart.md).
 
+Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
+Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
+and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files
+as read-only inputs for the build copy. Review the proposed entries with `verrun init`
+or `verrun init --review-checks`. For project data such as `openapi.yaml`, add the
+filename explicitly to `[workspace].files` with owner approval. Keep secrets out of
+the workspace.
+
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
 
