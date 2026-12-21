@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A paused automatic run explains the minimum total for a refused round when its saved evidence still matches.
 - GREEN reports all whitespace failures before scheduling candidate builds, dependent checks or extra copies.
 - Proposal workers and validation use the private build temp directory and explain when it cannot be created.
 - Vitest discovery recognizes `resolve` and `join` from `__dirname` when a test refers to the root `openapi.yaml`.

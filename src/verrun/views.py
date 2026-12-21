@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import time
 
-from . import chosen, commit
+from . import budget_hint, chosen, commit
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, read_manifest, safe_path, sha, writer_edits
 from .display import effort_text
@@ -633,8 +633,6 @@ def timing_rows(timing):
 
 # The owner may grant one more round only at a verified final-review stop.
 LIMIT_STOPS = ("Correction limit reached", "RED assertion was not demonstrated after", "Plan revision limit reached")
-CALL_LIMIT = re.compile(r"Model call limit reached: (\d+) of (\d+) used")  # LimitReached, workflow.py:62
-EXTRA_CALLS = re.compile(r"Waiting for your yes to (\d+) model call")  # Workflow.spend, workflow.py
 BY_OWNER = "Interrupted by owner"  # the note of a Ctrl-C (main.py): the block says it in its own words
 NO_NEW_CORRECTION = "Going on from the checkpoint or a higher --max-calls gives no new correction."
 
@@ -675,17 +673,21 @@ def mixed_round(flow, review):
 
 
 def calls_needed(flow):
-    """The model calls the task waits for, the final review after a correction included; None when not known."""
+    """Calls still needed, including required reviews. Only a matching saved round is exact."""
+    return call_estimate(flow)[0]
+
+
+def call_estimate(flow):
+    """Return (calls, is_refused_round) so the display never presents a guess as a reservation."""
     data = flow.data
     try:
         stage = effective_stage(data)
         batch = data.get(REFUSED_BATCH)
-        if batch and batch.get("stage", "FINAL_REVIEW") == stage and batch.get("candidate") == flow.candidate_hash():
-            # The round the limit refused for this candidate at this stage, whichever step asked for it.
-            return batch["calls"]
+        if batch and (calls := budget_hint.refused_calls(batch, stage, flow.candidate_hash())):
+            return calls, True
         roles = roles_for(flow, stage)
         if not roles:
-            return None
+            return None, False
         needed, allowance = len(roles), data.get("model_calls")
         if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
             needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
@@ -699,22 +701,20 @@ def calls_needed(flow):
             needed += 2 if flow.security_review() else 1  # the final reviews that follow both writers
         elif stage == "IMPLEMENTATION" and (data.get("corrections", 0) > 0 or flow.review_corrections()):
             needed += 2 if flow.security_review() else 1  # the final reviews that follow a correction
-        return needed if needed > 0 else None
+        return (needed if needed > 0 else None), False
     except (Blocked, KeyError, AttributeError, TypeError):
-        return None
+        return None, False
 
 
 def over_limit(flow, reason, total):
-    """(calls used, calls needed or None) when the task stopped because --max-calls leaves no room, else None.
+    """Compatibility view for callers that only need the spent and outstanding counts."""
+    stop = budget_stop(flow, reason, total)
+    return (stop.used, stop.needed) if stop else None
 
-    Two stops say so: the limit itself, and an automatic run that may not take the extra calls a correction needs."""
-    if match := CALL_LIMIT.search(reason):
-        return int(match.group(1)), calls_needed(flow)
-    match, limit = EXTRA_CALLS.match(reason), (flow.data.get("autonomy") or {}).get("limit")
-    if not match or limit is None:
-        return None
-    needed = max(int(match.group(1)), calls_needed(flow) or 0)
-    return (total, needed) if total + needed > limit else None
+
+def budget_stop(flow, reason, total):
+    limit = (flow.data.get("autonomy") or {}).get("limit")
+    return budget_hint.stop(reason, total, limit, lambda: call_estimate(flow))
 
 
 def safe_text(flow):
@@ -725,7 +725,7 @@ def safe_text(flow):
     try:
         if saved and data.get("verified_candidate") == flow.candidate_hash():
             parts.append("Its last checks passed.")
-    except (KeyError, TypeError, AttributeError):
+    except (Blocked, KeyError, TypeError, AttributeError):
         pass
     made, known = commit_lookup(flow)
     if made:
@@ -748,10 +748,8 @@ def stop_block(flow, info, setup=None):
     following = ({"text": "Give this project your consent, then continue.",
                   "commands": [f"{cli()} setup", one_line(setup[1])]} if setup else info["next"])
     text, commands = following["text"], list(following["commands"])
-    if stage == "PAUSED" and not setup and (spent := over_limit(flow, reason or "", info["model_calls"]["total"])):
-        used, needed = spent
-        text = (f"N is the most calls the task may use in all. It has used {used}."
-                + (f" It needs {needed} more." if needed else "") + " Raising the limit is your decision.")
+    if stage == "PAUSED" and not setup and (stop := budget_stop(flow, reason or "", info["model_calls"]["total"])):
+        text = stop.explanation()
         # Not a command to copy as it is: the limit in force is used up, and the engine never proposes a higher one.
         commands = ["Type " + command(flow, "resume", "--auto", "--max-calls", "N")]
     first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
