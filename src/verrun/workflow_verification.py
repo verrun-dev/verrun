@@ -12,6 +12,10 @@ from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, red_file, red_file_new, required
 
+# A replacement GREEN runner owns its checks and receives the complete edit set.
+BUILTIN_GREEN = Quality.green
+
+
 def whitespace_line(records, names):
     """The whitespace checks, one per changed file, as one line: how many passed, or which files did not."""
     failed = [names[number] if (number := int(item["gate"][5:]) - 1) < len(names) else item["gate"]
@@ -98,6 +102,7 @@ def parallel_green(candidate, quality, baseline, original):
         jobs = {}
         try:
             quality.cancel = threading.Event()
+            original.cancel = threading.Event()
             changed = pool.submit(candidate)
             jobs[changed] = quality
             unchanged = pool.submit(baseline)
@@ -116,7 +121,7 @@ def parallel_green(candidate, quality, baseline, original):
                     if jobs[job].cancel is not None:
                         jobs[job].cancel.set()
                 _, pending = wait(pending, timeout=0.05)
-            quality.cancel = None
+            quality.cancel = original.cancel = None
 
 
 class Verification:
@@ -306,8 +311,16 @@ class Verification:
                 records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
             else:
                 self.make_snapshot(original)
-                made = ()
-                if options.get("derived") and not characterisation:
+                # Fail before any generator, dependency install or cold inventory build. Generated
+                # paths get their own checks after generation and cannot replace writer evidence.
+                native = getattr(self.quality.green, "__func__", None) is BUILTIN_GREEN
+                diff_names = sorted(edits)
+                writer = self.quality.diff_checks(work, evidence, original, edits) if native else []
+                made = (writer,) if native else ()
+                if not all(item["passed"] for item in writer):
+                    if not characterisation:
+                        self.store_derived({})
+                elif options.get("derived") and not characterisation:
                     try:
                         require(edits, "No writer changes to build a candidate from")
                         for path in sorted(edits):
@@ -326,11 +339,16 @@ class Verification:
                         raise
                     self.store_derived(found)
                     key = checkpoint_key()
-                    made = (ran,)
+                    if native:
+                        generated = self.quality.diff_checks(work, evidence, original, found, start=len(writer) + 1)
+                        diff_names.extend(sorted(found))
+                        made = ([*ran, *writer, *generated],)
+                    else:
+                        made = (ran,)
                 def candidate():
                     task = {**self.task, "red_tests": accepted} if accepted else self.task
                     contents = edits if characterisation else self.data["edits"]
-                    results = self.quality.green(task, work, evidence, original, contents, *made)
+                    results = self.quality.green(task, work, evidence, original, {} if native else contents, *made)
                     check_snapshot()
                     return results
 
@@ -359,7 +377,8 @@ class Verification:
                 records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
-            progress.say(f"[CHECK] {whitespace_line(whitespace, sorted(edits if characterisation else self.data['edits']))} · "
+            contents_for_display = edits if characterisation else self.data["edits"]
+            progress.say(f"[CHECK] {whitespace_line(whitespace, diff_names if native else sorted(contents_for_display))} · "
                          f"{self.shown(evidence.name)}")
         for item in records:
             item.update(candidate=fingerprint(), evidence=evidence.name, at=now())

@@ -863,6 +863,10 @@ class Quality:
                 failed = name
         return records, ({} if failed else found), (left if failed else set())
 
+    def diff_checks(self, workspace, evidence, before, edited, *, start=1):
+        return list(green_preflight.diff_records(self.process, self.cfg["quality"]["diff"], workspace,
+                                                 evidence, before, edited, start=start))
+
     def green(self, task, workspace, evidence, before, edited, derived=None):
         options = self.cfg["quality"]
         self.ran = {}
@@ -875,7 +879,7 @@ class Quality:
             return records + green_preflight.not_run(checks, failed_first)
         if any(record.get("environment_failure") for record in records):
             return records
-        diffs = list(green_preflight.diff_records(self.process, options["diff"], workspace, evidence, before, edited))
+        diffs = self.diff_checks(workspace, evidence, before, edited) if edited else []
         records.extend(diffs)
         if failed_diff := next((item["gate"] for item in diffs if not item["passed"]), None):
             return records + green_preflight.not_run(checks, failed_diff)

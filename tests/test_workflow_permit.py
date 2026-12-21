@@ -91,6 +91,55 @@ class WorkflowPermitTest(unittest.TestCase):
         self.flow.data["red_tests"] = record["red_tests"]
         self.flow.data["edits"][SOURCE] = "fixed = True\n"
 
+    def test_writer_errors_stop_before_generation_and_a_cold_baseline(self):
+        self.red()
+        self.execution.runs.clear()
+        for derived in ([], [{"name": "GENERATE", "paths": ["generated.txt"]}]):
+            self.flow.cfg["quality"]["derived"] = derived
+            self.quality.permit = replace(self.permit, setup_digest=setup_digest(self.flow.cfg))
+            with self.subTest(derived=bool(derived)), patch.object(self.quality, "derive") as generate, \
+                    patch.object(self.flow, "make_snapshot", wraps=self.flow.make_snapshot) as snapshot, \
+                    patch.object(self.execution, "run", return_value=ProcessResult([], 3, 0, "whitespace", "")) as run:
+                generate.return_value = ([], {}, set())
+                records = self.flow.quality_run("green")
+                self.assertEqual([c.kwargs["label"] for c in run.call_args_list], ["DIFF-1", "DIFF-2"])
+                generate.assert_not_called()
+                self.assertNotIn("inventory-baseline", [c.args[0].name for c in snapshot.call_args_list])
+                self.assertEqual(records[-1]["reason"], "DIFF-1 failed first")
+
+    def test_generated_failure_has_its_own_diff_and_stops_before_inventory(self):
+        self.red()
+        self.flow.cfg["quality"]["derived"] = [{"name": "GENERATE", "paths": ["a.txt"]}]
+        self.quality.permit = replace(self.permit, setup_digest=setup_digest(self.flow.cfg))
+        calls = []
+
+        def generate(*args):
+            calls.append("GENERATE")
+            return [{"gate": "GENERATE", "passed": True}], {"a.txt": ("GENERATE", "text   \n")}, set()
+
+        def run(argv, cwd, *, label, **kwargs):
+            calls.append(label)
+            return ProcessResult(argv, 3 if label == "DIFF-3" else 1, 0, "", "")
+
+        with patch.object(self.quality, "derive", generate), patch.object(self.execution, "run", run), \
+                patch("verrun.workflow_verification.progress.say") as say:
+            records = self.flow.quality_run("green")
+        self.assertEqual(calls, ["DIFF-1", "DIFF-2", "GENERATE", "DIFF-3"])
+        self.assertEqual([r["gate"] for r in records[:4]], ["GENERATE", "DIFF-1", "DIFF-2", "DIFF-3"])
+        self.assertIn("whitespace · failed · a.txt", str(say.call_args_list))
+        self.assertEqual(records[-1]["reason"], "DIFF-3 failed first")
+
+    def test_baseline_can_be_cancelled_while_preparing(self):
+        self.red()
+        started = []
+        def capture(quality, workspace, evidence, suffix=""):
+            if workspace.name == "inventory-baseline":
+                started.append(quality.cancel is not None)
+        with patch.object(Quality, "prepare", capture):
+            self.flow.quality_run("green")
+        self.assertEqual(started, [True])
+        self.assertEqual([name for _, name in self.execution.runs if name.startswith("DIFF-")], ["DIFF-1", "DIFF-2"])
+
     def test_preflight_uses_the_command_executor_without_sharing_collected_results(self):
         self.assertTrue(self.preflight())
         self.assertEqual(self.execution.runs, [("tree", "UNITTEST")])

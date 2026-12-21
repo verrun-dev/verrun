@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- GREEN checks writer changes before code generation or a cold baseline build and cancels baseline preparation on interruption.
 - Paused automatic runs include approved calls still reserved for later stages and avoid suggesting the same insufficient limit.
 - Maven setup declines nested reactors, missing module descriptors and src/it tests that need explicit reports.
 - Maven discovery reads project XML, ignores commented modules and JDK hints, and refuses unsafe module selectors.
