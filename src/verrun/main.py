@@ -25,7 +25,7 @@ from uuid import uuid4
 from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
                suggest, ui, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review
-from . import scope_requests
+from . import call_budget, scope_requests
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
@@ -134,8 +134,7 @@ def calls_ahead(flow, planned=None):
     allowance = flow.data.get("model_calls")
     if allowance is None:
         return made + len(flow.planned_calls() if planned is None else planned)
-    return made + sum(max(0, count - allowance["started"].get(stage, 0))
-                      for stage, count in allowance["planned"].items())
+    return made + call_budget.unstarted(allowance)
 
 
 @dataclass

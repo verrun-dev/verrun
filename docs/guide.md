@@ -122,7 +122,7 @@ The startup question shows the task's total model call limits. The route and sco
 | Fast | 8 | 11 |
 | Standard | 18 | 26 |
 
-The increases do not stack. An explicit `--max-calls N` sets the total instead. Prior calls on the same task, retries and corrections count toward it. Reused results cost no calls. Verrun reserves the calls for a revision or correction and its required reviews before starting that round. If they do not fit, it saves the task. To allow more calls, run `verrun resume ID --auto --max-calls N` with a higher total. For example, if 16 of 18 calls are used and the saved round needs three more, the minimum total for that round is 19. You decide whether to increase the limit. A local commit can still finish at the limit.
+The increases do not stack. An explicit `--max-calls N` sets the total instead. Prior calls on the same task, retries and corrections count toward it. Reused results cost no calls. Verrun reserves the calls for a revision or correction and its required reviews before starting that round. If they do not fit, it saves the task. To allow more calls, run `verrun resume ID --auto --max-calls N` with a higher total. For example, if 16 of 18 calls are used and the saved round needs three more, the minimum total for that round is 19. The minimum also includes approved calls reserved for later stages when an extra call would exceed the budget. You decide whether to increase the limit. A local commit can still finish at the limit.
 
 `--auto` applies only to the command you type. Verrun records automatic approvals separately from your own. It can take a ready specification through planning, checks, review and a local commit. You control the merge.
 

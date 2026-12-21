@@ -60,3 +60,16 @@ class BudgetHintTest(unittest.TestCase):
         self.assertIn("Current limit: 18.", text)
         self.assertNotIn("at least", self.render(reason=reason, candidate="old", budget_stop=False))
         self.assertNotIn("at least", self.render(reason=reason, limit=22, budget_stop=False))
+
+    def test_reserved_tail_for_a_fast_retry_and_stale_reservation(self):
+        reason = "Waiting for your yes to 1 model call beyond the 3 approved with the scope"
+        for stage, used in (("TEST_IMPLEMENTATION", 2), ("IMPLEMENTATION", 3)):
+            with self.subTest(stage=stage):
+                batch = dict(stage=stage, candidate="same", used=used, calls=1, limit=4, reserved=4-used)
+                flow = SimpleNamespace(data=dict(stage="PAUSED", resume_stage=stage,
+                                                 autonomy={"limit": 4}, refused_batch=batch),
+                                       candidate_hash=lambda: "same")
+                self.assertIn("at least 5 calls", views.budget_stop(flow, reason, used).explanation())
+                for invalid in (False, -1, "1"):
+                    batch["reserved"] = invalid
+                    self.assertIsNone(views.budget_stop(flow, reason, used))

@@ -183,6 +183,33 @@ class PlanRevisionTest(RoundFixture):
         self.assertEqual(len(flow.review_roles()), 2, f"{MARK} fixture: two plan reviewers")
         return flow
 
+    def test_automatic_revision_accounts_for_approved_calls_still_to_come(self):
+        flow = self.planning()
+        used = self.limit(flow, 4)
+        flow.grant(flow.planned_calls())
+        allowance = flow.data["model_calls"]
+        allowance["started"] = {"plan": 1, "review": 2}
+        remaining = sum(allowance["planned"].values()) - 3
+        self.assertEqual(remaining, 3)
+        flow.data["autonomy"] = {"limit": flow.call_limit}
+        auto = Auto("verrun run F001 --auto", flow.call_limit)
+        flow.more_calls, flow.auto_flags = auto.more(flow), auto.flags
+        flow.extra_allowed = lambda count: auto.allows(flow, count)
+        _, error = self.drive(flow)
+        self.assertIn("Waiting for your yes to 3 model calls", str(error))
+        self.assertEqual(flow.calls_made(), used)
+        self.assertEqual(self.providers.count("consolidate"), 0)
+        self.assertEqual(allowance["extra"], 0)
+        flow.data.update(stage="PAUSED", resume_stage="CHANGES_REQUIRED")
+        flow.data["events"].append({"from": "CHANGES_REQUIRED", "to": "PAUSED", "note": str(error)})
+        stop = views.budget_stop(flow, str(error), used)
+        self.assertIsNotNone(stop)
+        self.assertEqual(stop.needed, 6)
+        self.assertIn(f"at least {used + 6} calls", stop.explanation())
+        self.assertEqual(self.saved()["refused_batch"]["reserved"], remaining)
+        self.assertTrue(views.following(flow, None)["commands"][0].endswith("--max-calls N"))
+        self.assertIsNone(views.budget_stop(flow, str(error), used + 1))
+
     def test_one_call_short_starts_no_consolidation(self):
         flow = self.planning()
         revisions = flow.data["plan_revisions"]

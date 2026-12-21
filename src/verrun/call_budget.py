@@ -1,7 +1,7 @@
 """Planned calls, owner approval and limits on the calls a workflow can start."""
 import json
 
-from .core import Blocked, assigned_role
+from .core import Blocked, INTERRUPTED, assigned_role
 from .providers import effort_of
 
 
@@ -132,6 +132,27 @@ def reserve_progress_calls(flow, mixed, found):
     flow.spend(calls, "one extra correction after verified progress", reserve=True)
 
 
+def unstarted(allowance):
+    """The approved part of the budget still needed by the pipeline."""
+    return sum(max(0, count - allowance["started"].get(stage, 0))
+               for stage, count in allowance["planned"].items())
+
+
+def save_refusal(flow, calls, used, reserved=0):
+    """Record the decision, never grant a call. Missing evidence cannot support an exact hint."""
+    data = flow.data
+    stage = data["stage"]
+    if stage in INTERRUPTED:
+        stage = data.get("resume_stage", "BACKLOG")
+    try:
+        candidate = flow.candidate_hash()
+    except (Blocked, KeyError):
+        candidate = None
+    data[REFUSED_BATCH] = {"stage": stage, "candidate": candidate, "calls": calls,
+                           "used": used, "limit": flow.call_limit, "reserved": reserved}
+    flow.state.save()
+
+
 def spend(flow, calls, because=None, *, reserve=False):
     """Count model calls about to start against the ones the owner said yes to, stage by stage.
 
@@ -152,6 +173,12 @@ def spend(flow, calls, because=None, *, reserve=False):
                                                      else None, flow.data.get("correction_reason")) if text),
             "an earlier call did not give a result that could be used")
         if not flow.timer.confirm_extra_calls(lambda: flow.more_calls and flow.more_calls(extra, reason, approved)):
+            if flow.auto and flow.call_limit is not None:
+                used, reserved = flow.calls_made(), unstarted(allowance)
+                if used + reserved + len(extra) > flow.call_limit:
+                    save_refusal(flow, len(extra), used, reserved)
+            else:
+                flow.data.pop(REFUSED_BATCH, None)
             names = ", ".join(f"{call['stage']} by {call['role']} on {call['provider']}/{call['model']}"
                               for call in extra)
             raise Unauthorized(f"Waiting for your yes to {len(extra)} model call{'s' * (len(extra) > 1)} beyond "
@@ -167,6 +194,7 @@ def spend(flow, calls, because=None, *, reserve=False):
         if not flow.auto:
             flow.note_intervention("raised_call_limit", f"{len(extra)} model call{'s' * (len(extra) > 1)} beyond "
                                    f"the {approved} approved with the scope", save=False)
+    flow.data.pop(REFUSED_BATCH, None)
     if not reserve:
         allowance["started"] = started
     flow.state.save()
@@ -185,8 +213,12 @@ def interrupted_calls(flow):
 
 def keep_limit(flow, calls):
     """Refuse `calls` more when they would take the task past the typed --max-calls, before any of them starts."""
-    if flow.call_limit is not None and flow.calls_made() + calls > flow.call_limit:
-        raise LimitReached(flow.calls_made(), flow.call_limit)
+    if flow.call_limit is not None and (used := flow.calls_made()) + calls > flow.call_limit:
+        if calls > 1:
+            save_refusal(flow, calls, used)
+        else:
+            flow.data.pop(REFUSED_BATCH, None)
+        raise LimitReached(used, flow.call_limit)
 
 
 def keep_round(flow, calls, found=None):
@@ -199,10 +231,9 @@ def keep_round(flow, calls, found=None):
         return
     try:
         flow.keep_limit(calls)
-    except LimitReached:
-        flow.data[REFUSED_BATCH] = {"calls": calls, "candidate": flow.candidate_hash(),
-                                    "stage": flow.data["stage"]}
-        flow.state.save()
+    except LimitReached as refusal:
+        if calls == 1:
+            save_refusal(flow, calls, refusal.made)
         if found is not None:
             flow.say_findings(found, NO_CALL)
         raise

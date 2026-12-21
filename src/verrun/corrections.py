@@ -1,5 +1,5 @@
 """Correction rounds and the review evidence retained across them."""
-from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, REFUSED_BATCH
+from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
 from .quality import own_test
 from .rules import blocking_findings
@@ -76,16 +76,7 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     elif left:
         # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
         batch = 2 + (2 if flow.security_review() else 1)
-        try:
-            flow.keep_limit(batch)
-        except LimitReached:
-            # The stop and the status say how many calls the round needs. They cannot count it themselves when
-            # the security review asked for it: that review is only saved once it approves.
-            flow.data[REFUSED_BATCH] = {"calls": batch, "candidate": flow.candidate_hash()}
-            flow.state.save()
-            if found is not None:
-                flow.say_findings(found, NO_CALL)
-            raise
+        flow.keep_round(batch, found)
     elif flow.call_limit is not None:
         # The writer (test writer or implementation writer) and the final review(s) that judge it must all fit.
         # The writer is counted without looking for a saved answer: its prompt is not built yet, as in the
@@ -99,9 +90,7 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         if not extra or any(call["stage"] == "final-review" for call in extra):
             flow.keep_round(calls, found)
         elif flow.calls_made() + calls > flow.call_limit:
-            flow.data[REFUSED_BATCH] = {"calls": calls, "candidate": flow.candidate_hash(),
-                                        "stage": flow.data["stage"]}
-            flow.state.save()
+            save_refusal(flow, calls, flow.calls_made())
             first = str(source or reason).splitlines()
             flow.spend(extra, first[0][:200] if first and first[0] else None)  # refused: the round does not fit
             flow.keep_round(calls, found)  # a yes to a writer whose round does not fit still starts nothing

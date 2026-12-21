@@ -409,6 +409,10 @@ def following(flow, attention):
             # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
             return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
                     "commands": [command(flow, "refine", live=True)]}
+        if stage == "PAUSED" and data.get(REFUSED_BATCH):
+            stop = budget_stop(flow, stopped_reason(data) or "", flow.calls_made())
+            if stop and stop.cap is not None:
+                return {"text": stop.explanation(), "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
         if limit_stop(data):
             return limit_next(flow)
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
@@ -714,7 +718,10 @@ def over_limit(flow, reason, total):
 
 def budget_stop(flow, reason, total):
     limit = (flow.data.get("autonomy") or {}).get("limit")
-    return budget_hint.stop(reason, total, limit, lambda: call_estimate(flow))
+    batch = flow.data.get(REFUSED_BATCH)
+    if limit is None and isinstance(batch, dict):
+        limit = batch.get("limit")
+    return budget_hint.stop(reason, total, limit, lambda: call_estimate(flow), batch)
 
 
 def safe_text(flow):

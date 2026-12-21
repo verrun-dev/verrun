@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Paused automatic runs include approved calls still reserved for later stages and avoid suggesting the same insufficient limit.
 - Maven setup declines nested reactors, missing module descriptors and src/it tests that need explicit reports.
 - Maven discovery reads project XML, ignores commented modules and JDK hints, and refuses unsafe module selectors.
 - A paused automatic run explains the minimum total for a refused round when its saved evidence still matches.
