@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show subscription consent only for active external roles and report recorded human interventions by type and task.
+
 - Show bounded, unapproved vertical examples from tracked project layers during refinement discovery and identify layers with no eligible example.
 - Protect registered Flyway and Liquibase migration history, require exact owner consent for destructive changes, and require passing integration reports before verification.
 - Constrain later-review schemas to valid blocker origins and open finding IDs, and require an explicit closure list even when empty.

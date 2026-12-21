@@ -413,7 +413,9 @@ def autonomy_of(data):
                and bool(data["adoption"]["commit"]))
     clean = isinstance(record, dict) and all(
         isinstance(record.get(kind, []), list) and not record.get(kind) for kind in AUTONOMY_KINDS)
-    return {"recorded": isinstance(record, dict) or by_hand or adopted, "by_hand": by_hand,
+    interventions = {kind: len(record[kind]) for kind in AUTONOMY_KINDS
+                     if isinstance(record, dict) and isinstance(record.get(kind), list)}
+    return {"interventions": interventions, "recorded": isinstance(record, dict) or by_hand or adopted, "by_hand": by_hand,
             "adopted": stage == "COMPLETED" and adopted,
             "autonomous": stage == "COMPLETED" and not adopted and clean and isinstance(data.get("engine_commit"), dict)}
 
@@ -424,7 +426,12 @@ def share(found):
     closed = [task for task in found if task["kind"] in ("completed", "cancelled")]
     seen = [task for task in closed if task["recorded"]]
     autonomous = sum(bool(task["autonomous"]) for task in seen)
-    return {"autonomous": autonomous, "closed": len(seen),
+    interventions = {}
+    for kind in AUTONOMY_KINDS:
+        observations = [task["interventions"][kind] for task in found if kind in task["interventions"]]
+        interventions[kind] = {"events": sum(observations), "affected_tasks": sum(n > 0 for n in observations),
+                               "observed_tasks": len(observations)}
+    return {"autonomous": autonomous, "closed": len(seen), "interventions": interventions,
             "percent": round(100 * autonomous / len(seen)) if seen else None,
             "not_recorded": len(closed) - len(seen), "delivered_by_hand": sum(bool(task["by_hand"]) for task in found)}
 
@@ -444,7 +451,10 @@ def share_lines(result):
             f"not recorded {shown['not_recorded']}",
             f"Delivered by hand: {shown['delivered_by_hand']} (counted as cancelled)",
             f"Suggest calls: {calls['calls']}, {calls['failed']} failed (not counted in the model calls above)"
-            + (f" · {unreadable} unreadable" if unreadable else "")]
+            + (f" · {unreadable} unreadable" if unreadable else ""),
+            *[f"{kind.replace('_', ' ').capitalize()}: events {counts['events']} · tasks affected {counts['affected_tasks']}"
+              f" · tasks with records {counts['observed_tasks']}"
+              for kind, counts in shown["interventions"].items()]]
 
 
 def breakdown(found, unreadable):

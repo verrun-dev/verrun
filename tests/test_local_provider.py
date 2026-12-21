@@ -67,6 +67,23 @@ class LocalConfigTest(unittest.TestCase):
         self.personal.write_text(personal)
         return load_config(self.shared)
 
+    def test_next_action_flags_follow_active_providers(self):
+        from unittest.mock import Mock
+        from verrun.views import live_flags
+
+        flow = Mock()
+        flow.cfg = {"verrun": {}}
+        flow.data = {"stage": "IMPLEMENTATION"}
+        flow.planned.return_value = flow.security_review.return_value = False
+        def model(role):
+            return {"provider": "local", "model": "synthetic"}
+        flow.model_for.side_effect = model
+        self.assertEqual(live_flags(flow), [])
+        flow.model_for.side_effect = lambda role: {**model(role), "provider": "claude" if role == "developer" else "local"}
+        self.assertEqual(live_flags(flow), ["--subscription-only", "--authorize-claude"])
+        self.assertEqual(live_flags(flow, "local"), [])
+        self.assertEqual(live_flags(flow, "codex"), ["--subscription-only"])
+
     def test_local_model_is_explicit_personal_and_keeps_review_independent(self):
         cfg = self.config()
         self.assertNotIn("local", load_config(self.shared, include_local=False)["providers"])

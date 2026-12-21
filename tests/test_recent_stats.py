@@ -79,6 +79,15 @@ class RecentStatsTest(unittest.TestCase):
         self.assertIn("Last 3 tasks by recorded activity: F004, F002, F001", self.cli("--stats", "--last", "3"))
         self.assertEqual(before, {p: p.read_bytes() for p in self.local.rglob("*") if p.is_file()})
 
+    def test_interventions_distinguish_event_counts_task_counts_and_missing_history(self):
+        self.save("F001", stage="COMPLETED", autonomy={"takeover": [{"at": "a"}, {"at": "b"}]})
+        self.save("F002", stage="PAUSED", autonomy={"takeover": [], "person_correction": ["one"]})
+        self.save("F003", stage="CANCELLED")
+        result = json.loads(self.cli("--stats", "--json"))["autonomy"]["interventions"]
+        self.assertEqual(result["takeover"], {"events": 2, "affected_tasks": 1, "observed_tasks": 2})
+        self.assertEqual(result["raised_call_limit"]["observed_tasks"], 0)
+        self.assertIn("Takeover: events 2 · tasks affected 1 · tasks with records 2", self.cli("--stats"))
+
     def test_last_must_be_positive_and_used_with_stats_only(self):
         for flags in (("--stats", "--last", "0"), ("--stats", "--last", "-2"),
                       ("--stats", "--last", "1.5"), ("F001", "--last", "1")):

@@ -251,11 +251,9 @@ def live_flags(flow, provider=None):
     for Claude is also its authorization. A provider remembered for the task is not: it never takes the
     place of a consent that was not given or was taken back.
     """
-    flags = []
-    if not flow.cfg["verrun"].get("subscription_confirmed", False):
-        flags.append("--subscription-only")
+    confirmed = flow.cfg["verrun"].get("subscription_confirmed", False)
     if provider:
-        return flags
+        return ["--subscription-only"] if provider != "local" and not confirmed else []
     stage = effective_stage(flow.data)
     roles = ["developer", "test_writer", "code_reviewer"]
     if flow.planned():
@@ -264,8 +262,11 @@ def live_flags(flow, provider=None):
         roles.append("security_reviewer")
     if stage in {"BACKLOG", "REFINING"}:
         roles = ["refiner"]
+    active = models(flow, roles)
+    local_only = len(active) == len(roles) and all(item["provider"] == "local" for item in active)
+    flags = ["--subscription-only"] if not confirmed and not local_only else []
     if (not flow.cfg["verrun"].get("claude_authorized", False)
-            and any(item["provider"] == "claude" for item in models(flow, roles))):
+            and any(item["provider"] == "claude" for item in active)):
         flags.append("--authorize-claude")
     return flags
 
