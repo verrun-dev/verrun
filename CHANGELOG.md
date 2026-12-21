@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show bounded, unapproved vertical examples from tracked project layers during refinement discovery.
 - Constrain later-review schemas to valid blocker origins and open finding IDs, and require an explicit closure list even when empty.
 - Before full GREEN, use the approved RED selector on the candidate when it uniquely selects a test file and the build permit covers RED. Report test failures and blocked build environments separately, with evidence for the owner.
 - Add owner-configured OpenAPI contracts with bounded model outlines, approved exact anchor edits, and structural and local-reference checks in GREEN.
