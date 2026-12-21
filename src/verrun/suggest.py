@@ -297,6 +297,8 @@ def search(root, cfg, local, providers, kind, scope):
                       f"{until}. No model call was started.") from None
     base = identity(root, cfg)
     dirty = uncommitted(root, base, folder)
+    from . import commit
+    blockers = commit.startup_blockers(root, cfg)
     prompt = prompt_for(root, cfg, local, kind, folder)
     home = safe_path(local, FOLDER)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -316,14 +318,19 @@ def search(root, cfg, local, providers, kind, scope):
     record = {"stage": "suggest", "role": ROLE, "slot": ROLE, "provider": model["provider"],
               "requested_model": model["model"], "effort": effort_of(model), "started_at": start,
               "artifact_directory": label, "prompt_bytes": len(prompt.encode()), "engine": engine_identity(),
-              "type": kind, "path": folder, "baseline_commit": base["commit"], "uncommitted_changes": dirty}
-    found = {"commit": base["commit"], "uncommitted_changes": dirty, "type": kind, "path": folder, "calls": 1,
+              "type": kind, "path": folder, "baseline_commit": base["commit"],
+              "source_fingerprint": base["fingerprint"], "uncommitted_changes": dirty,
+              "commit_blockers": blockers}
+    found = {"commit": base["commit"], "source_fingerprint": base["fingerprint"], "uncommitted_changes": dirty,
+             "commit_blockers": blockers, "type": kind, "path": folder, "calls": 1,
              "provider": NAMES.get(model["provider"], model["provider"]), "model": model["model"], "record": label,
              "suggestions": [], "dropped": [], "failure": None}
     try:
         with recorded_call(run_dir, record, work, model, timer, lambda file: file.relative_to(root).as_posix()):
             _, payload, report = answer(providers, ROLE, model, prompt, work, schema, run_dir, record, signature)
-            write_json(run_dir / "answer.json", redacted({**payload, "report": report}))
+            write_json(run_dir / "answer.json", redacted({**payload, "report": report,
+                                                            "baseline_commit": base["commit"],
+                                                            "source_fingerprint": base["fingerprint"]}))
             require(isinstance(payload.get("suggestions"), list), "The answer has no list of suggestions")
             entries = known_tasks(root, cfg, local)
             for number, item in enumerate(payload["suggestions"], start=1):
@@ -359,6 +366,9 @@ def text(found, *, choosing=False):
                 ", with a clean working tree."),
              f"One model call was made ({found['provider']} {found['model']}).",
              "Record  " + ui.fmt_path(found["record"], max_dir=None)]
+    if blockers := found.get("commit_blockers"):
+        from . import commit
+        lines.append(ui.badge("warn", f"Local commit blocked until committed: {commit.blocker_summary(blockers)}"))
     if found["failure"]:
         return "\n".join([*lines, "", f"No suggestions: {found['failure']}",
                           ui.footer("error", "Suggest aborted", "The call was used and no other was made.", rule=True)])

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Detect uncommitted or untracked workspace files (such as `AGENTS.md` from `init`) that block local branch commits before the first model call in `--auto` runs, including `suggest → new --auto`, letting owners commit first or continue with a verified patch.
+- Suggest a literal-pathspec Git commit command at startup that includes every blocking file (even beyond eight or with spaces) while leaving unrelated already-staged files untouched in the index.
+- Share one commit/patch delivery assessment across `approve`, `status` and `commit`, recommending `git apply`, `git diff`, `git diff --cached` or `git diff HEAD` according to actual Git status instead of suggesting a blocked `verrun commit`.
 - Extract pure test-selector and failure-ownership rules into `test_selectors.py` while keeping `quality.py` re-exports and `policy_hash` coverage intact.
 - Reject legacy RED failures from another module when identical test suite names exist across modules and the report module is known.
 

@@ -438,14 +438,22 @@ def following(flow, attention):
         return {"text": "Look at the verified candidate, then approve it.",
                 "commands": [command(flow, "diff"), command(flow, "approve")]}
     if stage == "COMPLETED":
-        path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-        made, known = commit_lookup(flow)
-        if made:
-            return {"text": f"Committed as {made[0][:10]}" + (f", in {', '.join(made[1])}" if made[1] else "")
+        info = delivery_lookup(flow)
+        if info is None:
+            path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+            return {"text": "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
+                            "or pushed for you.",
+                    "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
+        if info["state"] == "committed":
+            return {"text": f"Committed as {info['sha'][:10]}"
+                            + (f", in {', '.join(info['branches'])}" if info["branches"] else "")
                             + ". Nothing is merged or pushed for you.", "commands": [command(flow, "diff")]}
-        return {"text": ("Not committed yet. " if known else "")
-                        + "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
-                        "or pushed for you.",
+        if info["state"] == "patch":
+            text, cmds = commit.patch_next_step(info)
+            return {"text": text, "commands": cmds}
+        path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+        return {"text": "Not committed yet. Commit the candidate on a branch of its own, or apply it yourself. "
+                        "Nothing is merged or pushed for you.",
                 "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
     return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
 
@@ -501,6 +509,14 @@ def commit_lookup(flow):
         return commit.recorded(flow.root, flow.candidate_hash()), True
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         return None, False
+
+
+def delivery_lookup(flow):
+    """Unified delivery state lookup for status views; returns None when Git cannot be read."""
+    try:
+        return commit.delivery_state(flow)
+    except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
+        return None
 
 
 def status(flow, attention=None, *, settled=False):

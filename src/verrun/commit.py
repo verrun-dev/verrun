@@ -10,12 +10,13 @@ This module is part of the guarded import closure because reverify relies on com
 import hashlib
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
 from pathlib import Path
 
-from .core import Blocked, now, require, selected, writer_edits
+from .core import Blocked, VerrunError, identity, now, require, selected, writer_edits
 from .progress import cut_command
 from .rules import OWNER, candidate_digest
 
@@ -280,6 +281,123 @@ def header(kind, names, title, room=72, project="", *, rules=None):
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
     return start + title
+
+
+def startup_blockers(root, cfg, task_id=None):
+    """Source files or Git state that prevent a verified local branch commit from this working tree."""
+    try:
+        base = identity(root, cfg)
+    except (VerrunError, OSError, subprocess.SubprocessError):
+        return None
+    if not base.get("commit"):
+        return {"unborn_head": True, "files": sorted(base.get("manifest") or ()), "branch_conflict": None}
+    changed = uncommitted(root, cfg, base)
+    conflict = None
+    if task_id:
+        name = branch(task_id)
+        if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode == 0:
+            conflict = name
+    if not changed and not conflict:
+        return None
+    return {"unborn_head": False, "files": changed, "branch_conflict": conflict}
+
+
+def startup_commit_command(files):
+    """Shell command that stages and commits only the blocking workspace files, leaving other staged files untouched."""
+    quoted = " ".join(shlex.quote(path) for path in files)
+    return (f"git --literal-pathspecs add -A -- {quoted} && "
+            f'git --literal-pathspecs commit -m "chore: Commit project setup" --only -- {quoted}')
+
+
+def blocker_summary(blockers, *, limit=5):
+    """Short plain-language reason naming exact blocking files or branch state."""
+    parts = []
+    if blockers.get("unborn_head"):
+        parts.append("no initial commit exists yet")
+    files = blockers.get("files") or []
+    if files:
+        if limit is None or len(files) <= limit:
+            shown = ", ".join(files)
+        else:
+            shown = ", ".join(files[:limit]) + f" and {len(files) - limit} more"
+        parts.append(f"uncommitted or untracked workspace files ({shown})")
+    if conflict := blockers.get("branch_conflict"):
+        parts.append(f"branch {conflict} already exists")
+    return "; ".join(parts)
+
+
+def patch_status(root, data):
+    """Classify a candidate patch against working tree and Git index: unapplied, applied, staged or partial."""
+    edits = data.get("edits") or {}
+    manifest = (data.get("baseline") or {}).get("manifest") or {}
+    changed = differing(edits, manifest)
+    if not changed:
+        return "unapplied"
+    index_entries = {}
+    done = git(root, "ls-files", "--stage", "-z", "--", *changed, check=False)
+    if done.returncode == 0:
+        for raw in done.stdout.split(b"\0"):
+            if b"\t" not in raw:
+                continue
+            meta, name = raw.split(b"\t", 1)
+            fields = meta.decode(errors="replace").split()
+            if len(fields) >= 2:
+                index_entries[os.fsdecode(name)] = fields[1]
+    blobs = contents(root, [index_entries[name] for name in changed if name in index_entries], local_only=True) \
+        if index_entries else {}
+    disk_candidate, disk_baseline, idx_candidate = [], [], []
+    for name in changed:
+        expected = edits[name].encode()
+        path = Path(root) / name
+        on_disk = path.read_bytes() if (not path.is_symlink() and path.is_file()) else None
+        disk_sha = hashlib.sha256(on_disk).hexdigest() if on_disk is not None else None
+        base_entry = manifest.get(name) or {}
+        disk_candidate.append(on_disk == expected)
+        if base_entry.get("kind", "M") == "M":
+            disk_baseline.append(not os.path.lexists(path))
+        else:
+            disk_baseline.append(disk_sha == base_entry.get("sha256"))
+        blob = index_entries.get(name)
+        idx_candidate.append(blob is not None and blobs.get(blob) == expected)
+    if all(disk_candidate) and all(idx_candidate):
+        return "staged"
+    if all(disk_candidate):
+        return "applied"
+    if all(disk_baseline) and not any(idx_candidate):
+        return "unapplied"
+    return "partial"
+
+
+def delivery_state(flow):
+    """Unified commit/patch assessment shared by approve, status and commit."""
+    data, key = flow.data, flow.task["id"]
+    made = recorded(flow.root, flow.candidate_hash())
+    if made:
+        return {"state": "committed", "sha": made[0], "branches": made[1]}
+    try:
+        existing = available(flow)
+    except Blocked as error:
+        diff_path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+        return {"state": "patch", "reason": str(error), "patch": patch_status(flow.root, data),
+                "diff_path": diff_path}
+    if existing:
+        return {"state": "committed", "sha": existing, "branches": [branch(key)]}
+    return {"state": "committable", "branch": branch(key)}
+
+
+def patch_next_step(info):
+    """One working command and explanation when a local branch commit is unavailable."""
+    patch, diff_path = info.get("patch"), info.get("diff_path")
+    if patch == "staged":
+        return "The candidate patch is already applied and staged in Git.", ["git diff --cached"]
+    if patch == "applied":
+        return "The candidate patch is already applied in your working tree.", ["git diff"]
+    if patch == "partial":
+        return "The candidate patch is partially applied in your working tree.", ["git diff HEAD"]
+    reason = str(info.get("reason") or "").split(". Apply the candidate yourself:", 1)[0]
+    text_msg = f"A local branch commit is unavailable ({reason}). Apply the verified patch instead." if reason else \
+        "Apply the verified patch instead."
+    return text_msg, [f"git apply {diff_path}"]
 
 
 def available(flow):

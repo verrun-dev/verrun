@@ -269,6 +269,8 @@ class Auto:
             return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.budget(flow)} "
                     "this command allows (--max-calls)")
         if label == "final" and not offer:
+            if flow.data.get("patch_delivery"):
+                return None
             return "no local commit can be made of the candidate, so a person decides what happens to it"
         return None
 
@@ -545,12 +547,52 @@ def commit_offer(flow):
 def not_committed(flow):
     """The last line of a command in which the final approval was given without a commit."""
     if getattr(flow, "uncommitted", False):
+        info = views.delivery_lookup(flow)
+        if info and info["state"] == "patch":
+            text, cmds = commit.patch_next_step(info)
+            progress.say(f"[VERRUN] {flow.task['id']} is approved as a patch. {text} Next: {cmds[0]}")
+            return
         progress.say(f"[VERRUN] {flow.task['id']} is approved but not committed. "
                      f"Commit it with: {views.command(flow, 'commit')}")
 
 
 def nothing_committed(flow):
     return f"[VERRUN] Nothing was committed. Commit it with: {views.command(flow, 'commit')}"
+
+
+def check_commit_at_startup(flow, root, cfg, auto):
+    """Detect blocked local commits before the first model call in --auto runs.
+
+    Returns True to continue, False to stop cleanly with zero model calls spent.
+    """
+    if not auto or flow.data.get("patch_delivery"):
+        return True
+    blockers = commit.startup_blockers(root, cfg, flow.task["id"])
+    if not blockers:
+        return True
+    summary = commit.blocker_summary(blockers, limit=None)
+    files = blockers.get("files") or []
+    progress.say(f"[VERRUN] Cannot create a verified local commit on {commit.branch(flow.task['id'])}: {summary}.")
+    if files:
+        print("  Blocking files:", flush=True)
+        for path in files:
+            print(f"    {path}", flush=True)
+        print(f"  To commit setup first (leaves unrelated staged files untouched):\n"
+              f"    {commit.startup_commit_command(files)}", flush=True)
+    if auto.person and at_terminal():
+        try:
+            keep_patch = affirmative(terminal_answer(
+                "\nContinue with a verified patch (.diff) instead of a local branch commit? "
+                "y continues with a patch, Enter or n stops so you can commit first: "))
+        except Blocked:
+            keep_patch = False
+        if keep_patch:
+            flow.data["patch_delivery"] = True
+            flow.state.save()
+            progress.say("[VERRUN] Continuing with verified patch delivery (no branch commit will be created).")
+            return True
+    print(f"  No model was called. After committing, run: {views.command(flow, 'resume', *auto.flags())}", flush=True)
+    return False
 
 
 def commit_command(flow, first=None, *, approved=False):
@@ -588,7 +630,11 @@ def commit_command(flow, first=None, *, approved=False):
         print(planned["position"])
     except (VerrunError, OSError, subprocess.SubprocessError) as error:
         print(f"[VERRUN] Not committed: {error}", file=sys.stderr)
-        if approved:
+        info = views.delivery_lookup(flow)
+        if info and info["state"] == "patch":
+            text, cmds = commit.patch_next_step(info)
+            print(f"{text}\nNext: {cmds[0]}", file=sys.stderr)
+        elif approved:
             print(f"The approval stands. When that is solved: {views.command(flow, 'commit')}", file=sys.stderr)
         return 1
     try:
@@ -1180,6 +1226,13 @@ def auto_result(flow, *, interactive=False):
         if interactive:
             offer_lessons(flow)
         return 0
+    if flow.data.get("stage") == "COMPLETED" and flow.data.get("patch_delivery"):
+        info = views.delivery_lookup(flow)
+        if info and info["state"] == "patch":
+            text, cmds = commit.patch_next_step(info)
+            progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
+                         f"{text}\nNext: {cmds[0]}")
+            return 0
     detail = (f"Could not verify the approved commit on {commit.branch(key)}. Inspect it with {views.command(flow, 'report')}."
               if flow.data["stage"] == "COMPLETED" else "See Next above.")
     progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}")
@@ -1208,6 +1261,8 @@ def start(root, cfg, flow, screen, args, session, typed, auto=None):
     first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
     if auto and claude:
         setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
+        return STOPPED
+    if auto and not check_commit_at_startup(flow, root, cfg, auto):
         return STOPPED
     if auto:
         print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
@@ -1267,6 +1322,8 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
     claude = claude_unauthorized(flow, [refiner])
     if claude:
         setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
+        return STOPPED
+    if not check_commit_at_startup(flow, root, cfg, auto):
         return STOPPED
     first = model_block("1 planned call before there is a specification to approve", [refiner])
     print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)

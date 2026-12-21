@@ -25,15 +25,12 @@ def trusted(answer):
 
 
 def uncommitted_note(root, cfg):
-    """One line, only as information: tracked source files that differ from the last commit."""
-    try:
-        names = git_read(root, "diff", "--name-only", "HEAD", "--").decode().splitlines()
-    except (subprocess.SubprocessError, OSError, VerrunError):
+    """One line, only as information: uncommitted or untracked workspace files that differ from HEAD."""
+    from . import commit
+    blockers = commit.startup_blockers(root, cfg)
+    if not blockers or not blockers.get("files"):
         return None
-    extensions = tuple(cfg["classification"]["source_extensions"])
-    changed = [name for name in names if name.endswith(extensions)]
-    if not changed:
-        return None
+    changed = blockers["files"]
     return (f"Note: {len(changed)} source files differ from the last commit (first: {changed[0]}). "
             "The task builds on them, and verrun commit will ask you about them.")
 
