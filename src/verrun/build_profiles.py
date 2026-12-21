@@ -139,6 +139,25 @@ def maven_arguments(settings, repo=None):
     return f"-s {settings}" + (f" -Dmaven.repo.local={repo}" if repo else "")
 
 
+def isolated_profile_environment(env, cache, home, tmp):
+    """Reconstruct only the profile arguments bound to this executor's private directories."""
+    from .core import require
+    if env.get("MAVEN_SKIP_RC") != "true":
+        return {}
+    result = {}
+    repo = env.get("MAVEN_REPO_LOCAL")
+    if repo is not None:
+        path = Path(repo)
+        require(path.is_relative_to(cache) and path.resolve() == path and path.is_dir(),
+                "Invalid isolated dependency cache")
+        result["MAVEN_REPO_LOCAL"] = str(path)
+    args = maven_arguments(home.parent / "settings.xml", repo)
+    require(env.get("MAVEN_ARGS") == args, "Invalid isolated Maven arguments")
+    result.update(MAVEN_ARGS=args, MAVEN_SKIP_RC="true",
+                  JAVA_TOOL_OPTIONS=f"-Duser.home={home} -Djava.io.tmpdir={tmp}")
+    return result
+
+
 def empty_maven_settings(path):
     """Create the private settings file without following or overwriting existing files."""
     from .core import Blocked
@@ -219,15 +238,15 @@ class BuildProfile:
             empty_maven_settings(path)
             env.update(MAVEN_ARGS=args, MAVEN_SKIP_RC="true")
             key = _maven_cache_key(execution, cwd, env)
-            if key is not None and key in execution.maven_versions:
-                build_tool = execution.maven_versions[key]
+            if key is not None and key in execution.tool_versions:
+                build_tool = execution.tool_versions[key]
             else:
                 probe = execution.run([BUILD_TOOLS["maven"], "-version"], cwd, runner=runner, label="mvn-version",
                                       timeout=25, env=env, progress=False, quiescent=True)
                 build_tool = next(iter(probe.stdout.splitlines()), None)
                 if (key is not None and probe.code == 0 and build_tool
                         and key == _maven_cache_key(execution, cwd, env)):
-                    execution.maven_versions[key] = build_tool
+                    execution.tool_versions[key] = build_tool
         return {"jdk": version, "maven": build_tool, "maven_settings": "empty user settings" if self.settings else None}
 
     def before_reports(self, record, result):
