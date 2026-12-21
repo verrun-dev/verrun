@@ -15,25 +15,62 @@ def fetcher(item):
     return "Maven" if Path(str(program)).name in {"mvn", "mvnw"} else "The build"
 
 
+def gradle_javas(cwd):
+    """Find Java in Gradle's user-level toolchains, including macOS bundles."""
+    base = Path.home() / ".gradle/jdks"
+    project = Path(cwd).resolve()
+    excluded = project / ".gradle"
+
+    def allowed(path):
+        try:
+            location = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        return not location.is_relative_to(excluded) and (
+            project == Path.home().resolve() or not location.is_relative_to(project))
+
+    def directories(path):
+        try:
+            return sorted(child for child in path.iterdir() if allowed(child) and child.is_dir())
+        except OSError:
+            return []
+
+    if not allowed(base):
+        return
+    for distribution in directories(base):
+        for home in (distribution, *directories(distribution)):
+            for java in (home / "bin/java", home / "Contents/Home/bin/java"):
+                if allowed(java) and java.is_file():
+                    yield java
+
+
 def java_runtimes(cwd, required, configured=None):
     if not required:
         return {}
     from .providers import environment, metadata
-    candidates = [Path(path).expanduser() / "bin/java" for path in (configured or {}).values()]
-    env = environment()
-    if home := env.get("JAVA_HOME"):
-        candidates.append(Path(home) / "bin/java")
-    if java := shutil.which("java"):
-        candidates.append(Path(java))
-    if Path("/usr/libexec/java_home").is_file():
-        for version in required:
-            result = metadata(["/usr/libexec/java_home", "-F", "-v", str(version)], cwd)
-            if result.code == 0:
-                candidates.append(Path(result.stdout.strip()) / "bin/java")
-    for base in (Path.home() / ".sdkman/candidates/java", Path("/usr/lib/jvm")):
-        candidates.extend(sorted(base.glob("*/bin/java")))
     found = {}
-    for candidate in dict.fromkeys(candidates):
+
+    def candidates():
+        yield from (Path(path).expanduser() / "bin/java" for path in (configured or {}).values())
+        if home := environment().get("JAVA_HOME"):
+            yield Path(home) / "bin/java"
+        if java := shutil.which("java"):
+            yield Path(java)
+        if Path("/usr/libexec/java_home").is_file():
+            for version in required:
+                if version not in found:
+                    result = metadata(["/usr/libexec/java_home", "-F", "-v", str(version)], cwd)
+                    if result.code == 0 and result.stdout.strip():
+                        yield Path(result.stdout.strip()) / "bin/java"
+        for base in (Path.home() / ".sdkman/candidates/java", Path("/usr/lib/jvm")):
+            yield from sorted(base.glob("*/bin/java"))
+        yield from gradle_javas(cwd)
+
+    seen = set()
+    for candidate in candidates():
+        if candidate in seen:
+            continue
+        seen.add(candidate)
         if not candidate.is_file():
             continue
         proc = metadata([str(candidate), "-version"], cwd)
