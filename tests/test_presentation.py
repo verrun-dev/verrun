@@ -14,6 +14,7 @@ import re
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -389,7 +390,8 @@ class ApprovalTest(Presentation):
 
         def ask():
             try:
-                result["answer"] = app.terminal_answer("Approve? ", os.ttyname(slave))
+                tty = f"/dev/fd/{slave}" if sys.platform == "darwin" else os.ttyname(slave)
+                result["answer"] = app.terminal_answer("Approve? ", tty)
             except Exception as error:  # reported by the test below instead of dying silently in the thread
                 result["error"] = error
 
