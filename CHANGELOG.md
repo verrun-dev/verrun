@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Decline automatic Maven proposals when a root or declared module binds Failsafe, so integration test reports can be configured manually.
 - Detect uncommitted or untracked workspace files (such as `AGENTS.md` from `init`) that block local branch commits before the first model call in `--auto` runs, including `suggest → new --auto`, letting owners commit first or continue with a verified patch.
 - Suggest a literal-pathspec Git commit command at startup that includes every blocking file (even beyond eight or with spaces) while leaving unrelated already-staged files untouched in the index.
 - Share one commit/patch delivery assessment across `approve`, `status` and `commit`, recommending `git apply`, `git diff`, `git diff --cached` or `git diff HEAD` according to actual Git status instead of suggesting a blocked `verrun commit`.

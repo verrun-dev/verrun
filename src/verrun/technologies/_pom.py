@@ -9,6 +9,7 @@ class Project:
     modules: tuple[str, ...]
     version: int | None = None
     property_name: str | None = None
+    failsafe: bool = False
 
 
 class _ProjectTree(ET.TreeBuilder):
@@ -34,8 +35,16 @@ def project_metadata(text):
         if len(item) or not re.fullmatch(r"\w[\w.-]*", name) or name in modules:
             raise ValueError("its Maven modules are not folders at the top of the repository")
         modules[name] = None
+    failsafe = False
+    for plugin in root.findall(f"{ns}build/{ns}plugins/{ns}plugin"):
+        group = plugin.findtext(f"{ns}groupId", "org.apache.maven.plugins").strip()
+        artifact = plugin.findtext(f"{ns}artifactId", "").strip()
+        if group == "org.apache.maven.plugins" and artifact == "maven-failsafe-plugin":
+            goals = plugin.findall(f"{ns}executions/{ns}execution/{ns}goals/{ns}goal")
+            if any((goal.text or "").strip() in ("integration-test", "verify") for goal in goals):
+                failsafe = True
     for tag in ("maven.compiler.release", "java.version", "maven.compiler.target"):
         value = root.findtext(f"{ns}properties/{ns}{tag}", "").strip()
         if value.isascii() and value.isdecimal() and len(value) <= 3 and int(value) >= 11:
-            return Project(tuple(modules), int(value), tag)
-    return Project(tuple(modules))
+            return Project(tuple(modules), int(value), tag, failsafe)
+    return Project(tuple(modules), failsafe=failsafe)

@@ -129,3 +129,46 @@ class MavenMetadataTest(unittest.TestCase):
     def test_single_module_integration_tests_need_explicit_reports(self):
         names = ["pom.xml", "src/test/java/UnitTest.java", "src/it/java/ApiIT.java"]
         self.assertIsInstance(maven.recognise(Path("."), names, lambda _: "<project/>", "app", names), str)
+
+    def test_failsafe_bindings_require_manual_reports(self):
+        plugin = """<plugin><groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId><executions><execution>
+            <goals><goal>integration-test</goal><goal>verify</goal></goals>
+            </execution></executions></plugin>"""
+        for child in (False, True):
+            for namespace in ("", ' xmlns="http://maven.apache.org/POM/4.0.0"'):
+                with self.subTest(child=child, namespace=namespace), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    binding = f"<project{namespace}><build><plugins>{plugin}</plugins></build></project>"
+                    files = ({"pom.xml": "<project><modules><module>api</module></modules></project>",
+                              "api/pom.xml": binding, "api/src/test/java/BillingIT.java": ""}
+                             if child else {"pom.xml": binding, "src/test/java/BillingIT.java": ""})
+                    for name, content in files.items():
+                        (root / name).parent.mkdir(parents=True, exist_ok=True)
+                        (root / name).write_text(content)
+                    result = maven.recognise(root, sorted(files), lambda name: (root / name).read_text(),
+                                             "app", sorted(files))
+                    self.assertIsInstance(result, str)
+                    self.assertRegex(result, r"(?i)failsafe.*manual.*report configuration")
+
+    def test_failsafe_examples_do_not_disable_surefire_proposals(self):
+        plugin = """<plugin><artifactId>maven-failsafe-plugin</artifactId>
+            <executions><execution><goals><goal>integration-test</goal><goal>verify</goal>
+            </goals></execution></executions></plugin>"""
+        pom = f"""<project><dependencies><dependency><artifactId>maven-failsafe-plugin</artifactId>
+            </dependency></dependencies><build><!-- <plugins>{plugin}</plugins> -->
+            <pluginManagement><plugins>{plugin}</plugins></pluginManagement></build></project>"""
+        result = self.propose(pom)
+        cfg = tomllib.loads(result["text"])["quality"]
+        self.assertEqual(cfg["red"]["reports"], "target/surefire-reports/TEST-*.xml")
+
+    def test_only_standard_failsafe_goals_in_build_plugins_bind(self):
+        template = """<m:project xmlns:m="http://maven.apache.org/POM/4.0.0">
+            <m:build><m:plugins><m:plugin><m:groupId>{group}</m:groupId>
+            <m:artifactId>maven-failsafe-plugin</m:artifactId><m:executions><m:execution>
+            <m:goals><m:goal>{goal}</m:goal></m:goals></m:execution></m:executions>
+            </m:plugin></m:plugins></m:build></m:project>"""
+        self.assertIsInstance(self.propose(template.format(group="org.apache.maven.plugins", goal="verify")), str)
+        for group, goal in (("example", "verify"), ("org.apache.maven.plugins", "help")):
+            with self.subTest(group=group, goal=goal):
+                self.assertIsInstance(self.propose(template.format(group=group, goal=goal)), dict)

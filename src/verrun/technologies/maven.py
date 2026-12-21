@@ -131,6 +131,8 @@ def recognise(root, names, read, project, tracked):
         metadata = project_metadata(pom)
     except ValueError as error:
         return str(error)
+    if metadata.failsafe:
+        return "Maven Failsafe is bound in pom.xml and needs manual report configuration"
     modules = metadata.modules
     inventory = set(names if tracked is None else tracked)
     for module in modules:
@@ -144,7 +146,10 @@ def recognise(root, names, read, project, tracked):
         if CUT.search(child):
             return TOO_LONG.format(name=name)
         try:
-            if project_metadata(child).modules:
+            child_metadata = project_metadata(child)
+            if child_metadata.failsafe:
+                return f"Maven Failsafe is bound in {name} and needs manual report configuration"
+            if child_metadata.modules:
                 return "nested Maven modules need explicit test reports"
         except ValueError:
             return "a Maven module has an unsupported pom.xml"
