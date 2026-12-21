@@ -7,7 +7,8 @@ from verrun.proposal_common import ROOT_FILES, array, classification, existing, 
 __all__ = ["recognise"]
 ORDER = 90
 BUILD_SCRIPT_LANGUAGES = ((".csproj", "XML"),)
-SHARED_FILES = {"global.json", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets"}
+MSBUILD_FILES = {"Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets"}
+SHARED_FILES = {"global.json", *MSBUILD_FILES}
 
 
 def _read_project(text):
@@ -93,6 +94,9 @@ def recognise(root, names, read, project, tracked):
     if not classes or len(classes) == len(sources) or len(set(classes)) != len(classes):
         return "the C# projects need source files and uniquely named test class files"
     files = [*existing(root, ROOT_FILES), *solutions, *sorted(paths & SHARED_FILES)]
+    ancestors = {parent for folder in roots for parent in folder.parents if parent.parts}
+    ancestor_inputs = {(parent / name).as_posix() for parent in ancestors for name in MSBUILD_FILES}
+    files.extend(path for path in sorted(ancestor_inputs & paths & set(names)) if read(path) is not None)
     command = ["dotnet", "test", test, "--nologo", "--disable-build-servers", "--results-directory", "reports"]
     green = [*command, "--logger", "trx;LogFileName=tests.trx"]
     red = [*command, "--logger", "trx;LogFileName=red.trx", "--filter", "FullyQualifiedName~{suite}"]

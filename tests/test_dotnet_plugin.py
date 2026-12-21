@@ -30,6 +30,52 @@ class DotnetTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
+    def test_propose_exact_msbuild_inputs_from_project_ancestors(self):
+        import tomllib
+
+        (self.root / "README.md").write_text("# Shop\n", encoding="utf-8")
+        files = {
+            "README.md": "# Shop\n",
+            "Shop.sln": "",
+            "global.json": "{}",
+            "Directory.Build.props": "<Project />",
+            "src/Services/Shop/Shop.csproj": PROJECT,
+            "src/Services/Shop/Cart.cs": "",
+            "src/Services/Billing/Billing.csproj": PROJECT,
+            "src/Services/Billing/Invoice.cs": "",
+            "tests/Shop.Tests/Shop.Tests.csproj": TEST_PROJECT,
+            "tests/Shop.Tests/CartTests.cs": "",
+            "tests/Directory.Packages.props": "<Project />",
+            "src/Services/Directory.Build.targets": "<Project />",
+            "src/Directory.Build.props": "<Project />",
+            "src/Other/Directory.Build.targets": "<Project />",
+            "src/Services/Shop/Directory.Build.props": "<Project />",
+            "src/Services/Shared.props": "<Project />",
+            "src/global.json": "{}",
+            "src/NuGet.Config": "<configuration />",
+            "NuGet.Config": "<configuration />",
+        }
+        names = list(files)
+        tracked = [*names, "src/Directory.Packages.props"]
+        expected_files = [
+            "README.md", "Shop.sln", "Directory.Build.props", "global.json",
+            "src/Directory.Build.props", "src/Services/Directory.Build.targets",
+            "tests/Directory.Packages.props",
+        ]
+        expected_prefixes = ["src/Services/Billing/", "src/Services/Shop/", "tests/Shop.Tests/"]
+
+        workspaces = []
+        for inventory, all_paths in ((names, tracked), (names[::-1], tracked[::-1])):
+            data = proposal.propose(self.root, inventory, files.get, all_paths)
+            self.assertIsInstance(data, dict, data)
+            workspaces.append(tomllib.loads(data["text"])["workspace"])
+
+        workspace, reversed_workspace = workspaces
+        self.assertEqual(workspace["prefixes"], expected_prefixes)
+        self.assertCountEqual(workspace["files"], expected_files,
+                              "[F004 regression] expected each eligible ancestor input exactly once")
+        self.assertEqual(workspace, reversed_workspace)
+
     def test_explicit_false_keeps_test_named_helper_in_production(self):
         import tomllib
 

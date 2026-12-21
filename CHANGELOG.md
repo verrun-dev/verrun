@@ -14,6 +14,7 @@
 ### Getting started and build tools
 
 - .NET discovery respects an explicit non-test helper project and identifies conflicting test settings.
+- .NET proposals list eligible shared MSBuild files in project ancestor folders as explicit read-only inputs.
 - `verrun init` discovers Vitest projects with standard root ESLint or Playwright configs.
 - Vitest proposals include tracked root TypeScript configs reached through explicit references or relative `extends`.
 - When a Vitest project lacks a lockfile, init names the matching file and explains how to retry.

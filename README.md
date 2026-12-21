@@ -54,6 +54,8 @@ the workspace.
 For .NET, Verrun looks for one VSTest project. A helper library named
 `ContractTests.csproj` can declare `<IsTestProject>false</IsTestProject>` to
 override the name. Conditional or conflicting declarations need explicit checks.
+Eligible `Directory.Build.props`, `Directory.Build.targets`, and `Directory.Packages.props`
+files in project ancestor folders are listed individually in `[workspace].files` as read-only inputs.
 
 A successful automatic run leaves a local commit on a branch such as `verrun/F001`. Review it with
 `git show verrun/F001`. You decide when to merge.
