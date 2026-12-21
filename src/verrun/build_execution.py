@@ -94,6 +94,10 @@ class LocalExecution(BuildExecution):
     mode = "local"
     isolated = False
 
+    def __init__(self, scratch_root="/tmp"):
+        super().__init__(scratch_root)
+        self.maven_versions = {}
+
     def run(self, argv, cwd, *, runner, **options):
         return runner(argv, cwd, **options)
 
@@ -217,12 +221,20 @@ class IsolatedExecution(BuildExecution):
                  "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
                  "GIT_CEILING_DIRECTORIES": str(work.parent)}
         for key, value in env.items():
-            if key in clean or not re.fullmatch(r"[A-Z][A-Z0-9_]*(?:CACHE|HOME|DIR|FOLDER|PACKAGES)", key):
+            if key in clean or (key != "MAVEN_REPO_LOCAL" and not re.fullmatch(
+                    r"[A-Z][A-Z0-9_]*(?:CACHE|HOME|DIR|FOLDER|PACKAGES)", key)):
                 continue
             path = Path(value)
             if path.is_relative_to(self.cache):
                 require(path.resolve() == path and path.is_dir(), "Invalid isolated dependency cache")
                 clean[key] = str(path)
+        if env.get("MAVEN_SKIP_RC") == "true":
+            from .build_profiles import maven_arguments
+            repo = clean.get("MAVEN_REPO_LOCAL")
+            args = maven_arguments(scratch / "settings.xml", repo)
+            require(env.get("MAVEN_ARGS") == args, "Invalid isolated Maven arguments")
+            clean.update(MAVEN_ARGS=args, MAVEN_SKIP_RC="true",
+                         JAVA_TOOL_OPTIONS=f"-Duser.home={home} -Djava.io.tmpdir={tmp}")
         return clean, scratch
 
     def run(self, argv, cwd, *, runner, **options):

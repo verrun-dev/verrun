@@ -169,7 +169,7 @@ def recognise(root, names, read, project, tracked):
     untested = [module for module in modules if module not in tested]
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
-        'build_directories = ["target"]', "",
+        'build_directories = ["target"]', 'cache_env = "MAVEN_REPO_LOCAL"', "",
         "[quality.red]", f"argv = {array(red)}",
         f"reports = {json.dumps(('{module}/' if modules else '') + reports)}", *java, 'uses = ["maven"]',
         'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',

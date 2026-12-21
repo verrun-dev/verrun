@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+
 
 BUILD_TOOLS = {"maven": "mvn"}
 INSTALL = {"mvn": "install Maven"}
@@ -126,6 +128,75 @@ def gradle_could_not_fetch(stdout, stderr):
     return False
 
 
+def maven_arguments(settings, repo=None):
+    """Maven's launcher expands MAVEN_ARGS as shell words without preserving quotes."""
+    from .core import Blocked
+    for path in (settings, *([repo] if repo else [])):
+        if (not Path(path).is_absolute() or ".." in Path(path).parts
+                or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(path))):
+            raise Blocked("Maven settings and cache paths must be absolute and contain only letters, "
+                          "digits, '/', '.', '_' or '-' without parent traversal; move the scratch or cache directory")
+    return f"-s {settings}" + (f" -Dmaven.repo.local={repo}" if repo else "")
+
+
+def empty_maven_settings(path):
+    """Create the private settings file without following or overwriting existing files."""
+    from .core import Blocked
+    try:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                        or info.st_mode & 0o077 or stream.read(32) != b"<settings/>\n"):
+                    raise Blocked("Unsafe Maven settings file; use a fresh private scratch directory")
+            return
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"<settings/>\n")
+    except OSError as error:
+        raise Blocked("Cannot create safe Maven settings; use a fresh private scratch directory") from error
+
+
+def _file_identity(path):
+    try:
+        resolved = Path(path).resolve(strict=True)
+        info = resolved.stat()
+        if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK):
+            return None
+        return (str(resolved), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    except (OSError, RuntimeError):
+        return None
+
+
+def _maven_cache_key(execution, cwd, env):
+    from .build_execution import LocalExecution
+    if type(execution) is not LocalExecution:
+        return None
+    search = env.get("PATH", os.defpath)
+    if any(not Path(part).is_absolute() for part in search.split(os.pathsep)):
+        return None
+    mvn = shutil.which("mvn", path=search)
+    home = env.get("JAVA_HOME")
+    java = str(Path(home) / "bin/java") if home and Path(home).is_absolute() else None
+    if not mvn or not java or not (launcher := _file_identity(mvn)) or not (jdk := _file_identity(java)):
+        return None
+    # Maven can also read project JVM and command configuration.
+    project = Path(cwd).resolve()
+    config = []
+    for parent in (project, *project.parents):
+        for name in ("maven.config", "jvm.config", "extensions.xml"):
+            path = parent / ".mvn" / name
+            try:
+                info = path.stat() if path.is_file() else None
+                config.append((str(path), (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                                           info.st_ctime_ns) if info else None))
+            except OSError:
+                return None
+    return (str(project), launcher, jdk, home, search, env.get("MAVEN_OPTS"), tuple(config))
+
+
 @dataclass(frozen=True)
 class BuildProfile:
     summary_kind: str = "tail"
@@ -144,11 +215,19 @@ class BuildProfile:
         if self.settings:
             # Never read local repository credentials. The version probe uses the same executor.
             path = home.parent / "settings.xml"
-            path.write_text("<settings/>\n")
-            env.update(MAVEN_ARGS=f"-s {path}", MAVEN_SKIP_RC="true")
-            probe = execution.run([BUILD_TOOLS["maven"], "-version"], cwd, runner=runner, label="mvn-version",
-                                  timeout=25, env=env, progress=False, quiescent=True)
-            build_tool = next(iter(probe.stdout.splitlines()), None)
+            args = maven_arguments(path, env.get("MAVEN_REPO_LOCAL"))
+            empty_maven_settings(path)
+            env.update(MAVEN_ARGS=args, MAVEN_SKIP_RC="true")
+            key = _maven_cache_key(execution, cwd, env)
+            if key is not None and key in execution.maven_versions:
+                build_tool = execution.maven_versions[key]
+            else:
+                probe = execution.run([BUILD_TOOLS["maven"], "-version"], cwd, runner=runner, label="mvn-version",
+                                      timeout=25, env=env, progress=False, quiescent=True)
+                build_tool = next(iter(probe.stdout.splitlines()), None)
+                if (key is not None and probe.code == 0 and build_tool
+                        and key == _maven_cache_key(execution, cwd, env)):
+                    execution.maven_versions[key] = build_tool
         return {"jdk": version, "maven": build_tool, "maven_settings": "empty user settings" if self.settings else None}
 
     def before_reports(self, record, result):
