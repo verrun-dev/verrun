@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import stat
 from subprocess import SubprocessError
-import tempfile
 import sys
 
 from .core import Blocked, VerrunError, git_read, require, safe_path
@@ -69,7 +68,7 @@ def request(operation, **values):
         values["external"] = installed_allowlist()
     command = [sys.executable, "-I", "-B", "-c", BOOTSTRAP, str(Path(__file__).resolve().parent.parent)]
     try:
-        with tempfile.TemporaryDirectory(prefix="verrun-proposal-", dir="/tmp") as directory:
+        with plugin_contract.temporary_directory("verrun-proposal-") as directory:
             home, scratch = Path(directory) / "home", Path(directory) / "tmp"
             home.mkdir(mode=0o700)
             scratch.mkdir(mode=0o700)

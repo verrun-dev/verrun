@@ -1,4 +1,5 @@
 """Validate proposal-only extension results in the engine, not the extension interpreter."""
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -6,6 +7,16 @@ import tomllib
 
 from .core import Blocked, load_config, relative_path, require
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
+
+
+def temporary_directory(prefix):
+    """Keep workers and validation inside the build's private scratch area when supplied."""
+    try:
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=os.environ.get("TMPDIR") or None)
+    except OSError as error:
+        number = f" (errno {error.errno})" if error.errno is not None else ""
+        raise Blocked(f"Cannot create a proposal directory: {type(error).__name__}{number}. "
+                      "Check that TMPDIR exists and is writable.") from error
 
 
 def object_from_pairs(pairs):
@@ -40,7 +51,7 @@ def proposal(value):
         require(line(project["project"]), "Invalid proposal project name")
         require(isinstance(project["workspace"], dict) and set(project["workspace"]) == {"files", "prefixes"},
                 "Invalid proposal workspace")
-        with tempfile.TemporaryDirectory(prefix="verrun-validate-", dir="/tmp") as directory:
+        with temporary_directory("verrun-validate-") as directory:
             path = Path(directory) / "verrun.toml"
             path.write_text(value["text"], encoding="utf-8")
             config = load_config(path, include_local=False)

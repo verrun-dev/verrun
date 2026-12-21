@@ -1,11 +1,13 @@
 """The engine validates extension output before offering it to the owner."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -22,6 +24,36 @@ class PluginContractTest(unittest.TestCase):
         self.root = Path(folder.name)
         self.valid = python.recognise(self.root, ["src/app.py", "tests/test_app.py"],
                                       lambda name: "import unittest", "example", [])
+
+    def test_proposal_worker_and_validator_use_private_temp_directory(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            private = Path(scratch).resolve()
+            make = tempfile.TemporaryDirectory
+            created = []
+
+            def restricted(*args, **kwargs):
+                if kwargs.get("dir") == "/tmp":
+                    raise PermissionError("shared temp denied")
+                folder = make(*args, **kwargs)
+                created.append(Path(folder.name).resolve())
+                return folder
+
+            with patch.dict(os.environ, TMPDIR=str(private)), patch.object(tempfile, "tempdir", None), \
+                    patch.object(tempfile, "TemporaryDirectory", restricted):
+                self.assertEqual(plugin_contract.proposal(self.valid), self.valid)
+                self.assertIn("languages", proposal_runtime.request("metadata"))
+            self.assertGreaterEqual(len(created), 2)
+            self.assertTrue(all(p.parent == private and not p.exists() for p in created))
+
+    def test_unavailable_temporary_storage_is_not_reported_as_invalid_configuration(self):
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=PermissionError(13, "private path")):
+            for operation in (lambda: plugin_contract.proposal(self.valid),
+                              lambda: proposal_runtime.request("metadata")):
+                with self.subTest(operation=operation), self.assertRaisesRegex(
+                        Blocked, "PermissionError.*13.*TMPDIR") as error:
+                    operation()
+                self.assertNotIn("private path", str(error.exception))
+                self.assertIsInstance(error.exception.__cause__, PermissionError)
 
     def test_all_four_installed_proposals_pass_the_process_boundary(self):
         cases = [
