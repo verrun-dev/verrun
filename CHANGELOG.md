@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Constrain later-review schemas to valid blocker origins and open finding IDs, and require an explicit closure list even when empty.
 - Discover and verify JDKs installed by Gradle in the user's toolchain directory on Linux and macOS.
 - Automatic Maven checks use the approved dependency cache, reject unsafe settings or cache paths before probing, and reuse successful version probes within a local executor when the Maven and JDK identities are unchanged.
 - Reuse verified `suggest` analysis for eligible low-risk changes when the source, request and kind still match, with the normal approvals, RED, GREEN and independent review.

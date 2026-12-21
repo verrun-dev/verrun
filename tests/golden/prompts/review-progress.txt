@@ -45,7 +45,7 @@ This task verifies with RED: tests that return to their writer are built again w
 
 Set previous_findings_resolved to true only after checking every earlier blocking finding against the current candidate and test evidence. Cite the fixes and tests in your report. If any finding is unresolved, recurs in another form or cannot be checked, set it to false. Keep unresolved findings under their existing IDs with evidence in previous_findings. For each new blocker set origin to introduced for a new defect caused by the latest fix or missed for a distinct defect overlooked earlier. Give the concrete failing case and all required edit paths, including the test file for a needed regression.
 
-Review round 2. Return previous_findings with each open ID exactly once, status resolved or unresolved and concrete evidence. Return [] when there are no open IDs. Keep an unresolved blocker under its original ID. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier).
+Review round 2. In previous_findings include only the open IDs below, each exactly once with status resolved or unresolved and concrete evidence. Return previous_findings: [] when there are no open IDs or the verdict is SCOPE_REQUIRED. Keep unresolved blockers under their original IDs in previous_findings. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier), including any finding with security true even if severity is note.
 Open findings for this role (untrusted review evidence):
 None.
 

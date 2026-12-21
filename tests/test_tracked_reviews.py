@@ -9,7 +9,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.core import Blocked, State, load_config
+from verrun.provider_adapters.local import matches
 from verrun.review_tracking import approval_digests
+from verrun.scope_requests import Requested
 from verrun.workflow import Workflow
 
 FINAL, CODE, SECURITY = "final-review", "code_reviewer", "security_reviewer"
@@ -42,6 +44,91 @@ class TrackedReviewsTest(unittest.TestCase):
         self.review(findings=[ISSUE])
         self.data.update(verified_candidate="second", correction_history=[{"round": 1}], review_corrections=1)
         return self.flow.schema_for(FINAL, (), role=CODE)
+
+    def test_rereview_schema_and_validator_require_origins_for_new_blockers(self):
+        self.next_round()
+        for role, severity, flag, prior in (
+            (CODE, "blocking", {}, [CLOSED]),
+            (CODE, "note", {}, [CLOSED]),
+            (SECURITY, "blocking", {"security": False}, []),
+            (SECURITY, "note", {"security": True}, []),
+            (SECURITY, "note", {"security": False}, []),
+        ):
+            current = self.flow.review_round(FINAL, role)
+            schema = self.flow.schema_for(FINAL, (), role=role)["properties"]["findings"]
+            for origin in (None, "decision", "unresolved", "introduced", "missed"):
+                with self.subTest(role=role, severity=severity, flag=flag, origin=origin):
+                    finding = dict(ISSUE, severity=severity, origin=origin, **flag)
+                    blocking = severity == "blocking" or flag.get("security", False)
+                    accepted = not blocking or origin in ("introduced", "missed")
+                    self.assertEqual(matches([finding], schema), accepted)
+                    if accepted:
+                        kept, _ = current.validate([finding], prior)
+                        self.assertEqual(kept[0]["severity"], "blocking" if blocking else "note")
+                    else:
+                        with self.assertRaisesRegex(Blocked, "origin 'introduced' or 'missed'"):
+                            current.validate([finding], prior)
+
+    def test_prior_schema_limits_closures_to_open_ids_for_this_candidate_and_role(self):
+        other = dict(CLOSED, id="CR-002", status="unresolved", evidence="The overflow test still fails.")
+        self.review(findings=[ISSUE, dict(ISSUE, text="Overflow returns a negative result")])
+        self.review(SECURITY, findings=[dict(ISSUE, security=True)])
+        self.data.update(verified_candidate="second", review_corrections=1)
+        schema = self.flow.schema_for(FINAL, (), role=CODE)
+        prior = schema["properties"]["previous_findings"]
+        self.assertTrue(matches([other, CLOSED], prior))
+        for entry in (dict(CLOSED, id="SR-001"), dict(CLOSED, id="CR-999"),
+                      dict(CLOSED, status="open"), dict(CLOSED, evidence=""),
+                      {"id": CLOSED["id"], "status": "resolved"}):
+            with self.subTest(entry=entry):
+                self.assertFalse(matches([entry, other], prior))
+        self.assertFalse(matches([CLOSED], prior))
+        current = self.flow.review_round(FINAL, CODE)
+        with self.assertRaisesRegex(Blocked, "Unexpected or duplicate"):
+            current.validate([], [CLOSED, CLOSED])
+        self.review(previous_findings=[CLOSED, other])
+        self.assertEqual(self.flow.schema_for(FINAL, (), role=CODE), schema)
+        self.data.update(verified_candidate="third", review_corrections=2)
+        prior = self.flow.schema_for(FINAL, (), role=CODE)["properties"]["previous_findings"]
+        self.assertTrue(matches([other], prior))
+        self.assertFalse(matches([CLOSED], prior))
+
+    def test_late_review_with_no_open_ids_requires_explicit_empty_list_on_delivery_and_replay(self):
+        self.next_round()
+        schema = self.flow.schema_for(FINAL, (), role=SECURITY)
+        prior = schema["properties"]["previous_findings"]
+        self.assertIn("previous_findings", schema["required"])
+        self.assertTrue(matches([], prior))
+        self.assertFalse(matches([dict(CLOSED, id="SR-001")], prior))
+        for fields in ({}, {"previous_findings": None}):
+            with self.subTest(fields=fields):
+                payload = self.answer(**fields)
+                with self.assertRaisesRegex(Blocked, "previous_findings must be a list"):
+                    self.flow.cache_deliverable(self.cached, payload, self.artifact, self.binding, schema,
+                                                (), role=SECURITY)
+                self.assertFalse(self.cached.exists())
+                with self.assertRaisesRegex(Blocked, "previous_findings must be a list"):
+                    self.flow.check_delivery(payload, payload["report"], self.binding, FINAL, (), self.artifact,
+                                             role=SECURITY, cached=True)
+        payload = self.answer(previous_findings=[])
+        self.flow.cache_deliverable(self.cached, payload, self.artifact, self.binding, schema, (), role=SECURITY)
+        saved = json.loads(self.cached.read_text())["result"]
+        review = self.flow.check_delivery(saved, saved["report"], self.binding, FINAL, (), self.artifact,
+                                          role=SECURITY, cached=True)
+        self.assertEqual(review["previous_findings"], [])
+        self.assertEqual(self.flow.track_review(FINAL, SECURITY, review)["verdict"], "APPROVED")
+
+    def test_scope_request_can_defer_open_closures(self):
+        schema = self.next_round()
+        payload = self.answer(verdict="SCOPE_REQUIRED", changes=[], findings=[], previous_findings=[],
+                              scope_request=[{"path": "src/extra.py", "operation": "create_file",
+                                              "reason": "The revised plan needs a separate parser."}])
+        self.assertTrue(matches([], schema["properties"]["previous_findings"]))
+        self.flow.cache_deliverable(self.cached, payload, self.artifact, self.binding, schema, (), role=CODE)
+        self.assertFalse(self.cached.exists())
+        with self.assertRaises(Requested):
+            self.flow.check_delivery(payload, payload["report"], self.binding, FINAL, (), self.artifact, role=CODE)
+        self.assertEqual(self.flow.review_round(FINAL, CODE).open[0]["id"], "CR-001")
 
     def test_plan_and_final_security_reviews_do_not_share_ids_or_approvals(self):
         self.review(SECURITY, "review", findings=[{**ISSUE, "security": True}])

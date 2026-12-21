@@ -84,8 +84,10 @@ def request(endpoint, route, data, timeout, cancel=None):
 
 def matches(value, schema):
     """Check the JSON Schema subset used by Verrun before handing the result to the stage validator."""
-    if "anyOf" in schema:
-        return any(matches(value, option) for option in schema["anyOf"])
+    if "anyOf" in schema and not any(matches(value, option) for option in schema["anyOf"]):
+        return False
+    if "type" not in schema:
+        return "anyOf" in schema
     kind = {dict: "object", list: "array", str: "string", bool: "boolean", type(None): "null"}.get(type(value))
     expected = schema["type"]
     if kind not in (expected if isinstance(expected, list) else [expected]):
@@ -97,7 +99,10 @@ def matches(value, schema):
         return (value.keys() >= set(schema["required"]) and value.keys() <= fields.keys()
                 and all(matches(item, fields[key]) for key, item in value.items()))
     if kind == "array":
-        return len(value) <= schema.get("maxItems", len(value)) and all(matches(v, schema["items"]) for v in value)
+        return (schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value))
+                and all(matches(v, schema["items"]) for v in value))
+    if kind == "string":
+        return len(value) >= schema.get("minLength", 0)
     return True
 
 

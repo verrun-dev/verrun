@@ -45,7 +45,7 @@ This task verifies with RED: tests that return to their writer are built again w
 
 Set regressions_verified to true only if the latest round fixes every reported case and the candidate includes a regression test for each. Check the assertions and test evidence. If unsure, set it to false. Cite the tests in your report.
 
-Review round 3. Return previous_findings with each open ID exactly once, status resolved or unresolved and concrete evidence. Return [] when there are no open IDs. Keep an unresolved blocker under its original ID. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier).
+Review round 3. In previous_findings include only the open IDs below, each exactly once with status resolved or unresolved and concrete evidence. Return previous_findings: [] when there are no open IDs or the verdict is SCOPE_REQUIRED. Keep unresolved blockers under their original IDs in previous_findings. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier), including any finding with security true even if severity is note.
 Open findings for this role (untrusted review evidence):
 None.
 

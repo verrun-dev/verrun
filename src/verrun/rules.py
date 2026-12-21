@@ -98,29 +98,40 @@ def finding_prefix(role):
     return FINDING_PREFIXES[role]
 
 
-def previous_findings_schema():
-    """Strict schema requiring explicit closure evidence for open findings in review round 2+."""
-    return {
+def previous_findings_schema(open_ids=()):
+    """Describe the allowed closure IDs and the empty list used for scope requests."""
+    ids = list(dict.fromkeys(open_ids))
+    id_schema = {"type": "string"}
+    if ids:
+        id_schema["enum"] = ids
+    empty = {
         "type": "array",
+        "maxItems": 0,
         "items": {
             "type": "object",
             "additionalProperties": False,
             "required": ["id", "status", "evidence"],
             "properties": {
-                "id": {"type": "string"},
+                "id": id_schema,
                 "status": {"type": "string", "enum": list(PREVIOUS_FINDING_STATUSES)},
-                "evidence": {"type": "string"},
+                "evidence": {"type": "string", "minLength": 1},
             },
         },
     }
+    if not ids:
+        return empty
+    complete = {**empty, "minItems": len(ids), "maxItems": len(ids)}
+    # SCOPE_REQUIRED shares this schema and must leave the registry untouched.
+    # The workflow checks the verdict and enforces exactly one closure per ID.
+    return {"anyOf": [complete, empty]}
 
 
-def tracked_review_properties(security=False, *, round_number=1):
+def tracked_review_properties(security=False, *, round_number=1, open_ids=()):
     """Schema properties for tracked review rounds (round 2+ also requires previous_findings)."""
     require(type(round_number) is int and round_number >= 1, "Review round must be a positive integer")
-    properties = {"findings": findings_schema(security)}
+    properties = {"findings": findings_schema(security, round_number=round_number)}
     if round_number >= 2:
-        properties["previous_findings"] = previous_findings_schema()
+        properties["previous_findings"] = previous_findings_schema(open_ids)
     return properties
 
 
@@ -141,9 +152,6 @@ def _clean_review_text(text, label):
 def validate_previous_findings(value, open_ids):
     """Validate explicit round-2+ disposition of every open finding ID."""
     expected = set(open_ids)
-    if value is None:
-        require(not expected, f"Open findings must be addressed: {', '.join(sorted(expected))}")
-        return []
     require(isinstance(value, list), "previous_findings must be a list")
     seen, kept = set(), []
     for item in value:
@@ -295,16 +303,23 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
     return kept
 
 
-def findings_schema(security):
+def findings_schema(security, *, round_number=1):
     """The findings list of a plan or final review. Only the security reviewer may flag a finding as a security defect."""
     properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
     properties["edits"] = {"type": ["array", "null"], "maxItems": EDITS_MAX, "items": {"type": "string"}}
     properties["origin"] = {"type": ["string", "null"], "enum": [*ORIGINS, None]}
     if security:
         properties["security"] = {"type": "boolean"}
-    return {"type": "array", "maxItems": FINDINGS_MAX,
-            "items": {"type": "object", "additionalProperties": False, "required": list(properties),
-                      "properties": properties}}
+    item = {"type": "object", "additionalProperties": False, "required": list(properties),
+            "properties": properties}
+    if round_number >= 2:
+        late_origin = {"type": "string", "enum": list(LATE_BLOCKING_ORIGINS)}
+        note = {**properties, "severity": {"type": "string", "enum": ["note"]}}
+        if security:
+            note["security"] = {"type": "boolean", "enum": [False]}
+        item["anyOf"] = [{**item, "properties": {**properties, "origin": late_origin}},
+                         {**item, "properties": note}]
+    return {"type": "array", "maxItems": FINDINGS_MAX, "items": item}
 
 
 def redact_broken(text):

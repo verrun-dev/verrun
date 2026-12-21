@@ -1290,8 +1290,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             if field := self.progress_field():
                 progress_check[field] = payload.pop(field, None) is True
         previous = []
-        if self.gives_findings(stage, role):
-            kept, previous = self.review_round(stage, role).validate(
+        review_round = self.review_round(stage, role) if self.gives_findings(stage, role) else None
+        if review_round:
+            kept, previous = review_round.validate(
                 payload.pop("findings", None), payload.pop("previous_findings", None))
         declared = validate_plan_files(payload.pop("plan_files", None)) if stage in PLAN_STAGES else None
         detail = payload.pop("refinement", None)
@@ -1332,7 +1333,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 "changes": payload["changes"], **({"refinement": detail} if detail else {}),
                 **progress_check, **({"learning_candidates": learning} if learning else {}),
                 **({"findings": kept} if kept else {}),
-                **({"previous_findings": previous} if previous else {}),
+                **({"previous_findings": previous} if review_round and review_round.number >= 2 else {}),
                 **({"plan_files": declared} if declared is not None else {}),
                 **({"test_changes": True}
                    if test_changes and (unresolved or effective_verdict(payload["verdict"], kept) == "CHANGES_REQUIRED")

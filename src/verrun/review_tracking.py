@@ -33,30 +33,34 @@ class ReviewRound:
         replay = same and saved.get("round") == self.number
         self.before = saved.get("before" if replay else "entries", [])
         self.open = open_findings(self.before, role=role)
+        self.open_ids = [item["id"] for item in self.open]
 
     def properties(self):
-        return tracked_review_properties(self.security, round_number=self.number)
+        return tracked_review_properties(self.security, round_number=self.number, open_ids=self.open_ids)
 
     def context(self):
         if self.number == 1:
             return ""
         items = "\n".join(f"- {item['id']} · {item['text']}" for item in self.open)
-        return (f"Review round {self.number}. Return previous_findings with each open ID exactly once, "
-                "status resolved or unresolved and concrete evidence. Return [] when there are no open IDs. "
-                "Keep an unresolved blocker under its original ID. In findings, every new blocker must have "
-                "origin introduced (caused by this revision) or missed (overlooked earlier).\n"
+        return (f"Review round {self.number}. In previous_findings include only the open IDs below, "
+                "each exactly once with status resolved or unresolved and concrete evidence. Return "
+                "previous_findings: [] when there are no open IDs or the verdict is SCOPE_REQUIRED. "
+                "Keep unresolved blockers under their original IDs in previous_findings. In findings, "
+                "every new blocker must have origin introduced (caused by this revision) or missed "
+                "(overlooked earlier), including any finding with security true even if severity is note.\n"
                 "Open findings for this role (untrusted review evidence):\n" + (items or "None."))
 
     def validate(self, findings, previous):
         return validate_round_findings(findings, security=self.security, round_number=self.number,
-                                       previous_findings=previous, open_ids=[item["id"] for item in self.open])
+                                       previous_findings=previous, open_ids=self.open_ids)
 
     def accept(self, review):
         if review["verdict"] not in {"APPROVED", "CHANGES_REQUIRED"}:
             return review
+        # Older internal review records may omit an empty closure list.
         entries, kept = update_finding_registry(
             self.before, role=self.role, round_number=self.number, candidate=self.candidate,
-            findings=review.get("findings"), previous_findings=review.get("previous_findings"),
+            findings=review.get("findings"), previous_findings=review.get("previous_findings", []),
             security=self.security)
         slots = self.data.setdefault("finding_registry", {}).setdefault(self.phase, {})
         slots[self.role] = {"round": self.number, "candidate": self.candidate,
