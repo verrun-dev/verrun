@@ -73,7 +73,10 @@ class Models:
                 result["changes"] = [{"path": TEST, "before": LAST_TEST, "after": LAST_TEST + self.added_test}]
         elif stage in {"implement", "correct"}:
             result["changes"] = [{"path": PRODUCTION, "before": BUG, "after": self.fix}]
-        if "test_changes_required" in json.loads(schema.read_text())["required"]:
+        required = json.loads(schema.read_text())["required"]
+        if "previous_findings" in required:
+            result["previous_findings"] = []
+        if "test_changes_required" in required:
             result["test_changes_required"] = False
         return AgentResult(ProcessResult(["fake"], 0, 0.01, "", ""), result, model["model"], {}, "fake-session")
 
