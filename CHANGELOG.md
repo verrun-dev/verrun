@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Extract pure test-selector and failure-ownership rules into `test_selectors.py` while keeping `quality.py` re-exports and `policy_hash` coverage intact.
+- Reject legacy RED failures from another module when identical test suite names exist across modules and the report module is known.
+
 ## 0.2.0 (preview), 2026-12-21
 
 - **Build and test support.** Configure C# VSTest projects, Vitest with npm, pnpm or Yarn, Go modules and Rust integration tests with nextest. Opt into installed technology plugins you trust.
