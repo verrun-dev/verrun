@@ -12,13 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **Preview, 0.2.0.** This release adds verified checks for more build tools, clearer stops in automatic runs, and an offline batch runner for supported systems. See the [changelog](CHANGELOG.md#020-preview-2026-12-21) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
+> **Preview, 0.2.1.** Verrun can check a selected test file before the full suite, verify integration reports, and turn local SARIF findings into remediation tasks. See the [changelog](CHANGELOG.md#021-preview-2026-12-22) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
 >
 > **Upgrading from 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
 
 ## Quick start
 
-These examples use [Verrun 0.2.0](#get-started).
+These examples use [Verrun 0.2.1](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -89,8 +89,10 @@ brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.2.0`.
-Run `verrun --version` to confirm you are using **0.2.0**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.2.1`.
+Run `verrun --version` to confirm you are using **0.2.1**.
+
+Upgrading with open tasks? Review the updated verification rules and run `verrun approve ID --baseline` for each open task.
 
 **2. Set up your project.** Run the command at the root of your Git repository.
 

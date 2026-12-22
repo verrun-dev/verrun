@@ -1,6 +1,6 @@
 # Releasing Verrun
 
-The repository is `verrun-dev/verrun`. `v0.1.0` and `v0.1.1` were tagged and released on GitHub on 2026-12-12 as previews, `v0.1.2` and `v0.1.3` on 2026-12-16, `v0.1.4` on 2026-12-17, `v0.1.5` on 2026-12-18, `v0.1.6` on 2026-12-18, `v0.1.7` on 2026-12-19, and `v0.2.0` on 2026-12-21. The Homebrew tap `verrun-dev/homebrew-tap` carries the formula for the latest. Nothing is on PyPI. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
+The repository is `verrun-dev/verrun`. `v0.1.0` and `v0.1.1` were tagged and released on GitHub on 2026-12-12 as previews, `v0.1.2` and `v0.1.3` on 2026-12-16, `v0.1.4` on 2026-12-17, `v0.1.5` on 2026-12-18, `v0.1.6` on 2026-12-18, `v0.1.7` on 2026-12-19, `v0.2.0` on 2026-12-21, and `v0.2.1` on 2026-12-22. The Homebrew tap `verrun-dev/homebrew-tap` carries the formula for the latest. Nothing is on PyPI. On 2026-12-11 the name `verrun` was free on PyPI and in homebrew-core.
 
 A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else.
 

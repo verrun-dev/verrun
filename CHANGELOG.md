@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.2.1 (preview), 2026-12-22
+
+- **Check a candidate sooner.** When the approved RED command selects one test file and the permit allows it, Verrun checks that file before starting the full suite. Successful candidates still need full GREEN.
+- **Verify more of your project.** Review unit and integration coverage, protect registered database migrations, and validate configured OpenAPI contracts.
+- **Follow up on findings.** Import local SARIF results and track remediation. A verified patch and a clean rescan are reported separately.
+
+**Upgrading from 0.2.0:** Run `verrun approve ID --baseline` for each open task after upgrading. The verification rules and review prompts have changed.
+
+### Changes
+
 - Import local SARIF findings, register remediation tasks and distinguish verified patches from confirmed rescans.
 
 - Show subscription consent only for active external roles and report recorded human interventions by type and task.
