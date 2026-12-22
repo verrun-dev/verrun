@@ -53,7 +53,10 @@ if args and args[0] == "exec":
     record("model", prompt=prompt, model=args[args.index("--model") + 1])
     if (here / "codex.hang").exists():  # a call that runs until someone stops it
         import os, time
-        (here / "codex.running").write_text(str(os.getpid()))
+        # The parent sends SIGINT as soon as the marker exists. Publish the complete PID.
+        marker = here / "codex.running.tmp"
+        marker.write_text(str(os.getpid()))
+        marker.replace(here / "codex.running")
         time.sleep(120)
     race = here / "codex.race"
     if race.exists():  # someone writes the document while the model works

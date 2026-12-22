@@ -577,8 +577,9 @@ def workflow_seed(test_source):
     (root / "AGENTS.md").write_text("fixture\n")
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                    "commit", "-qm", "fixture"], cwd=root, check=True)
+    # The seed is copied immediately. Do not let background maintenance mutate its .git directory.
+    subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "user.name=Fixture",
+                    "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], cwd=root, check=True)
     (root / PROD_PATH).write_text("dirty original\n")
     (root / "consumer-tests/src").mkdir(parents=True)
     (root / "consumer-tests/src/fixture.kt").write_text("untracked original\n")
