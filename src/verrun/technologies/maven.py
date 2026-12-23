@@ -5,6 +5,7 @@ import re
 from verrun.proposal_common import (ROOT_FILES, array, classification,
                                    existing, header, report_lines, starter_documents)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._pom import SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, maven_layout, maven_reports
 
 __all__ = ["recognise"]
@@ -140,10 +141,15 @@ def recognise(root, names, read, project, tracked):
     red = ["mvn", "-B", "-ntp", *(["-pl", "{module}"] if modules else []), "clean", "test", "-Dtest={class}"]
     verify = ["mvn", "-B", "-ntp", "clean", "verify"]
     untested = [module for module in modules if module not in tested]
+    units = {module: module for module in tested} if modules else {"": "tests"}
+    if enterprise:
+        units = {pattern.removesuffix(SUREFIRE).rstrip("/"): label
+                 for label, pattern in enterprise.items() if pattern.endswith(SUREFIRE)}
+    rules, note = class_rules(tests, inventory, read, "MAVEN", units)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         'build_directories = ["target"]', 'cache_env = "MAVEN_REPO_LOCAL"', "",
-        "[quality.red]", f"argv = {array(red)}",
+        "[quality.red]", 'selector_kind = "jvm_class"', f"argv = {array(red)}",
         f"reports = {json.dumps(('{module}/' if modules else '') + reports)}", *java, 'uses = ["maven"]',
         'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',
         'output = ["BUILD FAILURE", "There are test failures"]',
@@ -151,6 +157,7 @@ def recognise(root, names, read, project, tracked):
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "MAVEN"', f"argv = {array(verify)}", *java, 'uses = ["maven"]',
         *green_reports, "",
+        *rules,
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
@@ -158,7 +165,7 @@ def recognise(root, names, read, project, tracked):
     evidence = ["pom.xml at the top of the repository: a Maven project"
                 + (f" with the modules {', '.join(modules)}" if modules else " with one module"),
                 f"{len(tests)} {' and '.join(JVM[extension] for extension in extensions)} test "
-                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}",
+                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}",
                 (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]

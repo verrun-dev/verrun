@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Maven and Gradle setup now proposes the JVM class selector and per-module unit test evidence rules for confirmed naming conventions. Existing configurations are unchanged.
+
 - Combined builds can now route a known failing RED unit test to the usual correction budget when every required report is present and all other groups pass. GREEN still requires a complete passing rebuild.
 
 - Feature scopes with ambiguous new test classes now stop before planning or approving an expansion. Set the matching module on each test class rule.

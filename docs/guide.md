@@ -370,6 +370,17 @@ prove every new test ran or that its assertions cover the requested behavior. In
 
 ### Checking each new test class
 
+For new Maven and Gradle projects, `init` proposes `selector_kind = "jvm_class"` under
+`[quality.red]`. It also looks for unit test classes under `src/test/java` and `src/test/kotlin`
+whose files end in `Test.java`, `Tests.java`, `Test.kt` or `Tests.kt`. A proposed rule names
+the exact module and unit report group. Review each rule before accepting the proposal.
+
+The scan reads at most 64 test sources across the project. It omits a rule if it cannot
+check every matching file for that root and suffix, or if the package, class, filename
+or test annotations do not follow a clear convention. Abstract fixtures are excluded.
+Check other layouts and integration test discovery manually. Existing configurations
+keep their settings. To opt in, set the selector above and add the rules for your project.
+
 If test files follow a package and class naming convention, add a rule like this to
 `.verrun/verrun.toml`. Here the existing check is named `MAVEN` and its `reports` table
 has a group named `integration`. Use the exact names from your own check.

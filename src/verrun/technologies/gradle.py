@@ -8,6 +8,7 @@ from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classifica
 from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_IT, GRADLE_REPORTS, GRADLE_SETTINGS,
                                          blanked, gradle_modules, gradle_signals, without_comments)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_test_rules import class_rules
 
 __all__ = ["recognise"]
 ORDER = 30
@@ -86,6 +87,7 @@ def recognise(root, names, read, project, tracked):
     if len(settings) > 1 or len(builds) > 1:
         return f"it has both {' and '.join(settings if len(settings) > 1 else builds)} at the top of the repository"
     known = names if tracked is None else tracked
+    source = read
     read = getattr(names, "_read_build", read)
     missing = [name for name in GRADLE_WRAPPER if not (root / name).is_file()
                or (tracked is not None and name not in tracked)]
@@ -152,16 +154,19 @@ def recognise(root, names, read, project, tracked):
     red = [*runner, ":{module}:test" if modules else "test", "--tests", "{suite}"]
     verify = [*runner, "clean", "build"]
     top = existing(root, (*settings, *builds, "gradle.properties", "gradlew", *ROOT_FILES))
+    units = {module: module for module in tested} if modules else {"": "tests"}
+    rules, note = class_rules(tests, known, source, "GRADLE", units)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         f"build_directories = {array(folders)}", 'cache_env = "GRADLE_USER_HOME"', "",
-        "[quality.red]", f"argv = {array(red)}",
+        "[quality.red]", 'selector_kind = "jvm_class"', f"argv = {array(red)}",
         f"reports = {json.dumps(('{module}/' if modules else '') + GRADLE_REPORTS)}", *java,
         'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',
         'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
         *report_lines(tested, GRADLE_REPORTS), "",
+        *rules,
         "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]
@@ -172,7 +177,7 @@ def recognise(root, names, read, project, tracked):
              + (f" with the projects {', '.join(modules)}" if modules else " with one project"))
     evidence = [build,
                 f"{len(tests)} {' and '.join(JVM[extension] for extension in extensions)} test "
-                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}",
+                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}",
                 (f"a Java {version} toolchain in {', '.join(scripts)}: the checks run on JDK {version}" if version
                  else f"{declared} in the build scripts: the checks run on the JDK your shell uses"),
                 "Gradle writes one JUnit XML report per test class to build/test-results/test/, which Git must ignore",
