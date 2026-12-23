@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import time
 
-from . import budget_hint, chosen, commit
+from . import budget_hint, chosen, commit, delivery
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, read_manifest, safe_path, sha, writer_edits
 from .display import effort_text
@@ -445,6 +445,9 @@ def following(flow, attention):
             return {"text": "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
                             "or pushed for you.",
                     "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
+        if info["state"] == "unverified":
+            return {"text": "The archived patch could not be verified under the current policy.",
+                    "commands": [command(flow, "report")]}
         if info["state"] == "committed":
             return {"text": f"Committed as {info['sha'][:10]}"
                             + (f", in {', '.join(info['branches'])}" if info["branches"] else "")
@@ -519,8 +522,10 @@ def delivery_lookup(flow):
         if info["state"] == "committable" and flow.data.get("patch_delivery"):
             # A branch conflict may have cleared since the owner chose a patch.
             path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-            return {"state": "patch", "reason": None, "patch": commit.patch_status(flow.root, flow.data),
+            info = {"state": "patch", "reason": None, "patch": commit.patch_status(flow.root, flow.data),
                     "diff_path": path}
+        if info["state"] == "patch" and not delivery.verified_patch(flow):
+            return {"state": "unverified"}
         return info
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         return None

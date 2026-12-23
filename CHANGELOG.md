@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even after a failed commit.
 - Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted. The approval policy changed, so open tasks with a saved baseline need fresh approval.
 - A tests-first selector can now be read from the candidate without writing to the system temporary folder. The build itself still runs in its own workspace.
 - Automatic startup respects a pause or cancellation while the delivery question is open. Reports count early stops immediately. A chosen patch stays a patch even when a branch becomes available and requires intact approval, review, diff and GREEN evidence on resume.

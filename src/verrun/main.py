@@ -26,6 +26,7 @@ from . import (check, commit, initialize, metrics, precheck, progress, readiness
                suggest, ui, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review
 from . import call_budget, delivery, scope_requests
+from .delivery import verified_delivery
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, now, profile,
@@ -1246,47 +1247,6 @@ def unattended_execution_available(isolated=False):
     return isolated and IsolatedExecution.available()
 
 
-def approved_candidate(flow):
-    """Check the archived diff, final approval and review before claiming either kind of delivery."""
-    data = flow.data
-    if data["stage"] != "COMPLETED":
-        return None
-    flow.prepare(write=False)
-    candidate = flow.candidate_hash()
-    review = data["final_review"]
-    flow.read_artifact(review["artifact"])
-    if (not flow.has_approval("final") or review["binding"] != flow.binding(diff=True)
-            or review["verdict"] != "APPROVED"):
-        return None
-    return candidate
-
-
-def verified_delivery(flow):
-    """Prove the exact approved commit still heads this task's local branch."""
-    candidate = approved_candidate(flow)
-    if not candidate:
-        return None
-    data = flow.data
-    saved = data.get("engine_commit", {})
-    tip = commit.text(flow.root, "show-ref", "--verify", "--hash", "refs/heads/" + commit.branch(flow.task["id"]),
-                      local_only=True)
-    if "sha" in saved:
-        if saved["sha"] != tip:
-            return None
-    else:
-        # Recording the SHA can fail after the branch has been created. A copied trailer elsewhere
-        # must never select a different commit, even when it is the newest hit in the log.
-        hint = commit.recorded(flow.root, candidate)
-        if not hint or (hint[0] != tip and commit.trailer(candidate) not in
-                        commit.text(flow.root, "log", "-1", "--format=%B", tip, local_only=True).splitlines()):
-            return None
-    result = commit.compare(flow.root, data, tip)
-    if (result["content"] == "match" and result["candidate"] == candidate and result["green"] == "recorded"
-            and result["final_review"] == "APPROVED" and result["final_approval"] == "recorded"):
-        return tip
-    return None
-
-
 def offer_lessons(flow):
     """An optional owner decision after delivery cannot change a successful command's exit status."""
     def confirm(question):
@@ -1307,13 +1267,11 @@ def auto_result(flow, *, interactive=False):
     try:
         info = views.delivery_lookup(flow) if patch else None
         if info and info["state"] == "patch":
-            candidate = approved_candidate(flow)
-            if (candidate and flow.data["exported_diff"]["path"] == "candidate.diff"
-                    and commit.green_records(flow.data, candidate)):
-                text, cmds = commit.patch_next_step(info)
-                progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
-                             f"{text}\nNext: {cmds[0]}")
-                return 0
+            text, cmds = commit.patch_next_step(info)
+            progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
+                         f"{text}\nNext: {cmds[0]}")
+            return 0
+        elif info and info["state"] == "unverified":
             made = None
         else:
             made = verified_delivery(flow)
@@ -1326,7 +1284,7 @@ def auto_result(flow, *, interactive=False):
             offer_lessons(flow)
         return 0
     target = "patch" if patch else f"commit on {commit.branch(key)}"
-    detail = (f"Could not verify the approved {target}. Inspect it with {views.command(flow, 'report')}."
+    detail = (f"Could not verify the approved {target} under the current policy. Inspect it with {views.command(flow, 'report')}."
               if flow.data["stage"] == "COMPLETED" else "See Next above.")
     progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}")
     return STOPPED

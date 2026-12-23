@@ -43,7 +43,8 @@ class AutoDeliveryTest(unittest.TestCase):
                 patch.object(app.Providers, "invoke", side_effect=AssertionError("unexpected provider call")), \
                 patch.object(app.Quality, "process", side_effect=AssertionError("unexpected build")), \
                 redirect_stdout(output), redirect_stderr(output):
-            code = app.main([*args, "--subscription-only"], self.root)
+            flags = [] if args[0] in {"status", "commit"} else ["--subscription-only"]
+            code = app.main([*args, *flags], self.root)
         return code, output.getvalue()
 
     def completed(self):
@@ -95,6 +96,38 @@ class AutoDeliveryTest(unittest.TestCase):
         (flow.state.directory / "review.md").write_text("Changed after approval.\n")
         code, output = self.cli("resume", "F001", "--auto")
         self.assertEqual(code, app.STOPPED, output)
+
+    def test_changed_policy_keeps_history_but_cannot_authorize_a_patch_or_branch_today(self):
+        flow = self.completed()
+        flow.data["patch_delivery"] = True
+        flow.state.save()
+        saved = flow.state.file.read_bytes()
+        with patch.object(Workflow, "policy_hash", return_value="new-policy"):
+            code, output = self.cli("resume", "F001", "--auto")
+            self.assertEqual(code, app.STOPPED, output)
+            self.assertIn("policy", output.lower())
+            self.assertNotIn("git apply", output)
+            self.assertEqual(flow.state.file.read_bytes(), saved)
+            code, output = self.cli("status", "F001")
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("git apply", output)
+        flow.data.pop("patch_delivery")
+        commit.record(flow, commit.create(self.root, commit.plan(flow)))
+        with patch.object(Workflow, "policy_hash", return_value="new-policy"):
+            code, output = self.cli("resume", "F001", "--auto")
+            self.assertEqual(code, app.STOPPED, output)
+            self.assertNotIn("Automatic run finished", output)
+        self.assertEqual(self.cli("resume", "F001", "--auto")[0], 0)
+
+    def test_failed_commit_never_recommends_applying_a_changed_patch(self):
+        flow = self.completed()
+        flow.data["patch_delivery"] = True
+        flow.state.save()
+        (flow.state.directory / "candidate.diff").write_text("other content")
+        code, output = self.cli("commit", "F001")
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("git apply", output)
+        self.assertNotIn("verified patch", output)
 
     def test_copied_trailer_on_the_task_branch_does_not_prove_delivery(self):
         flow = self.completed()

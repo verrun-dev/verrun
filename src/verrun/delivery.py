@@ -1,11 +1,11 @@
-"""Whether a verified local commit can be made from this working tree: ready, blocked or unknown.
+"""Startup readiness and verification of completed deliveries.
 
 One answer for suggest, new, resume and the note before a check. It is asked before a model call is spent, so
 that a task the owner wants committed does not run into a working tree the commit cannot be made from. It reads
 Git and the source files and changes nothing: no file is staged, stashed, restored or committed here.
 
-The answer is advice for the start of a task. Whether the approved candidate becomes a commit is still decided
-by commit.available when that commit is made.
+commit.available still decides whether a commit can be made. The checks here also bind delivery advice and
+automatic success to the archived candidate and current policy.
 """
 import shlex
 import subprocess
@@ -86,3 +86,54 @@ def advice(files):
             "(leaves unrelated staged files untouched):",
             f"  {commit_command(files)}",
             "If they are unfinished, restore or finish them yourself, or deliver this task as a patch."]
+
+
+def approved_candidate(flow):
+    """Check the archived diff, final approval and review before claiming either kind of delivery."""
+    data = flow.data
+    if data["stage"] != "COMPLETED" or data.get("policy_hash") != flow.policy_hash():
+        return None
+    flow.prepare(write=False)
+    candidate = flow.candidate_hash()
+    review = data["final_review"]
+    flow.read_artifact(review["artifact"])
+    if (not flow.has_approval("final") or review["binding"] != flow.binding(diff=True)
+            or review["verdict"] != "APPROVED"):
+        return None
+    return candidate
+
+
+def verified_delivery(flow):
+    """Prove the exact approved commit still heads this task's local branch."""
+    candidate = approved_candidate(flow)
+    if not candidate:
+        return None
+    data = flow.data
+    saved = data.get("engine_commit", {})
+    tip = commit.text(flow.root, "show-ref", "--verify", "--hash", "refs/heads/" + commit.branch(flow.task["id"]),
+                      local_only=True)
+    if "sha" in saved:
+        if saved["sha"] != tip:
+            return None
+    else:
+        # Recording the SHA can fail after the branch has been created. A copied trailer elsewhere
+        # must never select a different commit, even when it is the newest hit in the log.
+        hint = commit.recorded(flow.root, candidate)
+        if not hint or (hint[0] != tip and commit.trailer(candidate) not in
+                        commit.text(flow.root, "log", "-1", "--format=%B", tip, local_only=True).splitlines()):
+            return None
+    result = commit.compare(flow.root, data, tip)
+    if (result["content"] == "match" and result["candidate"] == candidate and result["green"] == "recorded"
+            and result["final_review"] == "APPROVED" and result["final_approval"] == "recorded"):
+        return tip
+    return None
+
+
+def verified_patch(flow):
+    """Never recommend git apply after a refused commit unless the named patch still has its evidence."""
+    try:
+        candidate = approved_candidate(flow)
+        return bool(candidate and flow.data["exported_diff"]["path"] == "candidate.diff"
+                    and commit.green_records(flow.data, candidate))
+    except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return False
