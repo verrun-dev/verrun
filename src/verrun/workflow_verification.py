@@ -366,7 +366,7 @@ class Verification:
     def can_correct_focused(self, failure):
         """One ordinary implementation correction, only within an existing automatic budget."""
         if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
-                and failure["gate"] == targeted_green.GATE and failure.get("reproduced_red") is True
+                and failure["gate"] == targeted_green.GATE and "red_passed" in failure
                 and not failure.get("environment_failure") and self.red_route()
                 and self.data["refinement"].get("risk") == "low" and not self.security_review()
                 and not self.task.get("test_updates") and self.data["corrections"] == 0
@@ -379,6 +379,8 @@ class Verification:
     def handle_focused_failure(self, records, failure):
         if self.can_correct_focused(failure):
             self.correction(self.green_evidence(records), failed=records)
+            progress.say(f"[CHECK] {failure['gate']} · {failure['red_passed']}/{len(self.data['red_tests'])} "
+                         "original RED tests passed · correcting implementation before full GREEN")
             return
         evidence = self.shown(failure["evidence"] + "/" + failure["targeted_evidence"])
         resume = f"{cli()} resume {self.task['id']}" + (" --auto" if self.auto else "")

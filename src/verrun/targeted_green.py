@@ -22,6 +22,26 @@ def selected_file(task, rule):
     return matches[0] if len(matches) == 1 else None
 
 
+def accounted_red(accepted, cases, failures):
+    """Every original RED case ran exactly once and every failure belongs to that set."""
+    wanted = set(map(json_sha, accepted))
+    if len(wanted) != len(accepted) or not 0 < failures <= len(wanted):
+        return False
+    seen = set()
+    remaining = 0
+    for case, status in cases:
+        key = json_sha(case)
+        if key not in wanted:
+            if status != "passed":
+                return False
+            continue
+        if key in seen or status not in {"passed", "failure"}:
+            return False
+        seen.add(key)
+        remaining += status == "failure"
+    return seen == wanted and remaining == failures
+
+
 def failure(quality, task, workspace, evidence):
     """Return a stop record for a blocked build environment or a fresh test failure."""
     rule = quality.cfg["quality"]["red"]
@@ -65,14 +85,11 @@ def failure(quality, task, workspace, evidence):
         return dict(record, **counts, passed=False, targeted_evidence=EVIDENCE,
                     build_said=build_said(argv, uses, result))
     if counts["tests"] > 0 and counts["failures"] + counts["errors"] > 0:
-        # Only a complete match against the approved failing cases is actionable.
-        # This flag can route a failed check, never count as passing evidence.
+        # Partial progress can route a failed check, never count as GREEN evidence.
         accepted = task.get("red_tests")
-        if accepted and expected_red(result, counts, failures, task, rule):
-            failed = [case for case, status in quality.cases.get("reports", []) if status == "failure"]
-            if (len(failed) == len(failures) == len(accepted)
-                    and sorted(map(json_sha, failed)) == sorted(map(json_sha, accepted))):
-                record["reproduced_red"] = True
+        if (accepted and expected_red(result, counts, failures, task, rule)
+                and accounted_red(accepted, quality.cases.get("reports", []), len(failures))):
+            record["red_passed"] = len(accepted) - len(failures)
         return dict(record, passed=False, targeted_evidence=EVIDENCE,
                     failure_details=[details(item) for item in failures[:10]])
     return None

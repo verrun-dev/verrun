@@ -27,6 +27,25 @@ MAVEN_UNAVAILABLE = (
 )
 
 
+class AccountedRedTest(unittest.TestCase):
+    def test_only_complete_unambiguous_results_with_known_failures_are_actionable(self):
+        from verrun.targeted_green import accounted_red
+        first = {"module": "shop", "suite": "sum", "class": "Calc", "name": "one"}
+        second = dict(first, name="two")
+        foreign = dict(first, module="other")
+        accepted = [first, second]
+        failed = (first, "failure")
+        fixed = (second, "passed")
+        self.assertTrue(accounted_red(accepted, [fixed, failed, (foreign, "passed")], 1))
+        self.assertFalse(accounted_red(accepted, [fixed, failed, (foreign, "failure")], 2))
+        self.assertFalse(accounted_red(accepted, [fixed, (foreign, "failure")], 1))
+        self.assertFalse(accounted_red(accepted, [fixed, failed], 2))
+        self.assertFalse(accounted_red([first, first], [failed], 1))
+        for status in ("error", "skipped", "unknown"):
+            with self.subTest(status=status):
+                self.assertFalse(accounted_red(accepted, [failed, (second, status)], 1))
+
+
 class TargetedGreenTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -159,6 +178,46 @@ class TargetedGreenTest(unittest.TestCase):
         self.assertIn(("TEST-RED", "negative"), self.calls)
         self.assertEqual(self.flow.data["stage"], "FINAL_REVIEW")
         self.assertNotIn("final", self.flow.data["approvals"])
+
+    def three_regressions(self):
+        self.automatic_regression()
+        original, = self.flow.data["red_tests"]
+        self.flow.data["red_tests"] = [original, dict(original, name="test_product"),
+                                      dict(original, name="test_difference")]
+        run = self.execution.run.side_effect
+        self.passing = ["test_product", "test_difference"]
+
+        def partial(argv, cwd, *, label, **options):
+            result = run(argv, cwd, label=label, **options)
+            if label == FOCUSED:
+                report = cwd / "build/red.xml"
+                extra = "".join(f'<testcase classname="Calc" name="{test}"/>' for test in self.passing)
+                xml = report.read_text().replace('tests="2"', f'tests="{2 + len(self.passing)}"')
+                report.write_text(xml.replace("</testsuite>", extra + "</testsuite>"))
+            return result
+        self.execution.run.side_effect = partial
+
+    def test_two_fixed_regressions_and_one_still_failing_allow_one_correction(self):
+        self.three_regressions()
+        self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["stage"], "IMPLEMENTATION")
+        self.assertEqual(self.flow.data["corrections"], 1)
+        self.assertEqual(self.flow.data["gates"][-1]["red_passed"], 2)
+        self.assertFalse(self.flow.data["gates"][-1]["passed"])
+        self.assertFalse(self.flow.data.get("verified_candidate"))
+        self.assertNotIn("test_product", self.flow.data["correction_reason"])
+        self.assertIn("test_sum", self.flow.data["correction_reason"])
+        self.assertNotIn("UNITTEST", [label for label, _ in self.calls])
+
+    def test_missing_duplicated_or_contradictory_tests_are_not_progress(self):
+        self.three_regressions()
+        for passing in (["test_product"], ["test_product", "test_other"],
+                        ["test_product", "test_product", "test_difference"],
+                        ["test_product", "test_difference", "test_sum"]):
+            self.passing = passing
+            with self.subTest(passing=passing), self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+                self.flow.implement("GREEN_VERIFICATION")
+            self.assertEqual(self.flow.data["corrections"], 0)
 
     def test_same_name_in_another_class_does_not_authorize_a_correction(self):
         self.automatic_regression(other_class=True)

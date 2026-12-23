@@ -40,7 +40,7 @@ The refiner recommends **Fast** for small, low-risk changes or **Standard** for 
 
 Usually **four model calls** with new tests, or **three** when the approved scope uses existing tests. For a regression, RED means the new test must fail for the expected reason before implementation. GREEN verifies the candidate.
 
-On either pipeline a focused check can detect that the fix still fails exactly the approved RED assertions. A low-risk `--auto` run with no approved test-line updates can use its first correction for the implementation when the writer and all final reviews fit the call budget. The failed check never approves a candidate. The corrected code still needs the full build, negative RED control and final review. Different failures, errors and a second focused failure still stop for inspection.
+On either pipeline a focused check can report how many original RED tests now pass. Every original case must run exactly once. If only approved RED assertions still fail, a low-risk `--auto` run with no approved test-line updates can use its first correction for the implementation when the writer and all final reviews fit the call budget. The failed check never approves a candidate. The corrected code still needs the full build, negative RED control and final review. Different failures, errors and a second focused failure still stop for inspection.
 
 ```mermaid
 flowchart TD
