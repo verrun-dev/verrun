@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cross-provider tasks remember which providers contributed to the current work. Resuming with different roles can no longer send a writer its own work to review. Renew open baseline approvals after upgrading.
 - GREEN-only features with new test files must run at least one new test method. An extra parameter or a second report of an existing test cannot satisfy this check. Renew open baseline approvals after upgrading.
 - Verrun checks migration locations, the Liquibase master and required integration report settings before writers start. GREEN also checks changed and generated Spring database resources for unregistered migrations. Renew baseline approvals for open tasks after upgrading.
 

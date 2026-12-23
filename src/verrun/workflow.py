@@ -1067,7 +1067,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def track_review(self, stage, role, review):
         """Apply an independent review once its worker has returned a validated answer."""
-        return self.judged(self.review_round(stage, role).accept(dict(review)))
+        item = self.judged(self.review_round(stage, role).accept(dict(review)))
+        if item["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
+            self.remember_provider(role)
+        return item
 
     def schema_for(self, stage, allowed, role=None):
         definition = deepcopy(SCHEMA)
@@ -1118,6 +1121,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
         Reuse is checked again when the result is read (digest, artifact, delivery); --retry-agent asks for a new one.
         """
+        self.require_independent_provider(role, model["provider"])
         # A rereview prompt always carries the earlier parts of its role, whoever builds the context.
         context = {**(context or {}), **self.earlier_context(stage, role)}
         prompt = self.compact_prompt(stage, role, binding, allowed, context, lessons_used=lessons_used)
@@ -1498,7 +1502,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         for path in self.task["test_files"]:
             if not self.new_test(path):
                 self.data["edits"].pop(path, None)
-        return {path: text for path, text in self.data["edits"].items() if self.new_test(path)}
+        kept = {path: text for path, text in self.data["edits"].items() if self.new_test(path)}
+        if not kept:
+            self.data.get("role_providers", {}).pop("test_writer", None)
+        return kept
 
     def edited_by(self, changes):
         """The edits a proposal builds on. One insertion without a before text gives a new test file anew; any other
@@ -2088,6 +2095,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 "reviews", "review_round", "plan_review_round", "consolidation_from")
         proposal = copy(self)
         data = proposal.data = {key: deepcopy(old[key]) for key in keep if key in old}
+        # Only the approved plan and its reviews travel to an owner's replacement proposal.
+        plan_roles = {"planner", "orchestrator", *self.review_roles()}
+        data["role_providers"] = {role: list(providers) for role, providers in old.get("role_providers", {}).items()
+                                  if self.planned() and role in plan_roles}
         if plan_findings := old.get("finding_registry", {}).get("plan"):
             data["finding_registry"] = {"plan": deepcopy(plan_findings)}
         data.update(stage="RED_VERIFICATION" if self.red_route() else "GREEN_VERIFICATION",
@@ -2169,6 +2180,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             elif stage == "PLANNING":
                 self.set_plan(self.invoke("plan", "planner",
                                           context={**self.route_context(), **self.plan_files_context()}))
+                self.remember_provider("planner")
                 self.data["review_round"] = "review"
                 self.state.move("PLAN_READY", "Initial plan available")
             elif stage == "PLAN_READY":
@@ -2238,6 +2250,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     (f"Plan revision {revision} · " if revision >= 2 else "") +
                     f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
                     "reviewed again")))
+                self.remember_provider("orchestrator")
                 self.data["plan_revisions"] += 1
                 self.data[REREVIEW_EARLIER] = earlier
                 self.data["review_round"] = "rereview"
@@ -2331,6 +2344,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             try:
                 if result["changes"] or not self.updates_may_suffice():
                     self.apply(result, tests=True)
+                    self.remember_provider("test_writer")
                 if self.preserve_route():
                     self.characterisation_edits()  # an explicitly named suite must be among the edited tests
             except Blocked as error:
@@ -2496,6 +2510,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                              f"{self.shown(result['artifact']['path'])}. The checks and the final review decide")
             else:
                 self.apply(result, tests=False)
+                self.remember_provider(role)
             for key in ("correction_reason", "test_failures", "green_correction", PENDING_IMPLEMENTATION):
                 self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")

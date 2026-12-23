@@ -114,6 +114,62 @@ class Fixture(unittest.TestCase):
 
 
 class ProviderSwitchTest(Fixture):
+    def test_resume_cannot_move_a_review_to_the_actual_writer_after_a_valid_role_swap(self):
+        self.providers.failures.append(("final-review", "claude", "quota"))
+        self.assertEqual(self.cli("new", "feature", "Keep path encoding stable")[0], 0)
+        self.assertEqual(self.cli("refine", "F001")[0], 0)
+        self.assertEqual(self.cli("run", "F001")[0], 1)
+        state, calls = self.state(), list(self.providers.seen)
+        self.assertEqual(state["resume_stage"], "FINAL_REVIEW")
+        self.assertIn(("implement", "codex"), [call[:2] for call in calls])
+        # Both settings pass the static cross-provider check, but the second review would use
+        # the provider that actually wrote the implementation in the first command.
+        local = self.root / ".verrun/verrun.local.toml"
+        settings = self.root / ".verrun/verrun.toml"
+        providers = {"codex": ("claude", "claude-opus-5-5"), "claude": ("codex", "gpt-6.2-sol")}
+        roles = load_config(settings)["roles"]
+        local.write_text("".join(f'\n[roles.{name}]\nprovider = "{provider}"\nmodel = "{model}"\neffort = "high"\n'
+                                 for name, role in roles.items() if role["provider"] in providers
+                                 for provider, model in [providers[role["provider"]]]))
+        load_config(settings)
+        code, output = self.cli("resume", "F001")
+        self.assertEqual(code, 1)
+        self.assertIn("cross-provider review", output)
+        self.assertEqual(self.providers.seen, calls)
+        self.assertEqual(self.state()["verified_candidate"], state["verified_candidate"])
+        self.assertEqual(self.state()["approvals"], state["approvals"])
+        local.unlink()
+        self.assertEqual(self.cli("resume", "F001")[0], 0)
+        self.assertEqual([call[:2] for call in self.providers.seen[len(calls):]], [("final-review", "claude")])
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+
+    def test_provider_separation_keeps_earlier_contributors_and_allows_unrelated_changes(self):
+        flow = self.base.flow(self.base.register())
+        flow.remember_provider("developer")
+        flow.cfg["roles"]["developer"].update(provider="gemini", model="gemini-4-carbon-medium", effort=None)
+        flow.remember_provider("developer")
+        flow.remember_provider("developer")
+        self.assertEqual(flow.data["role_providers"]["developer"], ["codex", "gemini"])
+        for provider in ("codex", "gemini"):
+            for slot in ("test_writer", "code_reviewer", "security_reviewer"):
+                with self.subTest(slot=slot, provider=provider), self.assertRaisesRegex(Blocked, "developer"):
+                    flow.require_independent_provider(slot, provider)
+        flow.require_independent_provider("code_reviewer", "claude")
+        flow.require_independent_provider("developer", "codex")
+        flow.require_independent_provider("refiner", "codex")
+
+    def test_rejected_test_writer_is_forgotten_only_when_no_proposed_tests_remain(self):
+        flow = self.base.flow(self.base.register())
+        name = "tests/test_new.py"
+        flow.task["test_files"] = [name]
+        flow.data.update(baseline={"manifest": {}}, edits={name: "test proposal"})
+        flow.remember_provider("test_writer")
+        self.assertTrue(flow.keep_new_tests())
+        self.assertIn("test_writer", flow.data["role_providers"])
+        flow.data["baseline"]["manifest"][name] = {"kind": "F"}
+        self.assertFalse(flow.keep_new_tests())
+        self.assertNotIn("test_writer", flow.data["role_providers"])
+
     def test_claude_takes_over_the_interrupted_stage_and_the_choice_is_remembered(self):
         # Live regression: Codex ran out of quota mid-task and continuing meant editing role configuration.
         self.session_mode()
@@ -277,14 +333,18 @@ class PolicyScopeTest(Fixture):
             flow.approve("baseline", self.base.fixture.confirm)
             flow.advance()
         self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        contributors = dict(flow.data["role_providers"])
+        self.assertTrue({"architect", "tester", "planner"} <= contributors.keys())
         calls = len(self.providers.seen)
         (self.root / ".verrun/policies/quality.md").write_text("A stricter rule.\n")
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()
             self.assertTrue(flow.approve("baseline", self.base.fixture.confirm))
+            self.assertFalse(flow.data.get("role_providers"))
             flow.advance()
         self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        self.assertEqual(flow.data["role_providers"], contributors)
         self.assertEqual(len(self.providers.seen), calls, "plan and reviews come from the saved deliverables")
         self.assertEqual(self.providers.count("refine"), 1)
 

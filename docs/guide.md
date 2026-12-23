@@ -751,6 +751,11 @@ A pipeline cannot set a provider, model or effort; the configuration is refused 
 
 A pipeline may explicitly choose `independence = "session"` to use fewer providers. This gives separate review sessions. It does not give cross-provider review. The owner sees the mode at approval.
 
+With `independence = "provider"`, Verrun also checks earlier contributions when you change role settings.
+For example, if one provider wrote the implementation, that provider cannot review it after a restart.
+The same check applies to saved answers and correction rounds. A conflict stops before the affected call.
+Restore a compatible provider assignment and run `verrun resume ID` to keep your progress.
+
 Provider scope and availability are verified with their official CLI capabilities where exposed. API keys, alternate gateways and paid fallback are excluded. Model names and provider billing choices never fall back silently. [Cost policy](../src/verrun/defaults/policies/cost.md)
 
 ## Measuring Verrun versions

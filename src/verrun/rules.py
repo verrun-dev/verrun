@@ -15,7 +15,8 @@ import warnings
 
 from . import openapi
 from .cli import cli
-from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity, json_sha, now,
+from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
+                   independent_pairs, independent_reviewers, json_sha, now,
                    profile, project_document, require, require_sources_outside_build_folders, relative_path, safe_path,
                    selected, sha, writer_edits)  # noqa: F401 (writer_edits is re-exported)
 from .intake import (apply_edit_contract, marked_update, marker_in_message, only_adds_lines, validate_scope,
@@ -658,6 +659,26 @@ def replaced_test(path, before, after):
 
 
 class Rules:
+    def remember_provider(self, role):
+        """Keep accepted contributions, including cached results and earlier correction rounds."""
+        if self.cfg["pipelines"][self.pipeline].get("independence", "provider") == "provider":
+            providers = self.data.setdefault("role_providers", {}).setdefault(role, [])
+            provider = self.model_for(role)["provider"]
+            if provider not in providers:
+                providers.append(provider)
+
+    def require_independent_provider(self, role, provider):
+        pipeline = self.cfg["pipelines"][self.pipeline]
+        if pipeline.get("independence", "provider") != "provider":
+            return
+        history = self.data.get("role_providers", {})
+        for left, right in independent_pairs(independent_reviewers(pipeline)):
+            if role in (left, right):
+                other = right if role == left else left
+                require(provider not in history.get(other, ()),
+                        f"{provider} already contributed as {other}. This pipeline requires cross-provider review. "
+                        f"Choose a different provider for {role} and resume {self.task['id']}.")
+
     def policy_hash(self):
         """Identity of everything an approval relies on besides the source and the specification.
 
@@ -961,7 +982,7 @@ class Rules:
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
                              agents=self.read_agents(), stale=False, reviews={}, approvals={}, edits={},
                              gates=[], corrections=0, plan_revisions=0, stage="REFINED")
-            for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage",
+            for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage", "role_providers",
                         "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
                         "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
                         "correction_history", "before_updates", "updates_made", "red_test_text", "derived"):
@@ -1038,7 +1059,7 @@ class Rules:
                     "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
                     "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
                     "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
-                    "red_test_text", "derived", "pending_scope", "scope_extensions"):
+                    "red_test_text", "derived", "pending_scope", "scope_extensions", "role_providers"):
             self.data.pop(key, None)
         self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
                          plan_revisions=0)

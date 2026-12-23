@@ -684,13 +684,19 @@ STAGE_ROLES = ("planner", "orchestrator", "developer", "architect", "tester", "t
                "code_reviewer", "security_reviewer", "refiner", "documentation")
 
 
+def independent_pairs(reviewers):
+    """The same separation applies to settings and to roles already performed on the task."""
+    yield "architect", "tester"
+    yield "tester", "developer"
+    yield "test_writer", "developer"
+    for writer in ("planner", "orchestrator", "developer", "documentation", "test_writer"):
+        for reviewer in sorted(reviewers):
+            yield writer, reviewer
+
+
 def cross_provider(primary, reviewers):
     """True when no writer shares a provider with a reviewer, and tests and production come from different ones."""
-    return (primary["architect"] != primary["tester"]
-            and all(primary[writer] != primary[reviewer]
-                    for writer in ("planner", "orchestrator", "developer", "documentation", "test_writer")
-                    for reviewer in reviewers)
-            and primary["tester"] != primary["developer"] and primary["test_writer"] != primary["developer"])
+    return all(primary[left] != primary[right] for left, right in independent_pairs(reviewers))
 
 
 def independent_reviewers(pipeline):

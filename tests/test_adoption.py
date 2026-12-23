@@ -158,6 +158,7 @@ class AdoptionTest(unittest.TestCase):
         flow.data.update(stage="FINAL_APPROVAL_REQUIRED", final_review={"verdict": "APPROVED"},
                          gates=[{"gate": "OLD", "passed": True}], verified_candidate="old")
         flow.data["approvals"]["final"] = {"binding": "old"}
+        flow.data["role_providers"] = {"developer": ["codex"]}
         flow.state.save()
 
         def build(argv, cwd, *, label, **kwargs):
@@ -191,6 +192,7 @@ class AdoptionTest(unittest.TestCase):
             self.assertTrue(flow.adopt(sha, lambda *_: True))
             self.assertEqual(flow.data["stage"], "GREEN_VERIFICATION")
             self.assertNotIn("final_review", flow.data)
+            self.assertFalse(flow.data.get("role_providers"))
             flow.advance()
         flow.invoke.assert_called_once()
         self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")

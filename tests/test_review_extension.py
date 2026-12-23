@@ -217,8 +217,10 @@ class ReviewExtensionTest(unittest.TestCase):
             with self.assertRaisesRegex(Unauthorized, "revision 2"):
                 flow.advance(stop="PLAN_READY")
             flow.invoke.assert_not_called()
+            self.assertNotIn("orchestrator", flow.data.get("role_providers", {}))
             self.assertEqual(flow.data["plan_revisions"], 1)
             flow.advance(stop="PLAN_READY")
         self.assertIn("3 model calls", ask.call_args.args[0])
         self.assertEqual(flow.data["plan_revisions"], 2)
+        self.assertEqual(flow.data["role_providers"]["orchestrator"], [flow.model_for("orchestrator")["provider"]])
         flow.invoke.assert_called_once()
