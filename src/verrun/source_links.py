@@ -18,6 +18,7 @@ IMPORTING = re.compile(
     r"(?:require|include)\w*\s*[(\"'<]|#\s*include\b|export\b.*\bfrom\b)")
 FROM = re.compile(r"\s*from\s+([\w./]+)\s+import\b")
 READ_LIMIT = 65536  # bytes of one file that are read for its references
+LINE_LIMIT = 1000   # characters of one line: each name on a line is looked up in the line again
 REFERRERS = 48      # files naming a followed file that are read to learn which one they name
 RING = 8            # linked files that are followed one step further
 
@@ -97,6 +98,7 @@ def references(path, text, index):
     """{file: "import" or "mention"} for the project files this text names, itself left out."""
     found = {}
     for line in text.splitlines():
+        line = line[:LINE_LIMIT]
         importing = bool(IMPORTING.match(line))
         for name in dict.fromkeys(IDENTIFIER.findall(line)):
             targets = index.get(name)

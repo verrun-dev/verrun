@@ -61,6 +61,15 @@ class References(unittest.TestCase):
         text = "// use the InvoiceJpaRepository here\n// from now on InvoiceEntity is final\n"
         self.assertEqual(set(references(f"{A}/web/X.java", text, INDEX).values()), {"mention"})
 
+    def test_a_line_is_read_to_a_bound(self):
+        # Every name on an import line is looked up in the line again: a generated line of many names cost
+        # the square of its length. Names are read from the first LINE_LIMIT characters of a line.
+        index = stem_index(["m/a/First.java", "m/a/Last.java"])
+        line = "import m.a.First; " + "x" * source_links.LINE_LIMIT + " import m.a.Last;"
+        self.assertEqual(references("m/b/Me.java", line, index), {"m/a/First.java": "import"})
+        self.assertEqual(references("m/b/Me.java", "import m.a.First;\nimport m.a.Last;", index),
+                         {"m/a/First.java": "import", "m/a/Last.java": "import"})
+
     def test_a_file_never_links_to_itself(self):
         self.assertEqual(references(CODE[1], "public class InvoiceService { InvoiceService self; }", INDEX), {})
 
