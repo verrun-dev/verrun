@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import layer_examples
+from verrun import layer_examples, migrations
 from verrun.classification import FileRules
 from verrun.core import Blocked, load_config
 from verrun.intake import discovery
@@ -242,6 +242,20 @@ class Features(unittest.TestCase):
                  f"{MAIN}/ServiceController.kt", f"{MAIN}/ServiceRepository.kt"]
         self.assertTrue(self.examples(names[:2], "Log every request"))
         self.assertEqual(self.examples(names, "Log every request of the service", ignored={"request"}), [])
+
+    def test_the_note_without_a_layout_names_only_the_stops_the_engine_makes(self):
+        note, = setup_notes({"quality": {}, "file_rules": RULES}, "Add a migration")
+        folder = "src/main/resources/db/"
+        for stopped in (folder + "migration/V2__refund.sql", folder + "changelog/db.changelog-master.xml"):
+            with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED"):
+                migrations.registered_scope(Path("."), {}, {}, planned=[stopped])
+        # A script that no changelog includes passes: the note must not say that every migration file is refused.
+        loose = folder + "changelog/migrations/002-refund-status.sql"
+        self.assertEqual(migrations.registered_scope(Path("."), {}, {}, planned=[loose]), [])
+        self.assertIn("stops with CONFIGURATION_REQUIRED", note)
+        self.assertIn("No other file is checked as a migration", note)
+        self.assertNotIn("cannot add or change", note)
+        self.assertNotIn("\n", note)
 
     def test_notes_are_facts_of_the_configuration(self):
         self.assertEqual(setup_notes({"quality": {}, "file_rules": RULES}, "Rename a field"), [])

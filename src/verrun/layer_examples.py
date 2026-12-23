@@ -148,9 +148,11 @@ def _asks_for_migration(spec):
 def setup_notes(cfg, spec):
     """What the approved configuration says about a database migration, when the request asks for one.
 
-    A migration file is refused in the scope of a task until the owner has registered where migrations live.
-    The refiner is told so before it proposes a scope, not when the scope is refused. A request that names
-    CHANGELOG.md or migrates from one library to another asks for none.
+    Without a registered layout the engine stops only what migrations.registered_scope recognises under
+    src/main/resources/db/: a Liquibase changelog, an SQL file that a changelog includes, and a Flyway migration.
+    The note says exactly that, so the refiner is not told of a stop the engine does not make. It is told before
+    it proposes a scope, not when the task stops. A request that names CHANGELOG.md or migrates from one library
+    to another asks for no migration.
     """
     if not _asks_for_migration(spec):
         return []
@@ -158,8 +160,9 @@ def setup_notes(cfg, spec):
     if layouts:
         return [f"Database migrations: {layout['tool']} files under {', '.join(layout['locations'])}"
                 + (f", registered in {layout['master']}" if layout.get("master") else "") for layout in layouts]
-    return ["Database migrations: no layout is registered in [[quality.migrations]]. A task cannot add or change a "
-            "migration file until the owner registers where migrations live."]
+    return ["Database migrations: no layout is registered in [[quality.migrations]]. Under src/main/resources/db/ "
+            "a task stops with CONFIGURATION_REQUIRED when it changes a Liquibase changelog, an SQL file that a "
+            "changelog includes, or a Flyway migration under migration/. No other file is checked as a migration."]
 
 
 def migration_leads(root, cfg, spec, names, tracked, limit=3):

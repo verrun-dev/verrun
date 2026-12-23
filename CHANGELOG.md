@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The refiner's note for a request that asks for a migration in a project without `[[quality.migrations]]` names what the engine stops under `src/main/resources/db/` (a Liquibase changelog, an SQL file that a changelog includes, a Flyway migration) and no longer says that every migration file is refused.
 - The layer examples for the refiner name the feature whose layers bear the request word most exactly, and no longer a short or common word: `default`, `a` and `in` are no features. A test named in front (`test_order_service.py`) is a unit test example, and a declared ending also counts after an abbreviation (`OrderDBGateway`). The note on database migrations is given when the request says migration, Flyway or Liquibase, not when it names `CHANGELOG.md`; file names that look like migrations stand in a list of their own, tracked files only. Renew open baseline approvals after upgrading.
 
 - The explanation of a failed check no longer calls a script missing that a prepare step or the build writes, looks for a `{module}` script in every module, and names the JDK of `[quality.red]` also when `require_all_java_versions` is false.
