@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.3.2 (preview), 2026-12-23
+
+**Upgrading with open tasks?** Review each saved baseline and renew approval with `verrun approve ID --baseline`. The verification rules changed.
+
 - Terminal runs show a compact task summary with the current step, remaining steps, started calls, active time and reported tokens. Status and reports omit test steps the approved scope skips.
 - A new Liquibase changeSet that runs an existing destructive SQL script requires explicit approval of that script, even when the script itself has not changed.
 - Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even after a failed commit.
-- Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted. The approval policy changed, so open tasks with a saved baseline need fresh approval.
+- Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted.
 - A tests-first selector can now be read from the candidate without writing to the system temporary folder. The build itself still runs in its own workspace.
 - Automatic startup respects a pause or cancellation while the delivery question is open. Reports count early stops immediately. A chosen patch stays a patch even when a branch becomes available and requires intact approval, review, diff and GREEN evidence on resume.
 - Automatic resume accepts a pipeline choice after a failed precheck and checks delivery before spending calls on a ready specification. Fatal Git lookup errors stop delivery, and folder suggestions report changes hidden by Git filters.

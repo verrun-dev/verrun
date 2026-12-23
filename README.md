@@ -12,13 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **Preview, 0.3.1.** Before the first model call, one check says whether a verified commit can be made (ready, blocked or unknown). When your own uncommitted files stop an automatic run, you fix them and have the check made again, or go on with a patch. See the [changelog](CHANGELOG.md#031-preview-2026-12-23) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
+> **[Verrun 0.3.2 preview](https://github.com/verrun-dev/verrun/releases/tag/v0.3.2)** shows the current step, remaining work, model calls, active time and reported tokens in the terminal. When you resume, Verrun keeps your choice of a patch and checks the evidence before offering it. See the [changelog](CHANGELOG.md#032-preview-2026-12-23) for the verification and Liquibase fixes.
 >
-> **Upgrading from 0.2.x or 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
+> **Upgrading with open tasks?** The approval policy changed. Review each task with a saved baseline and renew its approval with `verrun approve ID --baseline`. If Verrun reports a conflict between two test report groups, rename one in `.verrun/verrun.toml` before running `verrun check` again.
 
 ## Quick start
 
-These examples use [Verrun 0.3.1](#get-started).
+These examples use [Verrun 0.3.2](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -88,11 +88,11 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 brew install verrun-dev/tap/verrun
 ```
 
-To update an existing Homebrew installation, run `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.1`.
-Run `verrun --version` to confirm you are using **0.3.1**.
+To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.2`.
+Run `verrun --version` to confirm you are using **0.3.2**.
 
-Upgrading with open tasks? Review the updated verification rules and run `verrun approve ID --baseline` for each open task.
+If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
 **2. Set up your project.** Run the command at the root of your Git repository.
 
