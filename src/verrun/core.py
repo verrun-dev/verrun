@@ -747,11 +747,20 @@ def git_read(root, *args):
 
 
 def enumerate_source(root, cfg):
-    tracked = set(git_read(root, "ls-files", "-z", "--cached").split(b"\0"))
-    extras = set(git_read(root, "ls-files", "-z", "--others", "--exclude-standard").split(b"\0"))
-    names = [os.fsdecode(p) for p in sorted(tracked | extras) if p and selected(cfg, os.fsdecode(p))]
-    extra_names = [name for name in names if os.fsencode(name) in extras]
-    return names, extra_names
+    """Read both lists in one Git process. Keep byte ordering and collapse unmerged index stages."""
+    raw = git_read(root, "ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
+    records = raw.split(b"\0")
+    require(records.pop() == b"", "Incomplete Git file list")
+    names, extras = set(), set()
+    for record in records:
+        # Cached, skip-worktree, unmerged, or untracked. Only the first two bytes are a tag.
+        require(len(record) > 2 and record[:2] in (b"H ", b"S ", b"M ", b"? "), "Invalid Git file tag")
+        path = record[2:]
+        if selected(cfg, os.fsdecode(path)):
+            names.add(path)
+            if record.startswith(b"? "):
+                extras.add(path)
+    return [os.fsdecode(p) for p in sorted(names)], [os.fsdecode(p) for p in sorted(extras)]
 
 
 def read_manifest(root, names):

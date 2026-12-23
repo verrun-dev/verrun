@@ -526,10 +526,16 @@ def guarded_sources(directory=None):
     directory = (directory or CONTROLLER).resolve()
     pending = set(GUARDED) | {"__init__.py"}
     digests = {}
+    # Resolve a shared import prefix once in this walk only. Every new check rereads the files.
+    visited = set()
 
     def add_module(parts):
         for end in range(1, len(parts) + 1):
-            module = directory.joinpath(*parts[:end])
+            prefix = parts[:end]
+            if prefix in visited:
+                continue
+            visited.add(prefix)
+            module = directory.joinpath(*prefix)
             for path in (module / "__init__.py", module.with_suffix(".py")):
                 if path.is_file():
                     pending.add(path.relative_to(directory).as_posix())
