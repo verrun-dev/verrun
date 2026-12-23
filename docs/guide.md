@@ -544,6 +544,16 @@ Before a test or implementation writer starts, Verrun checks the current scope f
 
 In each module under `src/main/resources/db/`, Verrun also flags unregistered Flyway versioned scripts under `migration/` and characteristic Liquibase names such as `changelog/master.xml` and `changelog/001-orders.xml`. It checks the XML root of existing and proposed changelogs and looks for static `sqlFile` references in approved XML. A new file with an unconventional name may only be identifiable when GREEN inspects its contents. The same registration rules apply to generated changes. A generator cannot supply a migration on behalf of a writer. Always register custom locations explicitly.
 
+For new Maven and Gradle projects, `init` can propose a Liquibase location for a literal
+`spring.liquibase.change-log=classpath:db/changelog/master.xml` setting. It checks up to
+eight modules containing changelog XML, in path order. Each needs one readable
+`application.properties`, `application.yml` or `application.yaml` in `src/main/resources`
+and a matching Liquibase XML root directly in that module's `db/changelog` directory.
+The reader accepts flat properties and simple two-space YAML mappings. Review profiles,
+imports, computed paths and other layouts manually. This check does not run Spring.
+Confirm the active master, the target database and integration reports before accepting
+the proposal. Unit reports are never promoted to integration evidence by discovery.
+
 Register each independently deployed migration history in `.verrun/verrun.toml`. Add migration folders and extensions to the production file classification when writers need to edit them.
 
 ```toml

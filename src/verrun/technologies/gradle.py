@@ -9,6 +9,7 @@ from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_IT, GRADLE_REPORT
                                          blanked, gradle_modules, gradle_signals, without_comments)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_test_rules import class_rules
+from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
 
 __all__ = ["recognise"]
 ORDER = 30
@@ -156,6 +157,7 @@ def recognise(root, names, read, project, tracked):
     top = existing(root, (*settings, *builds, "gradle.properties", "gradlew", *ROOT_FILES))
     units = {module: module for module in tested} if modules else {"": "tests"}
     rules, note = class_rules(tests, known, source, "GRADLE", units)
+    migrations, migration_notes = liquibase_proposal(bases, known, names, source)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         f"build_directories = {array(folders)}", 'cache_env = "GRADLE_USER_HOME"', "",
@@ -166,7 +168,7 @@ def recognise(root, names, read, project, tracked):
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
         *report_lines(tested, GRADLE_REPORTS), "",
-        *rules,
+        *rules, *migrations,
         "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
                         ["*/src/test"] if modules else ["src/test"])]
@@ -186,6 +188,7 @@ def recognise(root, names, read, project, tracked):
                 ("the test dependencies" if installed else "Gradle and the dependencies again"),
                 "the checks run in a copy that holds the files of [workspace] only: a file the build reads from "
                 "another place, such as config/, must be added there"]
+    evidence.extend(migration_notes)
     if said:
         evidence.append(said)
     if containers:

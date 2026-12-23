@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Maven and Gradle setup can propose a module-local Liquibase location from a literal Spring change-log setting and a matching XML root. Review the integration reports separately.
+
 - Maven and Gradle setup now proposes the JVM class selector and per-module unit test evidence rules for confirmed naming conventions. Existing configurations are unchanged.
 
 - Combined builds can now route a known failing RED unit test to the usual correction budget when every required report is present and all other groups pass. GREEN still requires a complete passing rebuild.

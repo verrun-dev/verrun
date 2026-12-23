@@ -11,6 +11,10 @@ from verrun.core import load_config
 from verrun.technologies import gradle, maven
 
 
+SETTINGS = "src/main/resources/application.properties"
+MASTER_FILE = "src/main/resources/db/changelog/main.xml"
+MASTER = '<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"/>'
+CHANGE_LOG = "spring.liquibase.change-log=classpath:db/changelog/main.xml\n"
 JAVA = "package demo;\nclass RateTest { @Test void price() {} }\n"
 KOTLIN = "package demo\ninternal class RateTests { @Test fun price() {} }\n"
 POM = "<project><modules><module>orders</module><module>payments</module></modules></project>"
@@ -117,3 +121,71 @@ class JvmProposalsTest(unittest.TestCase):
         self.assertEqual(layout["red"]["selector_kind"], "jvm_class")
         self.assertLessEqual(len(self.reads), 65)
         self.assertFalse(layout.get("test_classes"))
+
+    def test_reactor_uses_the_declared_master_in_the_same_module(self):
+        base = "payments/src/main/resources/"
+        config = ("spring:\n  application:\n    name: demo\n  liquibase:\n"
+                  "    change-log: classpath:db/changelog/main.xml\n")
+        layout = self.propose({"pom.xml": POM, "orders/pom.xml": "<project/>", "payments/pom.xml": FAILSAFE,
+                               "orders/src/test/java/demo/RateTest.java": JAVA,
+                               "payments/src/test/java/demo/RateIT.java": JAVA.replace("RateTest", "RateIT"),
+                               "orders/src/main/resources/db/changelog/main.xml": "<databaseChangeLog/>",
+                               base + "application.yml": config,
+                               base + "db/changelog/main.xml": MASTER}, worker=True)
+        self.assertEqual(layout.get("migrations"),
+                         [dict(tool="liquibase", locations=[base + "db/changelog"],
+                               master=base + "db/changelog/main.xml")])
+        self.assertIn("payments-integration", layout["checks"][0]["reports"])
+
+    def test_gradle_properties_propose_migration_location_without_promoting_unit_evidence(self):
+        layout = self.propose({**WRAPPER, "src/test/java/demo/RateTest.java": JAVA,
+                               SETTINGS: CHANGE_LOG, MASTER_FILE: MASTER}, worker=True)
+        self.assertEqual(layout.get("migrations"),
+                         [dict(tool="liquibase", locations=["src/main/resources/db/changelog"], master=MASTER_FILE)])
+        self.assertFalse(layout.get("integration_reports"))
+
+    def test_config_cannot_reach_other_modules_or_select_a_master_implicitly(self):
+        setup = {"pom.xml": "<project/>", "src/test/java/demo/RateTest.java": JAVA, MASTER_FILE: MASTER}
+        for value in ["", "# " + CHANGE_LOG, CHANGE_LOG.replace("main.xml", "other.xml"),
+                      CHANGE_LOG.replace("main.xml", "../main.xml"), CHANGE_LOG.replace("main.xml", "${MASTER}"),
+                      CHANGE_LOG + CHANGE_LOG, CHANGE_LOG + "spring.liquibase.enabled=false\n",
+                      CHANGE_LOG + "spring.config.import=classpath:other.properties\n",
+                      CHANGE_LOG + "\n[... cut at 16384 bytes]"]:
+            with self.subTest(value=value):
+                self.assertFalse(self.propose({**setup, SETTINGS: value}).get("migrations"))
+        for extra in ("application.yaml", "application-local.properties", "config/application.yml"):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.propose({**setup, SETTINGS: CHANGE_LOG,
+                                               "src/main/resources/" + extra: ""}).get("migrations"))
+
+    def test_unreadable_ambiguous_or_profiled_yaml_cannot_grant_a_location(self):
+        config = "spring:\n  liquibase:\n    change-log: classpath:/db/changelog/main.xml\n"
+        settings = "src/main/resources/application.yaml"
+        setup = {"pom.xml": "<project/>", "src/test/java/demo/RateTest.java": JAVA, MASTER_FILE: MASTER}
+        for value in ("example:\n  " + config.replace("\n", "\n  "), config + "---\n", config + config,
+                      config + "    enabled: false\n", config + "  config:\n    activate:\n      on-profile: dev\n",
+                      "spring: &s\n  liquibase: {}\n", config.replace("    change-log", "  change-log")):
+            with self.subTest(value=value):
+                self.assertFalse(self.propose({**setup, settings: value}).get("migrations"))
+        for name in (MASTER_FILE, settings):
+            with self.subTest(name=name):
+                self.assertFalse(self.propose({**setup, settings: config}, excluded=[name]).get("migrations"))
+
+    def test_xml_must_be_a_readable_liquibase_changelog(self):
+        for text in ("<databaseChangeLog", "<databaseChangeLog xmlns='urn:unrelated'/>", "<project/>",
+                     "<!DOCTYPE databaseChangeLog>" + MASTER, MASTER + "\n[... cut at 16384 bytes]"):
+            with self.subTest(text=text):
+                self.assertFalse(self.propose({"pom.xml": "<project/>", "src/test/java/demo/RateTest.java": JAVA,
+                                               SETTINGS: CHANGE_LOG, MASTER_FILE: text}).get("migrations"))
+
+    def test_large_reactor_bounds_migration_probes_and_does_not_guess_for_unread_modules(self):
+        modules = [f"app{n:02}" for n in range(16)]
+        files = {"pom.xml": "<project><modules>" + "".join(f"<module>{n}</module>" for n in modules)
+                 + "</modules></project>", "app00/src/test/java/demo/RateTest.java": JAVA}
+        for name in modules:
+            files.update({name + "/pom.xml": "<project/>", name + "/" + SETTINGS: CHANGE_LOG,
+                          name + "/" + MASTER_FILE: MASTER})
+        layout = self.propose(files)
+        self.assertEqual([item["master"] for item in layout["migrations"]],
+                         [f"{name}/{MASTER_FILE}" for name in modules[:8]])
+        self.assertEqual(len([name for name in self.reads if "/resources/" in name]), 16)

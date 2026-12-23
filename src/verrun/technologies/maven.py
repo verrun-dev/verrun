@@ -6,6 +6,7 @@ from verrun.proposal_common import (ROOT_FILES, array, classification,
                                    existing, header, report_lines, starter_documents)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_test_rules import class_rules
+from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
 from verrun.technologies._pom import SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, maven_layout, maven_reports
 
 __all__ = ["recognise"]
@@ -146,6 +147,7 @@ def recognise(root, names, read, project, tracked):
         units = {pattern.removesuffix(SUREFIRE).rstrip("/"): label
                  for label, pattern in enterprise.items() if pattern.endswith(SUREFIRE)}
     rules, note = class_rules(tests, inventory, read, "MAVEN", units)
+    migrations, migration_notes = liquibase_proposal(bases, inventory, names, read)
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
         'build_directories = ["target"]', 'cache_env = "MAVEN_REPO_LOCAL"', "",
@@ -157,7 +159,7 @@ def recognise(root, names, read, project, tracked):
         f"example = '{example}'", "",
         "[[quality.checks]]", 'name = "MAVEN"', f"argv = {array(verify)}", *java, 'uses = ["maven"]',
         *green_reports, "",
-        *rules,
+        *rules, *migrations,
         "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
         f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
         *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
@@ -176,6 +178,7 @@ def recognise(root, names, read, project, tracked):
         evidence.append("Maven Failsafe is bound to the verify lifecycle and writes separate integration test reports")
     if any(project.testcontainers for project in projects.values()):
         evidence.append("The Maven build declares a Testcontainers dependency")
+    evidence.extend(migration_notes)
     if said:
         evidence.append(said)
     return {"shape": "a Maven project", "text": "\n".join(lines) + "\n", "evidence": evidence,
