@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Feature scopes with ambiguous new test classes now stop before planning or approving an expansion. Set the matching module on each test class rule.
+
 - Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.
 
 - Test writers get a bounded map of approved tests, configured modules, selectors and nearby examples from the approved context. No extra source scan or extension of the write scope.

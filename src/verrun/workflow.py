@@ -770,7 +770,21 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 self.data["lesson_context"] = active
             else:
                 self.data.pop("lesson_context", None)
-        return super().prepare(write=write)
+        # Keep a class conflict separate from the identity-drift handler in Rules.prepare.
+        if write and (pending := self.data.get("pending_refinement")):
+            self.required_test_classes(pending["detail"])
+        super().prepare(write=write)
+        if write and self.data.get("refinement"):
+            self.required_test_classes(self.data["refinement"])
+
+    def scope_problem(self):
+        if problem := super().scope_problem():
+            return problem
+        try:
+            self.required_test_classes(self.data["refinement"])
+        except Blocked as error:
+            return str(error)
+        return None
 
     def approval_value(self, kind):
         value = {**super().approval_value(kind), **approval_digests(self.data, kind)}
@@ -893,6 +907,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     context["Refused specification"] = draft
                 continue
             break
+        self.required_test_classes(detail)
         self.data.pop("refine_refusals", None)
         pending = {"artifact": item["artifact"], "detail": detail}
         self.data["pending_refinement"] = pending

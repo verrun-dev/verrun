@@ -398,6 +398,11 @@ file endings. Keep helpers and abstract classes outside them. This convention as
 path under the root gives the fully qualified class name. It cannot establish that every
 method ran. Projects without these rules retain the general feature check above.
 
+If two new files map to the same module and fully qualified class, Verrun names both
+paths before accepting the proposed scope or asking you to expand it. Set the correct
+`module` on each rule for separate modules. Different report groups alone cannot
+distinguish the files. GREEN still verifies the methods in the full build.
+
 ### Following a task in your IDE
 
 To see the tests and the code arrive while Verrun works, turn the IDE worktree on once:

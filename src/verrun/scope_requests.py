@@ -80,6 +80,7 @@ def proposed(flow, entries, updates):
     if updates:
         detail.setdefault("test_updates", []).extend(updates)
     checked = validate_refinement(flow.root, flow.cfg, flow.task, detail, flow.spec_path.read_text())
+    flow.required_test_classes(checked)
     # The same controller-owned addition as at initial refinement. No other implicit scope changes.
     if checked != detail:
         require(checked == {**detail, "implementation_files": [*detail["implementation_files"], CHANGELOG]},

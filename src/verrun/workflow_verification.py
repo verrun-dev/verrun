@@ -192,9 +192,17 @@ class Verification:
             self.check_feature_tests(records, safe_path(self.state.directory, records[0]["evidence"]))
         return records
 
-    def required_test_classes(self):
-        return class_evidence.expected(self.cfg["quality"].get("test_classes"), self.task,
-                                       self.data["baseline"]["manifest"])
+    def required_test_classes(self, detail=None):
+        """Check a proposed scope without applying it, or the active scope at GREEN."""
+        rules = self.cfg["quality"].get("test_classes")
+        if not rules:
+            return set()
+        task = self.task
+        if detail is not None:
+            if detail.get("outcome") != "ready":
+                return set()
+            task = {"kind": task["kind"], "verification": detail["verification"], "test_files": detail["test_files"]}
+        return class_evidence.expected(rules, task, self.data["baseline"]["manifest"])
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):

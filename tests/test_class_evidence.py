@@ -110,3 +110,96 @@ class ClassEvidenceTest(unittest.TestCase):
                         quality_checks(quality)
                 else:
                     quality_checks(quality)
+
+
+class ScopeClassTest(unittest.TestCase):
+    def setUp(self):
+        import test_verrun
+        fixture = test_verrun.WorkflowTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.flow = flow = fixture.flow
+        flow.task["kind"] = "feature"
+        self.rules = flow.cfg["quality"]["test_classes"] = [
+            dict(root=m + "/src/test/kotlin", check="MAVEN-JAVA-21", suffixes=["Test.kt"], report=m)
+            for m in ("shop-dsl", "shop-functions")]
+        self.files = [r["root"] + "/pkg/OrderTest.kt" for r in self.rules]
+        self.proposed = list(self.files)
+        invoke = flow.providers.invoke
+
+        def reply(*args, **kwargs):
+            answer = invoke(*args, **kwargs)
+            if answer.data["stage"] == "refine":
+                answer.data["refinement"].update(verification="green", test_files=self.proposed, red_suite=None)
+            return answer
+        flow.providers.invoke = reply
+
+    def test_collision_stops_before_replacing_spec_or_starting_a_plan(self):
+        flow = self.flow
+        original = flow.spec_path.read_bytes()
+        with self.assertRaisesRegex(Blocked, "Ambiguous test class pkg.OrderTest.*shop-dsl.*shop-functions"):
+            flow.refine()
+        self.assertEqual(flow.spec_path.read_bytes(), original)
+        self.assertNotIn("pending_refinement", flow.data)
+        self.assertNotIn("refinement", flow.data)
+        self.assertEqual([c[0] for c in flow.providers.calls], ["refine"])
+        self.assertEqual(flow.data["approvals"], {})
+
+    def test_explicit_modules_distinguish_two_new_classes(self):
+        for rule in self.rules:
+            rule["module"] = rule["report"]
+        self.flow.refine()
+        self.assertEqual(self.flow.data["stage"], "REFINED")
+        self.assertEqual({item.module for item in self.flow.required_test_classes()}, {"shop-dsl", "shop-functions"})
+
+    def test_existing_file_is_not_a_second_new_class(self):
+        existing = self.flow.root / self.files[1]
+        existing.parent.mkdir(parents=True, exist_ok=True)
+        existing.write_text("class OrderTest\n")
+        self.flow.refine()
+        self.assertEqual([c.path for c in self.flow.required_test_classes()], self.files[:1])
+
+    def test_expansion_cannot_create_a_collision_or_replace_approval(self):
+        from copy import deepcopy
+        from verrun import scope_requests
+        self.proposed = self.files[:1]
+        flow = self.flow
+        flow.refine()
+        flow.approve("baseline", lambda *args: True)
+        before = deepcopy(flow.data)
+        request = [{"path": self.files[1], "operation": "create_file", "reason": "Exercise both modules"}]
+        with self.assertRaisesRegex(Blocked, "Ambiguous test class"):
+            scope_requests.proposed(flow, request, [])
+        self.assertEqual(flow.data, before)
+
+    def test_preexisting_collision_is_inspectable_and_does_not_invalidate_approvals(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        flow = self.flow
+        with patch("verrun.class_evidence.expected", return_value=set()):
+            flow.refine()
+            flow.approve("baseline", lambda *args: True)
+        approvals = deepcopy(flow.data["approvals"])
+        self.assertTrue(approvals)
+        flow.prepare(write=False)
+        self.assertIn("Ambiguous test class", flow.scope_problem())
+        with self.assertRaisesRegex(Blocked, "Ambiguous test class"):
+            flow.advance()
+        self.assertEqual([c[0] for c in flow.providers.calls], ["refine"])
+        self.assertFalse(flow.data.get("stale"))
+        self.assertEqual(flow.data["approvals"], approvals)
+
+    def test_saved_refinement_is_checked_before_replacing_the_spec_on_resume(self):
+        from unittest.mock import patch
+        flow = self.flow
+        original = flow.spec_path.read_bytes()
+        with patch("verrun.class_evidence.expected", return_value=set()), \
+                patch.object(flow, "finish_refinement", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                flow.refine()
+        self.assertIn("pending_refinement", flow.data)
+        with self.assertRaisesRegex(Blocked, "Ambiguous test class"):
+            flow.prepare()
+        self.assertEqual(flow.spec_path.read_bytes(), original)
+        self.assertEqual(len(flow.providers.calls), 1)
+        self.assertFalse(flow.data.get("stale"))
