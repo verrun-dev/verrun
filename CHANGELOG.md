@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.3.1 (preview), 2026-12-23
+
+Three corrections to the stop before the first model call, found by a review of 0.3.0 the same day.
+
+**Upgrading from 0.3.0:** nothing to do. No guarded module and no prompt changed.
+
+### Changes
+
+- A stop before the first model call no longer pins the default pipeline to the task. After such a stop in 0.3.0, `verrun resume ID --auto --pipeline NAME` was refused with "Pipeline is pinned to the task". The stop now saves only its own record, beside the task until the task has a state of its own.
+- A stop leaves the rest of a saved task state as it is. In 0.3.0 it wrote the state the command had in memory, which could undo what another command had changed while the question waited.
+- A repository with no commit yet is told to make its first commit and is not offered a patch. In 0.3.0 the patch could be chosen there, and the run then failed on the missing commit.
+
 ## 0.3.0 (preview), 2026-12-23
 
 - **Know before the first call whether a commit can be made.** One check answers ready, blocked or unknown for `suggest`, `new --auto` and `resume --auto`. A working tree that could not be read stops the run and is never taken for a clean one.

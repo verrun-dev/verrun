@@ -29,7 +29,7 @@ from . import call_budget, delivery, scope_requests
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, now, profile,
-                   require, safe_path, sha)
+                   require, safe_path, sha, write_json)
 from .display import Display, VIEWERS
 from .intake import KINDS, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
@@ -573,10 +573,53 @@ def delivery_stop_lines(flow, found):
     files = blockers.get("files") or []
     lines = [f"[VERRUN] Cannot create a verified local commit on {name}: "
              f"{commit.blocker_summary(blockers, limit=None)}."]
+    if blockers.get("unborn_head"):
+        return [*lines, "  A task starts from a commit. Make the first commit of this repository yourself, then run again."]
     if files:
         lines += ["  Blocking files:", *(f"    {path}" for path in files),
                   *("  " + line for line in delivery.advice(files))]
     return lines
+
+
+EARLY_STOPS = "delivery-stops.json"  # in the task's local directory: stops of a task with no saved state yet
+
+
+def early_stops(flow):
+    """The stops kept beside a task that had no saved state when they happened."""
+    try:
+        found = json.loads((flow.state.directory / EARLY_STOPS).read_text())
+    except (OSError, ValueError):
+        return []
+    return [stop for stop in found if isinstance(stop, dict)] if isinstance(found, list) else []
+
+
+def record_delivery_stop(flow, stop):
+    """Keep one stop with the task, and write nothing else this command holds in memory.
+
+    Saving the whole state here pinned the default pipeline to a task that had no state yet, so a later
+    --pipeline was refused, and it brought back what another command had changed while the question waited.
+    """
+    flow.data.setdefault("delivery_stops", []).append(stop)
+    if not keep_in_saved_state(flow, lambda saved: saved.setdefault("delivery_stops", early_stops(flow)).append(stop)):
+        write_json(flow.state.directory / EARLY_STOPS, flow.data["delivery_stops"])
+
+
+def keep_in_saved_state(flow, change):
+    """Apply one change to the task's state as it is on disk now. False when the task has no saved state yet."""
+    if not flow.state.file.exists():
+        return False
+    saved = json.loads(flow.state.file.read_text())
+    change(saved)
+    write_json(flow.state.file, saved)
+    return True
+
+
+def carry_into_state(flow):
+    """The run goes on from here, so what the check recorded becomes part of the task's saved state."""
+    kept = {key: flow.data[key] for key in ("delivery_stops", "patch_delivery") if key in flow.data}
+    if not keep_in_saved_state(flow, lambda saved: saved.update(kept)):
+        flow.state.save()
+    (flow.state.directory / EARLY_STOPS).unlink(missing_ok=True)
 
 
 def check_commit_at_startup(flow, root, cfg, auto):
@@ -589,21 +632,25 @@ def check_commit_at_startup(flow, root, cfg, auto):
     if not auto or flow.data.get("patch_delivery"):
         return True
     stops = 0
+    earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
+    if earlier:
+        flow.data["delivery_stops"] = earlier
     while True:
         found = delivery.readiness(root, cfg, flow.task["id"])
         if found["state"] == delivery.READY:
             if stops:
                 progress.say("[VERRUN] A verified local commit is possible now. Continuing.")
+            if stops or earlier:
+                carry_into_state(flow)
             return True
         stops += 1
-        flow.data.setdefault("delivery_stops", []).append(
-            {"at": now(), "phase": "startup", "state": found["state"],
-             "files": len((found["blockers"] or {}).get("files") or [])})
-        flow.state.save()
+        record_delivery_stop(flow, {"at": now(), "phase": "startup", "state": found["state"],
+                                    "files": len((found["blockers"] or {}).get("files") or [])})
         print("\n".join(delivery_stop_lines(flow, found)), flush=True)
         if not (auto.person and at_terminal()) or stops > RECHECKS:
             break
-        blocked = found["state"] == delivery.BLOCKED
+        # A patch is the difference from a commit: a repository without one has nothing to offer it against.
+        blocked = found["state"] == delivery.BLOCKED and not found["blockers"].get("unborn_head")
         try:
             answer = terminal_answer(
                 "\nr checks again"
@@ -615,7 +662,7 @@ def check_commit_at_startup(flow, root, cfg, auto):
             continue
         if blocked and answer in {"p", "patch"}:
             flow.data["patch_delivery"] = True
-            flow.state.save()
+            carry_into_state(flow)
             progress.say("[VERRUN] Continuing with verified patch delivery (no branch commit will be created).")
             return True
         break

@@ -4,7 +4,9 @@ The same check serves suggest, new and resume. These tests hold it to three thin
 read is never treated as clean, the owner can have the check made again where the command stopped, and Verrun
 changes nothing in the owner's index or files while it looks.
 """
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -150,6 +152,15 @@ class ReadinessTest(Project):
 
 
 class StartupStopTest(Project):
+    def state_file(self):
+        return self.root / ".verrun/local/F001/state.json"
+
+    def stops(self):
+        """The recorded stops: in the task's state once it has one, beside it before that."""
+        if self.state_file().exists():
+            return self.state()["delivery_stops"]
+        return json.loads((self.root / ".verrun/local/F001" / app.EARLY_STOPS).read_text())
+
     def stopped_without_a_call(self, *argv):
         code, output = self.auto(*argv)
         self.assertEqual(code, app.STOPPED, output)
@@ -165,8 +176,8 @@ class StartupStopTest(Project):
         self.assertIn("not treated as clean", output)
         question, = [text for text in self.questions if isinstance(text, str) and RECHECK in text]
         self.assertNotIn("patch", question, "a patch is offered for known blocking files only")
-        self.assertFalse(self.state().get("patch_delivery"))
-        self.assertEqual([stop["state"] for stop in self.state()["delivery_stops"]], [delivery.UNKNOWN])
+        self.assertFalse(self.state_file().exists(), "a stop saves no state for a task that had none")
+        self.assertEqual([stop["state"] for stop in self.stops()], [delivery.UNKNOWN])
 
     def test_checking_again_after_the_file_is_restored_continues_in_the_same_command(self):
         path = self.edit_source()
@@ -198,7 +209,7 @@ class StartupStopTest(Project):
         self.look = lambda: next(answers)
         output = self.stopped_without_a_call(*NEW)
         self.assertEqual(output.count("Blocking files:"), 2)
-        self.assertEqual(len(self.state()["delivery_stops"]), 2)
+        self.assertEqual(len(self.stops()), 2)
         self.assertIn("./verrun resume F001 --auto", output)
 
     def test_the_check_is_not_repeated_without_end(self):
@@ -211,7 +222,49 @@ class StartupStopTest(Project):
         self.edit_source()
         self.terminal, self.look = True, "y\n"
         self.stopped_without_a_call(*NEW)
-        self.assertFalse(self.state().get("patch_delivery"))
+        self.assertFalse(self.state_file().exists(), "no patch was chosen and no state was saved")
+
+    def test_a_stop_pins_no_pipeline_so_the_next_command_can_name_one(self):
+        # A stop saved the whole state once, default pipeline included, and the resume below was refused with
+        # "Pipeline is pinned to the task".
+        path = self.edit_source()
+        self.stopped_without_a_call(*NEW)
+        self.assertFalse(self.state_file().exists())
+        path.write_bytes(self.original)
+        other = next(name for name in self.cfg()["pipelines"] if name != self.cfg()["default_pipeline"])
+        code, output = self.auto("resume", "F001", "--auto", "--pipeline", other)
+        self.assertNotIn("Pipeline is pinned", output)
+        self.assertEqual((code, self.state()["pipeline"], self.committed()), (0, other, True), output)
+        self.assertEqual([(stop["state"], stop["files"]) for stop in self.state()["delivery_stops"]],
+                         [(delivery.BLOCKED, 1)], "the stop of the earlier command is kept with the task")
+        self.assertFalse((self.root / ".verrun/local/F001" / app.EARLY_STOPS).exists())
+
+    def test_a_stop_changes_only_its_own_record_in_a_saved_state(self):
+        # While the question waited, another command cancelled the task. The stop wrote the state it had in
+        # memory and brought the task back.
+        self.edit_source()
+        self.stopped_without_a_call(*NEW)
+        flow = self.flow()
+        saved = dict(flow.data, stage="CANCELLED", events=[{"note": "cancelled by another command"}])
+        self.state_file().write_text(json.dumps(saved))
+        app.record_delivery_stop(flow, {"at": "2026-01-01T00:00:00Z", "phase": "startup", "state": "blocked", "files": 1})
+        after = json.loads(self.state_file().read_text())
+        self.assertEqual((after["stage"], after["events"]), ("CANCELLED", saved["events"]))
+        self.assertEqual(len(after["delivery_stops"]), 2, "the stop kept beside the task and the new one")
+
+    def test_a_repository_without_a_commit_is_offered_no_patch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fresh = Path(folder).resolve() / "project"
+            shutil.copytree(self.root, fresh, ignore=shutil.ignore_patterns(".git", "local"))
+            subprocess.run(["git", "-c", "core.fsmonitor=false", "init", "-q"], cwd=fresh, check=True)
+            self.root = fresh
+            self.terminal, self.look = True, "p\n"
+            output = self.stopped_without_a_call(*NEW)
+        self.assertIn("no initial commit exists yet", output)
+        self.assertIn("Make the first commit of this repository yourself", output)
+        self.assertNotIn("differ from the last commit", output, "there is no last commit to differ from")
+        question, = [text for text in self.questions if isinstance(text, str) and RECHECK in text]
+        self.assertNotIn("patch", question, "a patch is the difference from a commit")
 
     def test_without_a_terminal_nobody_is_asked(self):
         self.edit_source()

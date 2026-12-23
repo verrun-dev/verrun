@@ -12,13 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **Preview, 0.3.0.** Before the first model call, one check says whether a verified commit can be made (ready, blocked or unknown). When your own uncommitted files stop an automatic run, you fix them and have the check made again, or go on with a patch. See the [changelog](CHANGELOG.md#030-preview-2026-12-23) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
+> **Preview, 0.3.1.** Before the first model call, one check says whether a verified commit can be made (ready, blocked or unknown). When your own uncommitted files stop an automatic run, you fix them and have the check made again, or go on with a patch. See the [changelog](CHANGELOG.md#031-preview-2026-12-23) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
 >
 > **Upgrading from 0.2.x or 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
 
 ## Quick start
 
-These examples use [Verrun 0.3.0](#get-started).
+These examples use [Verrun 0.3.1](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -89,8 +89,8 @@ brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.0`.
-Run `verrun --version` to confirm you are using **0.3.0**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.1`.
+Run `verrun --version` to confirm you are using **0.3.1**.
 
 Upgrading with open tasks? Review the updated verification rules and run `verrun approve ID --baseline` for each open task.
 
