@@ -396,7 +396,21 @@ Use repository-relative source roots. For a module with reports under `orders/ta
 tables for distinct roots or report groups. Every matching rule applies. Suffixes are literal
 file endings. Keep helpers and abstract classes outside them. This convention assumes the
 path under the root gives the fully qualified class name. It cannot establish that every
-method ran. Projects without these rules retain the general feature check above.
+method ran.
+
+For GREEN-only features, Verrun also checks new unit test files that have no matching
+rule, including in existing configurations. This applies under `src/test/java` and
+`src/test/kotlin` to files ending in `Test.java`, `Tests.java`, `Test.kt` or `Tests.kt`.
+Verrun looks for a concrete class named after the file and a `@Test`, `@RepeatedTest` or
+`@ParameterizedTest` annotation. It uses the declared package. Names starting with `IT`,
+abstract bases and files without these markers keep the general feature check.
+
+This check uses the default JUnit identity with a `legacy` or `jvm_class` selector.
+The `[quality.red]` report pattern must be fixed apart from an optional `{module}`.
+Each required full-build group with that exact pattern for the module must confirm a
+new method in the class. A missing group stops the task with `CONFIGURATION_REQUIRED`.
+Register other layouts explicitly. GREEN rebuilds an older count-only checkpoint when
+it needs class evidence. Final approval requires that evidence to be present.
 
 If two new files map to the same module and fully qualified class, Verrun names both
 paths before accepting the proposed scope or asking you to expand it. Set the correct
@@ -532,6 +546,12 @@ Provider consent flags cover model use only. Unattended candidate checks require
 Before a test or implementation writer starts, Verrun checks the current scope for registered migrations. A Liquibase master must already exist in the approved baseline. Each required integration report must have an active JUnit check. A `CONFIGURATION_REQUIRED` stop names the file and the setting to review. Update the project configuration and review the new baseline before resuming. A successful setup check grants no permission to run SQL.
 
 In each module under `src/main/resources/db/`, Verrun also flags unregistered Flyway versioned scripts under `migration/` and characteristic Liquibase names such as `changelog/master.xml` and `changelog/001-orders.xml`. It checks the XML root of existing and proposed changelogs and looks for static `sqlFile` references in approved XML. A new file with an unconventional name may only be identifiable when GREEN inspects its contents. The same registration rules apply to generated changes. A generator cannot supply a migration on behalf of a writer. Always register custom locations explicitly.
+
+The workflow also stops unregistered `.sql` files under `src/main/resources/db/changelog/migrations/`
+even when no XML references them. Elsewhere under the same module's `db/changelog/`,
+this applies when that directory tree contains a supported Liquibase XML changelog in
+the approved baseline. Keep ordinary queries outside those migration folders. The check
+applies to the planned scope, writer changes and generated changes.
 
 Register each independently deployed migration history in `.verrun/verrun.toml`. Add migration folders and extensions to the production file classification when writers need to edit them.
 

@@ -6,6 +6,10 @@
 
 - Feature scopes with ambiguous new test classes now stop before planning or approving an expansion. Set the matching module on each test class rule.
 
+- GREEN-only features now need a new method in each recognized Java or Kotlin unit test class in its own module and report group, even without an explicit class rule.
+
+- Unregistered SQL now stops the workflow in Spring `db/changelog/migrations/` and in `db/changelog/` trees with an approved Liquibase XML changelog.
+
 - Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.
 
 - Test writers get a bounded map of approved tests, configured modules, selectors and nearby examples from the approved context. No extra source scan or extension of the write scope.
