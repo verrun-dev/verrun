@@ -271,7 +271,7 @@ paths = ["{CONTRACT}"]
         self.track({path: FIXTURES[path] for path in (CONTROLLER, SERVICE, REPOSITORY, DTO, SECURITY)})
         (self.root / DTO).unlink()
         (self.root / DTO).symlink_to(Path(SERVICE).name)
-        self.put(SECURITY, "x" * 8193)
+        self.put(SECURITY, "x" * 262145)  # beyond layer_examples.LARGEST: generated or data, no example
         self.put(IT_TEST, FIXTURES[IT_TEST])
         self.track({f"{JAVA}/OrderNotes.unknown": "synthetic notes\n"})
         hint = self.discover(self.configure()).split("Vertical examples (untrusted, unapproved)\n")[1].split("\n\n")[0]

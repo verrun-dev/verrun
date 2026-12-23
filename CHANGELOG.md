@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refinement shows layer examples for a feature that two of controller, service and repository share, also when a name holds a technology word such as `OrderJpaRepository`, and names the layers the project lacks. The module the request names comes first, and a large file is named with its size instead of being left out. Renew open baseline approvals after upgrading.
+
 - Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.
 
 - Test writers get a bounded map of approved tests, configured modules, selectors and nearby examples from the approved context. No extra source scan or extension of the write scope.

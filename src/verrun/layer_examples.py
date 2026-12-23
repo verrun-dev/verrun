@@ -32,6 +32,11 @@ def _example_words(text):
     return {word.lower().removesuffix("s") for word in re.findall(r"[A-Za-z0-9]+", text)}
 
 
+def _starts_word(stem, start):
+    """Whether a word of the name starts here: OrderIT ends in the word IT, and OrderAudit and commit do not."""
+    return start == 0 or not stem[start - 1].isalnum() or (stem[start].isupper() and not stem[start - 1].isupper())
+
+
 def _example_role(path, rules):
     """Recognize conventional layer names from paths without opening files."""
     file = Path(path)
@@ -47,7 +52,7 @@ def _example_role(path, rules):
         return None
     for role, suffix in _ROLE_SUFFIXES:
         match = re.search(suffix + r"$", stem, re.I)
-        if match:
+        if match and (match.end() - match.start() >= 7 or _starts_word(stem, match.start())):
             return role, _example_words(stem[:match.start()])
     for folder in reversed(folders):
         if folder in _ROLE_DIRECTORIES:
@@ -63,44 +68,64 @@ def _example_module(path):
     return ()
 
 
+PRIMARY = {"Controller", "Service", "Repository"}
+USUAL_SIZE = {True: 8192, False: 16384}  # bytes of a source file and of another file that make a handy example
+LARGEST = 262144                         # beyond this a file is generated or data, and no example of a layer
+OPTIONS = 48                             # files of one layer that are looked at for one feature
+
+
+def _size(root, path):
+    """The size of a regular file inside the project, or None."""
+    try:
+        source = safe_path(root, path)
+        return source.stat().st_size if source.is_file() else None
+    except (Blocked, OSError):
+        return None
+
+
 def vertical_examples(root, cfg, names, spec, tracked):
-    """Return at most one tracked, permitted path per layer of a relevant feature."""
+    """Return at most one tracked, permitted path per layer of the feature the request names.
+
+    A feature is a word that at least two of controller, service and repository share in one module, so
+    OrderService, OrderController and OrderJpaRepository are one feature. A layer with no file is said to be
+    missing: that is what the request has to add. A file larger than a handy example is still named, with its
+    size, when its layer has no smaller one: it is where the feature lives.
+    """
     examples = []
     for path in sorted(set(names) & tracked):
         if not path.isprintable() or len(path.encode()) > 128 or redact(path) != path or not selected(cfg, path):
             continue
         role = _example_role(path, cfg["file_rules"])
-        if not role:
-            continue
-        try:
-            source = safe_path(root, path)
-            limit = 8192 if cfg["file_rules"].is_source(path) else 16384
-            if not source.is_file() or source.stat().st_size > limit:
-                continue
-        except (Blocked, OSError):
-            continue
-        examples.append((*role, _example_module(path), path))
-    # Require a coherent controller/service/repository feature before adding guidance.
-    primary = {"Controller", "Service", "Repository"}
-    groups = {}
+        if role:
+            examples.append((*role, _example_module(path), path))
+    layers = {}
     for role, words, module, path in examples:
-        if role in primary and words:
-            groups.setdefault((module, tuple(sorted(words))), set()).add(role)
+        if role in PRIMARY:
+            for word in words:
+                layers.setdefault((module, word), set()).add(role)
     request = _example_words(spec)
-    eligible = [(module, words) for (module, words), roles in groups.items() if roles == primary]
+    eligible = [key for key, roles in layers.items() if len(roles) >= 2 and key[1] in request]
     if not eligible:
         return []
-    module, feature = min(eligible, key=lambda item: (-len(set(item[1]) & request), item))
-    feature = set(feature)
-    if not feature & request:
-        return []
+
+    def named(module):
+        """How many request words the folders of a module hold: the request can say which module it means."""
+        return len(_example_words(" ".join(module)) & request)
+
+    module, feature = min(eligible, key=lambda key: (-named(key[0]), -len(layers[key]), key))
     chosen, missing = [], []
     for role in _EXAMPLE_ROLES:
-        options = [(words, path) for kind, words, mod, path in examples if kind == role and mod == module
-                   and (words & feature or not words)]
-        if options:
-            _, path = min(options, key=lambda item: (-len(item[0] & feature), item[1]))
-            chosen.append(f"{role}: {path}")
+        options = sorted((len(words - {feature}), path) for kind, words, mod, path in examples
+                         if kind == role and mod == module and (feature in words or not words))[:OPTIONS]
+        sized = []
+        for extra, path in options:
+            size = _size(root, path)
+            if size is not None and size <= LARGEST:
+                sized.append((extra, size > USUAL_SIZE[cfg["file_rules"].is_source(path)], path, size))
+        if sized:
+            _, large, path, size = min(sized)
+            chosen.append(f"{role}: {path}" + (f" · {round(size / 1024)} KB, larger than a usual example"
+                                               if large else ""))
         else:
             missing.append(role)
     if missing:
