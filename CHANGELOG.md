@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted. The approval policy changed, so open tasks with a saved baseline need fresh approval.
+
 - Automatic startup respects a pause or cancellation while the delivery question is open. Reports count early stops immediately. A chosen patch stays a patch even when a branch becomes available and requires intact approval, review, diff and GREEN evidence on resume.
 - Automatic resume accepts a pipeline choice after a failed precheck and checks delivery before spending calls on a ready specification. Fatal Git lookup errors stop delivery, and folder suggestions report changes hidden by Git filters.
 

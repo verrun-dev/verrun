@@ -15,6 +15,7 @@ from . import progress
 from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
+from .evidence.groups import group_conflict
 from .build_profiles import BUILD_TOOLS
 from .provider_contract import CLI_INTERFACES, valid_local, valid_model
 from .test_selectors import SELECTOR_KINDS
@@ -256,6 +257,8 @@ def quality_checks(quality):
             require(needed is not None and "needs" not in needed and needed.get("java") == check.get("java"),
                     f"{name}: needs names an earlier check that runs on the same JDK and needs no other check")
         seen[name] = check
+    if conflict := group_conflict(checks):
+        raise Blocked(conflict)
     require(isinstance(red, dict) and {"argv", "reports"} <= set(red) <= RED_KEYS,
             "[quality.red] has argv and reports, and may have " + ", ".join(sorted(RED_KEYS - {"argv", "reports"})))
     check_command("red", red, placeholders=True)

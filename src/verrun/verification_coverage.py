@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 
 from .evidence import DEFAULT_FORMAT
+from .evidence.groups import report_key
 from .build_profiles import describe_repository_coverage
 
 HEADING = "VERRUN · Repository verification"
@@ -128,7 +129,7 @@ def task_evidence(coverage, checks, records, evidence):
         for label, counts in record.get("reports", {}).items():
             pattern = check["reports"][label]
             if (counts["tests"] > 0 and all(counts[key] == 0 for key in ("failures", "errors", "skipped"))
-                    and (evidence / f"{record['gate']}-{label}.digests.json").is_file()
+                    and (evidence / (report_key(record["gate"], label) + ".digests.json")).is_file()
                     and (pattern not in coverage.skip_override or keeps_integration_enabled(check))):
                 clean.add(pattern)
     missing = sorted(required - clean)

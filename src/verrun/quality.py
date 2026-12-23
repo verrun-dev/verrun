@@ -19,6 +19,7 @@ from . import green_preflight, progress
 from .test_selectors import belongs, failure_in_file, outside, own_test, selected_failure, selector_file
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
+from .evidence.groups import report_key
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
 from .verification_coverage import DOCKER_UNAVAILABLE
@@ -677,7 +678,7 @@ class Quality:
         groups, failures, seen = {}, [], set()
         ran = self.ran[name] = []
         for label, pattern in reports.items():
-            group = f"{name}-" + label.replace("/", "-")
+            group = report_key(name, label)
             try:
                 counts, failed = self.collect(directory, pattern, evidence, group, seen,
                                               report_format=check.get("report_format", DEFAULT_FORMAT))

@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from . import baseline_cache, checkpoints, readiness, ui, verification_coverage
 from .build_execution import setup_digest
 from .cli import cli
+from .evidence.groups import report_key
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
                    identity, read_manifest, require, safe_path, snapshot)
 from .quality import Quality
@@ -104,7 +105,7 @@ def suites(folder):
 
 def group(check, label, counts, evidence, suite_names=None):
     """One group of reports of a check that ran: what was read, and in plain words why it does not pass."""
-    key = f"{check['name']}-" + label.replace("/", "-")
+    key = report_key(check["name"], label)
     folder = evidence / key
     if suite_names is None:
         files, names = suites(folder)

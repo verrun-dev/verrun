@@ -86,6 +86,29 @@ class ContractTest(unittest.TestCase):
             with self.subTest(name):
                 self.refused("Invalid or repeated check name", lambda q: q["checks"][2].update(name=name))
 
+    def test_two_checks_cannot_overwrite_one_baseline_inventory(self):
+        quality = python_project()
+        unit = dict(quality["checks"][0], name="UNIT", reports={"JVM-core": "build/unit.xml"})
+        other = dict(unit, name="UNIT-JVM", reports={"core": "build/other.xml"})
+        for checks in ([unit, other], [other, unit], [unit, dict(other, needs="UNIT")]):
+            with self.subTest(checks=checks):
+                with self.assertRaises(Blocked) as error:
+                    quality_checks(dict(quality, checks=checks))
+                for group in ("UNIT/JVM-core", "UNIT-JVM/core"):
+                    self.assertIn(group, str(error.exception))
+        separate = [dict(unit, reports={"core": "build/unit.xml"}), other]
+        self.assertEqual(quality_checks(dict(quality, checks=separate)), separate)
+
+    def test_group_directories_are_distinct_from_diagnostics_and_files_on_case_insensitive_disks(self):
+        for extra in ("TESTS", "baseline-tests", "tests.digests.json", "baseline.stdout.log"):
+            with self.subTest(label=extra):
+                self.refused("evidence path", lambda q: q["checks"][0]["reports"].update({extra: "build/b.xml"}),
+                             python_project())
+        for name, label in (("BASELINE", "inventory"), ("TARGETED", "green"), ("NEGATIVE", "red")):
+            with self.subTest(name=name):
+                self.refused("evidence path", lambda q: q["checks"][0].update(name=name, reports={label: "build/b.xml"}),
+                             python_project())
+
     def test_a_check_only_needs_an_earlier_check_on_the_same_jdk(self):
         for needs in ("MAVEN-JAVA-11", "UNKNOWN", "CONSUMERS"):  # a later one, none, itself
             with self.subTest(needs):
