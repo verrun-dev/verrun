@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refinement discovery follows imports and names from the files that match the request: a service, controller or test with no request word in its name is offered when it is linked to one that has. A module the request names comes first, a task ID is no search word, and further linked files are listed as unapproved leads that say whether the link is an import or a name match. Renew open baseline approvals after upgrading.
+
 - Refinement shows layer examples for a feature that two of controller, service and repository share, also when a name holds a technology word such as `OrderJpaRepository`, and names the layers the project lacks. The module the request names comes first, and a large file is named with its size instead of being left out. Renew open baseline approvals after upgrading.
 
 - Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.

@@ -233,7 +233,9 @@ class DiscoveryRanksTests(unittest.TestCase):
         with patch("verrun.discovery.enumerate_source", return_value=(names, [])), \
                 patch("verrun.discovery.subprocess.run", side_effect=bounded):
             paths, _ = self.discover(root)
-        self.assertEqual([p for batch in batches for p in batch], names)
+        # Two searches, each over every listed file once and in order: the request words, then the names of
+        # the files that matched by name.
+        self.assertEqual([p for batch in batches for p in batch], names * 2)
         self.assertEqual(paths[:2], ["tests/test_a.py", "tests/test_z.py"])
 
     def test_listed_file_turned_into_a_pipe_is_not_read(self):

@@ -2,19 +2,111 @@
 
 Discovery offers evidence only. Nothing it returns grants read or write access: the refiner justifies the
 scope, and validate_refinement and a person decide it.
+
+A file is a candidate when its name holds a request word or when it is linked to a file whose name does
+(source_links: what such a file imports or names, and what imports or names it). Candidates are ordered by
+the request words in the folders above them (a module the request names), then by the request words in the
+name, then by the links. The work after the first search is bounded by constants, whatever the size of the
+project.
 """
 import math
 import os
-from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
 import time
 
-from . import openapi
+from . import openapi, source_links
 from .core import Blocked, enumerate_source, git_read, safe_path
 from .layer_examples import vertical_examples
 from .providers import redact
+
+TERMS = 20      # request words that are searched for
+CORE = 12       # files matching by name whose links are followed
+LINKED = 10     # linked files named beyond the eight places
+LINKED_HEADING = "Linked files to inspect (unapproved; imports are stated in the source, names are a name match only)"
+TESTS_HEADING = "Other matching tests to inspect (unapproved)"
+WORD = re.compile(r"[^\W\d_][\w-]{2,}")
+TASK_ID = re.compile(r"[FR]\d{3,}")
+IGNORED = {"the", "for", "and", "with", "feature", "support", "request", "http"}
+
+
+def words(text):
+    """The words of a name, lower case: order-app, OrderLine and order_line all hold order."""
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text))
+    return [word.lower() for word in re.findall(r"[^\W_]+", text)]
+
+
+def request_terms(spec, limit=TERMS):
+    """The words of the request in order of first use. A compound name also gives its parts, so that
+    order-app and OrderService both find order. A task ID is no word of the request."""
+    terms = []
+    for word in WORD.findall(spec):
+        if TASK_ID.fullmatch(word):
+            continue
+        parts = words(word)
+        for term in (word.lower(), *(parts if len(parts) > 1 else ())):
+            if len(term) >= 3 and term not in IGNORED and term not in terms:
+                terms.append(term)
+    return terms[:limit]
+
+
+def _plain(word):
+    """A word without its plural ending."""
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") and not word.endswith("ss") and len(word) > 3 else word
+
+
+def _same(term, word):
+    """Whether a request word and a word of a name are the same word: equal but for the plural, or one a
+    short ending longer than the other, as refund and refunded. A compound such as order-app is no word."""
+    term, word = _plain(term), _plain(word)
+    if term == word:
+        return True
+    short, long = sorted((term, word), key=len)
+    return len(short) >= 4 and long.isalnum() and long.startswith(short) and len(long) - len(short) <= 4
+
+
+class NameScores:
+    """How many request words each file has in its name and in the folders above it.
+
+    The words of all names are few compared with the files, so each word and each folder is judged once.
+    """
+
+    def __init__(self, terms):
+        self.terms = terms
+        self._word, self._name, self._folder = {}, {}, {}
+
+    def _matching(self, word):
+        if word not in self._word:
+            self._word[word] = frozenset(term for term in self.terms if _same(term, word))
+        return self._word[word]
+
+    def _held(self, text):
+        """The request words one name holds: as one of its words, as the whole name, or, for a word of five
+        letters or more, inside a name written without separators, as status in livestatus."""
+        if text not in self._name:
+            parts = words(text)
+            held = set().union(*map(self._matching, parts)) if parts else set()
+            lower = text.lower()
+            whole = {lower, "".join(parts)}
+            self._name[text] = frozenset(held | {term for term in self.terms
+                                                 if term in whole or (len(term) >= 5 and term in lower)})
+        return self._name[text]
+
+    def name(self, path):
+        return len(self._held(source_links.stem(path)))
+
+    def folders(self, path):
+        folder = posixpath.dirname(path)
+        if folder not in self._folder:
+            held = set()
+            for part in folder.split("/"):
+                held |= self._held(part)
+            self._folder[folder] = len(held)
+        return self._folder[folder]
 
 
 def _ranked_tests(root, cfg, code, matches, terms):
@@ -31,12 +123,12 @@ def _ranked_tests(root, cfg, code, matches, terms):
         except (Blocked, OSError):
             continue
         held[path] = {term for term in terms if re.search(r"\b" + re.escape(term) + r"\b", text, re.I)}
-    frequency = {term: sum(term in words for words in held.values()) for term in terms}
+    frequency = {term: sum(term in found for found in held.values()) for term in terms}
     scored = []
-    for path, words in held.items():
+    for path, found in held.items():
         if cfg["file_rules"].category(path) != "test":
             continue
-        score = math.fsum(math.log(1 + len(code) / frequency[term]) for term in terms if term in words)
+        score = math.fsum(math.log(1 + len(code) / frequency[term]) for term in terms if term in found)
         if score > 0:
             scored.append((-score, path))
     return [path for _, path in sorted(scored)]
@@ -56,7 +148,7 @@ def _search_batches(code):
         yield batch
 
 
-def _search(root, code, pattern):
+def _search(root, code, pattern, *, ignore_case=True):
     deadline = time.monotonic() + 15
     hits = set()
     for batch in _search_batches(code):
@@ -64,14 +156,74 @@ def _search(root, code, pattern):
         if remaining <= 0:
             return None
         try:
-            result = subprocess.run(["rg", "-il", "-m", "3", "-e", pattern, "--", *batch], cwd=root,
-                                    capture_output=True, text=True, timeout=remaining)
+            result = subprocess.run(["rg", "-il" if ignore_case else "-l", "-m", "3", "-e", pattern, "--", *batch],
+                                    cwd=root, capture_output=True, text=True, timeout=remaining)
         except (OSError, subprocess.TimeoutExpired):
             return None
         if result.returncode not in (0, 1):
             return None
         hits.update(set(batch).intersection(result.stdout.splitlines()))
     return hits
+
+
+def _text(root, path):
+    """At most source_links.READ_LIMIT bytes of a regular file as text, or None."""
+    try:
+        listed = root / path
+        if listed.is_symlink() or not listed.is_file():
+            return None
+        with safe_path(root, path).open("rb") as source:
+            return source.read(source_links.READ_LIMIT).decode(errors="replace")
+    except (Blocked, OSError):
+        return None
+
+
+def _links(root, cfg, code, core, rank, searching):
+    """The links around the files that matched by name: ({(source, target): kind}, [files of the second step])."""
+    if not core:
+        return {}, []
+    index = source_links.stem_index(code)
+
+    def named(names):
+        if not searching:
+            return None
+        return _search(root, code, r"\b(?:" + "|".join(map(re.escape, names)) + r")\b", ignore_case=False)
+
+    return source_links.neighbourhood(core, index, lambda path: _text(root, path), named, rank,
+                                      lambda path: cfg["file_rules"].category(path) != "test")
+
+
+def _shown(path):
+    """Whether a path can stand on a line of its own in the evidence."""
+    return path.isprintable() and len(path.encode()) <= 128 and redact(path) == path
+
+
+def _excerpt(lines, terms):
+    """The three lines that hold most request words, each with the line before and after it."""
+    held = {}
+    for number, line in enumerate(lines):
+        count = sum(bool(re.search(r"\b" + re.escape(term) + r"\b", line, re.I)) for term in terms)
+        if count:
+            held[number] = count
+    chosen = sorted(sorted(held, key=lambda number: (-held[number], number))[:3])
+    ranges = sorted({j for i in chosen for j in range(max(0, i - 1), min(len(lines), i + 2))})
+    return "\n".join(f"{j + 1}: {lines[j][:240]}" for j in ranges)
+
+
+def listed_paths(evidence):
+    """The paths discovery names in its lists of leads, in the order of the text. For callers that choose
+    what else belongs to a request, such as repository lessons: the lists are leads, never permissions."""
+    found = []
+    for block in evidence.split("\n\n"):
+        lines = block.splitlines()
+        if not lines:
+            continue
+        if lines[0] in (LINKED_HEADING, TESTS_HEADING):
+            found += [line.split(" · ", 1)[0] for line in lines[1:]]
+        elif lines[0].startswith("Vertical examples"):
+            found += [line.split(": ", 1)[1].split(" · ", 1)[0] for line in lines[1:]
+                      if ": " in line and not line.startswith("No eligible")]
+    return list(dict.fromkeys(found))
 
 
 def discovery(root, cfg, task, spec):
@@ -86,33 +238,63 @@ def discovery(root, cfg, task, spec):
                 code.append(path)
             except (Blocked, OSError):
                 continue
-    terms = list(dict.fromkeys(word.lower() for word in re.findall(r"[A-Za-z][\w-]{2,}", spec)
-                              if word.lower() not in {"the", "for", "and", "with", "feature", "support", "request", "http"}))
-    terms = terms[:14]
+
+    def is_test(path):
+        return cfg["file_rules"].category(path) == "test"
+
+    terms = request_terms(spec)
+    searching = bool(code and shutil.which("rg"))
     hits = None
-    if terms and code and shutil.which("rg"):
+    if terms and searching:
         pattern = "|".join(r"\b" + re.escape(word) + r"\b" for word in terms)
         hits = _search(root, code, pattern)
     matches = hits or set()
-    ranked = sorted(code, key=lambda p: (
-        -sum(word in Path(p).stem.lower() for word in terms), p not in matches, p))
-    candidates = hits if hits is not None else [p for p in code if cfg["file_rules"].category(p) == "test"]
-    ranked_tests = _ranked_tests(root, cfg, code, candidates, terms) if terms else []
+    scores = NameScores(terms)
+
+    def by_name(path):
+        # A folder the request names, such as a module, comes before a second request word in the file name:
+        # two modules can hold classes of the same name, and the request says which one it means.
+        return -scores.folders(path), -scores.name(path), path not in matches, path
+
+    named = [p for p in code if scores.name(p) and not is_test(p)]
+    # Links are followed from the files in the folder the request names, when it names one.
+    focus = max((scores.folders(p) for p in named), default=0)
+    core = sorted((p for p in named if scores.folders(p) == focus), key=by_name)[:CORE]
+    edges, first = _links(root, cfg, code, core, by_name, searching)
+    weight = source_links.weights(edges, core, first)
+    # Files tied to the request by a name or a link come first. Among the rest only the search tells them apart.
+    ranked = sorted(code, key=lambda p: (not (scores.name(p) or weight.get(p)), -scores.folders(p), -scores.name(p),
+                                         -weight.get(p, 0), p not in matches, p))
+    candidates = hits if hits is not None else [p for p in code if is_test(p)]
+    worded = _ranked_tests(root, cfg, code, candidates, terms) if terms else []
+    # A test that names a followed file is tied to the request by the source; one that only holds request
+    # words is not. Two places go to linked tests, and the tests ranked by their words keep the rest.
+    place = {path: number for number, path in enumerate(worded)}
+    linked_tests = sorted((p for p in weight if is_test(p)),
+                          key=lambda p: (-weight[p], place.get(p, len(worded)), p))
+    ranked_tests = list(dict.fromkeys([*linked_tests[:2], *worded, *linked_tests[2:]]))
     paths = ranked[:8]
     if matches or ranked_tests:
         chosen = ranked_tests[:4]
-        fill = [p for p in ranked if cfg["file_rules"].category(p) != "test"][:8 - len(chosen)]
+        fill = [p for p in ranked if not is_test(p)][:8 - len(chosen)]
         paths = chosen + fill
     excerpts = []
     tracked = {os.fsdecode(p) for p in git_read(root, "ls-files", "-z", "--cached").split(b"\0") if p}
-    vertical = vertical_examples(root, cfg, names, spec, tracked)
+    # The request may name the feature in another language than the code. The files it led to name it too.
+    led = " ".join(source_links.stem(p) for p in paths if scores.name(p) or weight.get(p))
+    vertical = vertical_examples(root, cfg, names, f"{spec}\n{led}", tracked)
     if vertical:
         excerpts.append("Vertical examples (untrusted, unapproved)\n" + "\n".join(vertical))
+    followed = [*core, *first]
+    linked = [p for p in sorted(weight, key=lambda p: (-weight[p], by_name(p)))
+              if p not in paths and _shown(p)][:LINKED]
+    if linked:
+        excerpts.append(LINKED_HEADING + "\n" + "\n".join(
+            f"{p} · {source_links.reasons(p, edges, followed)}" for p in linked))
     # Keep the eight excerpt slots. Offer more paths to inspect without granting write access.
-    extra = [p for p in ranked_tests[:16] if p not in paths and p.isprintable()
-             and len(p.encode()) <= 128 and redact(p) == p]
+    extra = [p for p in ranked_tests[:16] if p not in paths and p not in linked and _shown(p)]
     if extra:
-        excerpts.append("Other matching tests to inspect (unapproved)\n" + "\n".join(extra))
+        excerpts.append(TESTS_HEADING + "\n" + "\n".join(extra))
     for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".verrun/BACKLOG.md", *paths]:
         source = safe_path(root, path)
         if not source.is_file():
@@ -120,11 +302,7 @@ def discovery(root, cfg, task, spec):
         lines = source.read_text(errors="replace").splitlines()
         if path == ".verrun/BACKLOG.md":
             lines = [line for line in lines if line.startswith("## R")]
-        hits = [i for i, line in enumerate(lines)
-                if any(re.search(r"\b" + re.escape(term) + r"\b", line, re.I) for term in terms)]
-        if hits:
-            ranges = sorted({j for i in hits[:3] for j in range(max(0, i-1), min(len(lines), i+2))})
-            snippet = "\n".join(f"{j+1}: {lines[j][:240]}" for j in ranges)
+        if snippet := _excerpt(lines, terms):
             excerpts.append(f"{path}\n{snippet}")
     status = git_read(root, "status", "--short", "--", *paths, "README.md", "CHANGELOG.md").decode().strip()
     history = git_read(root, "log", "-4", "--format=%h %s", "--", *paths).decode().strip() if paths else ""
