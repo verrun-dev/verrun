@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_auto_run as automatic
 import test_commit as committing
-from verrun import commit, main as app, precheck, suggest
+from verrun import commit, delivery, main as app, precheck, suggest
 
 
 class StartupCommitBlockerTest(automatic.AutoRun):
@@ -28,7 +28,7 @@ class StartupCommitBlockerTest(automatic.AutoRun):
         self.assertEqual(code, app.STOPPED, output)
         self.assertEqual(self.providers.seen, [], "no model call may start before owner chooses")
         self.assertIn("AGENTS.md", output)
-        self.assertIn(commit.startup_commit_command(["AGENTS.md"]), output)
+        self.assertIn(delivery.commit_command(["AGENTS.md"]), output)
         self.assertFalse(self.committed())
 
     def test_suggested_startup_commit_command_commits_all_ten_files_with_spaces_and_preserves_unrelated_staged_file(self):

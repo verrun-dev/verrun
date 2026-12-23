@@ -57,4 +57,4 @@ own outputs and keep tracked inputs outside those paths. Test every match and re
 - The Yarn Classic starter uses `--pure-lockfile`. Commit `yarn.lock` and run `verrun init --review-checks`
   for `--frozen-lockfile`. Berry uses `--immutable` and preserves tracked Zero-Installs archives.
 - See `tests/test_technologies.py` for the TECHNOLOGIES.md contract and `tests/test_external_proposals.py`
-  for an example distribution and synthetic worker tests.
+  for an example distribution and synthetic worker tests. For a report format, selector kind or build profile, see [where to start](plugin-quickstart.md#6-where-to-start-when-extending-the-engine).

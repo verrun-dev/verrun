@@ -4,6 +4,7 @@ from .core import assigned_role, profile, project_document
 from . import lesson_review, openapi, progress, prompts
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
+from .test_selectors import refine_selectors
 
 PLAN_STAGES = {"plan", "consolidate"}
 
@@ -91,19 +92,9 @@ class PromptContext:
         planned = [name for name in pipelines if self.cfg["pipelines"][name].get("plan", True)]
         unplanned = "".join(self.wording("refine-unplanned", name=name) + " "
                             for name in pipelines if name not in planned)
-        red = self.cfg["quality"]["red"]
-        selector = red.get("selector_kind", "legacy")
-        guidance = ("the exact repository-relative path of one approved test file"
-                    if selector == "file_path" else
-                    "the Python test module name (one approved test file, dotted module or unique file stem)"
-                    if selector == "python_module" else
-                    f"the name the test report gives the suite of the new tests" +
-                    (f" ({red['suite']})" if "suite" in red else "") +
-                    ", never a file path, and the name of one test file without its extension is one of its dot-separated parts")
+        red_selector, red_update_selector = refine_selectors(self.cfg["quality"]["red"])
         return self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
-                            red_selector=guidance,
-                            red_update_selector="the exact path of its file" if selector == "file_path"
-                                                else "the suite of its file",
+                            red_selector=red_selector, red_update_selector=red_update_selector,
                             marker=f"[{self.task['id']} regression]", **self.scope_wording())
 
     def scope_wording(self):

@@ -17,6 +17,7 @@ from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .build_profiles import BUILD_TOOLS
 from .provider_contract import CLI_INTERFACES, valid_local, valid_model
+from .test_selectors import SELECTOR_KINDS
 
 
 class VerrunError(Exception):
@@ -268,8 +269,7 @@ def quality_checks(quality):
     require(strings(red.get("failure_types", [])) and type(red.get("exit_code", 1)) is int and red.get("exit_code", 1) > 0,
             "red: failure_types lists the failure types that count, exit_code is the code a failed test run ends with")
     # What the models are told about this project's tests: one short line each, part of the approved policy.
-    require(red.get("selector_kind", "legacy") in {"legacy", "jvm_class", "python_module", "file_path"},
-            "red: invalid selector_kind")
+    require(red.get("selector_kind", "legacy") in SELECTOR_KINDS, "red: invalid selector_kind")
     require(red.get("failure_text", "attribute") in FAILURE_TEXTS,
             "red: failure_text is " + " or ".join(FAILURE_TEXTS))
     require(red.get("report_identity", "default") in REPORT_IDENTITIES,

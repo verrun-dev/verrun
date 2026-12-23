@@ -12,6 +12,7 @@ from .core import derived_owner, require_sources_outside_build_folders, writer_e
 from .quality import Quality, ignore_build_outputs, red_file, red_file_new, required
 from .providers import redact
 from .rules import OWNER
+from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
 BUILTIN_GREEN = Quality.green
@@ -548,7 +549,7 @@ class Verification:
                 file = safe_path(source, path)
                 if not file.is_file():
                     return None, None
-                return (path if self.task.get("red_selector_kind") == "file_path"
+                return (path if SELECTOR_KINDS[self.task.get("red_selector_kind", "legacy")].is_path
                         else declared_suite(source, path) or file.stem), "file"
         except (OSError, UnicodeError, VerrunError):
             return None, None

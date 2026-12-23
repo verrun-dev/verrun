@@ -18,6 +18,7 @@ from .core import (Blocked, atomic_write, build_output, enumerate_source, git_re
                    sha, write_json)
 from .providers import redact
 from .quality import red_file, selector_file
+from .test_selectors import SELECTOR_KINDS, selector_kind, valid_selector
 
 
 KINDS = {"feature", "bug", "improvement", "security", "refactor", "docs"}
@@ -477,7 +478,7 @@ def plain_path(path):
 
 
 def allows_multiple_test_folders(quality):
-    return not quality.get("modules") and quality.get("red", {}).get("selector_kind") == "file_path"
+    return not quality.get("modules") and selector_kind(quality.get("red", {})).is_path
 
 
 def production(cfg, path):
@@ -553,8 +554,7 @@ def validate_scope(root, cfg, detail):
     red = detail["verification"] == "red"
     if red or (detail["verification"] == "preserve" and suite is not None):
         label = "RED" if red else "A characterisation suite"
-        valid = isinstance(suite, str) and (suite in tests if kind == "file_path"
-                                            else re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]+", suite))
+        valid = valid_selector(suite, tests, kind)
         if allows_multiple_test_folders(cfg["quality"]):
             require(valid, f"{label} requires the path of one approved test file")
         else:
@@ -564,7 +564,7 @@ def validate_scope(root, cfg, detail):
         held = red_file(tests, suite, kind)
         declared = declared_suite(root, held)
         label = "RED" if red else "Characterisation"
-        require(kind not in {"legacy", "jvm_class"} or declared is None or suite == declared,
+        require(not SELECTOR_KINDS[kind].declared_name or declared is None or suite == declared,
                 f"{label} suite must be the full name of the test suite: {declared}")
 
 

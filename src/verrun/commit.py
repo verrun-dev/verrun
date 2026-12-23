@@ -10,7 +10,6 @@ This module is part of the guarded import closure because reverify relies on com
 import hashlib
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -281,32 +280,6 @@ def header(kind, names, title, room=72, project="", *, rules=None):
     if len(start + title) > room:
         title = title[:room - len(start) - 1].rsplit(" ", 1)[0] + "…"
     return start + title
-
-
-def startup_blockers(root, cfg, task_id=None):
-    """Source files or Git state that prevent a verified local branch commit from this working tree."""
-    try:
-        base = identity(root, cfg)
-    except (VerrunError, OSError, subprocess.SubprocessError):
-        return None
-    if not base.get("commit"):
-        return {"unborn_head": True, "files": sorted(base.get("manifest") or ()), "branch_conflict": None}
-    changed = uncommitted(root, cfg, base)
-    conflict = None
-    if task_id:
-        name = branch(task_id)
-        if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode == 0:
-            conflict = name
-    if not changed and not conflict:
-        return None
-    return {"unborn_head": False, "files": changed, "branch_conflict": conflict}
-
-
-def startup_commit_command(files):
-    """Shell command that stages and commits only the blocking workspace files, leaving other staged files untouched."""
-    quoted = " ".join(shlex.quote(path) for path in files)
-    return (f"git --literal-pathspecs add -A -- {quoted} && "
-            f'git --literal-pathspecs commit -m "chore: Commit project setup" --only -- {quoted}')
 
 
 def blocker_summary(blockers, *, limit=5):

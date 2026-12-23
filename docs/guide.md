@@ -730,6 +730,7 @@ Provider scope and availability are verified with their official CLI capabilitie
 - **Code:** the task's base commit, the policy hash its approvals bind, prompt files included, and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
 - **Time:** active time, summed model time, the current approval wait and the total time spent at extra-call questions. Time between terminal sessions, including the wait for scope, plan and final approvals, is not measured.
 - **Model calls:** actual calls per stage and role, failed attempts included. Reused results and build checks are listed separately and never count as calls. Corrections are counted on their own.
+- **Before the first call:** how often a run stopped because no verified local commit was possible, by what the check found (`benchmark.delivery_stops`: blocked or unknown), and whether the refinement reused a recorded suggestion or why not (`benchmark.suggest_reuse`). A task that recorded neither has `null` and no line. These are not counted as interventions in `report --stats`.
 - **Tokens:** usage grouped by provider (`benchmark.tokens`) and by role (`benchmark.tokens_by_role`). Both views cover the same calls. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each row shows how many calls reported usage.
 - **Files:** the unique files of the final candidate diff, by production, tests, documentation and other.
 

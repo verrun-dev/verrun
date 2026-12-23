@@ -49,6 +49,13 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(ui.fmt_path(path, home="/home/owner", max_dir=None), path)
         self.assertEqual(ui.fmt_path("/home/owner2/bin/agy", home="/home/owner"), "/home/owner2/bin/agy")
 
+    def test_a_path_is_shown_as_it_is_where_the_system_names_no_home_directory(self):
+        # An isolated build has no HOME and cannot read the user record: Path.home() raises there.
+        with patch.object(ui.Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            self.assertEqual(ui.fmt_path(".verrun/verrun.toml"), ".verrun/verrun.toml")
+            self.assertEqual(ui.fmt_path("/opt/tools/bin/claude"), "/opt/tools/bin/claude")
+        self.assertEqual(ui.fmt_path("/home/owner/bin/agy", home="/home/owner"), "~/bin/agy")
+
     def test_roles_wrap_at_the_assignment_column_without_splitting_words(self):
         roles = {"codex": ["developer", "orchestrator", "planner", "refiner"],
                  "claude": ["architect", "code_reviewer", "security_reviewer"],

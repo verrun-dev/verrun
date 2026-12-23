@@ -124,8 +124,11 @@ def fmt_path(path, *, home=None, max_dir=36):
     """Shorten binary directories on screen. max_dir=None keeps the full absolute path."""
     text = progress.printable(str(path))
     if max_dir is not None:
-        prefix = str(Path.home() if home is None else home).rstrip("/") + "/"
-        if text.startswith(prefix):
+        try:
+            prefix = str(Path.home() if home is None else home).rstrip("/") + "/"
+        except RuntimeError:  # no HOME and no user record, as in an isolated build: the path is shown as it is
+            prefix = None
+        if prefix and text.startswith(prefix):
             text = "~/" + text[len(prefix):]
     directory, slash, filename = text.rpartition("/")
     if max_dir is not None and len(directory + slash) > max_dir:

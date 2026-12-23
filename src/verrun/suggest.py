@@ -24,6 +24,7 @@ from .metrics import engine_identity
 from .provider_adapters.local import matches, unique
 from .providers import NAMES, ProcessFailure, effort_of, redact
 from .rules import validate_findings
+from .test_selectors import suggest_selector
 from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
 
 FOLDER = "suggest"  # in the local directory: its result.json files are where the quota of every call is read
@@ -474,8 +475,7 @@ def search(root, cfg, local, providers, kind, scope):
     ready = delivery.readiness(root, cfg)
     blockers = ready["blockers"]
     red = cfg["quality"].get("red", {})
-    selector = ("the repository-relative test file path" if red.get("selector_kind") == "file_path"
-                else red.get("suite", "the configured RED suite name"))
+    selector = suggest_selector(red)
     pipeline_policy = [prompts.fill("refine-unplanned", name=name)
                        for name, pipeline in cfg["pipelines"].items() if not pipeline.get("plan", True)]
     prompt = (prompt_for(root, cfg, local, kind, folder) + "\n\n" + ANALYSIS_GUIDANCE

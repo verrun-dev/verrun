@@ -143,6 +143,22 @@ def files(found, changes, rules):
             "paths": {kind: sorted(names) for kind, names in paths.items()}}
 
 
+def delivery_stops(data):
+    """How often a run stopped before a model call because no verified local commit could be made, by the state
+    the check found. None when nothing was recorded, as in every task of an older engine."""
+    stops = data.get("delivery_stops")
+    states = [stop.get("state") for stop in stops if isinstance(stop, dict)] if isinstance(stops, list) else []
+    return {"total": len(states), "blocked": states.count("blocked"), "unknown": states.count("unknown")} if states else None
+
+
+def suggest_reuse(data):
+    """Whether the refinement reused a recorded suggestion, or the code of why not. None when nothing was recorded."""
+    found = data.get("suggest_reuse")
+    if not isinstance(found, dict) or not isinstance(found.get("reused"), bool):
+        return None
+    return {"reused": found["reused"], "record": found.get("record"), "reason": found.get("reason")}
+
+
 def benchmark(data, timing, found, rules, changes=None):
     """The measurements of one task as plain data, for report --json and the report's text.
 
@@ -177,6 +193,8 @@ def benchmark(data, timing, found, rules, changes=None):
                   "reused_checks": sum(item.startswith("check:") for item in reused),
                   "corrections": data.get("corrections", 0), "test_corrections": data.get("red_corrections", 0),
                   "steps": list(steps.values())},
+        "delivery_stops": delivery_stops(data),
+        "suggest_reuse": suggest_reuse(data),
         "tokens": tokens(runs),
         "tokens_by_role": tokens(runs, "role"),
         "files": files(found, changes, rules),
@@ -189,6 +207,20 @@ def seconds_text(value):
 
 def count_text(value):
     return "not measured" if value is None else f"{value:,}".replace(",", " ")
+
+
+def start_lines(result):
+    """What happened before the first model call of a run. A task that recorded none of it gets no line."""
+    lines = []
+    if stops := result["delivery_stops"]:
+        lines.append(f"- Stopped before a model call, no verified local commit possible: {stops['total']} "
+                     f"({stops['blocked']} blocked, {stops['unknown']} unknown)")
+    if reuse := result["suggest_reuse"]:
+        from .suggest import REUSE_REASONS  # suggest imports this module
+        lines.append(f"- Recorded suggestion: reused for the refinement, no model call · `{reuse['record']}`"
+                     if reuse["reused"] else "- Recorded suggestion: not reused, "
+                     + REUSE_REASONS.get(reuse["reason"], "the reason is not known to this version"))
+    return lines
 
 
 def benchmark_lines(result, unmeasured="no candidate yet"):
@@ -205,7 +237,8 @@ def benchmark_lines(result, unmeasured="no candidate yet"):
              "not measured",
              f"- Model calls: {calls['total']}, {calls['failed']} failed · {calls['reused_results']} saved results "
              f"and {calls['reused_checks']} build checks reused, not counted · corrections {calls['corrections']}, "
-             f"test corrections {calls['test_corrections']}"]
+             f"test corrections {calls['test_corrections']}",
+             *start_lines(result)]
     if calls["steps"]:
         lines += ["", "| Stage | Role | Calls | Failed | Seconds |", "| --- | --- | ---: | ---: | ---: |"]
         lines += [f"| {s['stage']} | {s['role']} | {s['calls']} | {s['failed']} | {s['seconds']:.1f} |"

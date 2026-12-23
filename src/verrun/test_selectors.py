@@ -1,5 +1,59 @@
-"""Pure rules mapping reported test suites and failures to approved test files and selectors."""
+"""Pure rules mapping reported test suites and failures to approved test files and selectors.
+
+SELECTOR_KINDS is the one list of the [quality.red] selector kinds. A kind is its entry there and its matching in
+selector_file, failure_in_file and selected_failure below. Technology modules name a kind as data and add none."""
+from dataclasses import dataclass
 from pathlib import Path
+import re
+
+
+@dataclass(frozen=True)
+class SelectorKind:
+    """What a task's red_suite is in a project of one kind, and how the models are told."""
+    refine: str                  # what red_suite is, in the refine prompt; {hint} is [quality.red] suite, when set
+    refine_update: str           # what red_suite is there when an approved line change is the RED proof
+    suggest: str = ""            # the selector in the suggest prompt; empty: [quality.red] suite
+    is_path: bool = False        # the selector is the repository path of the test file, else a dotted name
+    declared_name: bool = False  # a test file that declares a package is named in full: its package and its stem
+
+
+SUITE_NAME = ("the name the test report gives the suite of the new tests{hint}, never a file path, and the name of "
+              "one test file without its extension is one of its dot-separated parts")
+SELECTOR_KINDS = {
+    "legacy": SelectorKind(SUITE_NAME, "the suite of its file", declared_name=True),
+    "jvm_class": SelectorKind(SUITE_NAME, "the suite of its file", declared_name=True),
+    "python_module": SelectorKind(
+        "the Python test module name (one approved test file, dotted module or unique file stem)",
+        "the suite of its file"),
+    "file_path": SelectorKind(
+        "the exact repository-relative path of one approved test file", "the exact path of its file",
+        suggest="the repository-relative test file path", is_path=True),
+}
+DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]+")
+
+
+def selector_kind(red):
+    """The kind of a [quality.red] table. A project that names none is legacy."""
+    return SELECTOR_KINDS[red.get("selector_kind", "legacy")]
+
+
+def refine_selectors(red):
+    """What the refine prompt says red_suite is, and what it is when an approved line change is the RED proof."""
+    kind = selector_kind(red)
+    hint = f" ({red['suite']})" if "suite" in red else ""
+    return kind.refine.replace("{hint}", hint), kind.refine_update
+
+
+def suggest_selector(red):
+    """What the suggest prompt says the RED selector is."""
+    return selector_kind(red).suggest or red.get("suite", "the configured RED suite name")
+
+
+def valid_selector(selector, test_files, kind):
+    """Whether a refiner's red_suite has the form of the kind: the path of an approved test file, or a dotted name."""
+    if not isinstance(selector, str):
+        return False
+    return selector in test_files if SELECTOR_KINDS[kind].is_path else bool(DOTTED_NAME.fullmatch(selector))
 
 
 def belongs(suite, path, module=None):

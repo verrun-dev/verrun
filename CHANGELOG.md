@@ -8,6 +8,11 @@
 - `suggest` says "clean working tree" only when the whole workspace is clean, names the folder when `--path` limited the search, and reports when the local-commit check could not be made.
 - When a recorded suggestion holds a task's request and is not reused, `refine` now says why (for example an empty analysis, a title over 60 characters or a changed source) and stores the reason in the task state. The refiner then gets the suggestion's checked evidence as untrusted leads, never as scope.
 - `suggest` asks for titles of at most 60 characters, the limit a task title already had, so that a suggestion with a completed analysis is not refused over its title.
+- `verrun report` shows how often a run stopped before a model call because no verified local commit was possible, and whether the refinement reused a recorded suggestion or why not. `report --json` has the same values as `benchmark.delivery_stops` and `benchmark.suggest_reuse`.
+- A path is shown as it is where the system names no home directory, as in an isolated build with no `HOME`. Before, shortening the path stopped the command with "Could not determine home directory".
+- The RED selector kinds are defined in one place in the engine; behaviour, prompts and messages are unchanged. `docs/plugin-quickstart.md` says where to start when extending the engine with a technology, report format, selector kind or build profile.
+
+**Upgrading:** guarded modules changed (`core.py`, `intake.py`, `test_selectors.py`, `commit.py`, `ui.py`), so every open task needs `verrun approve ID --baseline` once. No prompt changed.
 
 ## 0.2.1 (preview), 2026-12-22
 

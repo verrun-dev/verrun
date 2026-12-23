@@ -1,6 +1,6 @@
 # Technology Plugin & Onboarding Quickstart
 
-> **Version note:** Features described here—including `VERRUN_TECHNOLOGIES`, Go/C#/Rust proposals, npm/pnpm proposals, `Context only` recovery, and safe multi-match / package-manager migration in `verrun init --review-checks`—are on `main` (ahead of the released `0.1.7` preview).
+> **Version note:** Features described here—including `VERRUN_TECHNOLOGIES`, Go/C#/Rust proposals, npm/pnpm proposals, `Context only` recovery, and safe multi-match / package-manager migration in `verrun init --review-checks`—are released in the `0.2.0` preview and later.
 
 Verrun separates **proposal discovery** (`verrun init` and `verrun init --review-checks`) from **runtime verification** (`RED` and `GREEN`). A technology plugin never judges a build or overrides policy: it inspects repository paths and files in an isolated worker process and proposes a declarative `.verrun/verrun.toml` (`[quality]`, `[workspace]`, and `[classification]`) that the controller validates before asking the owner.
 
@@ -149,3 +149,36 @@ The full offline user journey—covering a single-file technology module, an all
 ```sh
 python3 -B src/verrun/unittest_junit.py --output build/plugin-ux.xml --path src tests/test_plugin_onboarding_ux.py
 ```
+
+---
+
+## 6. Where to start when extending the engine
+
+A technology module proposes settings as data. What those settings can say is decided by closed tables in the
+engine, and each table has one home:
+
+| To add | Edit | Tests to extend |
+| --- | --- | --- |
+| A technology proposal | One new module `src/verrun/technologies/<name>.py` with `ORDER` and `recognise`. Shared code goes in `src/verrun/proposal_common.py` or a private `_<family>.py` beside the module. Discovery finds the module: there is no list to register it in. | A test file of its own, such as `tests/test_go_plugin.py`. `tests/test_technologies.py` already checks every module in the package. |
+| A report format | A reader `src/verrun/evidence/<format>.py` whose `parse(data, *, module="")` returns a `ReportEvidence`. Then, in `src/verrun/evidence/__init__.py`, its name and file suffixes in `REPORT_SUFFIXES` and its branch in `parser_for`. A setting only that format has, as `source_prefix` for `go_json`, is also a key and a check in `src/verrun/core.py`. Describe it in [evidence-formats.md](evidence-formats.md). | `tests/test_evidence_contract.py` |
+| A selector kind | `src/verrun/test_selectors.py` only: an entry in `SELECTOR_KINDS` (what the models are told a selector is, and whether it is a file path or a declared suite name) and its matching in `selector_file`, `failure_in_file` and `selected_failure`. Add the name to the `selector_kind` row of [guide.md](guide.md). | `tests/test_selector_kinds.py`, `tests/test_selectors.py` |
+| A build profile or build diagnostic | `src/verrun/build_profiles.py`: a `BuildProfile` in `PROFILES` under the program's file name. Its `environment_error` is the output pattern that marks a failure of the environment; another way to pick the lines shown from a failed build is a branch in `BuildProfile.summary`. A name for `uses` is an entry in `BUILD_TOOLS`. | `tests/test_build_profiles.py`, and a test of the diagnosis such as `tests/test_dotnet_environment.py` |
+
+`src/verrun/core.py` validates `selector_kind`, `report_format` and `uses` against those tables, and
+`src/verrun/plugin_contract.py` loads every proposal through the same validation, so a technology cannot name a
+kind, format or build tool the engine does not define.
+
+The core keeps the rest and no technology module takes part in it:
+
+- **Safety rules:** which files a task may read and write (`src/verrun/rules.py`, `src/verrun/intake.py`,
+  `src/verrun/classification.py`) and what a technology module may import or call
+  (`check_source` in `src/verrun/technologies/__init__.py`).
+- **Process execution:** which commands start, with which permit, environment and isolation
+  (`src/verrun/build_execution.py`, `src/verrun/quality.py`, `run_process` in `src/verrun/providers.py`).
+- **Approval:** what a person approves and when an approval no longer holds (`src/verrun/rules.py`). Every engine
+  file named in this section, other than a technology module, is a guarded source hashed into each approval
+  (`guarded_sources` in `src/verrun/rules.py`): installing an engine that changed one means open tasks are
+  approved again.
+- **Evidence binding:** whether a run is RED or GREEN, read from the declared reports and bound to the approved
+  test files (`src/verrun/quality.py`, `src/verrun/test_selectors.py`, `src/verrun/evidence/`), and whether a
+  saved result still counts for this policy and parent commit (`src/verrun/checkpoints.py`).
