@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.
+
 - Test writers get a bounded map of approved tests, configured modules, selectors and nearby examples from the approved context. No extra source scan or extension of the write scope.
 
 - A bounded low-risk automatic run can send the exact same failing RED assertions back to the implementation writer once before full GREEN. Other focused failures still stop for inspection.

@@ -26,6 +26,7 @@ from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, git_environment, init_choice, load_config, require,
                    safe_path, write_json)
 from .display import Display
+from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
                          override_lines, starter_text, untouched, used_providers, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
@@ -56,14 +57,6 @@ SCHEMA = {"type": "object", "additionalProperties": False,
           "properties": {"readme": {"type": ["string", "null"]}, "agents": {"type": ["string", "null"]}},
           "required": ["readme", "agents"]}
 
-# What discovery never reads: Git's own data, personal Verrun settings and state, secrets, build output, caches.
-SKIPPED_FOLDERS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".nox",
-                   ".mypy_cache", ".pytest_cache", ".ruff_cache", ".gradle", ".idea", ".vscode", "target", "build",
-                   "dist", "out", "coverage", "htmlcov", ".next", ".cache", ".eggs"}
-SECRET = re.compile(r"(^\.env|credential|secret|password|token|\.(pem|key|p12|pfx|keystore|jks|der|crt)$"
-                    r"|^id_(rsa|dsa|ecdsa|ed25519)|^\.(netrc|npmrc|pypirc)$)", re.I)
-BINARY = re.compile(r"\.(png|jpe?g|gif|ico|pdf|zip|gz|tgz|bz2|xz|7z|jar|war|class|pyc|pyo|so|dylib|dll|exe|bin|"
-                    r"woff2?|ttf|otf|mp[34]|mov|sqlite|db|lock)$", re.I)
 BUILD_FILES = {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt", "Pipfile",
                "tox.ini", "noxfile.py", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
                "settings.gradle.kts", "package.json", "Cargo.toml", "go.mod", "Makefile", "CMakeLists.txt",
@@ -73,8 +66,6 @@ LANGUAGES = {".py": "Python", ".kt": "Kotlin", ".kts": "Kotlin", ".java": "Java"
              ".cs": "C#", ".rb": "Ruby", ".php": "PHP", ".scala": "Scala", ".swift": "Swift", ".c": "C",
              ".h": "C", ".cpp": "C++", ".hpp": "C++", ".sh": "Shell"}
 TEST_NAME = re.compile(r"(^test_.*\.py$|_test\.(py|go)$|Tests?\.(kt|java|cs|scala)$|\.(test|spec)\.[jt]sx?$)")
-LIMITS = {"names": 5000, "file": 8192, "document": 16384, "total": 49152,
-          "build": 6, "ci": 4, "tests": 4, "sources": 6}
 
 
 def git(root, *args, check=True):
@@ -385,18 +376,6 @@ def offer_checks(root, ask, out, accept=False):
 
 # ---------------------------------------------------------------- discovery
 
-def readable(name):
-    # Only this project test configuration is readable inside the hidden folder.
-    if name == ".config/nextest.toml":
-        return True
-    parts = name.split("/")
-    # Verrun's own files are not what the project is about, and init writes some of them itself.
-    return not (any(part in SKIPPED_FOLDERS for part in parts[:-1]) or any(SECRET.search(part) for part in parts)
-                or name.startswith(".verrun/") or BINARY.search(name)
-                or any(part.startswith(".") and part not in {".github", ".gitlab-ci.yml", ".circleci"}
-                       for part in parts))
-
-
 def tracked(root):
     """Every file present on disk that Git tracks or would track: unstaged deletions and ignored files never count."""
     listed = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout.split(b"\0")
@@ -411,27 +390,6 @@ def candidates(root):
         # Keep build descriptors and root files ahead of the general sample.
         names.sort(key=lambda name: (name.rsplit("/", 1)[-1] not in BUILD_FILES, "/" in name))
     return names
-
-
-def text_of(root, name, limit):
-    """At most `limit` bytes of a UTF-8 file, or None for anything else: a symlink, binary data, a secret."""
-    try:
-        path = safe_path(root, name)
-    except VerrunError:
-        return None
-    if path.is_symlink() or not path.is_file():
-        return None
-    with path.open("rb") as source:
-        data = source.read(limit + 1)
-    if b"\0" in data:
-        return None
-    try:
-        text = data[:limit].decode("utf-8")
-    except UnicodeDecodeError:
-        text = data[:limit].decode("utf-8", errors="ignore")
-    if redact(text) != text:
-        return None  # something that looks like a credential: never shown, never sent
-    return text + ("\n[... cut at %d bytes]" % limit if len(data) > limit else "")
 
 
 def kind(name):

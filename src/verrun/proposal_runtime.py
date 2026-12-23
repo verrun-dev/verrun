@@ -15,6 +15,7 @@ import sys
 
 from .core import Blocked, VerrunError, git_read, require, safe_path
 from . import plugin_contract
+from .source_reading import LIMITS, readable, text_of
 from .providers import environment, redact, run_process
 
 BOOTSTRAP = ("import sys; sys.path.insert(0, sys.argv[1]); "
@@ -24,7 +25,6 @@ BUILD_METADATA_LIMIT = 131_072
 
 def build_metadata_reader(root, names):
     """Give the built-in JVM readers a separate budget for complete build descriptors."""
-    from .initialize import LIMITS, readable
     from .technologies._jvm_coverage import is_build_descriptor
 
     allowed = set(names)
@@ -130,7 +130,6 @@ def worker():
     request = json.load(sys.stdin)
     operation = request["operation"]
     if operation in {"proposal", "proposals"}:
-        from .initialize import LIMITS, readable, text_of
         from .proposal import _proposals
         root = Path(request["root"])
         names = request["names"]
