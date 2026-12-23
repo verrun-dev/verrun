@@ -7,7 +7,7 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import integration_failure, verification_coverage as coverage
+from . import feature_evidence, integration_failure, migration_evidence, verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -138,7 +138,9 @@ class Verification:
         """Recheck the current scope on resume or expansion. GREEN still inspects the actual edits."""
         options = self.cfg["quality"]
         files = self.task.get("implementation_files") or ()
-        paths = migrations.registered_scope(self.root, options, self.data["baseline"]["manifest"], planned=files)
+        manifest = self.data["baseline"]["manifest"]
+        migration_evidence.require_registered_sql(self.root, options, manifest, planned=files)
+        paths = migrations.registered_scope(self.root, options, manifest, planned=files)
         if paths:
             integration = self.integration_coverage({}, migration=True)
             checks = [check for check in options["checks"] if required(check, self.task)]
@@ -149,6 +151,7 @@ class Verification:
     def migration_gate(self, edits, *, ask=False):
         base = self.data["baseline"]
         options = self.cfg["quality"]
+        migration_evidence.require_registered_sql(self.root, options, base["manifest"], edits=edits)
         changed, destructive = migrations.inspect(self.root, options, base["manifest"], edits)
         if destructive:
             require((self.data.get("refinement") or {}).get("risk") == "deep",
@@ -183,31 +186,40 @@ class Verification:
                 self.state.save()
         return bool(changed)
 
-    def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
+    def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None, refresh_legacy=False):
         records = checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
                                               self.data["policy_hash"], stage=stage, candidate=candidate,
                                               complete=isinstance(self.quality, Quality),
                                               passing=stage in {"red", "green"} if passing is None else passing)
         if stage == "green":
-            self.check_feature_tests(records, safe_path(self.state.directory, records[0]["evidence"]))
+            evidence = safe_path(self.state.directory, records[0]["evidence"])
+            # Only a build can replace an older, intact, count-only checkpoint. Never reuse it for review.
+            if (refresh_legacy and not (evidence / class_evidence.PROOF).exists()
+                    and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
+                    and self.required_test_classes(records=records)):
+                return None
+            self.check_feature_tests(records, evidence)
         return records
 
-    def required_test_classes(self, detail=None):
+    def required_test_classes(self, detail=None, *, records=()):
         """Check a proposed scope without applying it, or the active scope at GREEN."""
-        rules = self.cfg["quality"].get("test_classes")
-        if not rules:
-            return set()
+        options = self.cfg["quality"]
+        rules = options.get("test_classes")
         task = self.task
         if detail is not None:
-            if detail.get("outcome") != "ready":
+            if not rules or detail.get("outcome") != "ready":
                 return set()
             task = {"kind": task["kind"], "verification": detail["verification"], "test_files": detail["test_files"]}
-        return class_evidence.expected(rules, task, self.data["baseline"]["manifest"])
+        manifest = self.data["baseline"]["manifest"]
+        explicit = class_evidence.expected(rules, task, manifest)
+        if detail is not None:
+            return explicit
+        return feature_evidence.with_unit_reports(options, task, manifest, writer_edits(self.data), explicit, records)
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):
             return
-        if classes := self.required_test_classes():
+        if classes := self.required_test_classes(records=records):
             class_evidence.verify(evidence, classes, writer_edits(self.data))
         if needs_new_test_method(self.task, self.data["baseline"]["manifest"]):
             count = next((r["baseline_inventory"].get("new_test_methods") for r in records
@@ -306,8 +318,9 @@ class Verification:
         if needs_new_test_method(self.task, base["manifest"]):
             records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                 self.task, known, self.quality.inventories)
-        if classes := self.required_test_classes():
+        if classes := self.required_test_classes(records=records):
             class_evidence.record(evidence, classes, known, self.quality.inventories)
+            records[-1]["baseline_inventory"]["required_classes"] = len(classes)
         if self.preserve_route():
             require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
                     "Preserve requires a complete baseline test inventory for every report group")
@@ -435,8 +448,8 @@ class Verification:
         if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
                 and (stage != "green" or not isinstance(self.quality, Quality)
                      or baseline_cache.runtime_valid(runtime_identity))):
-            records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint())
-            if not (integration and green) or any(r["gate"] == coverage.INTEGRATION_GATE for r in records):
+            records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint(), refresh_legacy=True)
+            if records and (not (integration and green) or any(r["gate"] == coverage.INTEGRATION_GATE for r in records)):
                 label = "characterisation" if characterisation else stage
                 self.data.setdefault("reused", []).append("check:" + label)
                 progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
@@ -495,6 +508,7 @@ class Verification:
                         manifest = self.data["baseline"]["manifest"]
                         ran, found, left = self.quality.derive(work, evidence, original, manifest)
                         generated = {path: text for path, (_, text) in found.items()}
+                        migration_evidence.require_registered_sql(self.root, options, manifest, edits=generated)
                         require(not migrations.registered_scope(self.root, options, manifest, edits=generated),
                                 "Registered migrations must be writer changes")
                         require(self.integration_coverage({**edits, **generated}, migration=migration) == integration,
