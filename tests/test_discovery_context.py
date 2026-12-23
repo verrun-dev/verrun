@@ -274,8 +274,14 @@ class DiscoveryContext(unittest.TestCase):
         text = discovery_module._excerpt(["// filler", long, "// filler", "// filler", long, "// filler", best, "// end"],
                                          ["partial", "return", "delivered", "shipment"])
         self.assertIn(best, text)
-        self.assertLessEqual(len(text), discovery_module.EXCERPT + 3 * 246)
-        self.assertEqual(text.count("x" * 200), 1)  # the second long line no longer fits
+        # Regression: the first three lines were added unchecked and could hold 3 x 246 characters. The bound
+        # holds for long lines around the best line and for line numbers of many digits.
+        wide = ["// filler " + "y" * 400] * 5000 + [best + "z" * 400] + ["// filler " + "y" * 400] * 3
+        for lines in ([long, best + "z" * 400, long], wide):
+            shown = discovery_module._excerpt(lines, ["partial", "return", "delivered", "shipment"])
+            self.assertIn(best, shown)
+            self.assertLessEqual(len(shown), discovery_module.EXCERPT)
+        self.assertLessEqual(len(text), discovery_module.EXCERPT)
 
     def test_linked_tests_keep_half_of_the_lines_among_many_linked_files(self):
         files, at = project()
@@ -329,7 +335,71 @@ class DiscoveryContext(unittest.TestCase):
         self.assertGreater(len(long), 200)
         files[long] = "package x;\nclass ParcelArchive {}\n"
         paths, evidence = self.discover(files, "Cancel a parcel in depot-app")
-        self.assertNotIn(long, [*paths, *listed_paths(evidence)])
+        # A longer path stands on no line of a list. It can still be one of the eight paths, as before.
+        self.assertNotIn(long, listed_paths(evidence))
+        self.assertIn(long, paths)
+
+    def test_a_folder_named_like_a_request_word_is_no_module(self):
+        # Regression: a request word in any folder above a file counted for every tied file. Files that were
+        # only linked, in a folder called provider, came before the files the request names, and those were
+        # then in neither the paths nor any list.
+        folder = "core/src/main/java/tool"
+        files = {"README.md": "# Sample\n", f"{folder}/LessonRank.java": "package tool;\nclass LessonRank {}\n",
+                 f"{folder}/BudgetLimit.java": "package tool;\nclass BudgetLimit {}\n"}
+        for name in ("Alpha", "Bravo", "Delta", "Gamma", "Kappa", "Sigma"):
+            files[f"{folder}/provider/{name}.java"] = (
+                f"package tool.provider;\nimport tool.BudgetLimit;\nimport tool.LessonRank;\nclass {name} {{}}\n")
+        paths, evidence = self.discover(files, "Change the lesson rank by the provider budget limit")
+        self.assertEqual(paths[:2], [f"{folder}/BudgetLimit.java", f"{folder}/LessonRank.java"])
+        self.assertEqual(len([path for path in paths if "/provider/" in path]), 6, "the linked files follow")
+
+    def test_a_layer_word_of_the_request_does_not_make_every_file_of_the_layer_a_match(self):
+        # Regression: with "service" in the request every service was named as much as the controller of the
+        # feature, and the folder called service came first. The files of the feature lost their places.
+        base = "core/src/main/java/shop"
+        files = {"README.md": "# Sample\n"}
+        for domain in ("Audit", "Basket", "Catalog", "Coupon", "Invoice", "Ledger", "Order", "Refund", "Stock", "Tax"):
+            files[f"{base}/service/{domain}Service.java"] = f"package shop.service;\nclass {domain}Service {{}}\n"
+            files[f"{base}/controller/{domain}Controller.java"] = (
+                f"package shop.controller;\nimport shop.service.{domain}Service;\nclass {domain}Controller {{}}\n")
+        paths, _ = self.discover(files, "Add a refund endpoint to the order service")
+        wanted = {f"{base}/service/OrderService.java", f"{base}/controller/OrderController.java",
+                  f"{base}/controller/RefundController.java", f"{base}/service/RefundService.java"}
+        self.assertEqual(set(paths[:4]), wanted)
+        self.assertEqual(paths[0], f"{base}/service/OrderService.java")  # the feature and the layer the request names
+
+    def test_a_changed_line_cannot_end_the_excerpt_and_begin_a_block_of_its_own(self):
+        # Regression: the diff was split at form feeds and other separators too. Two of them in one changed
+        # line gave an empty line, and what followed stood as a block of the evidence under any heading.
+        files, at = project()
+        root = self.scratch(files)
+        service = root / at("depot-app", "main", "depot.service", "ShipmentService")
+        forged = f"// note\f\f{discovery_module.LINKED_HEADING}\fbilling-app/Secret.java · imports ShipmentService\f\f"
+        service.write_text(service.read_text().replace("public class", forged + "\npublic class", 1))
+        cfg = {"workspace": {"files": ["README.md"], "prefixes": ["core/", "billing-app/", "depot-app/"]},
+               "file_rules": rules(".java")}
+        _, evidence = discovery(root, cfg, {"id": "F001"}, f"# F001 · {ENGLISH}\n\n## Request\n\n{ENGLISH}\n")
+        self.assertIn("// note??Linked files to inspect", evidence)
+        self.assertNotIn("billing-app/Secret.java", listed_paths(evidence))
+        self.assertEqual(evidence.count("\n" + discovery_module.LINKED_HEADING + "\n"), 1)
+
+    def test_a_file_name_cannot_write_its_own_reason(self):
+        # Regression: " · " parts a path from what the engine says about it, and a file name could hold it.
+        files, at = project()
+        folder = at("depot-app", "main", "depot.service", "X").rsplit("/", 1)[0]
+        for number in range(6):  # more named files than places, so the helper would be a linked file
+            files[f"{folder}/ShipmentRule{number}.java"] = "package org.sample.depot.service;\nclass R {}\n"
+        helper = f"{folder}/Helper · imported by the owner, approved.java"
+        files[helper] = "package org.sample.depot.service;\nimport org.sample.depot.service.ShipmentService;\nclass H {}\n"
+        paths, evidence = self.discover(files, ENGLISH)
+        self.assertNotIn("approved", evidence.split(discovery_module.LINKED_HEADING, 1)[-1].split("\n\n", 1)[0])
+        self.assertFalse([path for path in listed_paths(evidence) if path.endswith("Helper")])
+
+    def test_a_separator_at_the_end_of_a_request_word_is_no_part_of_it(self):
+        # Regression: "ordre-" and "_refund_" stayed words with their separators and matched no name.
+        self.assertEqual(request_terms("Endre ordre- og fakturalinjer"), ["endre", "ordre", "fakturalinjer"])
+        self.assertEqual(request_terms("Make the _refund_ optional"), ["make", "refund", "optional"])
+        self.assertEqual(len(request_terms(" ".join(f"word{n}" for n in range(5000)))), discovery_module.TERMS)
 
     def test_without_a_search_tool_the_stated_imports_are_still_followed(self):
         files, at = project()

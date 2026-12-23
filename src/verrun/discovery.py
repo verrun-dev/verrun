@@ -19,7 +19,7 @@ import time
 
 from . import openapi, source_links
 from .core import Blocked, enumerate_source, git_read, safe_path
-from .layer_examples import SETUP_HEADING, setup_notes, shown as _shown, vertical_examples
+from .layer_examples import SETUP_HEADING, layer_words, setup_notes, shown as _shown, vertical_examples
 from .providers import redact
 
 TERMS = 28      # request words that are compared with the names of files and folders
@@ -27,6 +27,7 @@ SEARCHED = 14   # the first of them, which are searched for in the text of the f
 CORE = 12       # files matching by name whose links are followed
 LINKED = 10     # linked files named beyond the eight places
 EXCERPT = 600   # characters of one file that are shown as an excerpt
+EXCERPT_LINE = 180  # characters of one line of it: three lines with their numbers fit in EXCERPT
 LINKED_HEADING = "Linked files to inspect (unapproved; imports are stated in the source, names are a name match only)"
 TESTS_HEADING = "Other matching tests to inspect (unapproved)"
 WORD = re.compile(r"[^\W\d_][\w-]{2,}")
@@ -43,15 +44,19 @@ def words(text):
 def request_terms(spec, limit=None):
     """The words of the request in order of first use. A compound name also gives its parts, so that
     order-app and OrderService both find order. A task ID is no word of the request."""
-    terms = []
+    terms, seen, limit = [], set(), limit or TERMS
     for word in WORD.findall(spec):
+        word = word.strip("-_")  # ordre- og fakturalinjer, _refund_: the separator is no part of the word
         if TASK_ID.fullmatch(word):
             continue
         parts = words(word)
         for term in (word.lower(), *(parts if len(parts) > 1 else ())):
-            if len(term) >= 3 and term not in IGNORED and term not in terms:
+            if len(term) >= 3 and term not in IGNORED and term not in seen:
+                seen.add(term)
                 terms.append(term)
-    return terms[:limit or TERMS]
+        if len(terms) >= limit:
+            break
+    return terms[:limit]
 
 
 def _plain(word):
@@ -72,13 +77,19 @@ def _same(term, word):
 
 
 class NameScores:
-    """How many request words each file has in its name and in the folders above it.
+    """How many request words each file has in its name, and how many the module it lies in has in its name.
 
-    The words of all names are few compared with the files, so each word and each folder is judged once.
+    A word that names a layer, as service or repository, says which kind of file the request is about and
+    not which feature: own() leaves those out, name() counts them. The module of a file is the entry of
+    [quality] modules it lies under, else its top folder: a folder deeper down that is called service or
+    providers is no module, and a request word that it holds says nothing about the files in it.
+    The words of all names are few compared with the files, so each word and each module is judged once.
     """
 
-    def __init__(self, terms):
+    def __init__(self, terms, layers=(), modules=()):
         self.terms = terms
+        self.layers = frozenset(term for term in terms if term in layers or _plain(term) in layers)
+        self.modules = sorted((module.strip("/") for module in modules if module.strip("./")), key=len, reverse=True)
         self._word, self._name, self._folder = {}, {}, {}
 
     def _matching(self, word):
@@ -101,8 +112,12 @@ class NameScores:
     def name(self, path):
         return len(self._held(source_links.stem(path)))
 
-    def folders(self, path):
-        folder = posixpath.dirname(path)
+    def own(self, path):
+        return len(self._held(source_links.stem(path)) - self.layers)
+
+    def module(self, path):
+        folder = next((module for module in self.modules if path.startswith(module + "/")),
+                      path.split("/", 1)[0] if "/" in path else "")
         if folder not in self._folder:
             held = set()
             for part in folder.split("/"):
@@ -206,12 +221,18 @@ def _excerpt(lines, terms):
     shown, size = set(), 0
     for number in sorted(held, key=lambda number: (-held[number], number))[:3]:
         around = [j for j in range(max(0, number - 1), min(len(lines), number + 2)) if j not in shown]
-        cost = sum(len(lines[j][:240]) + 6 for j in around)
+        cost = sum(len(f"{j + 1}: {lines[j][:EXCERPT_LINE]}") + 1 for j in around)
         if shown and size + cost > EXCERPT:
             continue
         shown.update(around)
         size += cost
-    return "\n".join(f"{j + 1}: {lines[j][:240]}" for j in sorted(shown))
+    return "\n".join(f"{j + 1}: {lines[j][:EXCERPT_LINE]}" for j in sorted(shown))
+
+
+def _plain_line(line):
+    """A line of a diff as it can stand in the evidence: a form feed or another control character in a changed
+    line would otherwise end the line, and two of them would end the block and begin one of the writer's own."""
+    return "".join(char if char.isprintable() or char == "\t" else "?" for char in line)
 
 
 def listed_paths(evidence):
@@ -236,9 +257,9 @@ def discovery(root, cfg, task, spec):
     hidden = set(contracts) | openapi.inputs(root, cfg, set(names), contracts)
     code = []
     for path in names:
-        # A name that cannot stand on a line takes no part: a line break in a file name would write a line of
-        # its own into the evidence, as a heading of an excerpt or in the reason of a linked file.
-        if path not in hidden and cfg["file_rules"].is_source(path) and _shown(path):
+        # A name that cannot be printed takes no part: a line break in a file name would write a line of its
+        # own into the evidence, as a heading of an excerpt or in the reason of a linked file.
+        if path not in hidden and cfg["file_rules"].is_source(path) and path.isprintable():
             try:
                 safe_path(root, path)
                 code.append(path)
@@ -262,22 +283,32 @@ def discovery(root, cfg, task, spec):
     candidates = hits if hits is not None else [p for p in code if is_test(p)]
     worded = _ranked_tests(root, cfg, code, candidates, searched) if searched else []
     place = {path: number for number, path in enumerate(worded)}
-    scores = NameScores(terms)
+    scores = NameScores(terms, layer_words(cfg), cfg.get("quality", {}).get("modules") or ())
 
     def by_name(path):
-        # A folder the request names, such as a module, comes before a second request word in the file name:
-        # two modules can hold classes of the same name, and the request says which one it means.
-        return -scores.folders(path), -scores.name(path), place.get(path, len(worded)), path not in matches, path
+        # The module the request names comes before a second request word in the file name: two modules can
+        # hold classes of the same name, and the request says which one it means. Then the words that name a
+        # feature, then the words that name a layer.
+        return (-scores.module(path), -scores.own(path), -scores.name(path), place.get(path, len(worded)),
+                path not in matches, path)
 
     named = [p for p in code if scores.name(p) and not is_test(p)]
-    # Links are followed from the files in the folder the request names, when it names one.
-    focus = max((scores.folders(p) for p in named), default=0)
-    core = sorted((p for p in named if scores.folders(p) == focus), key=by_name)[:CORE]
+    # Links are followed from the files a feature word names, in the module the request names when it names
+    # one. A request that shares only a layer word with the code, as one in another language, starts there.
+    seeds = [p for p in named if scores.own(p)] or named
+    focus = max((scores.module(p) for p in seeds), default=0)
+    core = sorted((p for p in seeds if scores.module(p) == focus), key=by_name)[:CORE]
     edges, first = _links(root, cfg, code, core, by_name, searching)
     weight = source_links.weights(edges, core, first)
-    # Files tied to the request by a name or a link come first. Among the rest only the search tells them apart.
-    ranked = sorted(code, key=lambda p: (not (scores.name(p) or weight.get(p)), -scores.folders(p), -scores.name(p),
-                                         -weight.get(p, 0), p not in matches, p))
+    def by_tie(path):
+        # Files tied to the request by a name or a link come first: the named module, then the files a feature
+        # word names, those with a layer word of the request before the others, then the links. A file that
+        # only a layer word names is one of many: among those and the linked files the links decide.
+        own, name, linked = scores.own(path), scores.name(path), weight.get(path, 0)
+        return (not (name or linked), -scores.module(path), -own, -name if own else 0, -linked, -name,
+                path not in matches, path)
+
+    ranked = sorted(code, key=by_tie)
     # A test that names a followed file is tied to the request by the source; one that only holds request
     # words is not. Two places go to linked tests, and the tests ranked by their words keep the rest.
     linked_tests = sorted((p for p in weight if is_test(p)),
@@ -297,15 +328,22 @@ def discovery(root, cfg, task, spec):
         excerpts.append("Vertical examples (untrusted, unapproved)\n" + "\n".join(vertical))
     if notes := setup_notes(cfg, spec, names):
         excerpts.append(SETUP_HEADING + "\n" + "\n".join(notes))
-    followed = [*core, *first]
-    leads = [p for p in sorted(weight, key=lambda p: (-weight[p], by_name(p))) if p not in paths and _shown(p)]
-    # Half of the lines are kept for tests: a test that names the files a task changes is the one it can break.
-    kept = [p for p in leads if is_test(p)][:LINKED // 2]
-    linked = [p for p in leads if p in kept or not is_test(p)][:LINKED]
-    linked += [p for p in leads if p not in linked][:LINKED - len(linked)]
-    if linked:
-        excerpts.append(LINKED_HEADING + "\n" + "\n".join(
-            f"{p} · {source_links.reasons(p, edges, followed)}" for p in linked))
+    followed, seeded = [*core, *first], set(core)
+    # The best connected files first. A file the links were followed from is a lead also without a link.
+    leads = [p for p in sorted({*weight, *core}, key=lambda p: (-weight.get(p, 0), p not in seeded, by_name(p)))
+             if p not in paths and _shown(p)]
+    # Up to half of the lines are kept for tests: a test that names a followed file is the one a change of
+    # that file can break, and ten better connected files would leave it no line.
+    taken = set([p for p in leads if is_test(p)][:LINKED // 2])
+    taken.update([p for p in leads if p not in taken][:LINKED - len(taken)])
+
+    def why(path):
+        said = source_links.reasons(path, edges, followed)
+        return ", ".join(filter(None, ["its name holds request words" if path in seeded else "", said]))
+
+    if taken:
+        excerpts.append(LINKED_HEADING + "\n" + "\n".join(f"{p} · {why(p)}" for p in leads if p in taken))
+    linked = [p for p in leads if p in taken]
     # Keep the eight excerpt slots. Offer more paths to inspect without granting write access.
     extra = [p for p in worded[:16] if p not in paths and p not in linked and _shown(p)]
     if extra:
@@ -321,9 +359,10 @@ def discovery(root, cfg, task, spec):
             excerpts.append(f"{path}\n{snippet}")
     status = git_read(root, "status", "--short", "--", *paths, "README.md", "CHANGELOG.md").decode().strip()
     history = git_read(root, "log", "-4", "--format=%h %s", "--", *paths).decode().strip() if paths else ""
+    # A diff is split where Git ends its lines and nowhere else, and no line of it is empty.
     delta = git_read(root, "diff", "--no-ext-diff", "--no-textconv", "--unified=1", "HEAD",
-                     "--", *paths).decode(errors="replace").splitlines() if paths else []
-    delta_excerpt = "\n".join(line[:200] for line in delta[:18])
+                     "--", *paths).decode(errors="replace").split("\n") if paths else []
+    delta_excerpt = "\n".join(_plain_line(line[:200]) for line in delta[:18] if line)
     contract_paths = contracts[:8]
     for path in contract_paths:
         try:

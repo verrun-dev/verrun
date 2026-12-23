@@ -70,6 +70,58 @@ class References(unittest.TestCase):
         self.assertEqual(references("m/b/Me.java", "import m.a.First;\nimport m.a.Last;", index),
                          {"m/a/First.java": "import", "m/a/Last.java": "import"})
 
+    def test_a_line_that_states_no_project_path_is_no_import(self):
+        # Regression: the first place a name stood on the line decided, and that is the bare name. Imports of
+        # the standard library and of packages were reported as imports of project files of the same name.
+        index = stem_index(["app/logging.py", "app/json.py", "app/orders/refund.py", "src/components/Button.tsx",
+                            "src/app/orders/OrderService.ts", "src/legacy/OrderService.ts", "shop/time/Clock.java"])
+        self.assertEqual(references("app/orders/refund.py", "import logging\nimport json\n", index), {})
+        self.assertEqual(references("src/app/Page.tsx", "import { Button } from '@mui/material';\n", index), {})
+        self.assertEqual(references("shop/web/A.java", "import java.time.Clock;\n", index), {})
+        # The path the line gives is followed, not the nearest file of that name.
+        self.assertEqual(references("src/app/orders/OrderController.ts",
+                                    "import { OrderService } from '../../legacy/OrderService';\n", index),
+                         {"src/legacy/OrderService.ts": "import"})
+        # A package of another project that agrees in part is a name match at most.
+        partly = references("shop/web/A.java", "import com.vendor.legacy.OrderService;\n", index)
+        self.assertEqual(partly, {"src/legacy/OrderService.ts": "mention"})
+
+    def test_a_call_of_a_function_named_require_is_no_import_line(self):
+        # Regression: require(isinstance(check, dict), ...) made every module named like a variable an import.
+        index = stem_index(["src/tool/check.py", "src/tool/core.py", "web/lib/check.js", "web/app.js"])
+        self.assertEqual(references("src/tool/core.py", "    require(isinstance(check, dict), 'no check')\n", index), {})
+        self.assertEqual(references("web/app.js", "const check = require('./lib/check');\n", index),
+                         {"web/lib/check.js": "import"})
+
+    def test_names_that_stand_in_every_file_are_no_names(self):
+        # Regression: def __init__ linked every class to the __init__.py of its package.
+        index = stem_index(["src/pkg/__init__.py", "src/pkg/__main__.py", "src/pkg/refund.py"])
+        self.assertEqual(index, {"refund": ["src/pkg/refund.py"]})
+        text = 'class Refund:\n    def __init__(self): ...\nif __name__ == "__main__": ...\n'
+        self.assertEqual(references("src/pkg/refund.py", text, index), {})
+        self.assertFalse(source_links.distinctive("__init__"))
+
+    def test_a_test_beside_its_subject_with_the_same_stem(self):
+        # Regression: OrderService.ts and OrderService.test.ts share a stem, and no link to either resolved.
+        index = stem_index(["src/orders/OrderService.ts", "src/orders/OrderService.test.ts", "src/web/OrderPage.tsx",
+                            "src/cart/order.service.ts", "src/cart/order.component.ts", "src/cart/order.service.spec.ts"])
+        line = "import { OrderService } from './OrderService';\n"
+        self.assertEqual(references("src/orders/OrderService.test.ts", line, index),
+                         {"src/orders/OrderService.ts": "import"})
+        self.assertEqual(references("src/web/OrderPage.tsx", "import { OrderService } from '../orders/OrderService';\n",
+                                    index), {"src/orders/OrderService.ts": "import"})
+        self.assertEqual(references("src/cart/order.service.spec.ts", "import { X } from './order.service';\n", index),
+                         {"src/cart/order.service.ts": "import"})
+
+    def test_names_in_other_alphabets_and_a_digit_before_a_name(self):
+        # Regression: a name was ASCII only, so SøknadService had no links at all.
+        index = stem_index(["src/main/kotlin/no/sample/søknad/SøknadService.kt", "src/main/kotlin/no/sample/web/Api.kt",
+                            "src/n/Aa.py", "src/n/Ab.py"])
+        self.assertEqual(references("src/main/kotlin/no/sample/web/Api.kt",
+                                    "import no.sample.søknad.SøknadService\n", index),
+                         {"src/main/kotlin/no/sample/søknad/SøknadService.kt": "import"})
+        self.assertEqual(references("src/zz/notes.py", "import 1Aa.1Ab\n", index), {})
+
     def test_a_file_never_links_to_itself(self):
         self.assertEqual(references(CODE[1], "public class InvoiceService { InvoiceService self; }", INDEX), {})
 
@@ -122,6 +174,18 @@ class Neighbourhood(unittest.TestCase):
         self.assertEqual(set(edges), {(core[0], "m/store/ParcelJpaRepository.java"),
                                       ("m/store/ParcelJpaRepository.java", "m/store/ParcelEntity.java")})
         self.assertEqual(first, ["m/store/ParcelJpaRepository.java"])
+
+    def test_the_importers_of_a_class_with_an_ordinary_word_for_a_name_are_searched_for(self):
+        # Regression: only names of mixed case were searched for, so nothing led from Voucher to its users.
+        texts = {"m/model/Voucher.java": "class Voucher {}\n",
+                 "m/billing/LedgerService.java": "import m.model.Voucher;\nclass LedgerService {}\n",
+                 "m/notes/Remark.java": "// a voucher, or Voucher, is mentioned here\nclass Remark {}\n"}
+        with patch.dict(self.TEXTS, texts, clear=True):
+            edges, _, _, asked = self.run_from(["m/model/Voucher.java"])
+        self.assertIn(["Voucher"], asked)
+        self.assertEqual(edges.get(("m/billing/LedgerService.java", "m/model/Voucher.java")), "import")
+        # An ordinary word in a comment is no link.
+        self.assertNotIn(("m/notes/Remark.java", "m/model/Voucher.java"), edges)
 
     def test_reading_is_bounded_by_the_arguments(self):
         many = {f"m/use/User{number:03}.java": "import m.store.ParcelEntity;\n" for number in range(200)}

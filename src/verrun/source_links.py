@@ -11,14 +11,17 @@ file on its import lines, as Go does, gets no links, and discovery then ranks by
 import posixpath
 import re
 
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# A line that states a dependency. A sentence that merely starts with one of the words is not one.
+IDENTIFIER = re.compile(r"[^\W\d]\w*")  # a name of a file or a class, in any alphabet
+QUALIFIED = re.compile(r"[\w./\\-]+")   # a name with the packages or folders that lead to it
+# A line that states a dependency. A sentence that merely starts with one of the words is not one, and neither
+# is a call of a function that happens to be named require: the operand of require and include is quoted.
 IMPORTING = re.compile(
-    r"\s*(?:import\b|from\s+[\w./]+\s+import\b|using\s+[\w.=\s]+;|use\s+[\w:\\{}, ]+;|"
-    r"(?:require|include)\w*\s*[(\"'<]|#\s*include\b|export\b.*\bfrom\b)")
+    r"\s*(?:import\b|from\s+[\w./]+\s+import\b|using\s+[\w.=][\w.=\s]*;|use\s+[\w:\\{},][\w:\\{}, ]*;|"
+    r"(?:(?:const|let|var)\s[^=]{0,200}=\s*)?(?:require|include)\w*\s*\(?\s*[\"'<]|#\s*include\b|"
+    r"export\b.*\bfrom\b)")
 FROM = re.compile(r"\s*from\s+([\w./]+)\s+import\b")
 READ_LIMIT = 65536  # bytes of one file that are read for its references
-LINE_LIMIT = 1000   # characters of one line: each name on a line is looked up in the line again
+LINE_LIMIT = 1000   # characters of one line that are read
 REFERRERS = 48      # files naming a followed file that are read to learn which one they name
 RING = 8            # linked files that are followed one step further
 
@@ -28,9 +31,15 @@ def stem(path):
     return posixpath.basename(path).split(".", 1)[0]
 
 
+def _dunder(name):
+    return name.startswith("__") and name.endswith("__")
+
+
 def distinctive(name):
-    """A name that is unlikely to be an ordinary word: mixed case, an underscore or a digit."""
-    return len(name) >= 4 and (name[1:] != name[1:].lower() or "_" in name or any(c.isdigit() for c in name))
+    """A name that is unlikely to be an ordinary word: mixed case, an underscore or a digit. A name such as
+    __init__ stands in every file of its language and says nothing."""
+    return (len(name) >= 4 and not _dunder(name)
+            and (name[1:] != name[1:].lower() or "_" in name or any(c.isdigit() for c in name)))
 
 
 def stem_index(code):
@@ -38,20 +47,39 @@ def stem_index(code):
     index = {}
     for path in code:
         name = stem(path)
-        if IDENTIFIER.fullmatch(name):
+        if IDENTIFIER.fullmatch(name) and not _dunder(name):
             index.setdefault(name, []).append(path)
     return index
 
 
-def _segments(line, name):
-    """The package or folder names that lead to `name` on an import line, the name last."""
-    if found := FROM.match(line):
-        lead = [part for part in re.split(r"[./]", found.group(1)) if part]
-        if lead and lead[-1] != name:
-            return [*lead, name]
-    qualified = re.search(r"[\w./\\-]*(?<![\w])" + re.escape(name) + r"(?![\w])", line)
-    parts = re.split(r"[./\\]", qualified.group(0)) if qualified else [name]
-    return [part for part in parts if part] or [name]
+def _qualified(line):
+    """{name: (segments, relative, tail)} for the names of an import line, read in one pass over the line.
+
+    segments are the package or folder names that lead to the name, the name last; relative says that the
+    path starts at the importing file (./x, ../x, .x); tail is the last component of a path written with
+    slashes, as order.service in ./order.service. Of two places a name stands in, the longer path counts.
+    """
+    found = {}
+    lead = FROM.match(line)
+    after = lead.end() if lead else None
+    for match in QUALIFIED.finditer(line):
+        raw = match.group(0)
+        relative = raw.startswith(".")
+        parts = [part for part in re.split(r"[./\\]", raw) if part]
+        tail = re.split(r"[/\\]", raw)[-1] if "/" in raw or "\\" in raw else ""
+        for number, part in enumerate(parts):
+            if not IDENTIFIER.fullmatch(part):
+                continue
+            segments = parts[:number + 1]
+            if lead and len(segments) == 1 and match.start() >= after:
+                # from a.b import c: the module leads to the name, and from . import c starts at this file.
+                module = lead.group(1)
+                segments = [*(item for item in re.split(r"[./]", module) if item), part]
+                relative = module.startswith(".")
+            known = found.get(part)
+            if known is None or (len(segments), relative) > (len(known[0]), known[1]):
+                found[part] = (segments, relative, tail if number == len(parts) - 1 or tail.startswith(part) else "")
+    return found
 
 
 def _overlap(path, segments):
@@ -66,6 +94,8 @@ def _overlap(path, segments):
 
 def _nearest(path, targets):
     """The one target in the same folder, else the one that shares most leading folders, else None."""
+    if len(targets) == 1:
+        return targets[0]
     folder = posixpath.dirname(path)
     same = [target for target in targets if posixpath.dirname(target) == folder]
     if len(same) == 1:
@@ -83,35 +113,66 @@ def _nearest(path, targets):
     return nearest[0] if len(nearest) == 1 else None
 
 
-def _imported(path, line, name, targets):
-    """The file an import line names, or None when the line leads outside the project or to several files."""
-    segments = _segments(line, name)
-    if len(segments) == 1:
-        return targets[0] if len(targets) == 1 else _nearest(path, targets)
-    # A qualified name must agree with the folders too: java.util.List is not the project's own List.
-    best = max(_overlap(target, segments) for target in targets)
-    matching = [target for target in targets if _overlap(target, segments) == best]
-    return matching[0] if best >= 2 and len(matching) == 1 else None
+def _named_file(name, tail, targets):
+    """The targets whose file name is the imported name itself: OrderService.ts and not OrderService.test.ts,
+    which shares its stem. All targets when none or several are."""
+    for wanted in filter(None, (tail, name)):
+        exact = [target for target in targets if posixpath.splitext(posixpath.basename(target))[0] == wanted]
+        if exact:
+            return exact
+    return targets
+
+
+def _imported(path, name, targets, segments, relative, tail):
+    """(file, kind) for a name on an import line, or None.
+
+    An import is stated when every package or folder name of the line agrees with the path of one file, or
+    when the line says the path starts at the importing file. A line whose packages agree only in part, as
+    java.util.List beside the project's own util/List, or that gives no path at all, as import logging,
+    states nothing about a project file: a name that is unlikely to be an ordinary word is then a name
+    match, like anywhere else in the text.
+    """
+    targets = _named_file(name, tail, targets)
+    if len(segments) >= 2:
+        whole = [target for target in targets if _overlap(target, segments) == len(segments)]
+        if len(whole) == 1:
+            return whole[0], "import"
+        if not whole and not relative:
+            best = max(_overlap(target, segments) for target in targets)
+            partly = [target for target in targets if _overlap(target, segments) == best]
+            return (partly[0], "mention") if best >= 2 and len(partly) == 1 and distinctive(name) else None
+        targets = whole or targets
+    if relative:
+        target = _nearest(path, targets)
+        return (target, "import") if target else None
+    if len(segments) >= 2 or not distinctive(name):
+        return None
+    target = _nearest(path, targets)
+    return (target, "mention") if target else None
 
 
 def references(path, text, index):
     """{file: "import" or "mention"} for the project files this text names, itself left out."""
     found = {}
+    # A file that names its own class names itself. OrderService.test.ts is another file than the
+    # OrderService it shares a stem with, and names that one.
+    own = posixpath.splitext(posixpath.basename(path))[0]
     for line in text.splitlines():
         line = line[:LINE_LIMIT]
-        importing = bool(IMPORTING.match(line))
+        qualified = _qualified(line) if IMPORTING.match(line) else None
         for name in dict.fromkeys(IDENTIFIER.findall(line)):
-            targets = index.get(name)
+            targets = [target for target in index.get(name, ()) if target != path] if name != own else None
             if not targets:
                 continue
-            if importing:
-                target = _imported(path, line, name, targets)
+            if qualified is not None:
+                link = _imported(path, name, targets, *qualified.get(name, ([name], False, "")))
             elif distinctive(name):
-                target = targets[0] if len(targets) == 1 else _nearest(path, targets)
+                target = _nearest(path, _named_file(name, "", targets))
+                link = (target, "mention") if target else None
             else:
                 continue
-            if target and target != path and found.get(target) != "import":
-                found[target] = "import" if importing else "mention"
+            if link and found.get(link[0]) != "import":
+                found[link[0]] = link[1]
     return found
 
 
@@ -136,7 +197,11 @@ def neighbourhood(core, index, read, named, rank, expandable, *, referrers=REFER
     def incoming(targets):
         """Read the files that name one of the targets, and keep their links to the targets."""
         wanted = set(targets)
-        names = sorted({stem(target) for target in wanted if distinctive(stem(target))} - searched)
+        # Every followed file is searched for by its name. What the files found state about a name that is an
+        # ordinary word is kept only when it stands on an import line: references() decides that.
+        names = sorted({stem(target) for target in wanted
+                        if len(stem(target)) >= 3 and IDENTIFIER.fullmatch(stem(target)) and not _dunder(stem(target))}
+                       - searched)
         searched.update(names)
         found = named(names) if names else None
         for path in sorted(set(found or ()) - wanted, key=rank)[:referrers]:

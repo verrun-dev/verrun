@@ -27,6 +27,16 @@ _ROLE_DIRECTORIES = {
 }
 
 
+# Words that say which layer a file is, not which feature: the built-in ones, in the singular and the plural.
+_LAYER_WORDS = frozenset({"controller", "service", "repository", "dao", "entity", "dto", "model", "test", "spec",
+                          "controllers", "services", "repositories", "entities", "dtos", "models", "tests", "specs"})
+
+
+def layer_words(cfg):
+    """The layer words of this project, lower case: the built-in ones and the endings [discovery.roles] adds."""
+    return _LAYER_WORDS | {ending.lower() for endings in project_roles(cfg).values() for ending in endings}
+
+
 def _example_words(text):
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
     return {word.lower().removesuffix("s") for word in re.findall(r"[A-Za-z0-9]+", text)}
@@ -41,8 +51,10 @@ SHOWN_PATH = 200  # bytes: a deep package path of an enterprise project is longe
 
 
 def shown(path):
-    """Whether a path can stand on a line of its own in the evidence: printable, bounded, no credential shape."""
-    return path.isprintable() and len(path.encode()) <= SHOWN_PATH and redact(path) == path
+    """Whether a path can stand on a line of a list in the evidence: printable, bounded, no credential shape,
+    and without the mark that parts a path from what is said about it."""
+    return (path.isprintable() and len(path.encode()) <= SHOWN_PATH and redact(path) == path
+            and " · " not in path and ": " not in path)
 
 
 TEST_ROLES = ("Unit tests", "Integration tests")
