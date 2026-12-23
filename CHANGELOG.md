@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A technology module can propose `[discovery.roles]` at `init`, so a project whose layers have names of their own gets them without hand editing. The table is checked like one a person writes. Renew open baseline approvals after upgrading.
+
 - A source file whose name holds a line break or another character that cannot be printed takes no part in refinement discovery, so a file name can no longer write a line of its own into the refiner's evidence. Paths of up to 200 bytes are named as examples and linked files; the limit was 128, which left out deep package paths.
 
 - A project can declare its own layer names for the refiner's examples in `[discovery.roles]`, such as `Service = ["UseCase"]`. A test role is given only to a test file and a layer role only to other files, Liquibase changelogs and registered migration locations count as migrations, and a request that asks for a migration is told which `[[quality.migrations]]` layout is registered, or that none is. Renew open baseline approvals after upgrading.

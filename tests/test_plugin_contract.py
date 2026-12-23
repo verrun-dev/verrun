@@ -93,6 +93,14 @@ class PluginContractTest(unittest.TestCase):
                 with self.assertRaises(Blocked):
                     plugin_contract.proposal({**self.valid, "text": text})
 
+    def test_a_proposal_can_name_the_layers_of_the_project_and_nothing_else_new(self):
+        named = {**self.valid, "text": self.valid["text"] + '\n[discovery.roles]\nService = ["UseCase"]\n'}
+        self.assertEqual(plugin_contract.proposal(named), named)
+        for table in ('[discovery.roles]\nHandler = ["Handler"]', '[discovery.roles]\nService = ["Use Case"]',
+                      '[discovery]\npaths = ["src/"]', '[providers]\nname = "x"', '[approvals]\nauto = true'):
+            with self.subTest(table=table), self.assertRaises(Blocked):
+                plugin_contract.proposal({**self.valid, "text": self.valid["text"] + "\n" + table + "\n"})
+
     def test_displayed_commands_cannot_differ_from_real_commands(self):
         with self.assertRaises(Blocked):
             plugin_contract.proposal({**self.valid, "commands": ["true"]})

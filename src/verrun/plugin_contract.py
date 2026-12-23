@@ -7,6 +7,7 @@ import tomllib
 
 from .core import Blocked, load_config, relative_path, require
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
+from .layer_examples import project_roles
 
 
 def temporary_directory(prefix):
@@ -46,8 +47,10 @@ def proposal(value):
     try:
         # A proposal describes checks and file ownership, never providers, policy or approvals.
         project = tomllib.loads(value["text"])
-        require(set(project) == {"schema_version", "project", "quality", "workspace", "classification"},
-                "Proposal may configure only quality, workspace and classification")
+        # [discovery] names layers for the refiner's unapproved examples. It grants nothing and may be left out.
+        require(set(project) - {"discovery"} == {"schema_version", "project", "quality", "workspace", "classification"},
+                "Proposal may configure only quality, workspace, classification and discovery")
+        project_roles(project)
         require(line(project["project"]), "Invalid proposal project name")
         require(isinstance(project["workspace"], dict) and set(project["workspace"]) == {"files", "prefixes"},
                 "Invalid proposal workspace")
