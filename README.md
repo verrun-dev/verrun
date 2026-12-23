@@ -12,13 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **Preview, 0.2.1.** Verrun can check a selected test file before the full suite, verify integration reports, and turn local SARIF findings into remediation tasks. See the [changelog](CHANGELOG.md#021-preview-2026-12-22) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
+> **Preview, 0.3.0.** Before the first model call, one check says whether a verified commit can be made (ready, blocked or unknown). When your own uncommitted files stop an automatic run, you fix them and have the check made again, or go on with a patch. See the [changelog](CHANGELOG.md#030-preview-2026-12-23) for details and [report problems](https://github.com/verrun-dev/verrun/issues).
 >
-> **Upgrading from 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
+> **Upgrading from 0.2.x or 0.1.x?** Review and renew approval for each open task with `verrun approve ID --baseline`. Run `verrun init --review-checks` if you want to see changes to the proposed build settings.
 
 ## Quick start
 
-These examples use [Verrun 0.2.1](#get-started).
+These examples use [Verrun 0.3.0](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -89,8 +89,8 @@ brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.2.1`.
-Run `verrun --version` to confirm you are using **0.2.1**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.0`.
+Run `verrun --version` to confirm you are using **0.3.0**.
 
 Upgrading with open tasks? Review the updated verification rules and run `verrun approve ID --baseline` for each open task.
 
@@ -131,7 +131,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 
 - **No idea what to start with?** `verrun suggest` proposes up to three small tasks with one model call. Type a number to start one or press Enter to finish. You can then choose automatic approvals.
 - **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved.
-- **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine.
+- **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine. The [plugin walkthrough](docs/plugin-quickstart.md#6-where-to-start-when-extending-the-engine) says which file to edit for a technology, report format, selector kind or build profile.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.
 - **Costs.** Calls count against your subscription. Purchased credits and extra usage are settings in your provider account, so check them first. Verrun limits the number of calls, not their size.
 
@@ -147,6 +147,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 | Automate a task after allowing its build checks | `verrun new bug "..." --auto`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
 | Continue a task that stopped | `verrun resume F001` |
+| Go on after a stop on uncommitted files | Fix the files and answer `r`, or answer `p` for a patch. See [when it stops before the first call](#when-it-stops-before-the-first-call) |
 | Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
 | Follow the change in your IDE while Verrun works | `verrun worktree F001` |
 | Compare old settings with what init proposes today | `verrun init --review-checks` |
@@ -190,6 +191,20 @@ The repository's example uses stand-in models. Its shortened output shows the st
 ```
 
 Verrun saves the task if the original build fails or a limit is reached. Run `verrun status` for the next command. Deep risk, changes to existing test lines and scopes above six files require an owner decision.
+
+### When it stops before the first call
+
+`--auto` ends in a commit on the task's own branch, so Verrun first checks that such a commit can be made. One check answers it, and `suggest` shows the same answer before you pick a task.
+
+| The check says | What it means | What happens |
+| --- | --- | --- |
+| ready | Your source files are the last commit, and the task branch is free | The run goes on |
+| blocked | Uncommitted or untracked source files, no first commit, or the branch `verrun/F001` exists already | The run stops and names every file. No model was called |
+| unknown | Git or a source file could not be read | The run stops. A tree that could not be read is never taken for a clean one |
+
+At a terminal you answer the stop in place: fix the files in another window and type `r` to have the check made again, type `p` to go on with a verified patch (a `.diff` you apply yourself) in place of a commit, or press Enter to stop. The patch is offered when the check says blocked, not when it says unknown. Verrun stages, stashes and commits nothing for you. Without a terminal the run stops and prints the command that continues it.
+
+**`suggest` or `new`?** Use `verrun new` when you know the change: one sentence is enough. Use `verrun suggest` when you want Verrun to look for a small first task; it costs one model call, and a task you pick from it reuses the checked suggestion when it can. When it cannot, `refine` says why.
 
 ### Larger changes
 

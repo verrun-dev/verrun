@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.3.0 (preview), 2026-12-23
+
+- **Know before the first call whether a commit can be made.** One check answers ready, blocked or unknown for `suggest`, `new --auto` and `resume --auto`. A working tree that could not be read stops the run and is never taken for a clean one.
+- **Fix it and go on.** When an automatic run stops on your uncommitted files, fix them and answer `r` to have the check made again, or `p` for a verified patch. Nothing is registered twice and no model is called.
+- **See why.** `refine` says why a recorded suggestion was not reused, and `verrun report` shows the stops and the reuse of each task.
+
+**Upgrading from 0.2.1:** Run `verrun approve ID --baseline` for each open task after upgrading. Guarded modules changed (`core.py`, `intake.py`, `test_selectors.py`, `commit.py`, `ui.py`, `initialize.py`, `worktree.py`); no task prompt changed. At the stop on blocking files, the answer `y` no longer selects the patch: answer `p`.
+
+### Changes
+
 - One check now answers whether a verified local commit can be made: ready, blocked or unknown. `suggest`, `new --auto` and `resume --auto` use it. A working tree that could not be read is reported as unknown and stops before the first model call; it is no longer treated as clean.
 - When `--auto` stops on blocking files at a terminal, answer `r` to have the check made again after you fix them, or `p` to continue with a verified patch. No new command and no model call is needed. The answer `y` no longer selects the patch.
 - The stop no longer suggests committing your source files as "project setup". That command is offered only when every blocking file is one `verrun init` writes; for other files Verrun shows how to inspect them and stages, stashes and commits nothing.
@@ -11,8 +21,7 @@
 - `verrun report` shows how often a run stopped before a model call because no verified local commit was possible, and whether the refinement reused a recorded suggestion or why not. `report --json` has the same values as `benchmark.delivery_stops` and `benchmark.suggest_reuse`.
 - A path is shown as it is where the system names no home directory, as in an isolated build with no `HOME`. Before, shortening the path stopped the command with "Could not determine home directory".
 - The RED selector kinds are defined in one place in the engine; behaviour, prompts and messages are unchanged. `docs/plugin-quickstart.md` says where to start when extending the engine with a technology, report format, selector kind or build profile.
-
-**Upgrading:** guarded modules changed (`core.py`, `intake.py`, `test_selectors.py`, `commit.py`, `ui.py`), so every open task needs `verrun approve ID --baseline` once. No prompt changed.
+- The engine's Git calls share one rule for their environment. They still ignore every `GIT_` variable of the caller, and now keep `GIT_CONFIG_NOSYSTEM` and `GIT_ATTR_NOSYSTEM` when the caller set them, so Git works where a sandbox denies the system configuration file.
 
 ## 0.2.1 (preview), 2026-12-22
 

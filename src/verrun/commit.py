@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from .core import Blocked, VerrunError, identity, now, require, selected, writer_edits
+from .core import Blocked, VerrunError, git_environment, identity, now, require, selected, writer_edits
 from .progress import cut_command
 from .rules import OWNER, candidate_digest
 
@@ -27,8 +27,7 @@ MODES = {"F": "100644", "X": "100755", "L": "120000"}  # a manifest entry's kind
 
 def git(root, *args, data=None, index=None, check=True, local_only=False):
     """Git with the owner's own identity and configuration, and never a prompt."""
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    environment = git_environment()
     if local_only:
         environment.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
     if index:

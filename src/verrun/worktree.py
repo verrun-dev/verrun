@@ -14,7 +14,7 @@ import os
 import subprocess
 from pathlib import PurePosixPath
 
-from .core import VerrunError, safe_path, write_json
+from .core import VerrunError, git_environment, safe_path, write_json
 
 
 RECORD = "worktree.json"  # in the task's local directory: what the controller last wrote, per file
@@ -23,8 +23,7 @@ EDITOR = frozenset({".idea", ".DS_Store"})  # and *.iml: editor output, when Git
 
 def git(cwd, *args):
     """Git for the worktree only: no hooks, no signing, no prompt, and an identity that needs no configuration."""
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    environment = git_environment()
     return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
                            "-c", "commit.gpgsign=false", "-c", "user.name=Verrun",
                            "-c", "user.email=verrun@localhost", *args],

@@ -23,8 +23,8 @@ from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_runtime import run_proposal, run_proposals
 from .proposal_common import STARTER_ALLOWED
-from .core import (SETTINGS, VerrunError, Blocked, atomic_write, init_choice, load_config, require, safe_path,
-                   write_json)
+from .core import (SETTINGS, VerrunError, Blocked, atomic_write, git_environment, init_choice, load_config, require,
+                   safe_path, write_json)
 from .display import Display
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
                          override_lines, starter_text, untouched, used_providers, with_setting)
@@ -78,8 +78,7 @@ LIMITS = {"names": 5000, "file": 8192, "document": 16384, "total": 49152,
 
 
 def git(root, *args, check=True):
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    environment = git_environment()
     result = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=root, env=environment,
                             capture_output=True, timeout=30)
     if check and result.returncode:
