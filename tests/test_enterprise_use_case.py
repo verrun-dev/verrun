@@ -121,7 +121,7 @@ class EnterpriseUseCases(unittest.TestCase):
         self.git("init", "-q", "--template=")
         # The fixtures have an index but no commits. Only the Git history boundary is synthetic.
         self.enterContext(patch("verrun.core.git_read", self.git_without_history))
-        self.enterContext(patch("verrun.intake.git_read", self.git_without_history))
+        self.enterContext(patch("verrun.discovery.git_read", self.git_without_history))
         self.task = {"id": "F401", "kind": "feature"}
         self.runs = 0
 

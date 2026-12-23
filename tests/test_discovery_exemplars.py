@@ -52,8 +52,8 @@ class VerticalDiscoveryTests(unittest.TestCase):
             return git_read(root, *args)
 
         cfg = {"workspace": {"files": [], "prefixes": prefixes}, "file_rules": RULES}
-        with patch("verrun.intake.shutil.which", return_value=None), \
-                patch("verrun.intake.git_read", side_effect=fixture_git_read):
+        with patch("verrun.discovery.shutil.which", return_value=None), \
+                patch("verrun.discovery.git_read", side_effect=fixture_git_read):
             return discovery(self.root, cfg, {"id": "F900"}, "Add order cancellation")
 
     def test_coherent_tracked_layers_are_untrusted_hints(self):

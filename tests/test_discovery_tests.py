@@ -59,9 +59,9 @@ class DiscoveryRanksTests(unittest.TestCase):
                     matches.append(name)
             return subprocess.CompletedProcess(command, 0 if matches else 1, "\n".join(matches), "")
 
-        self.enterContext(patch("verrun.intake.shutil.which",
+        self.enterContext(patch("verrun.discovery.shutil.which",
                                 side_effect=lambda name: "rg" if name == "rg" else which(name)))
-        self.enterContext(patch("verrun.intake.subprocess.run", side_effect=search))
+        self.enterContext(patch("verrun.discovery.subprocess.run", side_effect=search))
 
     def scratch(self, files, links=()):
         folder = tempfile.TemporaryDirectory()
@@ -140,7 +140,7 @@ class DiscoveryRanksTests(unittest.TestCase):
     def test_missing_search_program_reserves_a_slot_for_the_matching_test(self):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA})
         real = shutil.which
-        with patch("verrun.intake.shutil.which",
+        with patch("verrun.discovery.shutil.which",
                    side_effect=lambda name, *args, **kwargs: None if name == "rg" else real(name, *args, **kwargs)):
             paths, _ = self.discover(root)
         self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
@@ -197,7 +197,7 @@ class DiscoveryRanksTests(unittest.TestCase):
 
     def test_missing_search_program_still_exposes_relevant_test_hints(self):
         root = self.scratch({**SOURCE, "tests/test_zeta.py": ZETA, "tests/test_plain.py": PLAIN})
-        with patch("verrun.intake.shutil.which", return_value=None):
+        with patch("verrun.discovery.shutil.which", return_value=None):
             paths, evidence = self.discover(root)
         self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
         self.assertIn(ASSERTING, evidence)
@@ -212,7 +212,7 @@ class DiscoveryRanksTests(unittest.TestCase):
                 raise OSError("Argument list too long")
             return run(command, *args, **kwargs)
 
-        with patch("verrun.intake.subprocess.run", side_effect=limited):
+        with patch("verrun.discovery.subprocess.run", side_effect=limited):
             paths, evidence = self.discover(root)
         self.assertEqual(paths, ["tests/test_zeta.py", *TODAY[:7]])
         self.assertIn(ASSERTING, evidence)
@@ -230,8 +230,8 @@ class DiscoveryRanksTests(unittest.TestCase):
             hits = test_paths(batches[-1])
             return subprocess.CompletedProcess(command, 0 if hits else 1, "\n".join(hits), "")
 
-        with patch("verrun.intake.enumerate_source", return_value=(names, [])), \
-                patch("verrun.intake.subprocess.run", side_effect=bounded):
+        with patch("verrun.discovery.enumerate_source", return_value=(names, [])), \
+                patch("verrun.discovery.subprocess.run", side_effect=bounded):
             paths, _ = self.discover(root)
         self.assertEqual([p for batch in batches for p in batch], names)
         self.assertEqual(paths[:2], ["tests/test_a.py", "tests/test_z.py"])
@@ -269,7 +269,7 @@ class DiscoveryRanksTests(unittest.TestCase):
             refused(file)
             return real_open(file, *args, **kwargs)
 
-        with patch("verrun.intake.subprocess.run", side_effect=run), \
+        with patch("verrun.discovery.subprocess.run", side_effect=run), \
                 patch.object(Path, "read_text", guard(Path.read_text)), \
                 patch.object(Path, "read_bytes", guard(Path.read_bytes)), \
                 patch.object(Path, "open", guard(Path.open)), \
