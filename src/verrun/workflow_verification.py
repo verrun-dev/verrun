@@ -9,7 +9,7 @@ from . import baseline_cache, checkpoints, migrations, openapi, progress, target
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
-from .quality import Quality, ignore_build_outputs, red_file, red_file_new, required
+from .quality import Quality, ignore_build_outputs, needs_new_test_method, new_test_methods, red_file, red_file_new, required
 from .providers import redact
 from .rules import OWNER
 from .test_selectors import SELECTOR_KINDS
@@ -182,10 +182,22 @@ class Verification:
         return bool(changed)
 
     def checked_quality_records(self, checkpoint, *, stage=None, candidate=None, passing=None):
-        return checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
-                                           self.data["policy_hash"], stage=stage, candidate=candidate,
-                                           complete=isinstance(self.quality, Quality),
-                                           passing=stage in {"red", "green"} if passing is None else passing)
+        records = checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
+                                              self.data["policy_hash"], stage=stage, candidate=candidate,
+                                              complete=isinstance(self.quality, Quality),
+                                              passing=stage in {"red", "green"} if passing is None else passing)
+        if stage == "green":
+            self.check_feature_tests(records)
+        return records
+
+    def check_feature_tests(self, records):
+        if (needs_new_test_method(self.task, self.data["baseline"]["manifest"])
+                and all(r["passed"] for r in records)):
+            count = next((r["baseline_inventory"].get("new_test_methods") for r in records
+                          if isinstance(r.get("baseline_inventory"), dict)), None)
+            require(type(count) is int and count > 0,
+                    "MISSING_EVIDENCE: GREEN did not confirm a new test method for this feature. "
+                    "Check test discovery, file names and required test reports before retrying.")
 
     def store_derived(self, found):
         owners = self.data.pop("derived", {})
@@ -274,6 +286,9 @@ class Verification:
             "evidence": "baseline-inventory",
             "reduced": self.quality.compare_baseline_inventory(known),
         }
+        if needs_new_test_method(self.task, base["manifest"]):
+            records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
+                self.task, known, self.quality.inventories)
         if self.preserve_route():
             require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
                     "Preserve requires a complete baseline test inventory for every report group")
@@ -475,6 +490,8 @@ class Verification:
                 records.append({"gate": coverage.INTEGRATION_GATE, "passed": status == "VERIFIED",
                                 "integration_status": status, "required_reports": sorted(integration.required.values()),
                                 **({"reason": problem} if problem else {})})
+            if green:
+                self.check_feature_tests(records)
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):

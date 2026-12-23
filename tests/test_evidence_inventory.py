@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.evidence.junit import JUnitParser
 from verrun.core import Blocked
-from verrun.quality import Quality
+from verrun.quality import Quality, needs_new_test_method, new_test_methods
 from verrun.evidence.inventory import MethodId, Reduction, compare, inventory
 
 
@@ -18,6 +18,23 @@ def cases(*names, classname="shop.CalcTest", module="shop"):
 
 
 class InventoryTest(unittest.TestCase):
+    def test_new_file_gate_only_applies_to_green_only_features_with_a_new_test_file(self):
+        task = dict(kind="feature", verification="green", test_files=["tests/a.py"])
+        self.assertTrue(needs_new_test_method(task, {}))
+        self.assertFalse(needs_new_test_method(task, {"tests/a.py": {}}))
+        for change in (dict(kind="docs"), dict(verification="red"), dict(test_files=[])):
+            self.assertFalse(needs_new_test_method({**task, **change}, {}))
+
+    def test_new_jvm_method_must_belong_to_the_approved_class_and_module(self):
+        task = dict(red_selector_kind="jvm_class", test_files=["shop/src/test/java/CalcTest.java"])
+        baseline = {"unit": inventory(cases("existing"))}
+        current = {**baseline, "repeat": inventory(cases("existing")),
+                   "wrong-class": inventory(cases("different", classname="shop.OtherTest")),
+                   "wrong-module": inventory(cases("different", module="billing"))}
+        self.assertEqual(new_test_methods(task, baseline, current), 0)
+        current["new"] = inventory(cases("added[1]", "added[2]", classname="shop.CalcTest$Nested"))
+        self.assertEqual(new_test_methods(task, baseline, current), 1)
+
     def test_one_removed_method_is_not_hidden_by_new_tests(self):
         previous = inventory(cases("first", "second"))
         current = inventory(cases("first", "new"))

@@ -16,7 +16,7 @@ from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_prog
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
-from .test_selectors import belongs, failure_in_file, outside, own_test, selected_failure, selector_file
+from .test_selectors import belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure, selector_file
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
@@ -249,6 +249,19 @@ def red_command(task, rule):
 def required(check, task):
     # consumer_required is what the fact was called before the checks became configuration.
     return "when" not in check or bool(task.get("production_changed", task.get("consumer_required")))
+
+
+def needs_new_test_method(task, manifest):
+    """A GREEN-only feature introducing test files has no accepted RED identities to look for."""
+    return (task.get("kind") == "feature" and task.get("verification") == "green"
+            and any(path not in manifest for path in task.get("test_files", ())))
+
+
+def new_test_methods(task, baseline, candidate):
+    """Count distinct logical methods, never extra parameters or a repeat in another report group."""
+    original = {method for group in baseline.values() for method in group}
+    return len({method for group in candidate.values() for method in group
+                if method not in original and method_in_scope(task, method)})
 
 
 def report_paths(directory, pattern):

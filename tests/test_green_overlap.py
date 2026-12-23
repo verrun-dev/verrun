@@ -105,6 +105,43 @@ class GreenOverlapTest(unittest.TestCase):
             self.run_green(2)
         self.assertEqual(len(self.calls), 3)
 
+    def feature_with_new_tests(self):
+        name = "tests/test_rate.py"
+        self.flow.task.update(kind="feature", test_files=[name])
+        self.flow.data["edits"][name] = "def test_rate(): assert 1 + 1 == 2\n"
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+
+    def test_green_feature_cannot_reach_review_with_only_the_old_tests(self):
+        self.feature_with_new_tests()
+        self.flow.data["stage"] = "GREEN_VERIFICATION"
+        self.flow.data["edits"][SOURCE] = "value = 3\n"
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method"):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["stage"], "GREEN_VERIFICATION")
+        self.assertNotIn("verified_candidate", self.flow.data)
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+
+    def test_feature_needs_a_new_method_even_with_cached_baseline_and_an_extra_parameter(self):
+        self.feature_with_new_tests()
+        self.methods.append("test_rate")
+        record = self.run_green(1)
+        self.assertEqual(record["baseline_inventory"]["new_test_methods"], 1)
+        self.assertEqual(self.run_green(1), record)
+        self.methods[-1] = "test_add[3]"
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method"):
+            self.run_green(2)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_feature_replay_without_discovery_evidence_cannot_pass(self):
+        self.feature_with_new_tests()
+        self.methods.append("test_rate")
+        self.run_green(1)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        checkpoint["records"][-1]["baseline_inventory"].pop("new_test_methods")
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method"):
+            self.run_green(1)
+        self.assertEqual(len(self.calls), 2)
+
     def test_damaged_cache_and_absent_runtime_rerun_the_clean_source(self):
         self.run_green(1)
         report, = self.cache.rglob("tests.xml")

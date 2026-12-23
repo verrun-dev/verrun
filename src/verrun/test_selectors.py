@@ -80,6 +80,16 @@ def selector_file(selector, path, kind="legacy"):
     return belongs(selector, path)
 
 
+def method_in_scope(task, method):
+    """Only the JVM class selector guarantees the inventory owner names a class in a matching file.
+
+    Other report formats may identify a binary or package. Their inventories can prove a new
+    method ran, but cannot generally bind that method to a file.
+    """
+    return (task.get("red_selector_kind") != "jvm_class"
+            or any(belongs(method.owner, path, method.module) for path in task["test_files"]))
+
+
 def failure_in_file(failure, path, kind):
     module = failure.get("module")
     if kind in {"legacy", "jvm_class"}:

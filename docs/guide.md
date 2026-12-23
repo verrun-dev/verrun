@@ -357,6 +357,13 @@ baseline inventory when the commit, source fingerprint, build settings, runtime,
 and evidence version match. A missing runtime identity or a damaged cache forces a fresh baseline run.
 Each GREEN stores its own copy of the baseline evidence, so deleting the cache leaves past checkpoints intact.
 
+For a `feature` using GREEN without RED, when the approved scope names a new test file, the reports must
+show at least one new logical test method compared with the baseline. Repeating an old method in another
+report or adding a parameter to it does not count. With the `jvm_class` selector the method must also match
+an approved test file by class name and module when reported. If GREEN stops with `MISSING_EVIDENCE`,
+check that the build discovers the test and that the required reports include it. This check alone cannot
+prove every new test ran or that its assertions cover the requested behavior. Independent review still applies.
+
 ### Following a task in your IDE
 
 To see the tests and the code arrive while Verrun works, turn the IDE worktree on once:
