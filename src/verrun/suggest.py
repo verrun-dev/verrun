@@ -553,11 +553,15 @@ def tree_text(found):
     folder that was asked for, and the delivery check about the whole workspace: the tree is called clean only
     when neither found anything."""
     folder = found["path"]
-    if found["uncommitted_changes"]:
+    blockers = found.get("commit_blockers") or {}
+    if found["uncommitted_changes"] or (folder and any(path.startswith(folder + "/")
+                                                       for path in blockers.get("files", ()))):
         return f", with uncommitted changes in {folder}/." if folder else ", with uncommitted changes in the working tree."
     state = found.get("commit_state", "ready")  # a record from before the state was stored had no other answer
     if not found.get("commit_blockers") and state == "ready":
         return ", with a clean working tree."
+    if folder and state == "unknown":
+        return f", where Verrun could not verify the state of {folder}/."
     return (f", with no uncommitted changes in {folder}/." if folder else
             ", where Git lists no change, but the workspace is not ready for a local commit.")
 

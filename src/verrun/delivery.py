@@ -17,6 +17,14 @@ READY, BLOCKED, UNKNOWN = "ready", "blocked", "unknown"
 SETUP_FILES = ("AGENTS.md", "README.md", ".gitignore")  # with everything under .verrun/: what verrun init writes
 
 
+def ref_exists(root, ref):
+    """Only a quiet lookup's ordinary miss is evidence of an absent ref."""
+    result = commit.git(root, "rev-parse", "--verify", "--quiet", ref, check=False)
+    if result.returncode not in (0, 1):
+        raise VerrunError("Git could not read the repository")
+    return result.returncode == 0
+
+
 def readiness(root, cfg, task_id=None):
     """The state, with the blocking files or Git state when blocked and the reason when unknown.
 
@@ -26,8 +34,7 @@ def readiness(root, cfg, task_id=None):
     commit.
     """
     try:
-        head = commit.git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
-        if head.returncode:
+        if not ref_exists(root, "HEAD^{commit}"):
             # No commit yet is a known state when this is a repository at all, and unknown otherwise.
             commit.git(root, "rev-parse", "--git-dir")
             names, _ = enumerate_source(root, cfg)
@@ -38,8 +45,7 @@ def readiness(root, cfg, task_id=None):
         conflict = None
         if task_id:
             name = commit.branch(task_id)
-            if commit.git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}",
-                          check=False).returncode == 0:
+            if ref_exists(root, f"refs/heads/{name}"):
                 conflict = name
     except (VerrunError, OSError, ValueError, subprocess.SubprocessError) as error:
         reason = " ".join(str(error).split())[:200] or type(error).__name__

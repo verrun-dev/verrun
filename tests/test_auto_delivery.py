@@ -79,6 +79,23 @@ class AutoDeliveryTest(unittest.TestCase):
                 self.assertEqual(code, app.STOPPED, output)
                 self.assertNotIn("Automatic run finished", output)
 
+    def test_chosen_patch_still_requires_green_and_an_intact_final_review(self):
+        flow = self.completed()
+        flow.data["patch_delivery"] = True
+        flow.state.save()
+        code, output = self.cli("resume", "F001", "--auto")
+        self.assertEqual(code, 0, output)
+        self.assertIn("git apply", output)
+        green, flow.data["gates"] = flow.data["gates"], []
+        flow.state.save()
+        code, output = self.cli("resume", "F001", "--auto")
+        self.assertEqual(code, app.STOPPED, output)
+        flow.data["gates"] = green
+        flow.state.save()
+        (flow.state.directory / "review.md").write_text("Changed after approval.\n")
+        code, output = self.cli("resume", "F001", "--auto")
+        self.assertEqual(code, app.STOPPED, output)
+
     def test_copied_trailer_on_the_task_branch_does_not_prove_delivery(self):
         flow = self.completed()
         plan = commit.plan(flow)

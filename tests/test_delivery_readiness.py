@@ -120,6 +120,19 @@ class ReadinessTest(Project):
         self.assertEqual((found["state"], found["blockers"]["branch_conflict"]), (delivery.BLOCKED, "verrun/F001"))
         self.assertEqual(found["blockers"]["files"], [])
 
+    def test_fatal_git_errors_are_not_missing_refs(self):
+        real = commit.git
+        for ref in ("HEAD^{commit}", "refs/heads/verrun/F001"):
+            def fail(root, *args, **kwargs):
+                if args[-1] == ref and "--quiet" in args:
+                    return subprocess.CompletedProcess(args, 128, b"", b"internal git error")
+                return real(root, *args, **kwargs)
+
+            with self.subTest(ref=ref), patch.object(commit, "git", side_effect=fail):
+                found = self.readiness("F001")
+                self.assertEqual((found["state"], found["blockers"]), (delivery.UNKNOWN, None))
+                self.assertNotIn("internal git error", found["reason"])
+
     def test_a_source_that_cannot_be_read_is_unknown_and_never_ready(self):
         failures = (OSError("Permission denied: 'P.kt'"),
                     subprocess.TimeoutExpired(["git", "ls-files", "--secret-token=abc"], 30),
@@ -167,6 +180,102 @@ class StartupStopTest(Project):
         self.assertEqual(self.providers.seen, [], "no model call before the owner's files are in order")
         self.assertFalse(self.committed())
         return output
+
+    def test_rechecking_does_not_resume_a_task_cancelled_during_the_question(self):
+        path = self.edit_source()
+        self.terminal = True
+
+        def answer():
+            self.assertEqual(app.main(["cancel", "F001"], self.root), 0)
+            path.write_bytes(self.original)
+            return "r\n"
+
+        self.look = answer
+        self.stopped_without_a_call(*NEW)
+        self.assertEqual(self.state()["stage"], "CANCELLED")
+
+    def test_choosing_a_patch_cannot_override_a_pause_during_resume(self):
+        (self.root / "AGENTS.md").write_text("# Agents\n")
+        self.ok("new", "bug", "Keep path encoding stable", "--non-interactive")
+        self.terminal = True
+
+        def answer():
+            self.assertEqual(app.main(["pause", "F001"], self.root), 0)
+            return "p\n"
+
+        self.look = answer
+        self.stopped_without_a_call("resume", "F001", "--auto")
+        self.assertEqual(self.state()["stage"], "PAUSED")
+        self.assertNotIn("patch_delivery", self.state())
+
+    def test_patch_choice_stands_when_the_branch_becomes_available(self):
+        self.git("branch", "verrun/F001")
+        self.terminal = True
+
+        def answer():
+            self.git("branch", "-m", "verrun/F001", "elsewhere")
+            return "p\n"
+
+        self.look = answer
+        for command in (NEW, ("resume", "F001", "--auto")):
+            code, output = self.auto(*command)
+            self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", False), output)
+            self.assertIn("git apply", output)
+            self.assertNotIn("./verrun commit F001", output)
+        self.git("apply", "--check", ".verrun/local/F001/candidate.diff")
+
+    def test_missing_patch_cannot_be_reported_as_verified_on_resume(self):
+        (self.root / "AGENTS.md").write_text("# Agents\n")
+        self.terminal, self.look = True, "p\n"
+        self.ok(*NEW)
+        (self.state_file().parent / "candidate.diff").unlink()
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertNotIn("Automatic run finished", output)
+
+    def test_report_counts_an_early_stop_without_pinning_the_pipeline(self):
+        self.edit_source()
+        self.stopped_without_a_call(*NEW)
+        info = json.loads(self.ok("report", "F001", "--json"))
+        self.assertEqual(info["benchmark"]["delivery_stops"], {"total": 1, "blocked": 1, "unknown": 0})
+        self.assertFalse(self.state_file().exists())
+
+    def test_patch_survives_a_failed_precheck_without_pinning_the_pipeline(self):
+        (self.root / "AGENTS.md").write_text("# Agents\n")
+        self.terminal, self.look = True, "p\n"
+        with patch.object(precheck, "gate", return_value=False) as gate:
+            self.stopped_without_a_call(*NEW, "--check")
+        gate.assert_called_once()
+        self.assertEqual((self.state()["stage"], self.state()["patch_delivery"]), ("BACKLOG", True))
+        default = self.cfg()["default_pipeline"]
+        other = next(name for name in self.cfg()["pipelines"] if name != default)
+        with patch.object(precheck, "gate", return_value=True):
+            output = self.ok("resume", "F001", "--auto", "--pipeline", other)
+        self.assertEqual((self.state()["pipeline"], self.committed()), (other, False), output)
+        self.assertIn("git apply", output)
+        with self.assertRaisesRegex(app.Blocked, "Pipeline is pinned"):
+            self.auto("resume", "F001", "--auto", "--pipeline", default)
+
+    def test_resuming_a_refined_task_checks_the_branch_before_any_new_call(self):
+        self.registered()
+        self.git("branch", "verrun/F001")
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.stages(), self.state()["stage"]), (app.STOPPED, [], "REFINED"), output)
+        self.assertEqual([stop["phase"] for stop in self.stops()], ["startup"])
+        self.terminal, self.look = True, "p\n"
+        output = self.ok("resume", "F001", "--auto")
+        self.assertIn("git apply", output)
+        self.assertTrue(self.state()["patch_delivery"])
+        self.assertNotIn("refine", self.stages())
+
+    def test_two_commands_waiting_on_the_same_task_keep_both_stops(self):
+        self.edit_source()
+        self.stopped_without_a_call(*NEW)
+        first, second = self.flow(), self.flow()
+        for flow, count in ((first, 2), (second, 3)):
+            app.record_delivery_stop(flow, {"phase": "startup", "state": "blocked", "files": count})
+        self.assertEqual([stop["files"] for stop in self.stops()], [1, 2, 3])
+        self.assertFalse(self.state_file().exists())
 
     def test_an_unknown_state_stops_before_any_model_call_and_offers_no_patch(self):
         self.terminal, self.look = True, "p\n"
@@ -321,6 +430,12 @@ class SuggestTextTest(unittest.TestCase):
         self.assertIn("with no uncommitted changes in app/.", outside)
         self.assertNotIn("clean", outside)
         self.assertIn("src/Other.java", outside)
+
+    def test_a_filtered_change_inside_the_folder_is_not_called_clean(self):
+        inside = self.shown(path="src", commit_blockers=self.BLOCKERS, commit_state=delivery.BLOCKED)
+        self.assertIn("with uncommitted changes in src/.", inside)
+        unknown = self.shown(path="src", commit_state=delivery.UNKNOWN, commit_state_reason="unreadable")
+        self.assertNotIn("no uncommitted changes", unknown)
 
     def test_an_unknown_state_is_said_and_is_not_called_clean(self):
         unknown = self.shown(commit_state=delivery.UNKNOWN, commit_state_reason="Git could not read the repository")

@@ -515,7 +515,13 @@ def commit_lookup(flow):
 def delivery_lookup(flow):
     """Unified delivery state lookup for status views; returns None when Git cannot be read."""
     try:
-        return commit.delivery_state(flow)
+        info = commit.delivery_state(flow)
+        if info["state"] == "committable" and flow.data.get("patch_delivery"):
+            # A branch conflict may have cleared since the owner chose a patch.
+            path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+            return {"state": "patch", "reason": None, "patch": commit.patch_status(flow.root, flow.data),
+                    "diff_path": path}
+        return info
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         return None
 

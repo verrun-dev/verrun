@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- Automatic startup respects a pause or cancellation while the delivery question is open. Reports count early stops immediately. A chosen patch stays a patch even when a branch becomes available and requires intact approval, review, diff and GREEN evidence on resume.
+- Automatic resume accepts a pipeline choice after a failed precheck and checks delivery before spending calls on a ready specification. Fatal Git lookup errors stop delivery, and folder suggestions report changes hidden by Git filters.
+
 ## 0.3.1 (preview), 2026-12-23
 
 Three corrections to the stop before the first model call, found by a review of 0.3.0 the same day.
 
-**Upgrading from 0.3.0:** nothing to do. No guarded module and no prompt changed.
+**Upgrading from 0.3.0:** the version in `__init__.py` is part of the approval policy. Open tasks with a saved baseline need a new approval.
 
 ### Changes
 
@@ -20,7 +23,7 @@ Three corrections to the stop before the first model call, found by a review of 
 - **Fix it and go on.** When an automatic run stops on your uncommitted files, fix them and answer `r` to have the check made again, or `p` for a verified patch. Nothing is registered twice and no model is called.
 - **See why.** `refine` says why a recorded suggestion was not reused, and `verrun report` shows the stops and the reuse of each task.
 
-**Upgrading from 0.2.1:** Run `verrun approve ID --baseline` for each open task after upgrading. Guarded modules changed (`core.py`, `intake.py`, `test_selectors.py`, `commit.py`, `ui.py`, `initialize.py`, `worktree.py`); no task prompt changed. At the stop on blocking files, the answer `y` no longer selects the patch: answer `p`.
+**Upgrading from 0.2.1:** Run `verrun approve ID --baseline` for each open task after upgrading. Guarded modules changed (`__init__.py`, `core.py`, `intake.py`, `test_selectors.py`, `commit.py`, `ui.py`, `initialize.py`). The suggestion prompt changed. At the stop on blocking files, the answer `y` no longer selects the patch. Answer `p`.
 
 ### Changes
 

@@ -150,6 +150,7 @@ class Auto:
     permit: BuildPermit | None = None
     consent_setup: str | None = None
     executor: IsolatedExecution | None = None
+    patch_delivery: bool = False  # startup answer, saved only after the task is locked and rechecked
 
     def budget(self, flow):
         """A total over the task's history. The refiner can select either pipeline."""
@@ -536,6 +537,8 @@ def offer_plan(flow, screen):
 
 def commit_offer(flow):
     """The branch a local commit can be offered on with the final approval, or None with the reason printed."""
+    if flow.data.get("patch_delivery"):
+        return None
     try:
         if commit.available(flow) is None:
             return commit.branch(flow.task["id"])
@@ -594,32 +597,14 @@ def early_stops(flow):
 
 
 def record_delivery_stop(flow, stop):
-    """Keep one stop with the task, and write nothing else this command holds in memory.
-
-    Saving the whole state here pinned the default pipeline to a task that had no state yet, so a later
-    --pipeline was refused, and it brought back what another command had changed while the question waited.
-    """
-    flow.data.setdefault("delivery_stops", []).append(stop)
-    if not keep_in_saved_state(flow, lambda saved: saved.setdefault("delivery_stops", early_stops(flow)).append(stop)):
-        write_json(flow.state.directory / EARLY_STOPS, flow.data["delivery_stops"])
-
-
-def keep_in_saved_state(flow, change):
-    """Apply one change to the task's state as it is on disk now. False when the task has no saved state yet."""
-    if not flow.state.file.exists():
-        return False
-    saved = json.loads(flow.state.file.read_text())
-    change(saved)
-    write_json(flow.state.file, saved)
-    return True
-
-
-def carry_into_state(flow):
-    """The run goes on from here, so what the check recorded becomes part of the task's saved state."""
-    kept = {key: flow.data[key] for key in ("delivery_stops", "patch_delivery") if key in flow.data}
-    if not keep_in_saved_state(flow, lambda saved: saved.update(kept)):
-        flow.state.save()
-    (flow.state.directory / EARLY_STOPS).unlink(missing_ok=True)
+    """Append under the task lock, without holding it across a question or pinning a new task's pipeline."""
+    with flow.state.lock():
+        current = State(flow.state.directory, flow.task)
+        if current.file.exists():
+            current.data.setdefault("delivery_stops", early_stops(flow)).append(stop)
+            current.save()
+        else:
+            write_json(current.directory / EARLY_STOPS, [*early_stops(flow), stop])
 
 
 def check_commit_at_startup(flow, root, cfg, auto):
@@ -632,16 +617,11 @@ def check_commit_at_startup(flow, root, cfg, auto):
     if not auto or flow.data.get("patch_delivery"):
         return True
     stops = 0
-    earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
-    if earlier:
-        flow.data["delivery_stops"] = earlier
     while True:
         found = delivery.readiness(root, cfg, flow.task["id"])
         if found["state"] == delivery.READY:
             if stops:
                 progress.say("[VERRUN] A verified local commit is possible now. Continuing.")
-            if stops or earlier:
-                carry_into_state(flow)
             return True
         stops += 1
         record_delivery_stop(flow, {"at": now(), "phase": "startup", "state": found["state"],
@@ -661,8 +641,7 @@ def check_commit_at_startup(flow, root, cfg, auto):
         if answer in {"r", "recheck"}:
             continue
         if blocked and answer in {"p", "patch"}:
-            flow.data["patch_delivery"] = True
-            carry_into_state(flow)
+            auto.patch_delivery = True
             progress.say("[VERRUN] Continuing with verified patch delivery (no branch commit will be created).")
             return True
         break
@@ -1252,8 +1231,8 @@ def unattended_execution_available(isolated=False):
     return isolated and IsolatedExecution.available()
 
 
-def verified_delivery(flow):
-    """Read the archived approval and prove the exact commit still heads this task's local branch."""
+def approved_candidate(flow):
+    """Check the archived diff, final approval and review before claiming either kind of delivery."""
     data = flow.data
     if data["stage"] != "COMPLETED":
         return None
@@ -1264,6 +1243,15 @@ def verified_delivery(flow):
     if (not flow.has_approval("final") or review["binding"] != flow.binding(diff=True)
             or review["verdict"] != "APPROVED"):
         return None
+    return candidate
+
+
+def verified_delivery(flow):
+    """Prove the exact approved commit still heads this task's local branch."""
+    candidate = approved_candidate(flow)
+    if not candidate:
+        return None
+    data = flow.data
     saved = data.get("engine_commit", {})
     tip = commit.text(flow.root, "show-ref", "--verify", "--hash", "refs/heads/" + commit.branch(flow.task["id"]),
                       local_only=True)
@@ -1298,10 +1286,22 @@ def offer_lessons(flow):
 
 
 def auto_result(flow, *, interactive=False):
-    """How an automatic run ended: 0 with the candidate committed on its branch, otherwise STOPPED."""
+    """Only report success for a verified branch commit or the approved patch the owner requested."""
     key = flow.task["id"]
+    patch = flow.data.get("stage") == "COMPLETED" and flow.data.get("patch_delivery")
     try:
-        made = verified_delivery(flow)
+        info = views.delivery_lookup(flow) if patch else None
+        if info and info["state"] == "patch":
+            candidate = approved_candidate(flow)
+            if (candidate and flow.data["exported_diff"]["path"] == "candidate.diff"
+                    and commit.green_records(flow.data, candidate)):
+                text, cmds = commit.patch_next_step(info)
+                progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
+                             f"{text}\nNext: {cmds[0]}")
+                return 0
+            made = None
+        else:
+            made = verified_delivery(flow)
     except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         made = None
     if made:
@@ -1310,17 +1310,49 @@ def auto_result(flow, *, interactive=False):
         if interactive:
             offer_lessons(flow)
         return 0
-    if flow.data.get("stage") == "COMPLETED" and flow.data.get("patch_delivery"):
-        info = views.delivery_lookup(flow)
-        if info and info["state"] == "patch":
-            text, cmds = commit.patch_next_step(info)
-            progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
-                         f"{text}\nNext: {cmds[0]}")
-            return 0
-    detail = (f"Could not verify the approved commit on {commit.branch(key)}. Inspect it with {views.command(flow, 'report')}."
+    target = "patch" if patch else f"commit on {commit.branch(key)}"
+    detail = (f"Could not verify the approved {target}. Inspect it with {views.command(flow, 'report')}."
               if flow.data["stage"] == "COMPLETED" else "See Next above.")
     progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}")
     return STOPPED
+
+
+def enter_refinement(flow, args, session, typed, auto, flags, claude):
+    """Enter refinement from new or an automatic resume. Only a ready specification can continue."""
+    first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
+    if auto:
+        if claude:
+            setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
+            return STOPPED
+        if not check_commit_at_startup(flow, flow.root, flow.cfg, auto):
+            return STOPPED
+        print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
+    else:
+        try:
+            go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
+        except Blocked:
+            go = False
+        if not go:
+            step = views.next_step(flow)
+            stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
+            print("\n".join(["No model was called.", *stepwise]))
+            return 0
+        if claude:
+            flow.providers.claude = True
+            flags.append("--authorize-claude")
+    options = ["--" + name for name in ("no-check", "check", "retry-agent")
+               if getattr(args, name.replace("-", "_"), False)]
+    if getattr(args, "pipeline", None):
+        options += ["--pipeline", args.pipeline]
+    code = main(["refine", flow.task["id"], *flags, *options], flow.root, session=session,
+                chained=True, typed=typed, carried=auto)
+    state = State(flow.state.directory, flow.task)
+    if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
+        if auto and state.data["stage"] == "REFINED":
+            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                         "not ready. Nothing was approved.")
+        return STOPPED if auto and state.data["stage"] != "FAILED" else code
+    return None
 
 
 def start(root, cfg, flow, screen, args, session, typed, auto=None):
@@ -1328,10 +1360,7 @@ def start(root, cfg, flow, screen, args, session, typed, auto=None):
     the scope approval, which also covers the planned calls, and the final approval. Every no stops here
     with the task saved, and the step-by-step commands still work from wherever it stopped."""
     key = flow.task["id"]
-    step = views.next_step(flow)
-    stepwise = ["Next: " + step["text"], *("  " + line for line in step["commands"])]
     flags = ["--" + name for name in ("subscription-only", "authorize-claude") if getattr(args, name.replace("-", "_"))]
-    checking = ["--" + name for name in ("no-check", "check") if getattr(args, name.replace("-", "_"), False)]
     # The pipeline is chosen by the refinement, so this is the default pipeline's answer. The run checks
     # the chosen one again before the scope is approved.
     likely = []
@@ -1342,32 +1371,9 @@ def start(root, cfg, flow, screen, args, session, typed, auto=None):
         except (Blocked, KeyError):
             pass
     claude = claude_unauthorized(flow, likely)
-    first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
-    if auto and claude:
-        setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
-        return STOPPED
-    if auto and not check_commit_at_startup(flow, root, cfg, auto):
-        return STOPPED
-    if auto:
-        print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
-    else:
-        try:
-            go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
-        except Blocked:
-            go = False
-        if not go:
-            print("\n".join(["No model was called.", *stepwise]))
-            return 0
-    if claude:
-        flow.providers.claude = True
-        flags.append("--authorize-claude")
-    code = main(["refine", key, *flags, *checking], root, session=session, chained=True, typed=typed, carried=auto)
-    state = State(flow.state.directory, flow.task)
-    if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
-        if auto and state.data["stage"] == "REFINED":
-            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
-                         "not ready. Nothing was approved.")
-        return STOPPED if auto and state.data["stage"] != "FAILED" else code
+    code = enter_refinement(flow, args, session, typed, auto, flags, claude)
+    if code is not None:
+        return code
     print(f"\nSpecification · {flow.spec_path.relative_to(root).as_posix()}\n", flush=True)
     screen.markdown(flow.spec_path.read_text())
     print(flush=True)
@@ -1404,25 +1410,9 @@ def refine_first(root, cfg, task, state, args, session, typed, auto):
         return STOPPED
     refiner = flow.call("refine", "refiner")
     claude = claude_unauthorized(flow, [refiner])
-    if claude:
-        setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
-        return STOPPED
-    if not check_commit_at_startup(flow, root, cfg, auto):
-        return STOPPED
-    first = model_block("1 planned call before there is a specification to approve", [refiner])
-    print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}\n\n{first}", flush=True)
-    flags = ["--" + name for name in ("subscription-only", "authorize-claude", "retry-agent")
+    flags = ["--" + name for name in ("subscription-only", "authorize-claude")
              if getattr(args, name.replace("-", "_"), False)]
-    if args.pipeline:
-        flags += ["--pipeline", args.pipeline]
-    code = main(["refine", task["id"], *flags], root, session=session, chained=True, typed=typed, carried=auto)
-    state = State(state.directory, task)
-    if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
-        if state.data["stage"] == "REFINED":
-            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
-                         "not ready. Nothing was approved.")
-        return STOPPED if state.data["stage"] != "FAILED" else code
-    return None
+    return enter_refinement(flow, args, session, typed, auto, flags, claude)
 
 
 _depth = 0  # how many commands are running inside each other: only the outermost one ends with the stop block
@@ -1806,7 +1796,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return compare_commit(root, directory, task, args)
     if command == "reverify":
         return reverify_commit(root, cfg, directory, task, args)
-    state = State(directory, task, None if command == "refine" else args.pipeline)
+    # A precheck can save a BACKLOG with the default pipeline. An automatic resume refines that
+    # task first, so defer the pipeline match until the locked read after refinement.
+    automatic_resume = command == "resume" and auto
+    state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
     if command in {"run", "resume"}:
         _subject[:] = [(root, cfg, task, args)]
     dry = getattr(args, "dry_run", False)
@@ -1822,13 +1815,25 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
     verbose = getattr(args, "verbose", False)
-    if command == "resume" and auto and state.data["stage"] == "BACKLOG":
+    # A nested refine is never an explicit request to resume an interrupted task. Between steps the
+    # owner can pause, cancel or advance it from another terminal, including during a delivery question.
+    expected = "BACKLOG" if chained and command == "refine" else None
+    if command == "run" and carried:
+        expected = "REFINED"
+    if automatic_resume and state.data["stage"] == "BACKLOG":
         # A task that is registered but not refined, or returned there by a new baseline: an automatic resume
         # refines it first, as `new --auto` does, and goes on from the specification.
         code = refine_first(root, cfg, task, state, args, session, typed, auto)
         if code is not None:
             return code
+        expected = "REFINED"
         state = State(directory, task, args.pipeline)
+    elif (automatic_resume and state.data["stage"] == "REFINED"
+          and state.data["refinement"]["outcome"] == "ready" and not state.data.get("patch_delivery")):
+        require(args.pipeline in (None, state.data["pipeline"]), "Pipeline is pinned to the task")
+        if not check_commit_at_startup(flow_for(root, cfg, task, state, args), root, cfg, auto):
+            return STOPPED
+        expected = "REFINED"
     if command == "close" and not args.delivered_by_hand and views.delivered(state.data) is None:
         print(f"[VERRUN] Pass --delivered-by-hand to record a task you finished yourself, or use {cli()} cancel.",
               file=sys.stderr)
@@ -1836,12 +1841,25 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     state.command = "cancel" if command == "close" else command  # the lock record names the cancel it ends as
     with state.lock():
         state = State(directory, task, None if command == "refine" else args.pipeline)
+        if expected and state.data["stage"] != expected:
+            progress.say(f"[VERRUN] {task['id']} changed during startup. It is now {state.data['stage']}. "
+                         "Review it before continuing.")
+            return STOPPED
         if auto and auto.executor and state.data["stage"] in INTERRUPTED:
             progress.say(f"[VERRUN] {task['id']} was interrupted. Review it before resuming.")
             return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         flow = flow_for(root, cfg, task, state, args)
+        earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
+        if earlier:
+            flow.data["delivery_stops"] = earlier
+        chose_patch = auto and auto.patch_delivery and (command == "refine" or automatic_resume)
+        if (command == "refine" and earlier) or chose_patch:
+            if chose_patch:
+                flow.data["patch_delivery"] = True
+            state.save()
+            (directory / EARLY_STOPS).unlink(missing_ok=True)
         if command == "report":
             return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
         if command == "approve" and args.lessons:
