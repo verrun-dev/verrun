@@ -5,6 +5,7 @@ The role instructions and the specification are synthetic too, so the golden fil
 own wording and nothing that changes with the agent files. Each variant covers one branch of compact_prompt.
 """
 import copy
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -142,6 +143,90 @@ class PromptFixture(unittest.TestCase):
         binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
                    "plan_hash": flow.data.get("plan", {}).get("sha256"), "diff_hash": None, "stage": stage}
         return flow.compact_prompt(stage, role, binding, allowed, dict(context)).encode()
+
+
+class WriterMapTest(PromptFixture):
+    label = "Test locations (baseline data only, no additional edit permissions)\n"
+
+    def setup_map(self, **options):
+        self.example = TEST_FILE.replace("PathTest", "SiblingTest")
+        self.detail = refinement(paths=[self.example], **options)
+        self.writer = self.flow(detail=self.detail)
+        self.writer.data["baseline"] = {"manifest": {self.example: {"kind": "F"}}}
+
+    def prompt(self, stage="tests"):
+        return "\n\n".join(self.writer.stage_wording(stage, self.detail["test_files"]))
+
+    def locations(self):
+        content = self.prompt()
+        self.assertIn(self.label, content)
+        return json.loads(content.split(self.label)[1].splitlines()[0])
+
+    def test_writer_receives_exact_module_selector_and_existing_context_only(self):
+        self.setup_map()
+        result = self.locations()
+        self.assertEqual(result["targets"], [{"file": TEST_FILE, "baseline": "new", "module": "shop-dsl",
+                                            "example": self.example}])
+        self.assertEqual(result["selection"]["file"], TEST_FILE)
+        self.assertEqual(result["selection"]["suite"], self.detail["red_suite"])
+        self.assertEqual(result["selection"]["java"], 21)
+        self.assertNotIn(self.label, self.prompt("implement"))
+        self.assertNotIn(self.label, self.prompt("final-review"))
+        self.assertNotIn("argv", str(result))
+
+    def test_does_not_walk_the_manifest_or_invent_a_green_selector(self):
+        class LookupOnly(dict):
+            def __iter__(self):
+                raise AssertionError("walked repository")
+            keys = items = values = __iter__
+
+        self.setup_map(verification="green", red_suite=None)
+        self.writer.data["baseline"]["manifest"] = LookupOnly({TEST_FILE: {"kind": "X"}})
+        result = self.locations()
+        self.assertNotIn("selection", result)
+        self.assertEqual(result["targets"][0]["baseline"], "existing")
+        self.assertNotIn("example", result["targets"][0])
+
+    def test_examples_cannot_cross_modules_include_links_or_escape_context(self):
+        self.setup_map()
+        manifest = self.writer.data["baseline"]["manifest"]
+        other = self.example.replace("shop-dsl", "shop-functions")
+        hidden = self.example.replace("Sibling", "Hidden")
+        manifest.update({other: {"kind": "F"}, hidden: {"kind": "F"}, self.example: {"kind": "L"}})
+        self.detail["paths"].append(other)
+        self.assertNotIn("example", self.locations()["targets"][0])
+        manifest[TEST_FILE] = {"kind": "L"}
+        self.assertNotIn(self.label, self.prompt())
+
+    def test_ambiguous_or_stale_selectors_do_not_get_guessed(self):
+        self.setup_map(test_files=[TEST_FILE, TEST_FILE.replace("shop-dsl", "shop-functions")])
+        self.assertNotIn(self.label, self.prompt())
+        self.writer.task["test_files"] = [TEST_FILE]
+        self.assertNotIn(self.label, self.prompt())
+
+    def test_new_python_test_uses_project_selector_without_jvm_defaults(self):
+        path = "tests/test_prices.py"
+        self.setup_map(test_files=[path], red_suite="tests.test_prices")
+        config = load_config(ROOT / "tests/fixtures/python-project/.verrun/verrun.toml", include_local=False)
+        self.writer.cfg.update(quality=config["quality"], file_rules=config["file_rules"])
+        self.writer.cfg["quality"]["red"]["selector_kind"] = "python_module"
+        result = self.locations()
+        self.assertEqual(result["selection"], {"kind": "python_module", "file": path, "suite": "tests.test_prices"})
+        self.assertEqual(result["targets"], [{"file": path, "baseline": "new"}])
+        self.writer.task["red_suite"] = "tests.test_old"
+        self.assertNotIn(self.label, self.prompt())
+
+    def test_path_selector_from_technology_and_a_bounded_map(self):
+        self.setup_map(red_suite=TEST_FILE)
+        self.writer.cfg["quality"]["red"] = {"selector_kind": "file_path"}
+        self.assertEqual(self.locations()["selection"]["kind"], "file_path")
+        self.writer.cfg["quality"]["modules"] = ["other"]
+        self.assertNotIn(self.label, self.prompt())
+        self.setup_map(verification="green", red_suite=None,
+                       test_files=[TEST_FILE.replace("Path", "Long" * 40 + str(i)) for i in range(16)])
+        content = self.prompt().split(self.label)[1].splitlines()[0]
+        self.assertLessEqual(len(content.encode()), 1024)
+        self.assertGreater(self.locations()["omitted"], 0)
 
 
 class GoldenPromptTest(PromptFixture):

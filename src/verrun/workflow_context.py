@@ -1,7 +1,7 @@
 """PromptContext for the task workflow."""
 import json
 from .core import assigned_role, profile, project_document
-from . import lesson_review, openapi, progress, prompts
+from . import lesson_review, openapi, progress, prompts, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
 from .test_selectors import refine_selectors
@@ -169,6 +169,9 @@ class PromptContext:
                              "Keep surrounding contract content intact.")
             if stage == "tests":
                 parts += [self.wording("tests"), *self.tests_wording(detail)]
+                manifest = self.data.get("baseline", {}).get("manifest")
+                if locations := writer_locations.locations(self.cfg, self.task, detail, allowed, manifest):
+                    parts.append("Test locations (baseline data only, no additional edit permissions)\n" + locations)
             else:
                 parts.append(self.wording("implement"))
             if stage == "tests" and self.data.get("correction_reason"):

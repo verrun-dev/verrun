@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test writers get a bounded map of approved tests, configured modules, selectors and nearby examples from the approved context. No extra source scan or extension of the write scope.
+
 - A bounded low-risk automatic run can send the exact same failing RED assertions back to the implementation writer once before full GREEN. Other focused failures still stop for inspection.
 
 - Source checks enumerate tracked and untracked paths together and resolve shared policy imports once per check. Renew open baseline approvals after upgrading.
