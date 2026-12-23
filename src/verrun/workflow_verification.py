@@ -139,8 +139,13 @@ class Verification:
         if destructive:
             require((self.data.get("refinement") or {}).get("risk") == "deep",
                     "Destructive migrations require an approved deep task")
+            # A new Liquibase changeSet may invoke an existing script. It is an input to consent,
+            # never an edit or an extension of the writer's scope.
+            referenced = sorted(set(destructive) - set(changed))
+            files = {name: sha(edits[name].encode()) for name in changed}
+            files.update({name: base["manifest"][name]["sha256"] for name in referenced})
             binding = {**self.binding(), "policy_hash": self.data["policy_hash"], "destructive": destructive,
-                       "files": {name: sha(edits[name].encode()) for name in changed}}
+                       "files": files}
             approval = {"actor": OWNER, "binding": binding}
             saved = self.data.get("destructive_migration_approval", {})
             if any(saved.get(key) != value for key, value in approval.items()):
@@ -149,11 +154,17 @@ class Verification:
                 require(self.has_approval("baseline") and (not self.planned() or self.has_approval("plan")),
                         "An approved deep scope and plan are required before consenting to destructive SQL")
                 diff = self.diff_text(changed)
-                require(diff and diff == redact(diff), "The migration diff cannot be safely shown for owner consent")
+                require(diff, "The migration diff cannot be safely shown for owner consent")
+                for name in referenced:
+                    source = migrations.approved_source(self.root, base["manifest"], name)
+                    diff += f"\nExisting migration referenced by this change: {name}\n{source}\n"
+                require(diff == redact(diff), "The migration diff cannot be safely shown for owner consent")
                 candidate = self.candidate_hash()
                 require(self.confirm_destructive_migration(binding, diff) is True,
                         "Owner consent for the destructive migration was declined")
                 require(self.candidate_hash() == candidate, "The migration candidate changed during owner confirmation")
+                for name in referenced:
+                    migrations.approved_source(self.root, base["manifest"], name)
                 self.data["destructive_migration_approval"] = {**approval, "at": now()}
                 self.state.save()
         return bool(changed)

@@ -123,15 +123,15 @@ class Liquibase:
         require(under(target, self.locations), f"Liquibase reference outside registered locations: {target}")
         return target
 
-    def sql(self, name, text):
+    def sql(self, identity, name, text):
         if sql_operation(text, require_statement=True):
-            self.destructive.add(name)
+            self.destructive.add((identity, name))
 
-    def conditions(self, name, entry):
+    def conditions(self, identity, name, entry):
         for condition in entry.iter():
             tag = local_tag(condition)
             if tag == "sqlCheck":
-                self.sql(name, condition.text or "")
+                self.sql(identity, name, condition.text or "")
             else:
                 require(tag in PRECONDITIONS, f"Unsupported Liquibase precondition {tag} in {name}")
 
@@ -156,15 +156,15 @@ class Liquibase:
                 target = self.target(name, operation, "path")
                 require(target in self.names and target.endswith(".sql"), f"Missing Liquibase SQL file: {target}")
                 self.scripts.add(target)
-                self.sql(target, self.read(target))
+                self.sql(identity, target, self.read(target))
             elif tag in {"sql", "createProcedure", "createView"}:
                 require(not len(operation) and not {"path", "selectQuery", "procedureText"} & operation.attrib.keys(),
                         f"Ambiguous Liquibase SQL in {name}")
-                self.sql(name, operation.text or "")
+                self.sql(identity, name, operation.text or "")
             elif tag.startswith("drop") or tag in {"truncateTable", "delete"}:
-                self.destructive.add(name)
+                self.destructive.add((identity, name))
             elif tag == "preConditions":
-                self.conditions(name, operation)
+                self.conditions(identity, name, operation)
             else:
                 require(tag in OPERATIONS or tag in {"comment", "rollback", "validCheckSum"},
                         f"Unsupported Liquibase operation {tag} in {name}")
@@ -183,7 +183,7 @@ class Liquibase:
                 and set(root.attrib) <= {"logicalFilePath", SCHEMA_LOCATION},
                 f"Unsupported Liquibase changelog metadata in {name}")
         self.documents[name] = root
-        for entry in root:
+        for index, entry in enumerate(root):
             tag = local_tag(entry)
             if tag == "changeSet":
                 self.changeset(name, root.get("logicalFilePath", name), entry)
@@ -199,9 +199,19 @@ class Liquibase:
                 for child in included:
                     self.visit(child)
             elif tag == "preConditions":
-                self.conditions(name, entry)
+                # A root precondition has no changeSet identity. Historical entries keep their positions.
+                self.conditions((name, index), name, entry)
             else:
                 raise Blocked(f"Unsupported Liquibase changelog entry {tag} in {name}")
+
+
+def approved_source(root, manifest, name):
+    """Read the same approved bytes for inspection and for the owner's view of an unchanged script."""
+    source = safe_path(root, name)
+    require(source.is_file(), f"Missing approved migration source: {name}")
+    content = source.read_bytes()
+    require(sha(content) == manifest[name]["sha256"], f"Approved migration source changed: {name}")
+    return content.decode("utf-8")
 
 
 def inspect(root, options, manifest, edits):
@@ -209,11 +219,7 @@ def inspect(root, options, manifest, edits):
     changed, destructive = set(), set()
 
     def original(name):
-        source = safe_path(root, name)
-        require(source.is_file(), f"Missing approved migration source: {name}")
-        content = source.read_bytes()
-        require(sha(content) == manifest[name]["sha256"], f"Approved migration source changed: {name}")
-        return content.decode("utf-8")
+        return approved_source(root, manifest, name)
 
     def candidate(name):
         return edits[name] if name in edits else original(name)
@@ -261,5 +267,7 @@ def inspect(root, options, manifest, edits):
         require(added <= (proposed.documents.keys() | proposed.scripts)
                 and any(name in added for name in proposed.identities.values()),
                 "A new Liquibase migration must contain a changeSet and be included by the master changelog")
-        destructive.update(proposed.destructive & touched)
+        # A new changeSet can execute an unchanged script, even one already used by an older changeSet.
+        destructive.update(name for identity, name in proposed.destructive
+                           if name in touched or (identity, name) not in baseline.destructive)
     return sorted(changed), sorted(destructive)

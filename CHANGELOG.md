@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A new Liquibase changeSet that runs an existing destructive SQL script requires explicit approval of that script, even when the script itself has not changed.
 - Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even after a failed commit.
 - Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted. The approval policy changed, so open tasks with a saved baseline need fresh approval.
 - A tests-first selector can now be read from the candidate without writing to the system temporary folder. The build itself still runs in its own workspace.

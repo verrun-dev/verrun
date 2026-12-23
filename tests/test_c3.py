@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.build_execution import BuildExecution, BuildPermit, OPERATIONS, setup_digest
-from verrun.core import Blocked, State, load_config, read_manifest, selected
+from verrun.core import Blocked, State, load_config, read_manifest, selected, sha
 from verrun.providers import ProcessResult
 from verrun.quality import Quality
 from verrun.workflow import Workflow
@@ -196,6 +196,63 @@ class DatabaseVerification(unittest.TestCase):
             flow.quality_run("green")
         self.assertEqual(self.execution.runs, runs)
         self.assertNotEqual(flow.confirm_destructive_migration.call_args.args[0]["files"], binding["files"])
+
+    def existing_script(self, *, used_before=False, repeat=True):
+        self.liquibase()
+        self.put("db/rebuild.sql", "DROP TABLE historical;\n")
+        operation = '<sqlFile path="rebuild.sql" relativeToChangelogFile="true"/>'
+        if used_before:
+            self.put("db/history.xml", CHANGELOG.format(
+                f'<changeSet id="1" author="fixture">{operation}</changeSet>'))
+        new = operation if repeat else "<sql>ALTER TABLE orders ADD COLUMN status int;</sql>"
+        return self.start({MASTER: CHANGELOG.format(INCLUDE.format("history.xml") + INCLUDE.format("next.xml")),
+                           "db/next.xml": CHANGELOG.format(f'<changeSet id="2" author="fixture">{new}</changeSet>')})
+
+    def test_new_changeset_using_existing_destructive_script_requires_consent_to_the_sql(self):
+        flow = self.existing_script()
+        with self.assertRaisesRegex(Blocked, "approved deep task"):
+            self.green()
+        flow.data["refinement"]["risk"] = "deep"
+        with self.assertRaisesRegex(Blocked, "explicit owner consent"):
+            self.green()
+        self.assertFalse(self.execution.runs)
+        flow.has_approval = Mock(return_value=True)
+        flow.confirm_destructive_migration = Mock(return_value=True)
+        self.green()
+        binding, shown = flow.confirm_destructive_migration.call_args.args
+        self.assertIn("db/rebuild.sql", shown)
+        self.assertIn("DROP TABLE historical;", shown)
+        self.assertEqual(binding["destructive"], ["db/rebuild.sql"])
+        self.assertEqual(binding["files"]["db/rebuild.sql"], sha(b"DROP TABLE historical;\n"))
+        self.assertNotIn("db/rebuild.sql", flow.data["edits"])
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+
+    def test_repeat_of_historical_script_is_a_new_destructive_operation(self):
+        self.existing_script(used_before=True)
+        with self.assertRaisesRegex(Blocked, "approved deep task"):
+            self.green()
+        self.assertFalse(self.execution.runs)
+
+    def test_existing_script_changed_during_confirmation_cannot_be_approved(self):
+        flow = self.existing_script()
+        flow.data["refinement"]["risk"] = "deep"
+        flow.has_approval = Mock(return_value=True)
+
+        def confirm(binding, shown):
+            self.put("db/rebuild.sql", "DROP TABLE other;\n")
+            return True
+
+        flow.confirm_destructive_migration = confirm
+        with self.assertRaisesRegex(Blocked, "Approved migration source changed"):
+            self.green()
+        self.assertNotIn("destructive_migration_approval", flow.data)
+        self.assertFalse(self.execution.runs)
+
+    def test_historical_destructive_script_does_not_block_an_additive_changeset(self):
+        flow = self.existing_script(used_before=True, repeat=False)
+        self.green()
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+        self.assertNotIn("destructive_migration_approval", flow.data)
 
     def test_docker_failure_stops_before_baseline_and_model_retry(self):
         self.start({NEW: "SELECT 1;"})
