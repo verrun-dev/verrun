@@ -354,11 +354,114 @@ paths = ["{CONTRACT}"]
         self.assertIn(NEW_OPERATION, flow.data["edits"][CONTRACT])
         self.assertEqual((self.root / CONTRACT).read_text(), OPENAPI)
 
+    def test_migration_setup_is_checked_before_either_writer(self):
+        self.track({**FIXTURES, "pom.xml": POM})
+        flow = self.workflow(self.configure(migrations="flyway", configure_it=False), [NEXT])
+        flow.task["test_files"] = [IT_TEST]
+        flow.pipeline = "fast"
+        with patch.object(flow, "invoke", side_effect=AssertionError("unexpected writer")):
+            for stage in ("TEST_IMPLEMENTATION", "IMPLEMENTATION"):
+                with self.subTest(stage=stage), self.assertRaisesRegex(
+                        Blocked, "CONFIGURATION_REQUIRED.*V2__add_order_status.sql.*target/failsafe-reports"):
+                    flow.implement(stage)
+            self.assertFalse(flow.data["edits"])
+            self.assertFalse(flow.data["gates"])
+
+    def test_liquibase_needs_an_approved_master_before_writing(self):
+        self.track({**FIXTURES, "pom.xml": POM})
+        flow = self.workflow(self.configure(migrations="liquibase"), [MASTER, f"{MIGRATIONS}/next.xml"])
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*master.xml.*baseline"):
+            flow.implement("TEST_IMPLEMENTATION")
+
+    def test_wrong_module_registration_cannot_cover_a_conventional_migration(self):
+        self.track({**FIXTURES, "pom.xml": POM})
+        cfg = self.configure(migrations="flyway")
+        for name, source in [
+                ("billing/" + NEXT, "SELECT 1;\n"),
+                ("billing/src/main/resources/db/changelog/002.xml", "<databaseChangeLog/>\n")]:
+            with self.subTest(name=name):
+                flow = self.workflow(cfg, [name])
+                message = f"CONFIGURATION_REQUIRED.*{name}.*quality.migrations"
+                with self.assertRaisesRegex(Blocked, message):
+                    flow.implement("TEST_IMPLEMENTATION")
+                self.deliver(flow, hunk(name, "", source))
+                self.blocked_green(flow, message, before_checks=True)
+
+    def test_integration_setup_can_use_an_explicit_group_without_native_it_discovery(self):
+        self.track({**FIXTURES, "pom.xml": "<project/>\n"})
+        cfg = self.configure(migrations="flyway", configure_it=False)
+        flow = self.workflow(cfg, [NEXT])
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*integration_reports"):
+            flow.implement("TEST_IMPLEMENTATION")
+        cfg["quality"]["integration_reports"] = [MAVEN_UNIT]
+        ready = self.workflow(cfg, [NEXT])
+        ready.implement("TEST_IMPLEMENTATION")
+        self.assertEqual(ready.data["stage"], "IMPLEMENTATION")
+
+    def test_only_the_current_scope_triggers_the_early_check(self):
+        self.track({**FIXTURES, "pom.xml": POM, HISTORY: "SELECT 1;\n"})
+        flow = self.workflow(self.configure(), [SERVICE])
+        flow.implement("TEST_IMPLEMENTATION")
+        self.assertEqual(flow.data["stage"], "IMPLEMENTATION")
+        flow.task["implementation_files"].append(NEXT)
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*Flyway"):
+            flow.implement("IMPLEMENTATION")
+
+    def test_unsupported_conventional_layouts_are_not_offered_as_ordinary_resources(self):
+        self.track({**FIXTURES, "pom.xml": POM})
+        cfg = self.configure()
+        for name, reason in [(f"{MIGRATIONS}/reports/R__views.sql", "repeatable"),
+                             ("src/main/resources/db/changelog/db.changelog-master.yaml", "only XML")]:
+            with self.subTest(name=name):
+                flow = self.workflow(cfg, [name])
+                with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*" + reason):
+                    flow.implement("TEST_IMPLEMENTATION")
+
+    def test_unregistered_sql_reference_is_checked_for_writer_and_generated_changes(self):
+        script = "src/main/resources/db/changelog/reset.sql"
+        master = "src/main/resources/db/changelog/master.xml"
+        xml = ('<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog">'
+               '<changeSet author="a" id="1"><sqlFile path="reset.sql" relativeToChangelogFile="true"/>'
+               '</changeSet></databaseChangeLog>\n')
+        self.track({**FIXTURES, "pom.xml": POM, master: xml, script: "SELECT 1;\n"})
+        flow = self.workflow(self.configure(), [script])
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*reset.sql"):
+            flow.implement("TEST_IMPLEMENTATION")
+        self.deliver(flow, hunk(script, "SELECT 1;", "DROP TABLE orders;"))
+        self.blocked_green(flow, "CONFIGURATION_REQUIRED.*reset.sql", before_checks=True)
+        generated = self.workflow(self.configure(generate=True, authority="code_authoritative"), [SERVICE])
+        self.deliver(generated, hunk(SERVICE, "repository;", "orders;"))
+        with patch.object(generated.quality, "derive", return_value=(
+                [], {script: ("EXPORT", "DROP TABLE orders;\n")}, set())):
+            self.blocked_green(generated, "CONFIGURATION_REQUIRED.*reset.sql", before_checks=True)
+
+    def test_xml_root_identifies_changelogs_even_at_unexpected_names_on_either_side(self):
+        source = '<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"/>\n'
+        new = "src/main/resources/db/changes/new.xml"
+        self.track({**FIXTURES, "pom.xml": POM, MASTER: source})
+        cfg = self.configure()
+        for name, before, after in [(new, "", source), (MASTER, source, "<other/>\n")]:
+            with self.subTest(name=name):
+                flow = self.workflow(cfg, [name])
+                self.deliver(flow, hunk(name, before, after))
+                self.blocked_green(flow, "CONFIGURATION_REQUIRED.*Liquibase", before_checks=True)
+
+    def test_ordinary_sql_and_unrelated_xml_do_not_need_migration_registration(self):
+        self.track({**FIXTURES, "pom.xml": "<project/>\n", HISTORY: "SELECT 1;\n"})
+        names = ["src/main/resources/db/changelog/mapping.xml", f"{MIGRATIONS}/notes.sql",
+                 "src/main/resources/db/migration-backup/V2__not_applied.sql"]
+        flow = self.workflow(self.configure(tool=None), names)
+        flow.check_migration_setup()
+        self.deliver(flow, hunk(names[0], "", '<databaseChangeLog xmlns="urn:unrelated"/>\n'),
+                     hunk(names[1], "", "SELECT 1;\n"), hunk(names[2], "", "SELECT 2;\n"))
+        self.green(flow)
+
     def test_additive_flyway_and_service_changes_require_gradle_integration_evidence(self):
         old = "CREATE TABLE orders (id int);\n"
         self.track({**FIXTURES, HISTORY: old, "build.gradle.kts": GRADLE})
         cfg = self.configure(tool="gradle", migrations="flyway")
         flow = self.workflow(cfg, [NEXT, SERVICE])
+        flow.check_migration_setup()
         self.deliver(flow, hunk(NEXT, "", "ALTER TABLE orders ADD COLUMN status varchar(24);\n"),
                      hunk(SERVICE, "repository;", "orders;"))
         self.green(flow, GRADLE_UNIT, GRADLE_IT)

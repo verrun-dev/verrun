@@ -483,6 +483,10 @@ Provider consent flags cover model use only. Unattended candidate checks require
 
 ### Database migrations and integration evidence
 
+Before a test or implementation writer starts, Verrun checks the current scope for registered migrations. A Liquibase master must already exist in the approved baseline. Each required integration report must have an active JUnit check. A `CONFIGURATION_REQUIRED` stop names the file and the setting to review. Update the project configuration and review the new baseline before resuming. A successful setup check grants no permission to run SQL.
+
+In each module under `src/main/resources/db/`, Verrun also flags unregistered Flyway versioned scripts under `migration/` and characteristic Liquibase names such as `changelog/master.xml` and `changelog/001-orders.xml`. It checks the XML root of existing and proposed changelogs and looks for static `sqlFile` references in approved XML. A new file with an unconventional name may only be identifiable when GREEN inspects its contents. The same registration rules apply to generated changes. A generator cannot supply a migration on behalf of a writer. Always register custom locations explicitly.
+
 Register each independently deployed migration history in `.verrun/verrun.toml`. Add migration folders and extensions to the production file classification when writers need to edit them.
 
 ```toml

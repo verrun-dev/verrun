@@ -2260,6 +2260,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 "test_changes": bool(security.get("test_changes") or code.get("test_changes"))}
 
     def implement(self, stage):
+        if stage in {"TEST_IMPLEMENTATION", "IMPLEMENTATION"}:
+            self.check_migration_setup()
         if stage == "GREEN_VERIFICATION" and "set_aside" in self.data and not self.red_route():
             if self.test_route() and not self.preserve_route():
                 self.tests_before_implementation()

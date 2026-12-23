@@ -1,13 +1,13 @@
 """Static checks for registered migration locations in an approved source inventory."""
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import PurePosixPath
 import re
 import xml.etree.ElementTree as ET
 
 from .core import Blocked, relative_path, require, safe_path, sha
+from .migration_conventions import SPRING_DB, VERSIONED, local_tag, spring_tool, sql_references
 
-VERSIONED = re.compile(r"V([0-9]+(?:[._][0-9]+)*)__[^/]+\.sql")
-XML_NAMESPACE = "http://www.liquibase.org/xml/ns/dbchangelog"
 SCHEMA_LOCATION = "{http://www.w3.org/2001/XMLSchema-instance}schemaLocation"
 DESTRUCTIVE = {"DROP", "TRUNCATE", "DELETE"}
 DYNAMIC = {"EXEC", "EXECUTE", "PREPARE", "CALL", "DO", "DELIMITER"}
@@ -99,10 +99,6 @@ def flyway(names):
         require(marker not in versions, f"Duplicate Flyway version in {versions.get(marker)} and {name}")
         versions[marker] = name
     return versions
-
-
-def local_tag(element):
-    return element.tag.removeprefix("{" + XML_NAMESPACE + "}")
 
 
 @dataclass
@@ -214,9 +210,45 @@ def approved_source(root, manifest, name):
     return content.decode("utf-8")
 
 
+def registered_scope(root, options, manifest, *, planned=(), edits=None):
+    """Validate planned paths or changed files, returning those covered by a registered layout."""
+    def read(name):
+        try:
+            return approved_source(root, manifest, name)
+        except (OSError, UnicodeError) as error:
+            raise Blocked(f"Cannot inspect migration resource {name}: {error}") from None
+
+    @cache
+    def scripts():
+        return set(sql_references(manifest, read))
+
+    registered = []
+    for name in sorted(planned if edits is None else edits):
+        layout = next((item for item in options.get("migrations", []) if under(name, item["locations"])), None)
+        resource = SPRING_DB.search(name)
+        if not layout and not resource:
+            continue
+        exists = manifest.get(name, {}).get("kind", "M") != "M"
+        proposed = edits[name] if edits is not None else None
+        if exists and proposed is not None and sha(proposed.encode()) == manifest[name]["sha256"]:
+            continue
+        if layout:
+            registered.append(name)
+            master = layout.get("master")
+            if master and manifest.get(master, {}).get("kind") not in {"F", "X"}:
+                raise Blocked(f"CONFIGURATION_REQUIRED: Liquibase master {master} must exist in the approved "
+                              "baseline. Check [[quality.migrations]] in .verrun/verrun.toml")
+            continue
+        original = read(name) if exists and name.endswith(".xml") else None
+        if tool := spring_tool(name, resource[1], original, proposed, scripts):
+            raise Blocked(f"CONFIGURATION_REQUIRED: {tool} migration {name} is outside registered locations. "
+                          "Check [[quality.migrations]] in .verrun/verrun.toml before running this task")
+    return registered
+
+
 def inspect(root, options, manifest, edits):
     """Return changed migration paths and paths that require destructive-change consent."""
-    changed, destructive = set(), set()
+    destructive = set()
 
     def original(name):
         return approved_source(root, manifest, name)
@@ -224,16 +256,14 @@ def inspect(root, options, manifest, edits):
     def candidate(name):
         return edits[name] if name in edits else original(name)
 
+    modified = registered_scope(root, options, manifest, edits=edits)
     for layout in options.get("migrations", []):
         locations = layout["locations"]
         master = layout.get("master")
-        old = {name for name, info in manifest.items() if info["kind"] != "M" and under(name, locations)}
-        touched = {name for name in edits if under(name, locations) and
-                   (name not in old or edits[name] is None
-                    or sha(edits[name].encode()) != manifest[name]["sha256"])}
+        touched = {name for name in modified if under(name, locations)}
         if not touched:
             continue
-        changed.update(touched)
+        old = {name for name, info in manifest.items() if info["kind"] != "M" and under(name, locations)}
         require(not (touched & (old - {master})), "Cannot modify or delete a historical migration: "
                 + ", ".join(sorted(touched & (old - {master}))))
         require(all(edits[name] is not None for name in touched), "Cannot delete a historical migration or changelog")
@@ -270,4 +300,4 @@ def inspect(root, options, manifest, edits):
         # A new changeSet can execute an unchanged script, even one already used by an older changeSet.
         destructive.update(name for identity, name in proposed.destructive
                            if name in touched or (identity, name) not in baseline.destructive)
-    return sorted(changed), sorted(destructive)
+    return modified, sorted(destructive)

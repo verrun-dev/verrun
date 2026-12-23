@@ -132,6 +132,18 @@ class Verification:
         manifest = self.data["baseline"]["manifest"]
         return coverage.task_coverage(self.root, options, manifest, edits, self.task, migration=migration)
 
+    def check_migration_setup(self):
+        """Recheck the current scope on resume or expansion. GREEN still inspects the actual edits."""
+        options = self.cfg["quality"]
+        files = self.task.get("implementation_files") or ()
+        paths = migrations.registered_scope(self.root, options, self.data["baseline"]["manifest"], planned=files)
+        if paths:
+            integration = self.integration_coverage({}, migration=True)
+            checks = [check for check in options["checks"] if required(check, self.task)]
+            if problem := integration.setup_problem(checks):
+                raise Blocked(f"CONFIGURATION_REQUIRED: {paths[0]} needs integration evidence. "
+                              f"Check .verrun/verrun.toml. {problem}")
+
     def migration_gate(self, edits, *, ask=False):
         base = self.data["baseline"]
         options = self.cfg["quality"]
@@ -416,11 +428,10 @@ class Verification:
                             require(owner is None, f"{path} is written by derived {owner}; change its sources")
                         manifest = self.data["baseline"]["manifest"]
                         ran, found, left = self.quality.derive(work, evidence, original, manifest)
-                        require(not any(migrations.under(path, layout["locations"])
-                                        for layout in options.get("migrations", []) for path in found),
+                        generated = {path: text for path, (_, text) in found.items()}
+                        require(not migrations.registered_scope(self.root, options, manifest, edits=generated),
                                 "Registered migrations must be writer changes")
-                        require(self.integration_coverage({**edits, **{path: text for path, (_, text) in found.items()}},
-                                                          migration=migration) == integration,
+                        require(self.integration_coverage({**edits, **generated}, migration=migration) == integration,
                                 "Derived changes to integration coverage require explicit configuration")
                         for path, (_, text) in found.items():
                             # Store an independent file with the same mode that a commit would have.

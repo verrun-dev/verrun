@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verrun checks migration locations, the Liquibase master and required integration report settings before writers start. GREEN also checks changed and generated Spring database resources for unregistered migrations. Renew baseline approvals for open tasks after upgrading.
+
 ## 0.3.2 (preview), 2026-12-23
 
 **Upgrading with open tasks?** Review each saved baseline and renew approval with `verrun approve ID --baseline`. The verification rules changed.
