@@ -120,6 +120,19 @@ class Neighbourhood(unittest.TestCase):
             _, _, opened, _ = self.run_from(["m/store/ParcelEntity.java"], referrers=5, ring=2)
         self.assertLessEqual(len(opened), 1 + 2 + 2 * 5)
 
+    def test_the_reading_is_the_same_from_a_hundred_files_to_a_hundred_thousand(self):
+        # Every extra file imports the entity and names the service: all of them are found by both searches.
+        core, counts = ["m/store/ParcelEntity.java", "m/service/ParcelService.java"], {}
+        for size in (100, 1_000, 10_000, 100_000):
+            many = {f"m/use{number % 50:02}/User{number:06}.java": "import m.store.ParcelEntity;\nParcelService s;\n"
+                    for number in range(size)}
+            with patch.dict(self.TEXTS, many):
+                edges, first, opened, asked = self.run_from(core)
+            counts[size] = (len(opened), len(asked), len(first), len(edges))
+            self.assertLessEqual(len(opened), len(core) + source_links.RING + 2 * source_links.REFERRERS)
+            self.assertLessEqual(len(asked), 2)
+        self.assertEqual(len(set(counts.values())), 1, counts)
+
     def test_read_limit_is_a_number_of_bytes(self):
         self.assertEqual(source_links.READ_LIMIT, 65536)
 

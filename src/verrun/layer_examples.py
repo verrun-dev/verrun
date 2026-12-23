@@ -37,6 +37,14 @@ def _starts_word(stem, start):
     return start == 0 or not stem[start - 1].isalnum() or (stem[start].isupper() and not stem[start - 1].isupper())
 
 
+SHOWN_PATH = 200  # bytes: a deep package path of an enterprise project is longer than a hundred
+
+
+def shown(path):
+    """Whether a path can stand on a line of its own in the evidence: printable, bounded, no credential shape."""
+    return path.isprintable() and len(path.encode()) <= SHOWN_PATH and redact(path) == path
+
+
 TEST_ROLES = ("Unit tests", "Integration tests")
 MIGRATION_FOLDERS = {"migration", "migrations", "migrate", "flyway", "liquibase", "changelog", "changelogs"}
 MIGRATION_SUFFIXES = {".sql", ".xml", ".yaml", ".yml", ".json"}
@@ -122,8 +130,13 @@ def setup_notes(cfg, spec, names):
     if layouts:
         return [f"Database migrations: {layout['tool']} files under {', '.join(layout['locations'])}"
                 + (f", registered in {layout['master']}" if layout.get("master") else "") for layout in layouts]
-    found = [path for path in sorted(names) if path.isprintable() and len(path) <= 128 and redact(path) == path
-             and (role := _example_role(path, cfg["file_rules"])) and role[0] == "Migration"][:3]
+    found = []
+    for path in sorted(names):  # the ending is compared first: a request must not cost a role for every file
+        if (path.endswith(tuple(MIGRATION_SUFFIXES)) and shown(path)
+                and (_example_role(path, cfg["file_rules"]) or ("",))[0] == "Migration"):
+            found.append(path)
+            if len(found) == 3:
+                break
     return ["Database migrations: no layout is registered in [[quality.migrations]]. A task cannot add or change a "
             "migration file until the owner registers where migrations live.",
             *(f"Looks like a migration: {path}" for path in found)]
@@ -162,7 +175,7 @@ def vertical_examples(root, cfg, names, spec, tracked):
     """
     examples, roles, locations = [], project_roles(cfg), _migration_locations(cfg)
     for path in sorted(set(names) & tracked):
-        if not path.isprintable() or len(path.encode()) > 128 or redact(path) != path or not selected(cfg, path):
+        if not shown(path) or not selected(cfg, path):
             continue
         role = _example_role(path, cfg["file_rules"], roles, locations)
         if role:

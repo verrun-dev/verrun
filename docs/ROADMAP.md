@@ -56,7 +56,7 @@ build, a convention a reviewer had to enforce. Today that knowledge stays in the
 
 | | |
 | --- | --- |
-| Where it is kept | A section "Learned project conventions" in the project's `AGENTS.md`, in Git, edited like any other text |
+| Where it is kept | `.verrun/lessons.toml` in the project, in Git: one entry per lesson with a title, a rule, the roles it is for and the files it is about. First planned as a section of `AGENTS.md`; a file of its own lets each role get only the lessons for its files |
 | Who proposes | The final reviewer, in the call it already makes: a field `learning_candidates`, an empty list by default |
 | Extra model calls | None |
 | Who decides | A person, always. No lesson is saved without a yes at a terminal |

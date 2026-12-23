@@ -19,7 +19,7 @@ import time
 
 from . import openapi, source_links
 from .core import Blocked, enumerate_source, git_read, safe_path
-from .layer_examples import SETUP_HEADING, setup_notes, vertical_examples
+from .layer_examples import SETUP_HEADING, setup_notes, shown as _shown, vertical_examples
 from .providers import redact
 
 TERMS = 28      # request words that are compared with the names of files and folders
@@ -195,11 +195,6 @@ def _links(root, cfg, code, core, rank, searching):
                                       lambda path: cfg["file_rules"].category(path) != "test")
 
 
-def _shown(path):
-    """Whether a path can stand on a line of its own in the evidence."""
-    return path.isprintable() and len(path.encode()) <= 128 and redact(path) == path
-
-
 def _excerpt(lines, terms):
     """Up to three lines that hold most request words, each with the line before and after it, within EXCERPT
     characters for one file. The line with most request words is always shown."""
@@ -241,7 +236,9 @@ def discovery(root, cfg, task, spec):
     hidden = set(contracts) | openapi.inputs(root, cfg, set(names), contracts)
     code = []
     for path in names:
-        if path not in hidden and cfg["file_rules"].is_source(path):
+        # A name that cannot stand on a line takes no part: a line break in a file name would write a line of
+        # its own into the evidence, as a heading of an excerpt or in the reason of a linked file.
+        if path not in hidden and cfg["file_rules"].is_source(path) and _shown(path):
             try:
                 safe_path(root, path)
                 code.append(path)
