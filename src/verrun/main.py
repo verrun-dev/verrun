@@ -597,14 +597,27 @@ def early_stops(flow):
 
 
 def record_delivery_stop(flow, stop):
-    """Append under the task lock, without holding it across a question or pinning a new task's pipeline."""
+    """Return whether a delivery question still applies. Never hold the lock across that question."""
     with flow.state.lock():
         current = State(flow.state.directory, flow.task)
+        if flow.data["stage"] == "REFINED":
+            # A changed source can block both delivery and the task itself. Invalidate the old
+            # approval first, just as the locked run does when delivery is possible.
+            if current.data["stage"] != "REFINED":
+                progress.say(f"[VERRUN] {flow.task['id']} changed during startup. Review it before continuing.")
+                return False
+            fresh = Workflow(flow.root, flow.cfg, flow.task, current, flow.providers, flow.quality)
+            try:
+                fresh.prepare()
+            except (Blocked, FileNotFoundError) as error:
+                describe(fresh, attention=str(error))
+                return False
         if current.file.exists():
             current.data.setdefault("delivery_stops", early_stops(flow)).append(stop)
             current.save()
         else:
             write_json(current.directory / EARLY_STOPS, [*early_stops(flow), stop])
+        return True
 
 
 def check_commit_at_startup(flow, root, cfg, auto):
@@ -624,8 +637,10 @@ def check_commit_at_startup(flow, root, cfg, auto):
                 progress.say("[VERRUN] A verified local commit is possible now. Continuing.")
             return True
         stops += 1
-        record_delivery_stop(flow, {"at": now(), "phase": "startup", "state": found["state"],
-                                    "files": len((found["blockers"] or {}).get("files") or [])})
+        stop = {"at": now(), "phase": "startup", "state": found["state"],
+                "files": len((found["blockers"] or {}).get("files") or [])}
+        if not record_delivery_stop(flow, stop):
+            return False
         print("\n".join(delivery_stop_lines(flow, found)), flush=True)
         if not (auto.person and at_terminal()) or stops > RECHECKS:
             break
