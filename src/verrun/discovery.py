@@ -31,6 +31,7 @@ EXCERPT = 600   # characters of one file that are shown as an excerpt
 EXCERPT_LINE = 180  # characters of one line of it: three lines with their numbers fit in EXCERPT
 LINKED_HEADING = "Linked files to inspect (unapproved; imports are stated in the source, names are a name match only)"
 TESTS_HEADING = "Other matching tests to inspect (unapproved)"
+NAMED_HEADING = "Other files named by request words to inspect (unapproved)"
 WORD = re.compile(r"[^\W\d_][\w-]{2,}")
 TASK_ID = re.compile(r"[FR]\d{3,}")
 IGNORED = {"the", "for", "and", "with", "feature", "support", "request", "http"}
@@ -244,7 +245,7 @@ def listed_paths(evidence):
         lines = block.strip("\n").splitlines()  # the block after an empty excerpt begins with a line break
         if not lines:
             continue
-        if lines[0] in (LINKED_HEADING, TESTS_HEADING):
+        if lines[0] in (LINKED_HEADING, TESTS_HEADING, NAMED_HEADING):
             found += [line.split(" · ", 1)[0] for line in lines[1:]]
         elif lines[0].startswith("Vertical examples"):
             found += [line.split(": ", 1)[1].split(" · ", 1)[0] for line in lines[1:]
@@ -347,6 +348,10 @@ def discovery(root, cfg, task, spec):
     if taken:
         excerpts.append(LINKED_HEADING + "\n" + "\n".join(f"{p} · {why(p)}" for p in leads if p in taken))
     linked = [p for p in leads if p in taken]
+    # A file the links were followed from stands somewhere: among the paths, among the linked files, or here.
+    # At least four of the eight places go to such files, so the others are never more than CORE - 4.
+    if named_only := [p for p in core if p not in paths and p not in taken and _shown(p)]:
+        excerpts.append(NAMED_HEADING + "\n" + "\n".join(named_only))
     # Keep the eight excerpt slots. Offer more paths to inspect without granting write access.
     extra = [p for p in worded[:16] if p not in paths and p not in linked and _shown(p)]
     if extra:

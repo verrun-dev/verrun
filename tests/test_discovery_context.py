@@ -373,6 +373,25 @@ class DiscoveryContext(unittest.TestCase):
         self.assertEqual(paths[:2], [f"{folder}/BudgetLimit.java", f"{folder}/LessonRank.java"])
         self.assertEqual(len([path for path in paths if "/provider/" in path]), 6, "the linked files follow")
 
+    def test_every_file_the_links_are_followed_from_stands_somewhere_in_the_evidence(self):
+        # Regression: a file named by the request stood nowhere when it got none of the eight places and ten
+        # better connected files filled the lines of the linked files.
+        folder = "core/src/main/java/tool"
+        files = {"README.md": "# Sample\n"}
+        for letter in "ABCDEFGHIJ":
+            files[f"{folder}/Refund{letter}.java"] = f"package tool;\nclass Refund{letter} {{}}\n"
+        for number in range(12):
+            files[f"{folder}/part/Helper{number:02}.java"] = f"package tool.part;\nclass Helper{number:02} {{}}\n"
+        files[f"{folder}/RefundHub.java"] = "package tool;\n" + "".join(
+            f"import tool.part.Helper{number:02};\n" for number in range(12)) + "class RefundHub {}\n"
+        paths, evidence = self.discover(files, "Change the refund")
+        named = {path for path in files if "/Refund" in path}
+        self.assertEqual(len(named), 11)
+        self.assertLess(len(named & set(paths)), 11)
+        self.assertEqual(named - set(paths) - set(listed_paths(evidence)), set())
+        block = evidence.split(discovery_module.NAMED_HEADING + "\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(set(block), named - set(paths))
+
     def test_a_layer_word_of_the_request_does_not_make_every_file_of_the_layer_a_match(self):
         # Regression: with "service" in the request every service was named as much as the controller of the
         # feature, and the folder called service came first. The files of the feature lost their places.
