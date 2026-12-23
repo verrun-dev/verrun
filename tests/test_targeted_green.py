@@ -179,6 +179,97 @@ class TargetedGreenTest(unittest.TestCase):
         self.assertEqual(self.flow.data["stage"], "FINAL_REVIEW")
         self.assertNotIn("final", self.flow.data["approvals"])
 
+    def mixed_build(self, *, red_is_integration=False):
+        options = self.flow.cfg["quality"]
+        options["integration_reports"] = ["build/integration.xml"]
+        if red_is_integration:
+            options["integration_reports"].append("build/red.xml")
+        options["checks"][0]["reports"] = {"unit": "build/red.xml", "it": "build/integration.xml"}
+        self.quality.permit = replace(self.permit, setup_digest=setup_digest(self.flow.cfg))
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+        self.approve()
+        self.mode = "regression"
+
+        def together(argv, cwd, *, label, **options):
+            result = self.report(argv, cwd, label=label, **options)
+            if label != "UNITTEST":
+                return result
+            it = cwd / "build/integration.xml"
+            it.write_text('<testsuite name="IT" tests="1" failures="0" errors="0"><testcase name="ok"/></testsuite>')
+            report = cwd / "build/red.xml"
+            (cwd / "build/tests.xml").rename(report)
+            if cwd.name != "candidate" or self.mode == "clean":
+                return result
+            xml = report.read_text().replace('failures="0"', 'failures="1"').replace(
+                'name="test_sum">', 'name="test_sum"><failure type="AssertionError" message="regression"/>')
+            if self.mode == "other":
+                xml = xml.replace('classname="Calc"', 'classname="Other"')
+            if self.mode == "wrong type":
+                xml = xml.replace("AssertionError", "OtherError")
+            if self.mode == "skipped":
+                xml = xml.replace('name="test_existing"/>', 'name="test_existing"><skipped/></testcase>')
+            if self.mode == "conflict":
+                it.write_text(report.read_text())
+            if self.mode == "it also failed":
+                it.write_text(xml)
+            if self.mode == "missing":
+                it.unlink()
+            report.write_text(xml)
+            return ProcessResult(argv, 2 if self.mode == "unexpected exit" else 1, 0, "", "")
+        self.execution.run.side_effect = together
+
+    def test_mixed_check_routes_known_unit_failure_without_green_or_reuse(self):
+        self.mixed_build()
+        self.flow.implement("GREEN_VERIFICATION")
+        data = self.flow.data
+        self.assertEqual(data["stage"], "IMPLEMENTATION")
+        self.assertEqual(data["corrections"], 1)
+        self.assertEqual(data["green_correction"]["gate"], "UNITTEST")
+        self.assertIn("test_sum", data["correction_reason"])
+        self.assertNotIn("MISSING_EVIDENCE", data["correction_reason"])
+        self.assertFalse(data["gates"][-1]["passed"])
+        self.assertEqual(data["gates"][-1]["integration_status"], "UNIT_TEST_FAILURE")
+        self.assertIn("UNITTEST/unit", data["gates"][-1]["reason"])
+        self.assertNotIn("verified_candidate", data)
+        self.assertFalse(any(any(item["gate"] == "UNITTEST" for item in cp["records"])
+                             for cp in data.get("quality_checkpoints", {}).values()))
+        self.mode = "clean"
+        with patch(__name__ + ".FIXED", "value = 2\n"):
+            data["edits"][SOURCE] = FIXED
+            data["stage"] = "GREEN_VERIFICATION"
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(data["stage"], "FINAL_REVIEW")
+        self.assertEqual(data["gates"][-1]["integration_status"], "VERIFIED")
+        self.assertTrue(data["gates"][-1]["negative_red"]["accepted"])
+        self.assertNotIn("final", data["approvals"])
+
+    def test_ambiguous_or_incomplete_mixed_check_cannot_trigger_a_correction(self):
+        self.mixed_build()
+        for self.mode in ("other", "wrong type", "skipped", "conflict", "it also failed", "missing", "unexpected exit"):
+            with self.subTest(mode=self.mode), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+                self.flow.implement("GREEN_VERIFICATION")
+            self.assertEqual(self.flow.data["corrections"], 0)
+            self.assertNotIn("verified_candidate", self.flow.data)
+
+    def test_identical_red_case_in_an_integration_report_is_not_a_unit_correction(self):
+        self.mixed_build(red_is_integration=True)
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertNotIn("green_correction", self.flow.data)
+        self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_failed_precheck_does_not_diagnose_integration_before_the_build_runs(self):
+        self.mixed_build()
+        self.automatic_regression()
+        with patch.object(self.flow, "extra_allowed", lambda _: False), self.assertRaisesRegex(Blocked, FOCUSED):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 0)
+        self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 1)
+        self.assertEqual(self.flow.data["stage"], "IMPLEMENTATION")
+        self.assertNotIn("verified_candidate", self.flow.data)
+        self.assertNotIn("UNITTEST", [label for label, _ in self.calls])
+
     def three_regressions(self):
         self.automatic_regression()
         original, = self.flow.data["red_tests"]

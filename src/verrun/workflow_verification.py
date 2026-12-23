@@ -7,7 +7,7 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import verification_coverage as coverage
+from . import integration_failure, verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -441,6 +441,7 @@ class Verification:
                 self.data.setdefault("reused", []).append("check:" + label)
                 progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
                 return records
+        focused_stop = None
         with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
             directory = Path(temporary).resolve()
             work, original = directory / "candidate", directory / "baseline"
@@ -526,17 +527,23 @@ class Verification:
                 if made and not all(r["passed"] for r in made[0]):
                     records = candidate()
                 else:
-                    stop = None
                     if native and not characterisation and accepted and self.quality.permit:
-                        stop = self.focused_green(work, directory, evidence)
+                        focused_stop = self.focused_green(work, directory, evidence)
                         check_snapshot()
-                    records = ([*made[0], stop] if stop
+                    records = ([*made[0], focused_stop] if focused_stop
                                else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
             if characterisation:
                 require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
                         "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
-            if integration and green:
+            # A failed focused precheck stops before the integration build can run.
+            if integration and green and not focused_stop:
                 status, problem = coverage.task_evidence(integration, checks, records, evidence)
+                if status == "MISSING_EVIDENCE" and accepted:
+                    unit = integration_failure.known_unit_failure(
+                        self.task, options, accepted, integration, checks, records, self.quality.cases, evidence)
+                    if unit:
+                        status = integration_failure.UNIT_FAILURE
+                        problem = f"Regression in {unit}. A full passing build is still required"
                 records.append({"gate": coverage.INTEGRATION_GATE, "passed": status == "VERIFIED",
                                 "integration_status": status, "required_reports": sorted(integration.required.values()),
                                 **({"reason": problem} if problem else {})})

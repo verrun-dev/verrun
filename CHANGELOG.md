@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Combined builds can now route a known failing RED unit test to the usual correction budget when every required report is present and all other groups pass. GREEN still requires a complete passing rebuild.
+
 - Feature scopes with ambiguous new test classes now stop before planning or approving an expansion. Set the matching module on each test class rule.
 
 - Changes confined to onboarding and display no longer invalidate open approvals. Shared source filters stay guarded. Renew open baseline approvals once after this upgrade.

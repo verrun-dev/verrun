@@ -19,7 +19,7 @@ from .corrections import NO_CORRECTION
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import scope_requests
-from . import verification_coverage as coverage
+from . import integration_failure, verification_coverage as coverage
 from .cli import cli
 from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
@@ -2540,7 +2540,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 require(self.preserved_inventory(before), "No additional characterisation tests ran on the baseline")
             records = self.quality_run("green")
             if integration := next((record for record in records
-                                    if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]), None):
+                                    if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]
+                                    and record["integration_status"] != integration_failure.UNIT_FAILURE), None):
                 raise Blocked(f"{integration['integration_status']}: {integration['reason']}. "
                               f"Evidence: {self.shown(integration['evidence'])}")
             require(not any(r.get("missing") and not r["passed"] for r in records),
