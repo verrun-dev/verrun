@@ -6,6 +6,7 @@ from .cli import cli
 from .display import VIEWERS
 from .intake import KINDS, PRIORITIES
 from .providers import ADAPTERS
+from .suggest_menu import ACCEPTED as SUGGEST_MAX, SHOWN as SUGGEST_DEFAULT
 
 HELP = """\
 Verrun: from one sentence to a tested, reviewed change you approve. Automate the work, keep the control.
@@ -35,7 +36,7 @@ Step by step, instead of answering the questions of new:
   refine ID   show ID   approve ID   plan ID   review-plan ID   run ID
 
 More:
-  suggest [KIND]        up to three small tasks worth starting, found with one model call
+  suggest [KIND]        up to three choices in one call, or up to five with --limit 5
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
@@ -99,6 +100,8 @@ def build_parser():
         "suggest", help="one model call that proposes small tasks backed by evidence in the code and its history")
     suggestions.add_argument("type", nargs="?", metavar="TYPE", help="only this kind: " + ", ".join(sorted(KINDS)))
     suggestions.add_argument("--path", metavar="FOLDER", help="only tasks inside this folder of the repository")
+    suggestions.add_argument("--limit", type=int, choices=range(1, SUGGEST_MAX + 1),
+                             help=f"maximum distinct choices (default {SUGGEST_DEFAULT}, JSON keeps all rows unless set)")
     suggestions.add_argument("--json", action="store_true", help=machine)
     suggestions.add_argument("--subscription-only", action="store_true",
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")

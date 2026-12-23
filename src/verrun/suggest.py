@@ -24,12 +24,12 @@ from .metrics import engine_identity
 from .provider_adapters.local import matches, unique
 from .providers import NAMES, ProcessFailure, effort_of, redact
 from .rules import validate_findings
+from .suggest_menu import ACCEPTED, SHOWN, menu
 from .test_selectors import suggest_selector
 from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
 
 FOLDER = "suggest"  # in the local directory: its result.json files are where the quota of every call is read
 ROLE = "refiner"  # the role that turns a request into a specification also looks for requests: same model, same effort
-SHOWN, ACCEPTED = 3, 5  # suggestions that are shown, and that are read from one answer
 COMMITS, FIX_COMMITS = 30, 200  # recent commits in the prompt, and how far back fixes are looked for
 TEXT = {"type": "string"}
 EVIDENCE = {"type": "object", "additionalProperties": False, "required": ["file", "quote", "commit"],
@@ -566,7 +566,7 @@ def tree_text(found):
             ", where Git lists no change, but the workspace is not ready for a local commit.")
 
 
-def text(found, *, choosing=False):
+def text(found, *, choosing=False, choices=None):
     where = f" in {found['path']}/" if found["path"] else ""
     asked = f"{found['type']} suggestions" if found["type"] else "suggestions"
     lines = [ui.heading(f"{asked}{where}"),
@@ -583,7 +583,8 @@ def text(found, *, choosing=False):
     if found["failure"]:
         return "\n".join([*lines, "", f"No suggestions: {found['failure']}",
                           ui.footer("error", "Suggest aborted", "The call was used and no other was made.", rule=True)])
-    shown = found["suggestions"][:SHOWN]
+    choices = choices or menu(found)
+    shown = choices.shown
     if not shown:
         lines += ["", "No suggestions. That is a valid answer: nothing held that was small, useful and backed by "
                       "evidence the controller could find."]
@@ -600,9 +601,12 @@ def text(found, *, choosing=False):
         if item.get("test_only"):
             lines.append(field("Test only", TEST_ONLY_LINE))
         lines += [field("Files", ", ".join(item["files"])), "   Start it", ui.cmd_block([(command_line(item), "")])]
-    more = len(found["suggestions"]) - len(shown)
+    if n := choices.repeated:
+        lines += ["", f"{n} repeated suggestion{'' if n == 1 else 's'} grouped with earlier choices."]
+    more = choices.more
     if more > 0:
-        lines += ["", f"{more} more held and {'is' if more == 1 else 'are'} not shown: at most {SHOWN} are."]
+        verb = "is" if len(shown) == 1 else "are"
+        lines += ["", f"{more} more held and {'is' if more == 1 else 'are'} not shown: at most {len(shown)} {verb}."]
     if found["dropped"]:
         lines += ["", f"{len(found['dropped'])} suggestion{'' if len(found['dropped']) == 1 else 's'} dropped, "
                       "because the controller could not confirm them:",
@@ -613,9 +617,8 @@ def text(found, *, choosing=False):
     return "\n".join(lines)
 
 
-def choose(found, ask, out=print):
+def choose(shown, ask, out=print):
     """Return the displayed task and the owner's choice of mode, or an exit code without a selection."""
-    shown = found["suggestions"][:SHOWN]
     choices = {str(i): item for i, item in enumerate(shown, 1)}
     for _ in range(3):
         answer = ask(ui.heading(f"› Start a task (1–{len(shown)}, Enter to finish)? ")).strip()

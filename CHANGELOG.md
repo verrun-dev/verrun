@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `suggest` groups identical choices before numbering them. Use `--limit 5` for up to five choices from the same call. Plain `--json` still returns all checked rows.
 - `new` and `intake` accept repeatable `--requires-source ID` to check that a completed task's verified edits are present before starting work. `--depends-on` still orders tasks. Renew open baseline approvals after upgrading.
 - Cross-provider tasks remember which providers contributed to the current work. Resuming with different roles can no longer send a writer its own work to review. Renew open baseline approvals after upgrading.
 - GREEN-only features with new test files must run at least one new test method. An extra parameter or a second report of an existing test cannot satisfy this check. Renew open baseline approvals after upgrading.

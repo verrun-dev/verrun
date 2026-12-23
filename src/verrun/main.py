@@ -1626,11 +1626,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         with contextlib.redirect_stdout(ui.progress_stream(args.json)):
             found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
                                    args.type, scope)
-        choose = not args.json and interactive and not ui.in_ci() and interactive_enabled(cfg, args)
-        emit(found) if args.json else print(suggest.text(found, choosing=choose))
-        if found["failure"] or not choose or not found["suggestions"]:
+        choices = suggest.menu(found, args.limit or suggest.SHOWN)
+        if args.json:
+            emit(found if args.limit is None else {**found, "suggestions": choices.shown})
             return 1 if found["failure"] else 0
-        selected = onboarding_step("Suggest", lambda: suggest.choose(found, input))
+        choose = interactive and not ui.in_ci() and interactive_enabled(cfg, args)
+        print(suggest.text(found, choosing=choose, choices=choices))
+        if found["failure"] or not choose or not choices.shown:
+            return 1 if found["failure"] else 0
+        selected = onboarding_step("Suggest", lambda: suggest.choose(choices.shown, input))
         if isinstance(selected, int):
             return selected
         item, automatic = selected
