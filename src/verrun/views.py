@@ -178,8 +178,15 @@ def is_drift(data, attention):
     return bool(data.get("stale") or (attention and ("drifted" in attention or "--baseline" in attention)))
 
 
-def steps_for(planned=True):
-    return [name for name, _ in STEPS if planned or name not in PLAN_STEPS]
+def steps_for(planned=True, scope=None):
+    """The same route for live, status and report. Before refinement the test scope is unknown."""
+    steps = [name for name, _ in STEPS if planned or name not in PLAN_STEPS]
+    if scope and "test_files" in scope:
+        if not scope["test_files"]:
+            steps.remove("Tests")
+        if not scope["test_files"] or scope.get("verification", "red") != "red":
+            steps.remove("RED check")
+    return steps
 
 
 def current_step(data, planned=True):
@@ -192,11 +199,13 @@ def current_step(data, planned=True):
             name = "Refine"
         elif "baseline" in data["approvals"]:
             name = "Plan" if planned else "Tests"
+    if name == "Tests" and data.get("refinement", {}).get("test_files") == []:
+        name = "Implementation"
     return name
 
 
 def progress(data, planned=True):
-    steps = steps_for(planned)
+    steps = steps_for(planned, data.get("refinement"))
     current = current_step(data, planned)
     if current is None:
         return steps, None, []

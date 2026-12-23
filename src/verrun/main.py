@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
                suggest, ui, views, worktree, reverify)
-from . import controller, diagnostics, lesson_review
+from . import controller, diagnostics, lesson_review, live_status
 from . import call_budget, delivery, scope_requests
 from .delivery import verified_delivery
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
@@ -1841,7 +1841,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             return 0
         if auto and flow.data["stage"] == "COMPLETED":
             return auto_result(flow)
-        flow.on_stage = lambda: mirror(flow, screen)
+        show_stage = live_status.reporter(flow, quiet=getattr(args, "json", False))
+
+        def on_stage():
+            mirror(flow, screen)
+            show_stage()
+
+        flow.on_stage = on_stage
         flow.verbose, flow.session = verbose, session
         if auto:
             if auto.person:
@@ -1988,6 +1994,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                     flow, root, cfg, local, args):
                 return STOPPED if auto else 1
             if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
+                show_stage()
                 flow.refine(getattr(args, "provider", None), args.pipeline)
                 if auto:
                     flow.call_limit = auto.budget(flow)
@@ -2024,6 +2031,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             if interactive and (not auto or auto.person) and at_terminal():
                 flow.confirm_revision = confirm_revision
             if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
+                show_stage()
                 if not interactive:
                     describe(flow, verbose=verbose)
                     return 0

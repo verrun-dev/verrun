@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Terminal runs show a compact task summary with the current step, remaining steps, started calls, active time and reported tokens. Status and reports omit test steps the approved scope skips.
 - A new Liquibase changeSet that runs an existing destructive SQL script requires explicit approval of that script, even when the script itself has not changed.
 - Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even after a failed commit.
 - Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted. The approval policy changed, so open tasks with a saved baseline need fresh approval.

@@ -302,6 +302,24 @@ Git hooks do not run for this commit and it is not signed.
 
 After the commit the task's IDE worktree is removed, with the same check as `verrun worktree ID --remove`: it stays, and its files are named, when it holds anything Verrun did not write. A worktree that could not be removed never undoes the commit.
 
+### Follow a task in the terminal
+
+At stage changes, a live terminal shows the task, its position on the current route and the remaining steps.
+For example, a Fast task with a RED check might show
+
+```text
+[F001] Keep order totals
+Now    5/8 · Implementation
+Next   GREEN check → Final review → Final approval
+Usage  Task calls 2/8 started · 41s active
+```
+
+The first fraction is a step number. Corrections can return to an earlier step. The second counts model calls
+started for this task against its current limit, including interrupted calls. Reusing a result spends no call.
+There is no denominator when no limit applies. Token counts appear by provider when reported. Active time
+uses the task clock. A separate `suggest` call and your account balance are outside these task totals.
+The block makes no extra model or network requests. Pipes, CI and JSON output keep their regular format.
+
 ### Reverify a local commit
 
 ```sh
