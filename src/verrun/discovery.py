@@ -22,9 +22,11 @@ from .core import Blocked, enumerate_source, git_read, safe_path
 from .layer_examples import vertical_examples
 from .providers import redact
 
-TERMS = 20      # request words that are searched for
+TERMS = 28      # request words that are compared with the names of files and folders
+SEARCHED = 14   # the first of them, which are searched for in the text of the files
 CORE = 12       # files matching by name whose links are followed
 LINKED = 10     # linked files named beyond the eight places
+EXCERPT = 600   # characters of one file that are shown as an excerpt
 LINKED_HEADING = "Linked files to inspect (unapproved; imports are stated in the source, names are a name match only)"
 TESTS_HEADING = "Other matching tests to inspect (unapproved)"
 WORD = re.compile(r"[^\W\d_][\w-]{2,}")
@@ -38,7 +40,7 @@ def words(text):
     return [word.lower() for word in re.findall(r"[^\W_]+", text)]
 
 
-def request_terms(spec, limit=TERMS):
+def request_terms(spec, limit=None):
     """The words of the request in order of first use. A compound name also gives its parts, so that
     order-app and OrderService both find order. A task ID is no word of the request."""
     terms = []
@@ -49,7 +51,7 @@ def request_terms(spec, limit=TERMS):
         for term in (word.lower(), *(parts if len(parts) > 1 else ())):
             if len(term) >= 3 and term not in IGNORED and term not in terms:
                 terms.append(term)
-    return terms[:limit]
+    return terms[:limit or TERMS]
 
 
 def _plain(word):
@@ -199,15 +201,22 @@ def _shown(path):
 
 
 def _excerpt(lines, terms):
-    """The three lines that hold most request words, each with the line before and after it."""
+    """Up to three lines that hold most request words, each with the line before and after it, within EXCERPT
+    characters for one file. The line with most request words is always shown."""
     held = {}
     for number, line in enumerate(lines):
         count = sum(bool(re.search(r"\b" + re.escape(term) + r"\b", line, re.I)) for term in terms)
         if count:
             held[number] = count
-    chosen = sorted(sorted(held, key=lambda number: (-held[number], number))[:3])
-    ranges = sorted({j for i in chosen for j in range(max(0, i - 1), min(len(lines), i + 2))})
-    return "\n".join(f"{j + 1}: {lines[j][:240]}" for j in ranges)
+    shown, size = set(), 0
+    for number in sorted(held, key=lambda number: (-held[number], number))[:3]:
+        around = [j for j in range(max(0, number - 1), min(len(lines), number + 2)) if j not in shown]
+        cost = sum(len(lines[j][:240]) + 6 for j in around)
+        if shown and size + cost > EXCERPT:
+            continue
+        shown.update(around)
+        size += cost
+    return "\n".join(f"{j + 1}: {lines[j][:240]}" for j in sorted(shown))
 
 
 def listed_paths(evidence):
@@ -243,18 +252,25 @@ def discovery(root, cfg, task, spec):
         return cfg["file_rules"].category(path) == "test"
 
     terms = request_terms(spec)
+    # Comparing names is exact and costs nothing, so every word of the request takes part. A search in the text
+    # finds more with every word, and the ranking of the tests it feeds got no better with more words on the
+    # tasks of this repository: it keeps to the first words, as before.
+    searched = terms[:SEARCHED]
     searching = bool(code and shutil.which("rg"))
     hits = None
-    if terms and searching:
-        pattern = "|".join(r"\b" + re.escape(word) + r"\b" for word in terms)
+    if searched and searching:
+        pattern = "|".join(r"\b" + re.escape(word) + r"\b" for word in searched)
         hits = _search(root, code, pattern)
     matches = hits or set()
+    candidates = hits if hits is not None else [p for p in code if is_test(p)]
+    worded = _ranked_tests(root, cfg, code, candidates, searched) if searched else []
+    place = {path: number for number, path in enumerate(worded)}
     scores = NameScores(terms)
 
     def by_name(path):
         # A folder the request names, such as a module, comes before a second request word in the file name:
         # two modules can hold classes of the same name, and the request says which one it means.
-        return -scores.folders(path), -scores.name(path), path not in matches, path
+        return -scores.folders(path), -scores.name(path), place.get(path, len(worded)), path not in matches, path
 
     named = [p for p in code if scores.name(p) and not is_test(p)]
     # Links are followed from the files in the folder the request names, when it names one.
@@ -265,14 +281,11 @@ def discovery(root, cfg, task, spec):
     # Files tied to the request by a name or a link come first. Among the rest only the search tells them apart.
     ranked = sorted(code, key=lambda p: (not (scores.name(p) or weight.get(p)), -scores.folders(p), -scores.name(p),
                                          -weight.get(p, 0), p not in matches, p))
-    candidates = hits if hits is not None else [p for p in code if is_test(p)]
-    worded = _ranked_tests(root, cfg, code, candidates, terms) if terms else []
     # A test that names a followed file is tied to the request by the source; one that only holds request
     # words is not. Two places go to linked tests, and the tests ranked by their words keep the rest.
-    place = {path: number for number, path in enumerate(worded)}
     linked_tests = sorted((p for p in weight if is_test(p)),
                           key=lambda p: (-weight[p], place.get(p, len(worded)), p))
-    ranked_tests = list(dict.fromkeys([*linked_tests[:2], *worded, *linked_tests[2:]]))
+    ranked_tests = list(dict.fromkeys([*linked_tests[:2], *worded]))
     paths = ranked[:8]
     if matches or ranked_tests:
         chosen = ranked_tests[:4]
@@ -286,13 +299,16 @@ def discovery(root, cfg, task, spec):
     if vertical:
         excerpts.append("Vertical examples (untrusted, unapproved)\n" + "\n".join(vertical))
     followed = [*core, *first]
-    linked = [p for p in sorted(weight, key=lambda p: (-weight[p], by_name(p)))
-              if p not in paths and _shown(p)][:LINKED]
+    leads = [p for p in sorted(weight, key=lambda p: (-weight[p], by_name(p))) if p not in paths and _shown(p)]
+    # Half of the lines are kept for tests: a test that names the files a task changes is the one it can break.
+    kept = [p for p in leads if is_test(p)][:LINKED // 2]
+    linked = [p for p in leads if p in kept or not is_test(p)][:LINKED]
+    linked += [p for p in leads if p not in linked][:LINKED - len(linked)]
     if linked:
         excerpts.append(LINKED_HEADING + "\n" + "\n".join(
             f"{p} · {source_links.reasons(p, edges, followed)}" for p in linked))
     # Keep the eight excerpt slots. Offer more paths to inspect without granting write access.
-    extra = [p for p in ranked_tests[:16] if p not in paths and p not in linked and _shown(p)]
+    extra = [p for p in worded[:16] if p not in paths and p not in linked and _shown(p)]
     if extra:
         excerpts.append(TESTS_HEADING + "\n" + "\n".join(extra))
     for path in ["AGENTS.md", "README.md", "CHANGELOG.md", ".verrun/BACKLOG.md", *paths]:
@@ -302,7 +318,7 @@ def discovery(root, cfg, task, spec):
         lines = source.read_text(errors="replace").splitlines()
         if path == ".verrun/BACKLOG.md":
             lines = [line for line in lines if line.startswith("## R")]
-        if snippet := _excerpt(lines, terms):
+        if snippet := _excerpt(lines, searched):
             excerpts.append(f"{path}\n{snippet}")
     status = git_read(root, "status", "--short", "--", *paths, "README.md", "CHANGELOG.md").decode().strip()
     history = git_read(root, "log", "-4", "--format=%h %s", "--", *paths).decode().strip() if paths else ""

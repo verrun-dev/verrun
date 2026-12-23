@@ -257,6 +257,42 @@ class DiscoveryContext(unittest.TestCase):
         excerpt = next(block for block in evidence.split("\n\n") if block.startswith(service + "\n"))
         self.assertIn("partial return of a delivered shipment in one transaction", excerpt)
 
+    def test_every_request_word_is_compared_with_names_and_only_the_first_are_searched(self):
+        files, at = project()
+        filler = " ".join(f"word{number:02}" for number in range(discovery_module.SEARCHED))
+        paths, _ = self.discover(files, f"Change {filler} for the shipment repository in depot-app")
+        # "shipment", "repository" and "depot-app" come after the searched words and still find the files by name.
+        self.assertIn(at("depot-app", "main", "depot.store", "ShipmentJpaRepository"), paths)
+        self.assertIn(at("depot-app", "main", "depot.service", "ShipmentService"), paths)
+        searched = self.searches[0][self.searches[0].index("-e") + 1]
+        self.assertEqual(searched.count("|") + 1, discovery_module.SEARCHED)
+        self.assertNotIn("shipment", searched)
+
+    def test_the_excerpt_of_one_file_is_bounded_and_keeps_its_best_line(self):
+        long = "// shipment " + "x" * 400
+        best = "// partial return of a delivered shipment"
+        text = discovery_module._excerpt(["// filler", long, "// filler", "// filler", long, "// filler", best, "// end"],
+                                         ["partial", "return", "delivered", "shipment"])
+        self.assertIn(best, text)
+        self.assertLessEqual(len(text), discovery_module.EXCERPT + 3 * 246)
+        self.assertEqual(text.count("x" * 200), 1)  # the second long line no longer fits
+
+    def test_linked_tests_keep_half_of_the_lines_among_many_linked_files(self):
+        files, at = project()
+        service = at("depot-app", "main", "depot.service", "ShipmentService")
+        for number in range(12):
+            name = f"ShipmentRule{number:02}"
+            files[at("depot-app", "main", "depot.service", name)] = source("java", "org.sample.depot.service", name)
+            files[service] = files[service].replace("\npublic class", f"\nimport org.sample.depot.service.{name};\npublic class", 1)
+        for number in range(6):
+            name = f"ShipmentCase{number}Test"
+            files[at("depot-app", "test", "depot.service", name)] = source(
+                "java", "org.sample.depot.service", name, ["org.sample.depot.service.ShipmentService"], ["ShipmentService"])
+        _, evidence = self.discover(files, ENGLISH)
+        block = evidence.split(discovery_module.LINKED_HEADING + "\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(len(block), discovery_module.LINKED)
+        self.assertEqual(sum("/src/test/" in line for line in block), discovery_module.LINKED // 2)
+
     def test_without_a_search_tool_the_stated_imports_are_still_followed(self):
         files, at = project()
         with patch("verrun.discovery.shutil.which", return_value=None):
