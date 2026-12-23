@@ -31,9 +31,12 @@ def fingerprint(entry):
     return json_sha({k: v for k, v in entry.items() if k not in {"uses", "last_used_task"}})
 
 
-def secondary_leads(evidence):
-    """The files the refiner is shown only as leads: the lists in the discovery evidence and the co-change hints."""
-    found = listed_paths(evidence.get("Targeted discovery", ""))
+def secondary_leads(evidence, listed=None):
+    """The files the refiner is shown only as leads: the lists in the discovery evidence and the co-change hints.
+
+    The evidence is text, and holds excerpts of files. With listed, the source paths of the baseline, a line
+    of it is a lead only when it names one of them."""
+    found = [path for path in listed_paths(evidence.get("Targeted discovery", "")) if listed is None or path in listed]
     for key, text in evidence.items():
         if key.startswith("Git co-change hints"):
             found += [line.split(" changed with ", 1)[0] for line in text.splitlines() if " changed with " in line]
@@ -59,7 +62,7 @@ def context(flow, role, evidence, used):
     if role == "refiner":
         for key in ("Existing tests to inspect (unapproved)", "Suggested context paths"):
             paths.extend(evidence.get(key, "").splitlines())
-        leads = secondary_leads(evidence)
+        leads = secondary_leads(evidence, existing(flow))
     selected, text = lessons.select_lessons([lessons.validate_lesson(item) for item in pinned], role=role,
                                             paths=paths, leads=leads, existing=existing(flow),
                                             max_items=5, max_bytes=1024)
@@ -86,10 +89,18 @@ def announce(flow):
     stale = [item["id"] for item in lessons.stale_lessons(pinned, current_task=key) if item["id"] not in used]
     if stale:
         progress.say(f"[VERRUN] No recorded use in {lessons.STALE_TASK_WINDOW} tasks · {', '.join(stale)}")
-    listed = existing(flow)
-    if listed is not None and (gone := [item["id"] for item in lessons.missing_lessons(pinned, listed)]):
-        progress.say(f"[VERRUN] Names no file that still exists · {', '.join(gone)}")
-    if stale or used or data.get("learning_candidates"):
+    listed, gone = existing(flow), []
+    if listed is not None:
+        # The baseline holds the source files [workspace] selected when the task began: not the files this
+        # task added, and not a file outside [workspace]. A lesson this task used, or one about a file of
+        # the task, is not called gone, and the line says what was compared and no more.
+        detail = data.get("refinement") or flow.task
+        own = [path for key in ("test_files", "implementation_files") for path in detail.get(key, ())]
+        gone = [item["id"] for item in lessons.missing_lessons(pinned, listed) if item["id"] not in used
+                and not any(lessons.covers(pattern, path) for pattern in item["paths"] for path in own)]
+        if gone:
+            progress.say("[VERRUN] Names no file among the source files this task began with · " + ", ".join(gone))
+    if stale or gone or used or data.get("learning_candidates"):
         progress.say(f"[VERRUN] Review repository lessons with {cli()} approve {key} --lessons")
 
 

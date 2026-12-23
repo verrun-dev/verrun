@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The layer examples for the refiner name the feature whose layers bear the request word most exactly, and no longer a short or common word: `default`, `a` and `in` are no features. A test named in front (`test_order_service.py`) is a unit test example, and a declared ending also counts after an abbreviation (`OrderDBGateway`). The note on database migrations is given when the request says migration, Flyway or Liquibase, not when it names `CHANGELOG.md`; file names that look like migrations stand in a list of their own, tracked files only. Renew open baseline approvals after upgrading.
+
+- The explanation of a failed check no longer calls a script missing that a prepare step or the build writes, looks for a `{module}` script in every module, and names the JDK of `[quality.red]` also when `require_all_java_versions` is false.
+
+- A lessons file that cannot be read is explained by the check the reader stopped at: the schema version, an entry that is no table, an invalid ID or two entries with one ID. Completion no longer says of a lesson that its files are gone when the task used it or added the file.
+
 - Refinement discovery ranks by the module the request names (`modules` in `[quality]`, else the top folder), then by feature words in the file name, then by links: a folder called `service` or `provider` no longer puts every file in it first, and a layer word of the request no longer makes every file of that layer a match. An import counts as stated only when the whole package path agrees with one file or the line gives a relative path, so `import logging` and `java.util.List` are no links to project files. A file name that cannot be printed takes no part, a changed line can no longer write a block of its own into the evidence, and paths of up to 200 bytes are listed (the limit was 128). Renew open baseline approvals after upgrading.
 
 - A technology module can propose `[discovery.roles]` at `init`, so a project whose layers have names of their own gets them without hand editing. The table is checked like one a person writes. Renew open baseline approvals after upgrading.

@@ -85,11 +85,33 @@ class Reader(unittest.TestCase):
         self.assertIn("Entry 2 (L002) has a missing or unknown key.", message)
         self.assertNotIn("unknown-key-value", message)
         message = self.stopped(good.replace('title = "Second"', 'title = "' + "t" * 81 + '"'))
-        self.assertIn("Entry 2 (L002) has an invalid title, rule, task ID or path.", message)
+        self.assertIn("Entry 2 (L002) has an invalid ID, title, rule, task ID or path.", message)
         self.assertNotIn("tttt", message)
         message = self.stopped(good.replace('id = "L002"', 'id = "made-up-id"'))
         self.assertIn("Entry 2 has an invalid", message)
         self.assertNotIn("made-up-id", message)
+
+    def test_the_place_named_is_the_one_the_reader_stopped_at(self):
+        # Regression: an entry that is no table and an ID of the wrong shape were said to have an invalid
+        # title, rule, task ID or path; the checks of the whole file were passed over, so a later entry was
+        # named for a wrong schema version and nothing was said about two entries with one ID.
+        good = lessons.format_lessons_toml([lesson(1, "First", []), lesson(2, "Second", [])])
+        self.assertIn("Entry 1 is not a table.", self.stopped("schema_version = 1\nlessons = [1, 2]\n"))
+        self.assertIn("lessons is not a list", self.stopped("schema_version = 1\nlessons = 3\n"))
+        message = self.stopped(good.replace("schema_version = 1", "schema_version = 3").replace("uses = 0", "uses = -1"))
+        self.assertIn("Its schema_version is not 1.", message)
+        self.assertNotIn("Entry", message)
+        self.assertIn("It holds another key than schema_version and lessons.",
+                      self.stopped('note = "made-up-key-value"\n' + good))
+        self.assertIn("Two entries have the same ID.", self.stopped(good.replace('id = "L002"', 'id = "L001"')))
+        self.assertIn("Two active entries have the same title and rule.",
+                      self.stopped(good.replace('title = "Second"', 'title = "First"')))
+        long = "L" + "9" * 300
+        message = self.stopped(good.replace('id = "L002"', f'id = "{long}"').replace('status = "active"', 'status = "x"'))
+        self.assertIn("Entry 1 (L001): status must be active or retired.", message)
+        message = self.stopped(good.replace('id = "L001"', f'id = "{long}"').replace('status = "active"', 'status = "x"'))
+        self.assertIn("Entry 1: status must be active or retired.", message)
+        self.assertNotIn("9999", message)
 
     def test_broken_toml_and_a_valid_file(self):
         self.assertIn("It is not valid TOML", self.stopped("schema_version = 1\n[[lessons]\n"))
@@ -152,6 +174,37 @@ class RefinerLeads(unittest.TestCase):
         approved = self.flow(pinned, files)
         approved.data["refinement"] = {"implementation_files": [path for path in paths if "OrderService" in path]}
         self.assertEqual(lesson_review.context(approved, "developer", evidence, None), "")
+
+    def test_a_line_of_the_evidence_is_a_lead_only_when_it_names_a_file_of_the_baseline(self):
+        text = LINKED_HEADING + "\na/core/Status.java · imported by OrderService\nmade/up/Path.java · names OrderService"
+        evidence = {"Targeted discovery": text}
+        self.assertEqual(lesson_review.secondary_leads(evidence), ["a/core/Status.java", "made/up/Path.java"])
+        self.assertEqual(lesson_review.secondary_leads(evidence, {"a/core/Status.java"}), ["a/core/Status.java"])
+        pinned = [lesson(1, "Made up", ["made/up/"]), lesson(2, "Status", ["a/core/"])]
+        shown = lesson_review.context(self.flow(pinned, ["a/core/Status.java", "made/up/Other.java"]), "refiner",
+                                      evidence, None)
+        self.assertIn("[L002] Status", shown)
+        self.assertNotIn("L001", shown)
+
+    def test_completion_calls_no_lesson_gone_that_the_task_used_or_that_is_about_its_own_files(self):
+        # Regression: the baseline lacks the files the task added, so the lesson about one of them was shown
+        # to the developer, counted as used and then named as one whose files no longer exist.
+        pinned = [lesson(1, "New", ["src/app/New.java"]), lesson(2, "Guide", ["docs/guide.md"]),
+                  lesson(3, "Kept", ["src/app/Kept.java"]), lesson(4, "Folder", ["src/new/"])]
+        flow = self.flow(pinned, ["src/app/Kept.java"])
+        flow.task = {"id": "F003", "test_files": [], "implementation_files": []}
+        flow.data.update(runs=[], refinement={"implementation_files": ["src/app/New.java", "src/new/Added.java"],
+                                              "test_files": []})
+        said = []
+        with patch.object(lesson_review.progress, "say", said.append):
+            lesson_review.announce(flow)
+        self.assertEqual(said[0], "[VERRUN] Names no file among the source files this task began with · L002")
+        self.assertIn("approve F003 --lessons", said[1])  # the line never stands alone
+        flow.data["baseline"]["manifest"]["docs/guide.md"] = {"kind": "F", "sha256": "0" * 64}
+        said.clear()
+        with patch.object(lesson_review.progress, "say", said.append):
+            lesson_review.announce(flow)
+        self.assertEqual(said, [])
 
     def test_co_change_hints_and_every_list_of_discovery_are_leads(self):
         evidence = {"Targeted discovery": "\n\n".join([

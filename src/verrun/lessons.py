@@ -117,17 +117,19 @@ def load_lessons(root):
     return _validate_collection(document.get("lessons", []))
 
 
+SHOWN_ID = re.compile(r"L[0-9]{3,6}")  # an ID of the file that can be repeated in a message
 SAFE_REASON = re.compile(r"Lesson L\d{3,}: (?:roles must be a non-empty list of unique known roles|"
                          r"paths must be a list of unique repository paths|status must be active or retired|"
                          r"invalid (?:created_task|last_used_task|uses))")
 
 
 def locate_invalid(root):
-    """Where the reader stops, in words that hold nothing from the file but a well-formed lesson ID.
+    """Where the reader stops, in words that hold nothing from the file but a short well-formed lesson ID.
 
     A message of the reader can repeat a value of the file, and the file is untrusted. The entry number, a
-    lesson ID of the right shape and the fixed wording of a check can be shown. Returns "" when nothing
-    more can be said, or when the file is valid.
+    lesson ID of the right shape and the fixed wording of a check can be shown. The checks are made in the
+    order of the reader, so the place named is the one it stopped at. Returns "" when nothing more can be
+    said, or when the file is valid.
     """
     try:
         document = tomllib.loads(safe_path(Path(root), LESSONS_PATH).read_text(encoding="utf-8"))
@@ -136,20 +138,34 @@ def locate_invalid(root):
             "It is not valid TOML."
     except (Blocked, OSError, UnicodeDecodeError):
         return ""
-    entries = document.get("lessons") if isinstance(document, dict) else None
+    if not set(document) <= {"schema_version", "lessons"}:
+        return "It holds another key than schema_version and lessons."
+    if document.get("schema_version") != SCHEMA_VERSION:
+        return f"Its schema_version is not {SCHEMA_VERSION}."
+    entries = document.get("lessons", [])
     if not isinstance(entries, list):
-        return ""
+        return "lessons is not a list of [[lessons]] tables."
     for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            return f"Entry {number} is not a table."
         try:
             validate_lesson(entry)
         except (Blocked, TypeError, ValueError) as error:
-            name = entry.get("id") if isinstance(entry, dict) else None
-            which = f"Entry {number}" + (f" ({name})" if isinstance(name, str) and LESSON_ID.fullmatch(name) else "")
-            if isinstance(entry, dict) and set(entry) != ENTRY_KEYS:
+            name = entry.get("id")
+            which = f"Entry {number}" + (f" ({name})" if isinstance(name, str) and SHOWN_ID.fullmatch(name) else "")
+            if set(entry) != ENTRY_KEYS:
                 return f"{which} has a missing or unknown key."
             reason = SAFE_REASON.fullmatch(str(error))
             return f"{which}: {reason.group(0).split(': ', 1)[1]}." if reason else \
-                f"{which} has an invalid title, rule, task ID or path."
+                f"{which} has an invalid ID, title, rule, task ID or path."
+    try:
+        _validate_collection(entries)
+    except (Blocked, TypeError, ValueError) as error:
+        for start, said in (("Duplicate lesson ID", "Two entries have the same ID."),
+                            ("Duplicate active lesson", "Two active entries have the same title and rule."),
+                            ("Too many active lessons", f"It has more than {MAX_ACTIVE_LESSONS} active lessons.")):
+            if str(error).startswith(start):
+                return said
     return ""
 
 
@@ -215,9 +231,10 @@ def record_lesson(root, *, task_id, title, rule, roles, paths=(), draft=None):
     return entry
 
 
-def _matches(pattern, target):
+def covers(pattern, target):
     """Whether a lesson path covers a target: the same file, or a folder above it, with or without the slash."""
     return target == pattern or target.startswith(pattern if pattern.endswith("/") else pattern + "/")
+
 
 
 def _path_rank(lesson_paths, target_paths, lead_paths=()):
@@ -228,7 +245,7 @@ def _path_rank(lesson_paths, target_paths, lead_paths=()):
     if not lesson_paths:
         return 3
     for rank, targets in ((0, target_paths), (1, lead_paths)):
-        if any(_matches(pattern, target) for pattern in lesson_paths for target in targets):
+        if any(covers(pattern, target) for pattern in lesson_paths for target in targets):
             return rank
     tops = {target.split("/", 1)[0] for target in (*target_paths, *lead_paths) if "/" in target}
     if tops and any(pattern.split("/", 1)[0] in tops for pattern in lesson_paths if "/" in pattern):
