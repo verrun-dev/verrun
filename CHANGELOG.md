@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A failed check before the first model call names what the setup lacks: the missing program, script, JDK, module folder or migration master file, which command needs it, where Verrun looked and what to do. `doctor` reports a missing JDK as not ready without `--auth` too.
+
 - The refiner gets a repository lesson about a file that discovery names only as a lead: a layer example, a linked file, another matching test or a co-change hint. Lessons of the same top folder are ordered by the nearest folder, a lesson whose files are all gone is no longer shown, and an invalid `.verrun/lessons.toml` is reported with the entry and the check that stopped it.
 
 - Refinement discovery follows imports and names from the files that match the request: a service, controller or test with no request word in its name is offered when it is linked to one that has. A module the request names comes first, a task ID is no search word, and further linked files are listed as unapproved leads that say whether the link is an import or a name match. Half of those lines are kept for tests, and the excerpt of one file is bounded. Renew open baseline approvals after upgrading.

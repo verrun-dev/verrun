@@ -294,10 +294,11 @@ def setup_problems(found):
     Only the providers a role uses count. A status that is unknown counts as much as a missing sign-in.
     Without the check there is nothing to say: plain doctor reports no sign-in as confirmed.
     """
+    # A JDK the checks name is needed whether or not the sign-ins were looked at.
+    java = [f"java {version} missing" for version, detail in found["build"]["java"].items() if not detail]
     if not found.get("auth_checked"):
-        return []
-    problems = [] if healthy(found) else ["required tools missing"]
-    problems += [f"java {version} missing" for version, detail in found["build"]["java"].items() if not detail]
+        return java
+    problems = ([] if healthy(found) else ["required tools missing"]) + java
     for name in found["used"]:
         item = found["providers"][name]
         state = item.get("sign_in", {}).get("state", "not checked") if item["ok"] else "not installed"

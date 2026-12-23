@@ -445,6 +445,8 @@ Before the first model call of a task, `verrun new` and `verrun refine` print on
 
 The check before the first call runs by default when standard input and standard output are both a terminal, the project configures checks, and the task is not a documentation task. Verrun then prints `[CHECK] Checking the project before the first model call. --no-check skips it.` and runs the checks once; `--no-check` skips the check and is remembered for the task. A passed record of `verrun check` for this exact source and setup is trusted, so no check runs. In a pipe, a script or CI, nothing is checked unless you ask with `--check`, which works everywhere. A failed check stops before any model is called.
 
+When that check fails, Verrun also says what the configured commands lack, found without running anything: a program that is not on `PATH`, a script that `[workspace]` does not select or that is not executable, a JDK a check or `[quality.red]` names, a module folder without source files, and a migration master file that is not listed. Each line says what is missing, which command needs it, where Verrun looked and what to do. `verrun doctor` now counts a missing JDK as not ready whether or not sign-ins were checked.
+
 ## Starting in a repository: init
 
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
