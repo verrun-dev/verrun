@@ -28,8 +28,8 @@ def unit_owner(path, text):
     if not declarations or any(abstract and name == stem for abstract, name in declarations):
         return None
     require(any(name == stem for _, name in declarations),
-            f"CONFIGURATION_REQUIRED: Cannot map the test class in {path} to its file name. "
-            "Check the class name and [[quality.test_classes]].")
+            f"MISSING_EVIDENCE: {path} has no matching class declaration for {stem}. "
+            "Check the file name and the declared test class.")
     return declared_suite_name(stem, code) or stem
 
 
@@ -39,7 +39,7 @@ def with_unit_reports(options, task, manifest, edits, explicit, records):
     pattern = red.get("reports")
     if (task.get("kind") != "feature" or task.get("verification") != "green" or not pattern
             or not selector_kind(red).declared_name or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
-            or "{" in pattern.replace("{module}", "")):
+            or red.get("report_identity", "default") != "default" or "{" in pattern.replace("{module}", "")):
         return explicit
 
     missing = {r["gate"] for r in records if r.get("passed") and r.get("missing")}

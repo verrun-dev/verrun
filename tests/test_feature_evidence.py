@@ -200,8 +200,7 @@ class FeatureEvidenceTest(unittest.TestCase):
 
     def test_a_different_class_in_the_new_file_cannot_use_proof_for_its_filename(self):
         self.files({FIRST: source("OtherTest")})
-        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*PriceTest.java"):
-            self.fixture.run_green(1)
+        self.reject(FIRST)
 
     def test_helpers_abstract_tests_and_integration_names_are_not_unit_classes(self):
         for name, text in [("BaseTest", "abstract class BaseTest { @Test void check() {} }"),
@@ -231,7 +230,8 @@ class FeatureEvidenceTest(unittest.TestCase):
 
     def test_file_selection_and_nonstandard_report_templates_keep_the_general_check(self):
         for rule in [dict(selector_kind="file_path"), dict(selector_kind="python_module"),
-                     dict(reports="{module}/target/TEST-{suite}.xml"), dict(report_format="custom")]:
+                     dict(reports="{module}/target/TEST-{suite}.xml"), dict(report_format="custom"),
+                     dict(report_identity="binary_name"), dict(report_identity="classname_path")]:
             with self.subTest(rule=rule):
                 self.options["red"] = {"reports": UNIT, **rule}
                 self.assertFalse(self.flow.required_test_classes())
