@@ -95,7 +95,11 @@ class IsolatedBatchTest(unittest.TestCase):
     def test_automatic_refinement_receives_the_requested_pipeline_and_retry(self):
         state = State(self.local / self.key, self.task)
         args = SimpleNamespace(subscription_only=True, authorize_claude=True, retry_agent=True, pipeline="fast")
-        with patch.object(app, "main", return_value=app.STOPPED) as nested:
+        # The fixture is a folder without Git, which the delivery check rightly reports as unknown and stops on.
+        # This test is about the flags that reach the refinement, so the check is answered here.
+        ready = {"state": app.delivery.READY, "blockers": None, "reason": None, "commit": None, "fingerprint": None}
+        with patch.object(app, "main", return_value=app.STOPPED) as nested, \
+                patch.object(app.delivery, "readiness", return_value=ready):
             app.refine_first(self.root, self.cfg, self.task, state, args, [], "test", app.Auto("batch"))
         argv = nested.call_args.args[0]
         self.assertIn("--retry-agent", argv)

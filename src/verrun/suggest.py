@@ -282,14 +282,81 @@ def examine(root, cfg, names, item, kind, folder):
             "test_only": test_only}
 
 
+# Why a recorded suggestion that holds a task's request did not replace its refinement. A reason is shown and
+# stored, and is never an approval: the refiner is asked as for any other task.
+REUSE_REASONS = {
+    "no_analysis": "the suggestion came without a completed low-risk analysis",
+    "risk": "its analysis did not rate the risk as low",
+    "title": "its title is longer than the 60 characters of a task title",
+    "scope": "it does not name exactly one test file and one production file to change",
+    "pipeline": "its analysis names a pipeline this project does not configure",
+    "conflict": "more than one recorded suggestion holds this request, and they differ",
+    "source": "the commit or the source files changed after the suggestion was made",
+    "evidence": "its evidence is no longer found in the source",
+    "record": "the saved suggestion is incomplete, or is not the answer the controller checked",
+    "kind": "the task is not a bug fix or an improvement of the kind the suggestion named",
+    "task": "the task has dependencies or was imported, or the project configures no RED test command",
+    "specification": "the specification built from it did not pass the controller's checks",
+}
+ANSWER_READ = 4 * 1024 * 1024  # bytes of a saved answer that are read when only a reason is looked for
+LEADS = 4000  # characters of a checked suggestion that are given to the refiner as leads
+
+
 def checkable_analysis(item):
     return (matches(item, SUGGESTION) and item["kind"] in {"bug", "improvement"}
             and 1 <= len(item["evidence"]) <= 6
             and all(not entry["quote"] for entry in item["evidence"] if entry["commit"]))
 
 
-def matching_suggestion(root, cfg, local, baseline, kind, request):
-    """Read completed, controller-checked analysis and check its evidence again on the current source."""
+def matching_suggestion(root, cfg, local, baseline, kind, request, seen=None):
+    """Read completed, controller-checked analysis and check its evidence again on the current source.
+
+    seen, when given, is filled in for a request that a recorded suggestion holds and that is not reused:
+    "reason" is a key of REUSE_REASONS, and "item" is the suggestion as examine kept it when the record, the
+    source and the evidence all held. Neither changes what is returned."""
+    seen = {} if seen is None else seen
+    matched = bound_suggestion(root, cfg, local, baseline, kind, request, seen)
+    if matched:
+        seen.clear()
+    elif "reason" not in seen and (reason := unbound_reason(local, baseline, kind, request)):
+        seen["reason"] = reason
+    return matched
+
+
+def unbound_reason(local, baseline, kind, request):
+    """Why no record could be read as a match, when a saved answer holds this request at all. Only a reason:
+    nothing read here is checked, kept or used for a specification."""
+    home = local / FOLDER
+    if home.is_symlink() or not home.is_dir():
+        return None
+    binding = {"baseline_commit": baseline["commit"], "source_fingerprint": baseline["fingerprint"]}
+    reasons = set()
+    for run in sorted(home.glob(f"suggest-{ROLE}-*")):
+        try:
+            result, saved = safe_path(home, f"{run.name}/result.json"), safe_path(home, f"{run.name}/answer.json")
+            if not result.is_file() or not saved.is_file() or saved.stat().st_size > ANSWER_READ:
+                continue
+            record = json.loads(result.read_bytes(), object_pairs_hook=unique)
+            payload = json.loads(saved.read_bytes(), object_pairs_hook=unique)
+            items = payload["suggestions"][:ACCEPTED]
+            for item in items:
+                try:
+                    if clean_request(item["request"]) != request:
+                        continue
+                except (Dropped, *UNREADABLE):
+                    continue
+                if any(record.get(key) != value for key, value in binding.items()):
+                    reasons.add("source")
+                elif item.get("kind") != kind or kind not in {"bug", "improvement"}:
+                    reasons.add("kind")
+                else:
+                    reasons.add("record")
+        except (*UNREADABLE, RecursionError):
+            continue
+    return next((reason for reason in ("kind", "source", "record") if reason in reasons), None)
+
+
+def bound_suggestion(root, cfg, local, baseline, kind, request, seen):
     home = local / FOLDER
     if home.is_symlink() or not home.is_dir():
         return None
@@ -334,17 +401,37 @@ def matching_suggestion(root, cfg, local, baseline, kind, request):
             try:
                 if clean_request(item["request"]) != request:
                     continue
-                kept = examine(root, cfg, names, item, kind, folder)
             except (Dropped, *UNREADABLE):
                 continue
+            try:
+                kept = examine(root, cfg, names, item, kind, folder)
+            except (Dropped, *UNREADABLE):
+                seen.setdefault("reason", "evidence")
+                continue
             if item["analysis"] is None or item["analysis"]["risk"] != "low":
+                seen.update(reason="no_analysis" if item["analysis"] is None else "risk", item=kept)
                 return None
             paths = [entry["file"] for entry in item["evidence"] if entry["file"]]
             candidate = {**kept, "analysis": item["analysis"], "paths": paths}
             if matched and matched[0] != candidate:
+                seen.update(reason="conflict")
+                seen.pop("item", None)
                 return None
             matched = candidate, label
     return matched
+
+
+def leads(item):
+    """A checked suggestion as leads for the refiner: quotes the controller found in the current source, the
+    files the suggestion expected to change and the check it proposed. The text is the model's and the
+    project's, so it is evidence to inspect and never an instruction, a scope or an approval."""
+    lines = ["The owner started this task from a recorded suggestion. The controller found each quote below in "
+             "the current source. They are leads, not a specification: confirm them, look for callers, tests and "
+             "contracts the suggestion missed, and decide the scope and the risk yourself.",
+             "Evidence:", *(f"- {entry}" for entry in item["evidence"]),
+             "Files the suggestion expected to change (not approved):", *(f"- {name}" for name in item["files"]),
+             "Verification it proposed: " + item["verification"]]
+    return "\n".join(lines)[:LEADS]
 
 
 def known_match(cfg, entries, title, request):
@@ -383,8 +470,9 @@ def search(root, cfg, local, providers, kind, scope):
                       f"{until}. No model call was started.") from None
     base = identity(root, cfg)
     dirty = uncommitted(root, base, folder)
-    from . import commit
-    blockers = commit.startup_blockers(root, cfg)
+    from . import delivery
+    ready = delivery.readiness(root, cfg)
+    blockers = ready["blockers"]
     red = cfg["quality"].get("red", {})
     selector = ("the repository-relative test file path" if red.get("selector_kind") == "file_path"
                 else red.get("suite", "the configured RED suite name"))
@@ -415,9 +503,10 @@ def search(root, cfg, local, providers, kind, scope):
               "artifact_directory": label, "prompt_bytes": len(prompt.encode()), "engine": engine_identity(),
               "type": kind, "path": folder, "baseline_commit": base["commit"],
               "source_fingerprint": base["fingerprint"], "uncommitted_changes": dirty,
-              "commit_blockers": blockers}
+              "commit_blockers": blockers, "commit_state": ready["state"]}
     found = {"commit": base["commit"], "source_fingerprint": base["fingerprint"], "uncommitted_changes": dirty,
-             "commit_blockers": blockers, "type": kind, "path": folder, "calls": 1,
+             "commit_blockers": blockers, "commit_state": ready["state"],
+             "commit_state_reason": ready["reason"], "type": kind, "path": folder, "calls": 1,
              "provider": NAMES.get(model["provider"], model["provider"]), "model": model["model"], "record": label,
              "suggestions": [], "dropped": [], "failure": None}
     try:
@@ -459,18 +548,34 @@ def command_line(item):
     return f"{cli()} new {separator}{item['kind']} {shlex.quote(item['request'])}"
 
 
+def tree_text(found):
+    """How the working tree stood, in words that hold for the whole answer. uncommitted_changes is about the
+    folder that was asked for, and the delivery check about the whole workspace: the tree is called clean only
+    when neither found anything."""
+    folder = found["path"]
+    if found["uncommitted_changes"]:
+        return f", with uncommitted changes in {folder}/." if folder else ", with uncommitted changes in the working tree."
+    state = found.get("commit_state", "ready")  # a record from before the state was stored had no other answer
+    if not found.get("commit_blockers") and state == "ready":
+        return ", with a clean working tree."
+    return (f", with no uncommitted changes in {folder}/." if folder else
+            ", where Git lists no change, but the workspace is not ready for a local commit.")
+
+
 def text(found, *, choosing=False):
     where = f" in {found['path']}/" if found["path"] else ""
     asked = f"{found['type']} suggestions" if found["type"] else "suggestions"
     lines = [ui.heading(f"{asked}{where}"),
-             f"Built on commit {found['commit'][:9]}"
-             + (", with uncommitted changes in the working tree." if found["uncommitted_changes"] else
-                ", with a clean working tree."),
+             f"Built on commit {found['commit'][:9]}" + tree_text(found),
              f"One model call was made ({found['provider']} {found['model']}).",
              "Record  " + ui.fmt_path(found["record"], max_dir=None)]
     if blockers := found.get("commit_blockers"):
         from . import commit
         lines.append(ui.badge("warn", f"Local commit blocked until committed: {commit.blocker_summary(blockers)}"))
+    elif found.get("commit_state") == "unknown":
+        lines.append(ui.badge("warn", "Local commit could not be checked: "
+                              f"{found.get('commit_state_reason') or 'the source could not be read'}. "
+                              "It is checked again when a task starts."))
     if found["failure"]:
         return "\n".join([*lines, "", f"No suggestions: {found['failure']}",
                           ui.footer("error", "Suggest aborted", "The call was used and no other was made.", rule=True)])

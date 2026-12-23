@@ -812,6 +812,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             return
         spec = self.spec_path.read_text()
         self.owner_pipeline = pipeline
+        self.reuse_refused = None
         reused = (self.suggested_refinement(spec) if self.data["stage"] == "BACKLOG"
                   and not provider and not getattr(self.providers, "retry_agent", False) else None)
         if reused:
@@ -820,11 +821,18 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             artifact = self.artifact(f"history/suggest-refine-{sha(content.encode())}.md", content)
             pending = {"artifact": artifact, "detail": detail}
             self.data.setdefault("reused", []).append(f"suggest:{record}")
+            self.data["suggest_reuse"] = {"reused": True, "record": record}
             self.data["pending_refinement"] = pending
             self.state.move("REFINING", "Reusing verified suggest analysis")
             progress.say(f"[VERRUN] refine · reused verified suggestion, no model call · {record}")
             self.finish_refinement(pending)
             return
+        from . import suggest
+        unused = self.reuse_refused
+        if unused:
+            self.data["suggest_reuse"] = {"reused": False, "reason": unused["reason"]}
+            progress.say("[VERRUN] refine · a recorded suggestion holds this request and is not reused: "
+                         f"{suggest.REUSE_REASONS[unused['reason']]} · the refiner is asked")
         suggestions, evidence = discovery(self.root, self.cfg, self.task, spec)
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
@@ -840,6 +848,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             context["Suggested context paths"] = "\n".join(other)
         if hints := cochange.hints(self.root, self.cfg, self.data["baseline"], suggestions):
             context["Git co-change hints (untrusted paths to inspect, no write approval)"] = hints
+        if unused and unused.get("item"):
+            context["Checked suggestion this task came from (untrusted leads to inspect, no write approval)"] = (
+                suggest.leads(unused["item"]))
         refused = []
         while True:
             item = content = None
@@ -889,22 +900,41 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.finish_refinement(pending)
 
     def suggested_refinement(self, spec):
+        """The specification a recorded, controller-checked suggestion gives without a model call, or None.
+
+        When a recorded suggestion holds this exact request and is not reused, self.reuse_refused says why,
+        with the suggestion as examine kept it when its record, source and evidence held. A reason is only
+        shown and stored. Nothing here loosens what a reuse needs."""
         from . import suggest
 
+        self.reuse_refused = None
         task = self.task
-        if (task.get("imported") or task.get("dependencies") or task.get("kind") not in {"bug", "improvement"}
-                or not self.cfg["quality"].get("red", {}).get("argv")):
-            return None
-        prefix = f"# {task['id']} · {task['title']}\n\n## Request\n\n"
-        if not spec.startswith(prefix) or not spec.endswith("\n"):
+        prefix = f"# {task['id']} · {task.get('title')}\n\n## Request\n\n"
+        if not task.get("title") or not spec.startswith(prefix) or not spec.endswith("\n"):
             return None
         request = spec[len(prefix):-1]
         if sha(request.encode()) != task.get("intake_hash"):
             return None
         local = safe_path(self.root, self.cfg["verrun"]["local_directory"])
         baseline = self.data["baseline"]
-        matched = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task["kind"], request)
+        seen = {}
+
+        def refuse(reason, item=None):
+            self.reuse_refused = {"reason": reason, "item": item}
+
+        eligible = (not task.get("imported") and not task.get("dependencies")
+                    and self.cfg["quality"].get("red", {}).get("argv"))
+        if task.get("kind") not in {"bug", "improvement"} or not eligible:
+            # Looked up only to say why: a task that cannot reuse a suggestion gets its evidence as leads at most.
+            held = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task.get("kind"), request, seen)
+            if held or seen.get("reason"):
+                refuse("task" if task.get("kind") in {"bug", "improvement"} else "kind",
+                       held[0] if held else seen.get("item"))
+            return None
+        matched = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task["kind"], request, seen)
         if not matched:
+            if seen.get("reason"):
+                refuse(seen["reason"], seen.get("item"))
             return None
         item, record = matched
         rules = self.cfg["file_rules"]
@@ -913,7 +943,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         implementation = [path for path in files if path not in tests]
         if (len(files) > 3 or len(set(files)) != len(files) or len(tests) != 1
                 or sum(rules.writable_production(path) for path in implementation) != 1):
-            return None
+            return refuse("scope", item)
         findings = list(dict.fromkeys(item["evidence"]))
         manifest = baseline["manifest"]
         existing = [path for path in files if manifest.get(path, {}).get("kind") in {"F", "X"}]
@@ -922,9 +952,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                    "paths": paths, "findings": findings, "test_files": tests,
                    "implementation_files": implementation, "test_updates": []}
         if details["pipeline"] not in self.cfg["pipelines"]:
-            return None
+            return refuse("pipeline", item)
         try:
             title = clean_title(item["title"])
+        except Blocked:
+            return refuse("title", item)
+        try:
             sections = {
                 "Problem": "See the request under Requirements.",
                 "User value": item["benefit"],
@@ -943,7 +976,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 f"## {heading}\n\n{sections[heading]}" for heading in HEADINGS) + "\n"
             detail = validate_refinement(self.root, self.cfg, task, self.chosen(details), content)
         except Blocked:
-            return None
+            return refuse("specification", item)
         return content, detail, record
 
     def chosen(self, detail):

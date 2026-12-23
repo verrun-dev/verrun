@@ -25,11 +25,11 @@ from uuid import uuid4
 from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
                suggest, ui, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review
-from . import call_budget, scope_requests
+from . import call_budget, delivery, scope_requests
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, profile, require,
-                   safe_path, sha)
+from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, now, profile,
+                   require, safe_path, sha)
 from .display import Display, VIEWERS
 from .intake import KINDS, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
@@ -560,38 +560,67 @@ def nothing_committed(flow):
     return f"[VERRUN] Nothing was committed. Commit it with: {views.command(flow, 'commit')}"
 
 
+RECHECKS = 5  # times the owner can ask for the delivery check again before the command stops
+
+
+def delivery_stop_lines(flow, found):
+    """Why no verified local commit can be made now, as the lines shown at the stop."""
+    name = commit.branch(flow.task["id"])
+    if found["state"] == delivery.UNKNOWN:
+        return [f"[VERRUN] Could not check whether a verified local commit on {name} is possible: {found['reason']}.",
+                "  The working tree is not treated as clean. Nothing was staged, stashed or committed."]
+    blockers = found["blockers"]
+    files = blockers.get("files") or []
+    lines = [f"[VERRUN] Cannot create a verified local commit on {name}: "
+             f"{commit.blocker_summary(blockers, limit=None)}."]
+    if files:
+        lines += ["  Blocking files:", *(f"    {path}" for path in files),
+                  *("  " + line for line in delivery.advice(files))]
+    return lines
+
+
 def check_commit_at_startup(flow, root, cfg, auto):
     """Detect blocked local commits before the first model call in --auto runs.
 
-    Returns True to continue, False to stop cleanly with zero model calls spent.
+    Returns True to continue, False to stop cleanly with zero model calls spent. At a terminal the owner can
+    have the check made again after fixing a file, or choose a verified patch, without a new command. A state
+    that could not be read never continues to a commit.
     """
     if not auto or flow.data.get("patch_delivery"):
         return True
-    blockers = commit.startup_blockers(root, cfg, flow.task["id"])
-    if not blockers:
-        return True
-    summary = commit.blocker_summary(blockers, limit=None)
-    files = blockers.get("files") or []
-    progress.say(f"[VERRUN] Cannot create a verified local commit on {commit.branch(flow.task['id'])}: {summary}.")
-    if files:
-        print("  Blocking files:", flush=True)
-        for path in files:
-            print(f"    {path}", flush=True)
-        print(f"  To commit setup first (leaves unrelated staged files untouched):\n"
-              f"    {commit.startup_commit_command(files)}", flush=True)
-    if auto.person and at_terminal():
+    stops = 0
+    while True:
+        found = delivery.readiness(root, cfg, flow.task["id"])
+        if found["state"] == delivery.READY:
+            if stops:
+                progress.say("[VERRUN] A verified local commit is possible now. Continuing.")
+            return True
+        stops += 1
+        flow.data.setdefault("delivery_stops", []).append(
+            {"at": now(), "phase": "startup", "state": found["state"],
+             "files": len((found["blockers"] or {}).get("files") or [])})
+        flow.state.save()
+        print("\n".join(delivery_stop_lines(flow, found)), flush=True)
+        if not (auto.person and at_terminal()) or stops > RECHECKS:
+            break
+        blocked = found["state"] == delivery.BLOCKED
         try:
-            keep_patch = affirmative(terminal_answer(
-                "\nContinue with a verified patch (.diff) instead of a local branch commit? "
-                "y continues with a patch, Enter or n stops so you can commit first: "))
+            answer = terminal_answer(
+                "\nr checks again"
+                + (", p continues with a verified patch (.diff) instead of a local branch commit" if blocked else "")
+                + ", Enter stops: ").strip().lower()
         except Blocked:
-            keep_patch = False
-        if keep_patch:
+            answer = ""
+        if answer in {"r", "recheck"}:
+            continue
+        if blocked and answer in {"p", "patch"}:
             flow.data["patch_delivery"] = True
             flow.state.save()
             progress.say("[VERRUN] Continuing with verified patch delivery (no branch commit will be created).")
             return True
-    print(f"  No model was called. After committing, run: {views.command(flow, 'resume', *auto.flags())}", flush=True)
+        break
+    print(f"  No model was called. When the files are in order, run: {views.command(flow, 'resume', *auto.flags())}",
+          flush=True)
     return False
 
 

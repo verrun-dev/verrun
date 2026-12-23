@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- One check now answers whether a verified local commit can be made: ready, blocked or unknown. `suggest`, `new --auto` and `resume --auto` use it. A working tree that could not be read is reported as unknown and stops before the first model call; it is no longer treated as clean.
+- When `--auto` stops on blocking files at a terminal, answer `r` to have the check made again after you fix them, or `p` to continue with a verified patch. No new command and no model call is needed. The answer `y` no longer selects the patch.
+- The stop no longer suggests committing your source files as "project setup". That command is offered only when every blocking file is one `verrun init` writes; for other files Verrun shows how to inspect them and stages, stashes and commits nothing.
+- `suggest` says "clean working tree" only when the whole workspace is clean, names the folder when `--path` limited the search, and reports when the local-commit check could not be made.
+- When a recorded suggestion holds a task's request and is not reused, `refine` now says why (for example an empty analysis, a title over 60 characters or a changed source) and stores the reason in the task state. The refiner then gets the suggestion's checked evidence as untrusted leads, never as scope.
+- `suggest` asks for titles of at most 60 characters, the limit a task title already had, so that a suggestion with a completed analysis is not refused over its title.
+
 ## 0.2.1 (preview), 2026-12-22
 
 - **Check a candidate sooner.** When the approved RED command selects one test file and the permit allows it, Verrun checks that file before starting the full suite. Successful candidates still need full GREEN.

@@ -117,6 +117,18 @@ Permission covers this repository, task, build configuration, execution mode and
 
 The startup question shows the task's total model call limits. The route and scope determine the default after refinement.
 
+Before the first model call, a run with `--auto` checks whether a verified local commit can be made from the working tree. The same check is used by `suggest`, `new` and `resume`, and it has three answers:
+
+| Answer | Meaning | What happens |
+| --- | --- | --- |
+| ready | The source files are the last commit, and the task branch is free | The run continues |
+| blocked | Named source files differ from the last commit, the branch `verrun/ID` exists, or there is no commit yet | The run stops before any model call and lists the files |
+| unknown | Git or a source file could not be read | The run stops. An unreadable tree is never treated as clean |
+
+At a terminal the stop asks one question. Answer `r` to have the check made again after you have committed or restored the files, `p` to continue with a verified patch instead of a local commit, or press Enter to stop and use `resume` later. A patch is offered only when the blocking files are known. Verrun stages, stashes, restores and commits nothing of yours: it shows a commit command for exactly the blocking files, and calls it project setup only when every file is one `verrun init` writes.
+
+When a task is started from a `suggest` result, `refine` either reuses the checked analysis without a model call or says why it does not, for example an empty analysis, a title over 60 characters or a source that changed. The reason is stored with the task. A refused reuse costs nothing extra: the refiner is asked as for any other task, and gets the suggestion's checked quotes as untrusted leads.
+
 | Route | Usual limit | At least four distinct writable files or a security review |
 | --- | ---: | ---: |
 | Fast | 8 | 11 |

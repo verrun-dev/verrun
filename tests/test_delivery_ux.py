@@ -89,7 +89,7 @@ class StartupCommitBlockerTest(automatic.AutoRun):
     def test_owner_can_choose_patch_delivery_before_first_model_call_and_finish(self):
         self.add_untracked_agents()
         self.terminal = True
-        self.look = "y\n"
+        self.look = "p\n"
         code, output = self.auto("new", "bug", "Keep path encoding stable", "--auto")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.state()["stage"], "COMPLETED", output)

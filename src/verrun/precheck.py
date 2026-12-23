@@ -26,8 +26,8 @@ def trusted(answer):
 
 def uncommitted_note(root, cfg):
     """One line, only as information: uncommitted or untracked workspace files that differ from HEAD."""
-    from . import commit
-    blockers = commit.startup_blockers(root, cfg)
+    from . import delivery
+    blockers = delivery.readiness(root, cfg)["blockers"]
     if not blockers or not blockers.get("files"):
         return None
     changed = blockers["files"]
