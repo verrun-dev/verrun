@@ -7,7 +7,7 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import integration_failure, verification_coverage as coverage
+from . import integration_failure, migration_evidence, verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -138,7 +138,9 @@ class Verification:
         """Recheck the current scope on resume or expansion. GREEN still inspects the actual edits."""
         options = self.cfg["quality"]
         files = self.task.get("implementation_files") or ()
-        paths = migrations.registered_scope(self.root, options, self.data["baseline"]["manifest"], planned=files)
+        manifest = self.data["baseline"]["manifest"]
+        migration_evidence.require_registered_sql(self.root, options, manifest, planned=files)
+        paths = migrations.registered_scope(self.root, options, manifest, planned=files)
         if paths:
             integration = self.integration_coverage({}, migration=True)
             checks = [check for check in options["checks"] if required(check, self.task)]
@@ -149,6 +151,7 @@ class Verification:
     def migration_gate(self, edits, *, ask=False):
         base = self.data["baseline"]
         options = self.cfg["quality"]
+        migration_evidence.require_registered_sql(self.root, options, base["manifest"], edits=edits)
         changed, destructive = migrations.inspect(self.root, options, base["manifest"], edits)
         if destructive:
             require((self.data.get("refinement") or {}).get("risk") == "deep",
@@ -495,6 +498,7 @@ class Verification:
                         manifest = self.data["baseline"]["manifest"]
                         ran, found, left = self.quality.derive(work, evidence, original, manifest)
                         generated = {path: text for path, (_, text) in found.items()}
+                        migration_evidence.require_registered_sql(self.root, options, manifest, edits=generated)
                         require(not migrations.registered_scope(self.root, options, manifest, edits=generated),
                                 "Registered migrations must be writer changes")
                         require(self.integration_coverage({**edits, **generated}, migration=migration) == integration,
