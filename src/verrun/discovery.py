@@ -19,7 +19,7 @@ import time
 
 from . import openapi, source_links
 from .core import Blocked, enumerate_source, git_read, safe_path
-from .layer_examples import vertical_examples
+from .layer_examples import SETUP_HEADING, setup_notes, vertical_examples
 from .providers import redact
 
 TERMS = 28      # request words that are compared with the names of files and folders
@@ -298,6 +298,8 @@ def discovery(root, cfg, task, spec):
     vertical = vertical_examples(root, cfg, names, f"{spec}\n{led}", tracked)
     if vertical:
         excerpts.append("Vertical examples (untrusted, unapproved)\n" + "\n".join(vertical))
+    if notes := setup_notes(cfg, spec, names):
+        excerpts.append(SETUP_HEADING + "\n" + "\n".join(notes))
     followed = [*core, *first]
     leads = [p for p in sorted(weight, key=lambda p: (-weight[p], by_name(p))) if p not in paths and _shown(p)]
     # Half of the lines are kept for tests: a test that names the files a task changes is the one it can break.

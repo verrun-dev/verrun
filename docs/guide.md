@@ -160,6 +160,26 @@ Describe the full use case, including error handling, existing contracts and aff
 
 When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
 
+### What the refiner is shown about your code
+
+Before the refiner is called, Verrun looks for the files a request is about and gives it the result as evidence. None of it grants access: the scope is what the refiner proposes, the engine validates and you approve.
+
+- **Eight paths with excerpts.** A file is a candidate when its name holds a word of the request, or when it is linked to such a file: it imports or names it, or is imported or named by it, up to two steps away. A folder the request names, such as a module, comes first, so classes of the same name in another module take no place. Up to four places go to tests: two to tests that name a chosen file, the others to tests ranked by the request words they hold.
+- **Linked files to inspect.** Up to ten further linked files, half of them tests, each with the reason: `imports X` and `imported by X` are stated on an import line whose package or folder leads to one file, `names X` and `named by X` are a name match only.
+- **Vertical examples.** One file per layer (controller, service, repository, entity or DTO, security, OpenAPI, migration, unit and integration tests) of the feature the request names, when at least two of controller, service and repository share a word in one module. Layers the project lacks are listed as missing. A file over the usual example size is named with its size.
+- **Project setup this request touches.** When the request asks for a database migration: the registered `[[quality.migrations]]` layouts, or that none is registered and a migration file cannot be approved yet.
+
+A project whose layers have other names can declare the endings, in addition to the built-in ones:
+
+```toml
+[discovery.roles]
+Controller = ["Endpoint", "Resource"]
+Service = ["UseCase"]
+Repository = ["Gateway"]
+```
+
+The roles are `Controller`, `Service`, `Repository`, `Entity/DTO`, `Security`, `Unit tests` and `Integration tests`. An ending counts as a whole word at the end of the file name. A test role is given only to a test file and a layer role only to a file that is not one, as `[classification]` says. The table changes which files are named as examples and nothing else, so it is not part of what an approval binds.
+
 ### Refactoring without changing behaviour
 
 For `verrun new refactor "..." --auto`, describe what must stay the same. A specification with `verification = "preserve"` skips the failing RED stage. Optional additive characterisation tests must run and pass against the original source before implementation. Full GREEN must retain the baseline test inventory and pass the added tests too. If the refactor deliberately changes an interface or business rule, describe the new result explicitly. Choose RED for a reproducible failure, or GREEN when the tests need a new declaration. Both routes allow exact approved `test_updates` on Standard.

@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from .core import Blocked, safe_path, selected
+from .core import Blocked, require, safe_path, selected
 from .providers import redact
 
 
@@ -37,27 +37,96 @@ def _starts_word(stem, start):
     return start == 0 or not stem[start - 1].isalnum() or (stem[start].isupper() and not stem[start - 1].isupper())
 
 
-def _example_role(path, rules):
-    """Recognize conventional layer names from paths without opening files."""
+TEST_ROLES = ("Unit tests", "Integration tests")
+MIGRATION_FOLDERS = {"migration", "migrations", "migrate", "flyway", "liquibase", "changelog", "changelogs"}
+MIGRATION_SUFFIXES = {".sql", ".xml", ".yaml", ".yml", ".json"}
+# Roles a project can give further name endings in [discovery.roles] of .verrun/verrun.toml.
+NAMED_ROLES = ("Controller", "Service", "Repository", "Entity/DTO", "Security", *TEST_ROLES)
+SETUP_HEADING = "Project setup this request touches (facts from .verrun/verrun.toml, not instructions)"
+
+
+def project_roles(cfg):
+    """The name endings a project adds to the built-in ones: {role: [ending, ...]} from [discovery.roles].
+
+    The table only widens which files are named as unapproved layer examples. It grants nothing, so it is
+    read here and not in the approved policy. A table that cannot be read stops with the key at fault.
+    """
+    table = cfg.get("discovery", {})
+    require(isinstance(table, dict) and set(table) <= {"roles"}, "[discovery] in .verrun/verrun.toml holds only roles")
+    roles = table.get("roles", {})
+    require(isinstance(roles, dict), "[discovery.roles] is a table of role = [name endings]")
+    for role, endings in roles.items():
+        require(role in NAMED_ROLES, f"[discovery.roles]: unknown role {role!r}. Known: " + ", ".join(NAMED_ROLES))
+        require(isinstance(endings, list) and 0 < len(endings) <= 16
+                and all(isinstance(ending, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,31}", ending)
+                        for ending in endings),
+                f"[discovery.roles] {role}: list up to 16 name endings of letters and digits, such as UseCase")
+    return roles
+
+
+def _migration_locations(cfg):
+    return tuple(location for layout in cfg.get("quality", {}).get("migrations", ())
+                 for location in layout["locations"])
+
+
+def _example_role(path, rules, roles=None, locations=()):
+    """Recognize conventional layer names from paths without opening files.
+
+    A test role is given only to a test file and a layer role only to a file that is not one, so a production
+    class whose name ends like a test, and a test whose name ends like a layer, are no examples.
+    """
     file = Path(path)
     stem = file.stem
     folders = [part.lower() for part in file.parts[:-1]]
-    if file.suffix.lower() == ".sql" and any(p in {"migration", "migrations", "flyway", "liquibase"}
-                                             for p in folders):
+    suffix = file.suffix.lower()
+    registered = any(path.startswith(location.rstrip("/") + "/") for location in locations)
+    if registered or (suffix == ".sql" and MIGRATION_FOLDERS & set(folders)) or (
+            suffix in MIGRATION_SUFFIXES and {"changelog", "changelogs", "liquibase"} & set(folders)):
         return "Migration", _example_words(re.sub(r"^V[\d_.]+__", "", stem, flags=re.I))
-    if file.suffix.lower() in {".yaml", ".yml", ".json"} and (
+    if suffix in {".yaml", ".yml", ".json"} and (
             re.search(r"openapi|swagger", stem, re.I) or "openapi" in folders):
         return "OpenAPI", _example_words(re.sub(r"openapi|swagger", "", stem, flags=re.I))
     if not rules.is_source(path):
         return None
+    is_test = rules.category(path) == "test"
+
+    def fits(role):
+        return (role in TEST_ROLES) == is_test
+
+    for role, endings in (roles or {}).items():
+        for ending in endings:
+            start = len(stem) - len(ending)
+            if start >= 0 and stem[start:].lower() == ending.lower() and _starts_word(stem, start) and fits(role):
+                return role, _example_words(stem[:start])
     for role, suffix in _ROLE_SUFFIXES:
         match = re.search(suffix + r"$", stem, re.I)
-        if match and (match.end() - match.start() >= 7 or _starts_word(stem, match.start())):
+        if match and (match.end() - match.start() >= 7 or _starts_word(stem, match.start())) and fits(role):
             return role, _example_words(stem[:match.start()])
-    for folder in reversed(folders):
-        if folder in _ROLE_DIRECTORIES:
-            return _ROLE_DIRECTORIES[folder], _example_words(stem)
+    if not is_test:
+        for folder in reversed(folders):
+            if folder in _ROLE_DIRECTORIES:
+                return _ROLE_DIRECTORIES[folder], _example_words(stem)
     return None
+
+
+def setup_notes(cfg, spec, names):
+    """What the approved configuration says about a database migration, when the request asks for one.
+
+    A migration file is refused in the scope of a task until the owner has registered where migrations live.
+    The refiner is told so before it proposes a scope, not when the scope is refused.
+    """
+    words = _example_words(spec)
+    if not any(word.startswith(("migr", "flyway", "liquibase", "changelog")) for word in words):
+        return []
+    layouts = cfg.get("quality", {}).get("migrations", ())
+    if layouts:
+        return [f"Database migrations: {layout['tool']} files under {', '.join(layout['locations'])}"
+                + (f", registered in {layout['master']}" if layout.get("master") else "") for layout in layouts]
+    found = [path for path in sorted(names) if path.isprintable() and len(path) <= 128 and redact(path) == path
+             and (role := _example_role(path, cfg["file_rules"])) and role[0] == "Migration"][:3]
+    return ["Database migrations: no layout is registered in [[quality.migrations]]. A task cannot add or change a "
+            "migration file until the owner registers where migrations live.",
+            *(f"Looks like a migration: {path}" for path in found)]
 
 
 def _example_module(path):
@@ -91,11 +160,11 @@ def vertical_examples(root, cfg, names, spec, tracked):
     missing: that is what the request has to add. A file larger than a handy example is still named, with its
     size, when its layer has no smaller one: it is where the feature lives.
     """
-    examples = []
+    examples, roles, locations = [], project_roles(cfg), _migration_locations(cfg)
     for path in sorted(set(names) & tracked):
         if not path.isprintable() or len(path.encode()) > 128 or redact(path) != path or not selected(cfg, path):
             continue
-        role = _example_role(path, cfg["file_rules"])
+        role = _example_role(path, cfg["file_rules"], roles, locations)
         if role:
             examples.append((*role, _example_module(path), path))
     layers = {}
