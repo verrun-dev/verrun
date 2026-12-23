@@ -2,7 +2,11 @@
 
 A task that lacks a program, a wrapper script, a JDK or a module folder otherwise stops at RED or GREEN, after
 the refiner, the planner and the reviewers were paid for. Everything here is known from .verrun/verrun.toml,
-the listed source files and the machine, so it is said before the first model call.
+the listed source files and the machine, without a build.
+
+Today one caller asks: the check before the first model call, to explain a check that failed. What only the
+RED command lacks, its program or its JDK, fails no check and is therefore not yet said before the first
+call: problems() finds it, and a caller that stops a task on it is the next step.
 
 Each problem says what is missing, what needs it, where the engine looked and what to do. Nothing is started
 but `java -version` of the JDKs found, as doctor does. Finding no problem proves nothing about the build:
@@ -12,7 +16,7 @@ import os
 import shutil
 
 from .cli import cli
-from .core import check_programs
+from .core import build_output, check_programs
 
 
 def commands(quality):
@@ -60,13 +64,20 @@ def problems(root, cfg, names, *, which=None, runtimes=None, executable=None):
                 "looked": "the PATH of this shell",
                 "action": f"Install {program}, or open a shell that has it, and confirm with {cli()} doctor."})
 
+    scripts = []
     for where, item in commands(quality):
         script = item["argv"][0]
         if "/" not in script or os.path.isabs(script):
             continue
-        path = os.path.normpath(script)
-        if path.startswith(".."):
-            continue
+        # The RED command may name a script of the module under test: it is looked for in every module.
+        filled = [script.replace("{module}", module) for module in quality.get("modules", [])] \
+            if "{module}" in script else [script]
+        for script in dict.fromkeys(filled):
+            path = os.path.normpath(script)
+            # A script that a prepare step or the build writes is no source file, and is there when it is needed.
+            if not ("{" in path or path.startswith("..") or build_output(path, quality.get("build_directories", []))):
+                scripts.append((where, script, path))
+    for where, script, path in scripts:
         if path not in listed:
             on_disk = (root / path).is_file()
             found.append({
@@ -84,7 +95,10 @@ def problems(root, cfg, names, *, which=None, runtimes=None, executable=None):
                 "action": f"Run chmod +x {path} and git update-index --chmod=+x {path}, then commit."})
 
     required = quality.get("java_versions", [])
-    if required and quality.get("require_all_java_versions", True):
+    if not quality.get("require_all_java_versions", True):
+        # The project lets a check pass over a JDK that is missing. RED starts on its JDK or not at all.
+        required = [version for version in required if version == quality.get("red", {}).get("java")]
+    if required:
         if runtimes is None:
             from .build_profiles import java_runtimes as runtimes
         installed = runtimes(root, required, quality.get("jdk_homes"))
@@ -125,15 +139,4 @@ def described(found):
     for item in found:
         text += [f"  MISSING · {item['missing']}", f"    Needed by: {item['needed']}.",
                  f"    Looked in: {item['looked']}.", f"    Do: {item['action']}"]
-    return text
-
-
-def lines(found, command=None):
-    """The problems as a stop of their own, with what happens next."""
-    text = described(found)
-    text += ["", "[VERRUN] BLOCKED · This machine or repository cannot run the configured checks. "
-                 "No model was called."]
-    text.append("Changing [quality] or [workspace] changes what was approved: an open task then asks for "
-                f"{cli()} approve ID --baseline.")
-    text.append(f"Then: {command}" if command else "Then run the same command again.")
     return text

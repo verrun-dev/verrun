@@ -55,10 +55,8 @@ def failed_lines(found):
 def setup_problems(root, cfg, quality=None):
     """What the configured commands lack on this machine or in this repository, found without a build.
 
-    The gate says it when the checks fail. It does not stop a task on it alone: a caller that wants that before
-    the first model call, also for the RED command and its JDK that verrun check never runs, asks here and
-    prints setup_check.lines. Checks that run in a sandbox have a command path of their own, so the programs
-    of this shell say nothing about them."""
+    The gate says it when the checks fail, and does not stop a task on it alone. Checks that run in a sandbox
+    have a command path of their own, so the programs and JDKs of this shell say nothing about them."""
     try:
         names, _ = enumerate_source(root, cfg)
         if quality is not None and getattr(getattr(quality, "execution", None), "isolated", False):

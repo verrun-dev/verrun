@@ -37,6 +37,8 @@ class Gate(autorun.AutoRun):
         super().setUp()
         self.runs = []
         self.stored = ("none", "no record has been written")
+        # What this machine lacks is no part of these tests: no JDK is looked for and no PATH is read.
+        self.enterContext(patch("verrun.precheck.setup_problems", return_value=[]))
 
     def fake_run(self, outcome):
         def run(*args, **kwargs):

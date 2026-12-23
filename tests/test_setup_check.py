@@ -61,8 +61,27 @@ class Problems(unittest.TestCase):
         self.assertEqual(problem["needed"], "[quality.red] run on Java 17")
         self.assertIn("[quality.jdk_homes]", problem["looked"])
         self.assertIn(".verrun/verrun.local.toml", problem["action"])
-        # A project that allows a missing JDK has said so in its approved configuration.
-        self.assertEqual(found(config(require_all_java_versions=False), javas=()), [])
+        # A project that allows a missing JDK has said so for its checks. Regression: the JDK of RED was
+        # passed over with them, and RED starts on its JDK or stops the task ("RED needs Java 17").
+        (problem,) = found(config(require_all_java_versions=False), javas=())
+        self.assertEqual(problem["missing"], "Java 17 is not installed.")
+        self.assertEqual(found(config(require_all_java_versions=False), javas=(17,)), [])
+        plain = config(require_all_java_versions=False, red={"argv": ["buildfake", "test"]})
+        self.assertEqual(found(plain, javas=()), [])
+
+    def test_a_script_of_the_build_output_or_of_each_module_is_looked_for_where_it_is(self):
+        # Regression: node_modules/.bin/vitest, which a prepare step installs, was said to be missing with the
+        # advice to add it to [workspace], and {module}/gradlew was looked for under that name.
+        tool = {"name": "UNIT", "argv": ["node_modules/.bin/vitest", "run"]}
+        cfg = config(checks=[tool], red={"argv": ["node_modules/.bin/vitest", "run", "{test_file}"]},
+                     build_directories=["node_modules"], java_versions=[],
+                     prepare=[{"name": "install", "argv": ["lintfake", "ci"], "outputs": ["node_modules/"]}])
+        self.assertEqual(found(cfg), [])
+        wrapper = config(red={"argv": ["{module}/gradlew", "test"], "java": 17}, modules=["shop", "stock"])
+        names = [*NAMES, "shop/gradlew", "stock/src/main/java/a/Stock.java"]
+        (problem,) = found(wrapper, names, modes=("mvnw", "shop/gradlew"))
+        self.assertEqual(problem["missing"], "The script stock/gradlew does not exist in this repository.")
+        self.assertEqual(found(wrapper, [*names, "stock/gradlew"], modes=("mvnw", "shop/gradlew", "stock/gradlew")), [])
 
     def test_a_module_without_files_and_a_migration_master_that_is_not_listed(self):
         (problem,) = found(config(modules=["shop", "stock"]))
@@ -79,14 +98,11 @@ class Problems(unittest.TestCase):
         for problem in problems:
             self.assertEqual(set(problem), {"missing", "needed", "looked", "action"})
             self.assertTrue(all(problem.values()))
-        text = "\n".join(setup_check.lines(problems))
+        text = "\n".join(setup_check.described(problems))
         self.assertEqual(text.count("  MISSING · "), 6)
         self.assertEqual(text.count("    Needed by: "), 6)
         self.assertEqual(text.count("    Looked in: "), 6)
         self.assertEqual(text.count("    Do: "), 6)
-        self.assertIn("No model was called.", text)
-        self.assertIn("approve ID --baseline", text)
-        self.assertTrue(text.endswith("Then run the same command again."))
 
 
 class Gate(unittest.TestCase):
@@ -129,6 +145,24 @@ class Gate(unittest.TestCase):
             self.assertFalse(precheck.gate(Path("/nonexistent-root"), cfg, None, None, {"kind": "bug"}, "F001", said.append))
         self.assertIn("FAILED · LINT", said[0])
         self.assertNotIn("MISSING", said[0])
+
+    def test_checks_in_a_sandbox_are_not_judged_by_the_programs_and_jdks_of_this_shell(self):
+        class Sandboxed:
+            class execution:
+                isolated = True
+
+        cfg = {**config(), "workspace": {"files": [], "prefixes": []}}
+        with patch.object(precheck, "enumerate_source", return_value=(NAMES, [])), \
+                patch.object(precheck.setup_check.shutil, "which", return_value=None) as which, \
+                patch("verrun.build_profiles.java_runtimes", return_value={}) as runtimes, \
+                patch.object(precheck.setup_check.os, "access", return_value=True):
+            self.assertEqual(precheck.setup_problems(Path("/nonexistent-root"), cfg, Sandboxed()), [])
+            which.assert_not_called()
+            runtimes.assert_not_called()
+            missing = precheck.setup_problems(Path("/nonexistent-root"), cfg)
+        self.assertEqual([problem["missing"] for problem in missing],
+                         ["The program lintfake is not on PATH.", "The program buildfake is not on PATH.",
+                          "Java 21 is not installed.", "Java 17 is not installed."])
 
 
 if __name__ == "__main__":
