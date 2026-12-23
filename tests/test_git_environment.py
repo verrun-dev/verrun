@@ -16,7 +16,8 @@ MARKER = "[git environment]"
 
 class GitEnvironmentTest(unittest.TestCase):
     def environment(self, **caller):
-        with patch.dict(os.environ, caller):
+        # Each case declares its own caller, even when the suite itself runs in an isolated build.
+        with patch.dict(os.environ, caller, clear=True):
             return core.git_environment()
 
     def test_no_variable_of_the_caller_chooses_the_repository_index_or_configuration(self):

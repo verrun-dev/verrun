@@ -6,7 +6,7 @@ import tempfile
 import threading
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, migrations, openapi, progress, targeted_green, verification_coverage as coverage
-from .intake import declared_suite
+from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
 from .quality import Quality, ignore_build_outputs, red_file, red_file_new, required
@@ -538,19 +538,14 @@ class Verification:
             return None, None
         path = files[0]
         try:
-            with tempfile.TemporaryDirectory(prefix="suite-", dir="/tmp") as temporary:
-                source = self.root
-                edited = self.data["edits"].get(path)
-                if edited is not None:
-                    source = Path(temporary)
-                    target = safe_path(source, path)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(edited)
-                file = safe_path(source, path)
-                if not file.is_file():
-                    return None, None
-                return (path if SELECTOR_KINDS[self.task.get("red_selector_kind", "legacy")].is_path
-                        else declared_suite(source, path) or file.stem), "file"
+            file = safe_path(self.root, path)
+            edited = self.data["edits"].get(path)
+            if edited is None and not file.is_file():
+                return None, None
+            if SELECTOR_KINDS[self.task.get("red_selector_kind", "legacy")].is_path:
+                return path, "file"
+            text = file.read_text() if edited is None else edited
+            return declared_suite_name(file.stem, text) or file.stem, "file"
         except (OSError, UnicodeError, VerrunError):
             return None, None
 

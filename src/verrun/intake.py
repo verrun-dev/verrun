@@ -708,8 +708,13 @@ def declared_suite(root, path):
     file = safe_path(root, path)
     if not file.is_file():
         return None
-    match = re.search(r"^[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_.]*)", file.read_text(), re.M)
-    return f"{match.group(1)}.{file.stem}" if match else None
+    return declared_suite_name(file.stem, file.read_text())
+
+
+def declared_suite_name(stem, text):
+    """Use the same declaration rule for checked-in files and in-memory candidate edits."""
+    match = re.search(r"^[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_.]*)", text, re.M)
+    return f"{match.group(1)}.{stem}" if match else None
 
 
 PLAN_PATH = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+)")

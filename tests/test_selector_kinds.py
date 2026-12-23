@@ -18,7 +18,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import plugin_contract, suggest, test_selectors
-from verrun.core import Blocked, load_config, safe_path
+from verrun.core import Blocked, git_environment, load_config, safe_path
 from verrun.intake import validate_scope
 from verrun.proposal_common import array, classification, header
 from verrun.providers import AgentResult, ProcessResult
@@ -153,7 +153,8 @@ class SuggestWordingTest(unittest.TestCase):
         for arguments in (["init", "-q", "-b", "main"], ["config", "user.name", "Owner"],
                           ["config", "user.email", "owner@example.invalid"], ["config", "gc.auto", "0"],
                           ["add", "-A"], ["commit", "-qm", "calc"]):
-            subprocess.check_output(["git", *arguments], cwd=self.root, stderr=subprocess.STDOUT)
+            subprocess.check_output(["git", "-c", "core.fsmonitor=false", *arguments], cwd=self.root,
+                                    env=git_environment(), stderr=subprocess.STDOUT)
 
     def selector(self, kind, suite):
         """The selector the suggest prompt names for a project of this kind, with or without [quality.red] suite."""
@@ -356,6 +357,24 @@ class Candidate(Verification):
 
 
 class DerivedSelectorTest(unittest.TestCase):
+    def test_an_edited_selector_needs_neither_a_scratch_folder_nor_a_write_to_the_worktree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = "CalcTest.kt"
+            original = "package before\n"
+            (root / path).write_text(original)
+            flow = Candidate(root, path, "jvm_class")
+            flow.data["edits"][path] = "package after\n"
+            with patch.object(tempfile, "TemporaryDirectory", side_effect=PermissionError("read only")):
+                self.assertEqual(flow.tests_first_suite(), ("after.CalcTest", "file"))
+                self.assertEqual(Candidate(root, path, "jvm_class").tests_first_suite(), ("before.CalcTest", "file"))
+            self.assertEqual((root / path).read_text(), original)
+            (root / "link.kt").symlink_to(path)
+            for invalid in ("../escape.kt", "link.kt"):
+                unsafe = Candidate(root, invalid, "file_path")
+                unsafe.data["edits"][invalid] = ""
+                self.assertEqual(unsafe.tests_first_suite(), (None, None))
+
     def test_the_selector_of_one_test_file_is_its_path_or_its_declared_name_or_its_stem(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
