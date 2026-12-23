@@ -215,7 +215,7 @@ def listed_paths(evidence):
     what else belongs to a request, such as repository lessons: the lists are leads, never permissions."""
     found = []
     for block in evidence.split("\n\n"):
-        lines = block.splitlines()
+        lines = block.strip("\n").splitlines()  # the block after an empty excerpt begins with a line break
         if not lines:
             continue
         if lines[0] in (LINKED_HEADING, TESTS_HEADING):

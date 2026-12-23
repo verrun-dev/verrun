@@ -192,6 +192,14 @@ class DiscoveryContext(unittest.TestCase):
         # A lead is a path of the project, never a permission: every one is a listed source file.
         self.assertLessEqual(set(listed_paths(evidence)), set(files))
 
+    def test_leads_are_read_from_the_evidence_with_and_without_a_vertical_block(self):
+        files, at = project()
+        for request in (ENGLISH, "Endre en levert forsendelse i depot-app, repository"):
+            _, evidence = self.discover(files, request)
+            block = evidence.split(discovery_module.LINKED_HEADING + "\n", 1)[1].split("\n\n", 1)[0]
+            for line in block.splitlines():
+                self.assertIn(line.split(" · ", 1)[0], listed_paths(evidence))
+
     def test_kotlin_project_gets_the_same_layers(self):
         files, at = project("kotlin")
         paths, evidence = self.discover(files, ENGLISH, ".kt")

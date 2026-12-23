@@ -117,6 +117,42 @@ def load_lessons(root):
     return _validate_collection(document.get("lessons", []))
 
 
+SAFE_REASON = re.compile(r"Lesson L\d{3,}: (?:roles must be a non-empty list of unique known roles|"
+                         r"paths must be a list of unique repository paths|status must be active or retired|"
+                         r"invalid (?:created_task|last_used_task|uses))")
+
+
+def locate_invalid(root):
+    """Where the reader stops, in words that hold nothing from the file but a well-formed lesson ID.
+
+    A message of the reader can repeat a value of the file, and the file is untrusted. The entry number, a
+    lesson ID of the right shape and the fixed wording of a check can be shown. Returns "" when nothing
+    more can be said, or when the file is valid.
+    """
+    try:
+        document = tomllib.loads(safe_path(Path(root), LESSONS_PATH).read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        return f"It is not valid TOML near line {error.lineno}." if getattr(error, "lineno", None) else \
+            "It is not valid TOML."
+    except (Blocked, OSError, UnicodeDecodeError):
+        return ""
+    entries = document.get("lessons") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        return ""
+    for number, entry in enumerate(entries, 1):
+        try:
+            validate_lesson(entry)
+        except (Blocked, TypeError, ValueError) as error:
+            name = entry.get("id") if isinstance(entry, dict) else None
+            which = f"Entry {number}" + (f" ({name})" if isinstance(name, str) and LESSON_ID.fullmatch(name) else "")
+            if isinstance(entry, dict) and set(entry) != ENTRY_KEYS:
+                return f"{which} has a missing or unknown key."
+            reason = SAFE_REASON.fullmatch(str(error))
+            return f"{which}: {reason.group(0).split(': ', 1)[1]}." if reason else \
+                f"{which} has an invalid title, rule, task ID or path."
+    return ""
+
+
 def format_lessons_toml(lessons):
     """Render validated lessons deterministically as TOML 1.0."""
     validated = _validate_collection(lessons)
@@ -179,44 +215,74 @@ def record_lesson(root, *, task_id, title, rule, roles, paths=(), draft=None):
     return entry
 
 
-def _path_rank(lesson_paths, target_paths):
-    if not target_paths:
-        return 0 if not lesson_paths else 1
+def _matches(pattern, target):
+    """Whether a lesson path covers a target: the same file, or a folder above it, with or without the slash."""
+    return target == pattern or target.startswith(pattern if pattern.endswith("/") else pattern + "/")
+
+
+def _path_rank(lesson_paths, target_paths, lead_paths=()):
+    """0 for a lesson about a target, 1 for one about a lead, 2 for the same top folder, 3 for a lesson
+    without paths, None for a lesson about another part of the repository."""
+    if not target_paths and not lead_paths:
+        return 0 if not lesson_paths else 2
     if not lesson_paths:
-        return 2
-    for pattern in lesson_paths:
-        for target in target_paths:
-            if pattern.endswith("/"):
-                if target.startswith(pattern):
-                    return 0
-            elif target == pattern:
-                return 0
-    tops = {target.split("/", 1)[0] for target in target_paths if "/" in target}
+        return 3
+    for rank, targets in ((0, target_paths), (1, lead_paths)):
+        if any(_matches(pattern, target) for pattern in lesson_paths for target in targets):
+            return rank
+    tops = {target.split("/", 1)[0] for target in (*target_paths, *lead_paths) if "/" in target}
     if tops and any(pattern.split("/", 1)[0] in tops for pattern in lesson_paths if "/" in pattern):
-        return 1
+        return 2
     return None
 
 
-def select_lessons(lessons, *, role, paths=(), max_items=5, max_bytes=1024):
+def _nearness(lesson_paths, target_paths):
+    """The most folders a lesson path shares with a target, counted from the root."""
+    best = 0
+    for pattern in lesson_paths:
+        folders = pattern.removesuffix("/").split("/")
+        folders = folders if pattern.endswith("/") else folders[:-1]
+        for target in target_paths:
+            there, count = target.split("/")[:-1], 0
+            while count < min(len(folders), len(there)) and folders[count] == there[count]:
+                count += 1
+            best = max(best, count)
+    return best
+
+
+def missing_lessons(lessons, existing):
+    """Active lessons that name files and of which none is left in `existing`, the listed source paths."""
+    folders = {path[:index + 1] for path in existing for index, char in enumerate(path) if char == "/"}
+    return [entry for entry in lessons if entry["status"] == "active" and entry["paths"]
+            and not any(path in existing or path.removesuffix("/") + "/" in folders for path in entry["paths"])]
+
+
+def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, max_items=5, max_bytes=1024):
     """Select active lessons for one role and path set within item and UTF-8 byte limits.
 
+    `paths` are the files a task is about, `leads` files it may be about: a lesson about a lead comes after
+    every lesson about a path. Among lessons that only share a top folder, the one that shares most folders
+    with a path or lead comes first. With `existing`, the listed source paths, a lesson of which no file is
+    left is selected only when the task is about one of its paths, as when the task adds the file again.
     Returns (selected_entries, rendered_text).
     """
     require(role in VALID_ROLES, f"Unknown role: {role!r}")
     require(type(max_items) is int and max_items >= 0, "max_items must be a non-negative integer")
     require(type(max_bytes) is int and max_bytes >= 0, "max_bytes must be a non-negative integer")
-    targets = tuple(paths)
+    targets, leads = tuple(paths), tuple(leads)
+    gone = {entry["id"] for entry in missing_lessons(lessons, existing)} if existing is not None else set()
     ranked = []
     for entry in lessons:
         if entry["status"] != "active" or role not in entry["roles"]:
             continue
-        rank = _path_rank(entry["paths"], targets)
-        if rank is None:
+        rank = _path_rank(entry["paths"], targets, leads)
+        if rank is None or (rank > 1 and entry["id"] in gone):
             continue
-        ranked.append((rank, -entry["last_used_task"], entry["id"], entry))
-    ranked.sort(key=lambda item: item[:3])
+        near = _nearness(entry["paths"], (*targets, *leads)) if rank == 2 else 0
+        ranked.append((rank, -near, -entry["last_used_task"], entry["id"], entry))
+    ranked.sort(key=lambda item: item[:4])
     chosen, lines, used_bytes = [], [], 0
-    for _, _, _, entry in ranked:
+    for *_, entry in ranked:
         if len(chosen) >= max_items:
             break
         line = f"- [{entry['id']}] {entry['title']}: {entry['rule']}"

@@ -1,0 +1,177 @@
+"""Which repository lessons reach a role: lessons about the task first, then about its leads, never about files
+that are gone. The refiner's leads are read from the evidence real discovery produces."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun import lesson_review, lessons
+from verrun.classification import FileRules
+from verrun.core import Blocked
+from verrun.discovery import LINKED_HEADING, TESTS_HEADING, discovery, listed_paths
+
+JAVA = "src/main/java/x"
+AUDIT = f"shared-lib/{JAVA}/shared/AuditLog.java"
+COCHANGE = "Git co-change hints (untrusted paths to inspect, no write approval)"
+
+
+def lesson(number, title, paths, *, roles=("refiner", "developer"), used=None, rule="Keep the sample totals."):
+    return {"id": f"L{number:03}", "task_id": f"F{number:03}", "title": title, "rule": rule, "roles": list(roles),
+            "paths": list(paths), "status": "active", "created_task": number,
+            "last_used_task": number if used is None else used, "uses": 0}
+
+
+def chosen(entries, **options):
+    return [item["id"] for item in lessons.select_lessons(entries, role="developer", **options)[0]]
+
+
+class Selection(unittest.TestCase):
+    def test_a_lesson_about_a_lead_follows_the_lessons_about_the_task(self):
+        entries = [lesson(1, "Top folder", ["orders/src/other/"]), lesson(2, "Lead", ["shared/src/Audit.java"]),
+                   lesson(3, "Task", ["orders/src/Order.java"]), lesson(4, "General", []),
+                   lesson(5, "Elsewhere", ["billing/src/Invoice.java"])]
+        self.assertEqual(chosen(entries, paths=["orders/src/Order.java"], leads=["shared/src/Audit.java"]),
+                         ["L003", "L002", "L001", "L004"])
+        # Without the lead the lesson is about another part of the repository and is left out, as before.
+        self.assertEqual(chosen(entries, paths=["orders/src/Order.java"]), ["L003", "L001", "L004"])
+
+    def test_the_nearest_folder_beats_a_newer_lesson_of_the_same_top_folder(self):
+        near = lesson(1, "Near", ["src/app/cart/rules.py"])
+        newer = [lesson(number, f"Far {number}", [f"src/tools/t{number}.py"]) for number in range(2, 8)]
+        self.assertEqual(chosen([near, *newer], paths=["src/app/cart/total.py"])[0], "L001")
+        self.assertEqual(len(chosen([near, *newer], paths=["src/app/cart/total.py"])), 5)
+
+    def test_a_folder_written_without_its_slash_covers_the_files_below_it(self):
+        entries = [lesson(1, "Folder", ["src/app/cart"]), lesson(2, "Prefix of a name", ["src/app/car"])]
+        self.assertEqual(chosen(entries, paths=["src/app/cart/total.py"]), ["L001", "L002"])
+        self.assertEqual(lessons._path_rank(["src/app/car"], ["src/app/cart/total.py"]), 2)
+
+    def test_a_lesson_about_files_that_are_gone_is_not_selected_by_its_top_folder(self):
+        entries = [lesson(1, "Gone", ["src/old/Removed.java"]), lesson(2, "Here", ["src/app/Kept.java"]),
+                   lesson(3, "Gone folder", ["src/legacy/"]), lesson(4, "Kept folder", ["src/app/"])]
+        listed = {"src/app/Kept.java", "src/app/New.java"}
+        self.assertEqual([item["id"] for item in lessons.missing_lessons(entries, listed)], ["L001", "L003"])
+        self.assertEqual(chosen(entries, paths=["src/web/Page.java"], existing=listed), ["L004", "L002"])
+        self.assertEqual(chosen(entries, paths=["src/web/Page.java"]), ["L004", "L003", "L002", "L001"])
+        # A task that adds the file again is about it, and gets the lesson.
+        self.assertEqual(chosen(entries, paths=["src/old/Removed.java"], existing=listed)[0], "L001")
+
+
+class Reader(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / ".verrun").mkdir()
+
+    def stopped(self, text):
+        (self.root / lessons.LESSONS_PATH).write_text(text)
+        with self.assertRaises(Blocked) as raised:
+            lesson_review.read(self.root)
+        return str(raised.exception)
+
+    def test_the_message_names_the_entry_and_the_check_and_nothing_from_the_file(self):
+        good = lessons.format_lessons_toml([lesson(1, "First", []), lesson(2, "Second", [])])
+        message = self.stopped(good.replace('roles = ["refiner", "developer"]', 'roles = ["refiner", "gh0st-value"]', 1))
+        self.assertIn("Entry 1 (L001): roles must be a non-empty list of unique known roles.", message)
+        self.assertNotIn("gh0st-value", message)
+        message = self.stopped(good + 'kind = "unknown-key-value"\n')
+        self.assertIn("Entry 2 (L002) has a missing or unknown key.", message)
+        self.assertNotIn("unknown-key-value", message)
+        message = self.stopped(good.replace('title = "Second"', 'title = "' + "t" * 81 + '"'))
+        self.assertIn("Entry 2 (L002) has an invalid title, rule, task ID or path.", message)
+        self.assertNotIn("tttt", message)
+        message = self.stopped(good.replace('id = "L002"', 'id = "made-up-id"'))
+        self.assertIn("Entry 2 has an invalid", message)
+        self.assertNotIn("made-up-id", message)
+
+    def test_broken_toml_and_a_valid_file(self):
+        self.assertIn("It is not valid TOML", self.stopped("schema_version = 1\n[[lessons]\n"))
+        (self.root / lessons.LESSONS_PATH).write_text(lessons.format_lessons_toml([lesson(1, "First", [])]))
+        self.assertEqual(lessons.locate_invalid(self.root), "")
+        self.assertEqual([item["id"] for item in lesson_review.read(self.root)], ["L001"])
+
+
+class RefinerLeads(unittest.TestCase):
+    """The refiner's lessons are chosen from what discovery really shows it."""
+
+    def evidence(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        orders = f"orders-service/{JAVA}/orders"
+        files = {AUDIT: "package x.shared;\n\npublic class AuditLog {}\n",
+                 f"{orders}/OrderJpaRepository.java": "package x.orders;\n\npublic interface OrderJpaRepository {}\n",
+                 f"{orders}/OrderService.java": ("package x.orders;\n\nimport x.orders.OrderJpaRepository;\n"
+                                                 "import x.shared.AuditLog;\n\npublic class OrderService {}\n"),
+                 f"{orders}/OrderController.java": ("package x.orders;\n\nimport x.orders.OrderService;\n\n"
+                                                    "public class OrderController {}\n")}
+        for number in range(8):
+            files[f"{orders}/Order{chr(65 + number)}Policy.java"] = f"package x.orders;\n\nclass Order{chr(65 + number)}Policy {{}}\n"
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for args in (["init", "-q"], ["add", "-A"],
+                     ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "synthetic"]):
+            subprocess.run(["git", *args], cwd=root, env=environment, check=True, capture_output=True)
+        cfg = {"workspace": {"files": [], "prefixes": ["orders-service/", "shared-lib/"]},
+               "file_rules": FileRules((".java",), (("*", "src", "main"),), (("*", "src", "test"),), (), (), ())}
+        with patch("verrun.discovery.shutil.which", return_value=None):
+            paths, text = discovery(root, cfg, {"id": "F031"}, "# F031 · Cancel an order\n\nCancel an order in orders-service\n")
+        return files, paths, text
+
+    def flow(self, pinned, files):
+        manifest = {name: {"kind": "F", "sha256": "0" * 64} for name in files}
+        # No configuration and no provider: the lessons of a task depend on its state, the role and the evidence.
+        return SimpleNamespace(root=None, task={}, data={"lesson_context": pinned, "approvals": {},
+                                                         "baseline": {"manifest": manifest}})
+
+    def test_a_lesson_about_a_file_that_is_only_a_linked_lead_reaches_the_refiner(self):
+        files, paths, text = self.evidence()
+        # The audit log is in another module than every suggested path, and discovery names it only as a lead.
+        self.assertNotIn(AUDIT, paths)
+        self.assertIn(AUDIT, listed_paths(text))
+        self.assertFalse([path for path in paths if path.startswith("shared-lib/")])
+        pinned = [lesson(1, "Audit", [AUDIT], rule="Every state change writes one audit line."),
+                  lesson(2, "Elsewhere", ["billing-service/src/Invoice.java"])]
+        evidence = {"Targeted discovery": text, "Suggested context paths": "\n".join(paths)}
+        used = {}
+        shown = lesson_review.context(self.flow(pinned, [*files, "billing-service/src/Invoice.java"]), "refiner",
+                                      evidence, used)
+        self.assertIn("[L001] Audit: Every state change writes one audit line.", shown)
+        self.assertNotIn("L002", shown)
+        self.assertEqual(list(used), ["L001"])
+        # Only the refiner reads the evidence of discovery. Another role is given the approved files.
+        approved = self.flow(pinned, files)
+        approved.data["refinement"] = {"implementation_files": [path for path in paths if "OrderService" in path]}
+        self.assertEqual(lesson_review.context(approved, "developer", evidence, None), "")
+
+    def test_co_change_hints_and_every_list_of_discovery_are_leads(self):
+        evidence = {"Targeted discovery": "\n\n".join([
+            "Relevant status:\n",
+            "Vertical examples (untrusted, unapproved)\nController: a/web/OrderController.java\n"
+            "Service: a/service/OrderService.java · 12 KB, larger than a usual example\n"
+            "No eligible tracked example for: Security, Migration",
+            LINKED_HEADING + "\nb/core/Status.java · imported by OrderService",
+            TESTS_HEADING + "\na/test/OrderFlowIT.java",
+            "a/web/OrderController.java\n1: Service: not/a/path.java"]),
+            COCHANGE: "docs/orders.md changed with a/service/OrderService.java in 3 commits\nunrelated line"}
+        self.assertEqual(lesson_review.secondary_leads(evidence),
+                         ["a/web/OrderController.java", "a/service/OrderService.java", "b/core/Status.java",
+                          "a/test/OrderFlowIT.java", "docs/orders.md"])
+        pinned = [lesson(1, "Docs", ["docs/orders.md"]), lesson(2, "Status", ["b/core/"])]
+        flow = SimpleNamespace(root=None, task={}, data={"lesson_context": pinned, "approvals": {}})
+        shown = lesson_review.context(flow, "refiner", evidence, None)
+        self.assertIn("[L001] Docs", shown)
+        self.assertIn("[L002] Status", shown)
+
+
+if __name__ == "__main__":
+    unittest.main()
