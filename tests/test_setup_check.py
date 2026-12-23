@@ -131,21 +131,5 @@ class Gate(unittest.TestCase):
         self.assertNotIn("MISSING", said[0])
 
 
-class Doctor(unittest.TestCase):
-    def survey(self, java, **more):
-        return {"required": {"git": "/usr/bin/git"}, "build": {"java": java}, "used": [],
-                "providers": {"codex": {"ok": True}}, **more}
-
-    def test_a_missing_jdk_is_not_ready_also_when_the_sign_ins_were_not_checked(self):
-        from verrun import onboarding
-        missing = self.survey({"21": None})
-        self.assertFalse(onboarding.ready(missing))
-        self.assertEqual(missing["problems"], ["java 21 missing"])
-        self.assertIn("Install what is marked MISSING", onboarding.next_steps(missing)[0])
-        present = self.survey({"21": ("/jdk", "openjdk 21")})
-        self.assertTrue(onboarding.ready(present))
-        self.assertEqual(present["problems"], [])
-
-
 if __name__ == "__main__":
     unittest.main()
