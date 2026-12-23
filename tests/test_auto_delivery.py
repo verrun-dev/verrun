@@ -119,6 +119,22 @@ class AutoDeliveryTest(unittest.TestCase):
             self.assertNotIn("Automatic run finished", output)
         self.assertEqual(self.cli("resume", "F001", "--auto")[0], 0)
 
+    def test_uncommitted_baseline_only_offers_a_patch_with_current_evidence(self):
+        (self.root / "src/local.py").write_text("# uncommitted baseline\n")
+        flow = self.completed()
+        code, output = self.cli("commit", "F001")
+        self.assertEqual(code, 1, output)
+        self.assertIn("src/local.py", output)
+        self.assertEqual(output.count("git apply"), 1, output)
+        with patch.object(Workflow, "policy_hash", return_value="new-policy"):
+            self.assertNotIn("git apply", self.cli("commit", "F001")[1])
+        flow.data["gates"] = []
+        flow.state.save()
+        code, output = self.cli("commit", "F001")
+        self.assertEqual(code, 1, output)
+        self.assertIn("src/local.py", output)
+        self.assertNotIn("git apply", output)
+
     def test_failed_commit_never_recommends_applying_a_changed_patch(self):
         flow = self.completed()
         flow.data["patch_delivery"] = True

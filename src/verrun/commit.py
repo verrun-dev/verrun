@@ -366,7 +366,7 @@ def patch_next_step(info):
         return "The candidate patch is already applied in your working tree.", ["git diff"]
     if patch == "partial":
         return "The candidate patch is partially applied in your working tree.", ["git diff HEAD"]
-    reason = str(info.get("reason") or "").split(". Apply the candidate yourself:", 1)[0]
+    reason = info.get("reason")
     text_msg = f"A local branch commit is unavailable ({reason}). Apply the verified patch instead." if reason else \
         "Apply the verified patch instead."
     return text_msg, [f"git apply {diff_path}"]
@@ -384,8 +384,7 @@ def available(flow):
     changed = uncommitted(root, flow.cfg, base)
     require(not changed, "The approved baseline held source files that were not committed ("
             + ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
-            + "), so the baseline commit plus the candidate is not what the build checks ran on. "
-            f"Apply the candidate yourself: git apply {flow.state.directory.relative_to(root).as_posix()}/candidate.diff")
+            + "), so the baseline commit plus the candidate is not what the build checks ran on")
     tip = git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False)
     if tip.returncode == 0:
         # Its tip must be the candidate and nothing more: a commit added on top was never verified.

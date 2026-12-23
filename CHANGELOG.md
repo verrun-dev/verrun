@@ -8,7 +8,7 @@
 
 - Terminal runs show a compact task summary with the current step, remaining steps, started calls, active time and reported tokens. Status and reports omit test steps the approved scope skips.
 - A new Liquibase changeSet that runs an existing destructive SQL script requires explicit approval of that script, even when the script itself has not changed.
-- Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even after a failed commit.
+- Automatic delivery checks the current approval policy before confirming an archived result. Patch instructions require the approved diff, review and GREEN evidence, even when uncommitted baseline files prevent a commit.
 - Verrun refuses ambiguous report groups before any check runs. Two groups could otherwise overwrite the same test inventory and hide a lost test. Rename one group if prompted.
 - A tests-first selector can now be read from the candidate without writing to the system temporary folder. The build itself still runs in its own workspace.
 - Automatic startup respects a pause or cancellation while the delivery question is open. Reports count early stops immediately. A chosen patch stays a patch even when a branch becomes available and requires intact approval, review, diff and GREEN evidence on resume.
