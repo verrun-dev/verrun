@@ -2531,15 +2531,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             require(not any(r.get("missing") and not r["passed"] for r in records),
                     "A required Java runtime is unavailable")
             if failure := next((r for r in records if not r["passed"] and r.get("targeted_evidence")), None):
-                evidence = self.shown(failure["evidence"] + "/" + failure["targeted_evidence"])
-                resume = f"{cli()} resume {self.task['id']}" + (" --auto" if self.auto else "")
-                if failure.get("environment_failure"):
-                    reason = f"Build environment or dependency resolution is blocked at {failure['gate']}."
-                else:
-                    reason = (f"{failure['gate']} reported {failure['failures']} failures and "
-                              f"{failure['errors']} errors in the approved RED selection on the candidate.")
-                raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
-                              f"after resolving the failure. No model retry was made. Evidence: {evidence}")
+                self.handle_focused_failure(records, failure)
+                return
             require(not any(r.get("environment_failure") for r in records),
                     "Build environment or dependency resolution is blocked; inspect local evidence")
             if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):

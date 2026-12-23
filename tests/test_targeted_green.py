@@ -112,6 +112,80 @@ class TargetedGreenTest(unittest.TestCase):
                 f'<testcase classname="Calc" name="test_sum">{problem}</testcase></testsuite>')
         return ProcessResult(argv, int(red or error or (focused and self.outcome == "invalid")), 0, "", "")
 
+    def automatic_regression(self, *, other_class=False):
+        self.flow.auto = True
+        self.flow.build_terminal = lambda: True
+        self.flow.call_limit = 4
+        self.flow.extra_allowed = lambda calls: calls == 1
+        self.flow.data["model_calls"] = {"planned": {"final-review": 1}, "started": {}, "extra": 0}
+        self.outcome = "failure"
+
+        def run(argv, cwd, *, label, **options):
+            result = self.report(argv, cwd, label=label, **options)
+            if label == FOCUSED and self.outcome == "failure":
+                if other_class:
+                    report = cwd / "build/red.xml"
+                    report.write_text(report.read_text().replace('classname="Calc"', 'classname="Other"'))
+                return ProcessResult(argv, 1, 0, "", "")
+            return result
+        self.execution.run.side_effect = run
+
+    def test_auto_routes_only_the_original_assertions_to_one_bounded_correction(self):
+        self.automatic_regression()
+        self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["stage"], "IMPLEMENTATION")
+        self.assertEqual(self.flow.data["corrections"], 1)
+        self.assertIn("test_sum", self.flow.data["correction_reason"])
+        self.assertEqual([label for label, _ in self.calls], ["DIFF-1", "DIFF-2", FOCUSED])
+        self.assertFalse(self.flow.data.get("verified_candidate"))
+        self.assertNotIn("test_failures", self.flow.data)
+        self.assertFalse(self.flow.providers.mock_calls)
+        self.flow.data["stage"] = "GREEN_VERIFICATION"
+        with self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 1)
+
+    def test_corrected_candidate_still_needs_full_green_negative_red_and_review(self):
+        self.automatic_regression()
+        self.flow.implement("GREEN_VERIFICATION")
+        self.outcome = "passed"
+        self.calls.clear()
+        with patch(__name__ + ".FIXED", "value = 2\n"):
+            self.flow.data["edits"][SOURCE] = FIXED
+            self.flow.data["stage"] = "GREEN_VERIFICATION"
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertIn((FOCUSED, "targeted"), self.calls)
+        self.assertIn(("UNITTEST", "candidate"), self.calls)
+        self.assertIn(("TEST-RED", "negative"), self.calls)
+        self.assertEqual(self.flow.data["stage"], "FINAL_REVIEW")
+        self.assertNotIn("final", self.flow.data["approvals"])
+
+    def test_same_name_in_another_class_does_not_authorize_a_correction(self):
+        self.automatic_regression(other_class=True)
+        with self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_auto_respects_review_budget_permission_and_scope(self):
+        self.automatic_regression()
+        for change in (patch.object(self.flow, "call_limit", 1),
+                       patch.object(self.flow, "extra_allowed", lambda _: False),
+                       patch.object(self.flow, "auto", False),
+                       patch.dict(self.flow.task, test_updates=[{"path": TEST}]),
+                       patch.object(self.flow, "security_review", return_value=True)):
+            with change, self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+                self.flow.implement("GREEN_VERIFICATION")
+            self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_auto_error_and_inconsistent_exit_still_stop(self):
+        self.automatic_regression()
+        self.execution.run.side_effect = self.report
+        for outcome in ("failure", "error"):
+            self.outcome = outcome
+            with self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+                self.flow.implement("GREEN_VERIFICATION")
+            self.assertEqual(self.flow.data["corrections"], 0)
+
     def test_parsed_failure_stops_for_owner_before_full_green_or_model_retry(self):
         self.outcome = "failure"
         with patch.object(self.flow, "prepare"), \

@@ -1,9 +1,9 @@
 """Optional focused check of the implementation using the approved RED command."""
 from .build_profiles import build_profile, java_runtimes
-from .core import Blocked
+from .core import Blocked, json_sha
 from .evidence import DEFAULT_FORMAT, InvalidEvidence
 from .providers import ProcessFailure
-from .quality import build_said, details, red_command
+from .quality import build_said, details, expected_red, red_command
 from .test_selectors import selector_file
 
 
@@ -65,6 +65,14 @@ def failure(quality, task, workspace, evidence):
         return dict(record, **counts, passed=False, targeted_evidence=EVIDENCE,
                     build_said=build_said(argv, uses, result))
     if counts["tests"] > 0 and counts["failures"] + counts["errors"] > 0:
+        # Only a complete match against the approved failing cases is actionable.
+        # This flag can route a failed check, never count as passing evidence.
+        accepted = task.get("red_tests")
+        if accepted and expected_red(result, counts, failures, task, rule):
+            failed = [case for case, status in quality.cases.get("reports", []) if status == "failure"]
+            if (len(failed) == len(failures) == len(accepted)
+                    and sorted(map(json_sha, failed)) == sorted(map(json_sha, accepted))):
+                record["reproduced_red"] = True
         return dict(record, passed=False, targeted_evidence=EVIDENCE,
                     failure_details=[details(item) for item in failures[:10]])
     return None

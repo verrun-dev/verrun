@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
+from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
 from . import verification_coverage as coverage
@@ -354,11 +355,40 @@ class Verification:
         names = set(self.data["baseline"]["manifest"]) | set(self.data["edits"])
         shutil.copytree(work, focused, symlinks=True, ignore=ignore_build_outputs(work, folders))
         before = read_manifest(focused, names)[1]
-        failure = targeted_green.failure(quality, self.task, focused, evidence / targeted_green.EVIDENCE)
+        task = {**self.task, "red_tests": self.data.get("red_tests"),
+                "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
+        failure = targeted_green.failure(quality, task, focused, evidence / targeted_green.EVIDENCE)
         changed, written = tree_changes(focused, names, before, folders)
         require(not changed, "Focused GREEN command changed candidate files")
         require(not written, "Focused GREEN command wrote files outside build outputs")
         return failure
+
+    def can_correct_focused(self, failure):
+        """One ordinary implementation correction, only within an existing automatic budget."""
+        if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
+                and failure["gate"] == targeted_green.GATE and failure.get("reproduced_red") is True
+                and not failure.get("environment_failure") and self.red_route()
+                and self.data["refinement"].get("risk") == "low" and not self.security_review()
+                and not self.task.get("test_updates") and self.data["corrections"] == 0
+                and self.cfg["verrun"]["max_correction_iterations"] > 0
+                and self.calls_made() + 1 + self.final_reviews() <= self.call_limit):
+            return False
+        _, extra = self.beyond_approved([self.call("correct", self.implementation_role())])
+        return not extra or bool(self.extra_allowed and self.extra_allowed(len(extra)))
+
+    def handle_focused_failure(self, records, failure):
+        if self.can_correct_focused(failure):
+            self.correction(self.green_evidence(records), failed=records)
+            return
+        evidence = self.shown(failure["evidence"] + "/" + failure["targeted_evidence"])
+        resume = f"{cli()} resume {self.task['id']}" + (" --auto" if self.auto else "")
+        if failure.get("environment_failure"):
+            reason = f"Build environment or dependency resolution is blocked at {failure['gate']}."
+        else:
+            reason = (f"{failure['gate']} reported {failure['failures']} failures and "
+                      f"{failure['errors']} errors in the approved RED selection on the candidate.")
+        raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
+                      f"after resolving the failure. No model retry was made. Evidence: {evidence}")
 
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         options = self.cfg["quality"]

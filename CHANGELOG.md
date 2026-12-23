@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A bounded low-risk automatic run can send the exact same failing RED assertions back to the implementation writer once before full GREEN. Other focused failures still stop for inspection.
+
 - Source checks enumerate tracked and untracked paths together and resolve shared policy imports once per check. Renew open baseline approvals after upgrading.
 
 - Projects can declare `[[quality.test_classes]]` to require a new method from every matching new feature test class in the right module and report group, including on GREEN replay. Renew open baseline approvals after upgrading.
