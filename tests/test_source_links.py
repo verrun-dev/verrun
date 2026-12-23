@@ -206,8 +206,15 @@ class Neighbourhood(unittest.TestCase):
             self.assertLessEqual(len(asked), 2)
         self.assertEqual(len(set(counts.values())), 1, counts)
 
-    def test_read_limit_is_a_number_of_bytes(self):
-        self.assertEqual(source_links.READ_LIMIT, 65536)
+    def test_the_second_step_is_taken_from_no_more_files_than_the_ring(self):
+        # A file that imports many project classes: without the bound every one of them would be read.
+        many = {f"m/part/Part{number:03}.java": f"class Part{number:03} {{}}\n" for number in range(60)}
+        many["m/hub/ParcelHub.java"] = "".join(f"import m.part.Part{number:03};\n" for number in range(60))
+        with patch.dict(self.TEXTS, many):
+            edges, first, opened, _ = self.run_from(["m/hub/ParcelHub.java"], referrers=3, ring=4)
+        self.assertEqual(len([edge for edge in edges if edge[0] == "m/hub/ParcelHub.java"]), 60)
+        self.assertEqual(len(first), 4)
+        self.assertLessEqual(len(opened), 1 + 4 + 2 * 3)
 
 
 if __name__ == "__main__":

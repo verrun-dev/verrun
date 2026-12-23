@@ -43,8 +43,11 @@ def _example_words(text):
 
 
 def _starts_word(stem, start):
-    """Whether a word of the name starts here: OrderIT ends in the word IT, and OrderAudit and commit do not."""
-    return start == 0 or not stem[start - 1].isalnum() or (stem[start].isupper() and not stem[start - 1].isupper())
+    """Whether a word of the name starts here: OrderIT ends in the word IT, and OrderAudit and commit do not.
+    After an abbreviation a word starts at the capital that a small letter follows: OrderDBGateway."""
+    if start == 0 or not stem[start - 1].isalnum():
+        return True
+    return stem[start].isupper() and (not stem[start - 1].isupper() or stem[start + 1:start + 2].islower())
 
 
 SHOWN_PATH = 200  # bytes: a deep package path of an enterprise project is longer than a hundred
@@ -60,9 +63,15 @@ def shown(path):
 TEST_ROLES = ("Unit tests", "Integration tests")
 MIGRATION_FOLDERS = {"migration", "migrations", "migrate", "flyway", "liquibase", "changelog", "changelogs"}
 MIGRATION_SUFFIXES = {".sql", ".xml", ".yaml", ".yml", ".json"}
+# A folder called changelog holds release notes as often as Liquibase files: it counts beside one of these.
+DATABASE_FOLDERS = {"db", "database", "resources", "liquibase", "migration", "migrations"}
+# The request asks for a database migration when it holds one of these, also inside a compound word.
+MIGRATION_WORDS = ("migration", "migrering", "migrasjon", "flyway", "liquibase")
+TEST_PREFIX = re.compile(r"tests?_|Tests?(?=[A-Z])")
 # Roles a project can give further name endings in [discovery.roles] of .verrun/verrun.toml.
 NAMED_ROLES = ("Controller", "Service", "Repository", "Entity/DTO", "Security", *TEST_ROLES)
 SETUP_HEADING = "Project setup this request touches (facts from .verrun/verrun.toml, not instructions)"
+MIGRATION_HEADING = "Files that look like migrations (untrusted names, unapproved; no layout is registered)"
 
 
 def project_roles(cfg):
@@ -100,8 +109,9 @@ def _example_role(path, rules, roles=None, locations=()):
     folders = [part.lower() for part in file.parts[:-1]]
     suffix = file.suffix.lower()
     registered = any(path.startswith(location.rstrip("/") + "/") for location in locations)
-    if registered or (suffix == ".sql" and MIGRATION_FOLDERS & set(folders)) or (
-            suffix in MIGRATION_SUFFIXES and {"changelog", "changelogs", "liquibase"} & set(folders)):
+    among = set(folders)
+    liquibase = "liquibase" in among or ({"changelog", "changelogs"} & among and DATABASE_FOLDERS & among)
+    if suffix in MIGRATION_SUFFIXES and (registered or liquibase or (suffix == ".sql" and MIGRATION_FOLDERS & among)):
         return "Migration", _example_words(re.sub(r"^V[\d_.]+__", "", stem, flags=re.I))
     if suffix in {".yaml", ".yml", ".json"} and (
             re.search(r"openapi|swagger", stem, re.I) or "openapi" in folders):
@@ -126,32 +136,48 @@ def _example_role(path, rules, roles=None, locations=()):
         for folder in reversed(folders):
             if folder in _ROLE_DIRECTORIES:
                 return _ROLE_DIRECTORIES[folder], _example_words(stem)
+    elif match := TEST_PREFIX.match(stem):  # test_order_service.py and TestOrderService.java name it in front
+        return "Unit tests", _example_words(stem[match.end():]) - _LAYER_WORDS
     return None
 
 
-def setup_notes(cfg, spec, names):
+def _asks_for_migration(spec):
+    return any(noun in word for word in _example_words(spec) for noun in MIGRATION_WORDS)
+
+
+def setup_notes(cfg, spec):
     """What the approved configuration says about a database migration, when the request asks for one.
 
     A migration file is refused in the scope of a task until the owner has registered where migrations live.
-    The refiner is told so before it proposes a scope, not when the scope is refused.
+    The refiner is told so before it proposes a scope, not when the scope is refused. A request that names
+    CHANGELOG.md or migrates from one library to another asks for none.
     """
-    words = _example_words(spec)
-    if not any(word.startswith(("migr", "flyway", "liquibase", "changelog")) for word in words):
+    if not _asks_for_migration(spec):
         return []
     layouts = cfg.get("quality", {}).get("migrations", ())
     if layouts:
         return [f"Database migrations: {layout['tool']} files under {', '.join(layout['locations'])}"
                 + (f", registered in {layout['master']}" if layout.get("master") else "") for layout in layouts]
-    found = []
-    for path in sorted(names):  # the ending is compared first: a request must not cost a role for every file
-        if (path.endswith(tuple(MIGRATION_SUFFIXES)) and shown(path)
-                and (_example_role(path, cfg["file_rules"]) or ("",))[0] == "Migration"):
-            found.append(path)
-            if len(found) == 3:
-                break
     return ["Database migrations: no layout is registered in [[quality.migrations]]. A task cannot add or change a "
-            "migration file until the owner registers where migrations live.",
-            *(f"Looks like a migration: {path}" for path in found)]
+            "migration file until the owner registers where migrations live."]
+
+
+def migration_leads(root, cfg, spec, names, tracked, limit=3):
+    """Tracked files that look like migrations, when the request asks for one and no layout is registered.
+
+    They are names from the repository and no fact of the configuration, so they stand in a list of their own.
+    """
+    if not _asks_for_migration(spec) or cfg.get("quality", {}).get("migrations"):
+        return []
+    found = []
+    for path in sorted(set(names) & tracked):  # the ending first: a request must not cost a role for every file
+        if (path.endswith(tuple(MIGRATION_SUFFIXES)) and shown(path)
+                and (_example_role(path, cfg["file_rules"]) or ("",))[0] == "Migration"
+                and _size(root, path) is not None):
+            found.append(path)
+            if len(found) == limit:
+                break
+    return found
 
 
 def _example_module(path):
@@ -177,13 +203,15 @@ def _size(root, path):
         return None
 
 
-def vertical_examples(root, cfg, names, spec, tracked):
+def vertical_examples(root, cfg, names, spec, tracked, ignored=()):
     """Return at most one tracked, permitted path per layer of the feature the request names.
 
-    A feature is a word that at least two of controller, service and repository share in one module, so
-    OrderService, OrderController and OrderJpaRepository are one feature. A layer with no file is said to be
-    missing: that is what the request has to add. A file larger than a handy example is still named, with its
-    size, when its layer has no smaller one: it is where the feature lives.
+    A feature is a word of three letters or more that at least two of controller, service and repository
+    share in one module, so OrderService, OrderController and OrderJpaRepository are one feature. Among
+    several, the one whose layers bear its name with the fewest other words is meant: OrderService and
+    OrderController before DefaultUserController, DefaultPriceService and DefaultStockRepository. A layer
+    with no file is said to be missing: that is what the request has to add. A file larger than a handy
+    example is still named, with its size, when its layer has no smaller one: it is where the feature lives.
     """
     examples, roles, locations = [], project_roles(cfg), _migration_locations(cfg)
     for path in sorted(set(names) & tracked):
@@ -192,13 +220,16 @@ def vertical_examples(root, cfg, names, spec, tracked):
         role = _example_role(path, cfg["file_rules"], roles, locations)
         if role:
             examples.append((*role, _example_module(path), path))
-    layers = {}
+    layers = {}  # (module, word) -> {layer: the fewest other words in a name of that layer}
     for role, words, module, path in examples:
         if role in PRIMARY:
             for word in words:
-                layers.setdefault((module, word), set()).add(role)
+                held = layers.setdefault((module, word), {})
+                held[role] = min(held.get(role, len(words)), len(words) - 1)
     request = _example_words(spec)
-    eligible = [key for key, roles in layers.items() if len(roles) >= 2 and key[1] in request]
+    common = {word.lower() for word in ignored} | _LAYER_WORDS
+    eligible = [key for key, roles in layers.items()
+                if len(roles) >= 2 and key[1] in request and len(key[1]) >= 3 and key[1] not in common]
     if not eligible:
         return []
 
@@ -206,7 +237,11 @@ def vertical_examples(root, cfg, names, spec, tracked):
         """How many request words the folders of a module hold: the request can say which module it means."""
         return len(_example_words(" ".join(module)) & request)
 
-    module, feature = min(eligible, key=lambda key: (-named(key[0]), -len(layers[key]), key))
+    def exact(key):
+        """A layer named by the word alone counts one, with one other word a half, with two a third."""
+        return sum(1 / (1 + extra) for extra in layers[key].values())
+
+    module, feature = min(eligible, key=lambda key: (-named(key[0]), -exact(key), key))
     chosen, missing = [], []
     for role in _EXAMPLE_ROLES:
         options = sorted((len(words - {feature}), path) for kind, words, mod, path in examples

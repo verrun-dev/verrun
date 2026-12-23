@@ -122,6 +122,8 @@ class EnterpriseUseCases(unittest.TestCase):
         # The fixtures have an index but no commits. Only the Git history boundary is synthetic.
         self.enterContext(patch("verrun.core.git_read", self.git_without_history))
         self.enterContext(patch("verrun.discovery.git_read", self.git_without_history))
+        # The search tool of this machine is no part of these tests: with rg installed discovery would start it.
+        self.enterContext(patch("verrun.discovery.shutil.which", return_value=None))
         self.task = {"id": "F401", "kind": "feature"}
         self.runs = 0
 

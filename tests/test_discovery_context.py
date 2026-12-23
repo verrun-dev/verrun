@@ -172,6 +172,18 @@ class DiscoveryContext(unittest.TestCase):
         # A test that holds the words of the request keeps a place, as before.
         self.assertIn(at("core", "test", "core", "WeightTest"), tests)
 
+    def test_two_places_are_kept_for_linked_tests_among_many_tests_that_hold_more_request_words(self):
+        files, at = project()
+        for number in range(6):  # no link to any chosen file, and more request words than any linked test
+            files[at("core", "test", "core", f"Bulk{number}Test")] = (
+                source("java", "org.sample.core", f"Bulk{number}Test")
+                + "// partial return delivered shipment transaction repository migration depot\n")
+        paths, _ = self.discover(files, ENGLISH)
+        tests = [path for path in paths if "/src/test/" in path]
+        self.assertEqual(len(tests), 4)
+        self.assertEqual(len([path for path in tests if path.startswith("depot-app/")]), 2)
+        self.assertEqual(len([path for path in tests if "/Bulk" in path]), 2)
+
     def test_a_class_with_no_request_word_and_no_role_in_its_name_is_found_by_its_import(self):
         files, at = project(web="DispatchDesk")
         paths, evidence = self.discover(files, NORWEGIAN)
@@ -197,8 +209,11 @@ class DiscoveryContext(unittest.TestCase):
         for request in (ENGLISH, "Endre en levert forsendelse i depot-app, repository"):
             _, evidence = self.discover(files, request)
             block = evidence.split(discovery_module.LINKED_HEADING + "\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("Vertical examples", evidence)
+            without = "\n\n".join(part for part in evidence.split("\n\n") if not part.startswith("Vertical examples"))
             for line in block.splitlines():
                 self.assertIn(line.split(" · ", 1)[0], listed_paths(evidence))
+                self.assertIn(line.split(" · ", 1)[0], listed_paths(without))
 
     def test_kotlin_project_gets_the_same_layers(self):
         files, at = project("kotlin")
@@ -282,6 +297,11 @@ class DiscoveryContext(unittest.TestCase):
             self.assertIn(best, shown)
             self.assertLessEqual(len(shown), discovery_module.EXCERPT)
         self.assertLessEqual(len(text), discovery_module.EXCERPT)
+
+    def test_no_more_of_a_file_is_read_than_the_limit(self):
+        root = self.scratch({"big/Large.java": "class Large {}\n" + "x" * (2 * source_links.READ_LIMIT)})
+        self.assertEqual(len(discovery_module._text(root, "big/Large.java")), source_links.READ_LIMIT)
+        self.assertIsNone(discovery_module._text(root, "big/Absent.java"))
 
     def test_linked_tests_keep_half_of_the_lines_among_many_linked_files(self):
         files, at = project()

@@ -19,7 +19,8 @@ import time
 
 from . import openapi, source_links
 from .core import Blocked, enumerate_source, git_read, safe_path
-from .layer_examples import SETUP_HEADING, layer_words, setup_notes, shown as _shown, vertical_examples
+from .layer_examples import (MIGRATION_HEADING, SETUP_HEADING, layer_words, migration_leads, setup_notes,
+                             shown as _shown, vertical_examples)
 from .providers import redact
 
 TERMS = 28      # request words that are compared with the names of files and folders
@@ -323,11 +324,13 @@ def discovery(root, cfg, task, spec):
     tracked = {os.fsdecode(p) for p in git_read(root, "ls-files", "-z", "--cached").split(b"\0") if p}
     # The request may name the feature in another language than the code. The files it led to name it too.
     led = " ".join(source_links.stem(p) for p in paths if scores.name(p) or weight.get(p))
-    vertical = vertical_examples(root, cfg, names, f"{spec}\n{led}", tracked)
+    vertical = vertical_examples(root, cfg, names, f"{spec}\n{led}", tracked, IGNORED)
     if vertical:
         excerpts.append("Vertical examples (untrusted, unapproved)\n" + "\n".join(vertical))
-    if notes := setup_notes(cfg, spec, names):
+    if notes := setup_notes(cfg, spec):
         excerpts.append(SETUP_HEADING + "\n" + "\n".join(notes))
+    if like := migration_leads(root, cfg, spec, names, tracked):
+        excerpts.append(MIGRATION_HEADING + "\n" + "\n".join(like))
     followed, seeded = [*core, *first], set(core)
     # The best connected files first. A file the links were followed from is a lead also without a link.
     leads = [p for p in sorted({*weight, *core}, key=lambda p: (-weight.get(p, 0), p not in seeded, by_name(p)))
