@@ -5,7 +5,8 @@ import shutil
 import tempfile
 import threading
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
-from . import baseline_cache, checkpoints, migrations, openapi, progress, targeted_green, verification_coverage as coverage
+from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
+from . import verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -187,12 +188,19 @@ class Verification:
                                               complete=isinstance(self.quality, Quality),
                                               passing=stage in {"red", "green"} if passing is None else passing)
         if stage == "green":
-            self.check_feature_tests(records)
+            self.check_feature_tests(records, safe_path(self.state.directory, records[0]["evidence"]))
         return records
 
-    def check_feature_tests(self, records):
-        if (needs_new_test_method(self.task, self.data["baseline"]["manifest"])
-                and all(r["passed"] for r in records)):
+    def required_test_classes(self):
+        return class_evidence.expected(self.cfg["quality"].get("test_classes"), self.task,
+                                       self.data["baseline"]["manifest"])
+
+    def check_feature_tests(self, records, evidence):
+        if not all(r["passed"] for r in records):
+            return
+        if classes := self.required_test_classes():
+            class_evidence.verify(evidence, classes, writer_edits(self.data))
+        if needs_new_test_method(self.task, self.data["baseline"]["manifest"]):
             count = next((r["baseline_inventory"].get("new_test_methods") for r in records
                           if isinstance(r.get("baseline_inventory"), dict)), None)
             require(type(count) is int and count > 0,
@@ -289,6 +297,8 @@ class Verification:
         if needs_new_test_method(self.task, base["manifest"]):
             records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                 self.task, known, self.quality.inventories)
+        if classes := self.required_test_classes():
+            class_evidence.record(evidence, classes, known, self.quality.inventories)
         if self.preserve_route():
             require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),
                     "Preserve requires a complete baseline test inventory for every report group")
@@ -491,7 +501,7 @@ class Verification:
                                 "integration_status": status, "required_reports": sorted(integration.required.values()),
                                 **({"reason": problem} if problem else {})})
             if green:
-                self.check_feature_tests(records)
+                self.check_feature_tests(records, evidence)
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 check_snapshot()
             if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):

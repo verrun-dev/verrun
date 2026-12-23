@@ -364,6 +364,36 @@ an approved test file by class name and module when reported. If GREEN stops wit
 check that the build discovers the test and that the required reports include it. This check alone cannot
 prove every new test ran or that its assertions cover the requested behavior. Independent review still applies.
 
+### Checking each new test class
+
+If test files follow a package and class naming convention, add a rule like this to
+`.verrun/verrun.toml`. Here the existing check is named `MAVEN` and its `reports` table
+has a group named `integration`. Use the exact names from your own check.
+
+```toml
+[[quality.test_classes]]
+root = "src/test/java"
+suffixes = ["Test.java", "Checks.java"]
+check = "MAVEN"
+report = "integration"
+```
+
+For a feature with RED or GREEN verification, each matching new test file in scope must
+contribute a new logical method in that group during the full build. For example,
+`src/test/java/example/RateChecks.java` needs a method reported under `example.RateChecks`
+or one of its nested classes. A method already in any baseline group does not count.
+If the build overlooks that class, GREEN names the missing file and group. Fix the discovery
+settings or the file layout. Running only the missing test separately cannot replace GREEN.
+Verrun checks the saved evidence again when resuming the same candidate.
+
+Use repository-relative source roots. For a module with reports under `orders/target/`, set
+`module = "orders"` and, for example, `root = "orders/src/test/kotlin"` and
+`suffixes = ["IT.kt"]`. Omit `module` for reports at the repository root. Use separate
+tables for distinct roots or report groups. Every matching rule applies. Suffixes are literal
+file endings. Keep helpers and abstract classes outside them. This convention assumes the
+path under the root gives the fully qualified class name. It cannot establish that every
+method ran. Projects without these rules retain the general feature check above.
+
 ### Following a task in your IDE
 
 To see the tests and the code arrive while Verrun works, turn the IDE worktree on once:

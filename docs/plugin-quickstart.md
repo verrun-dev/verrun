@@ -6,6 +6,11 @@ Verrun separates **proposal discovery** (`verrun init` and `verrun init --review
 
 For the full engine contract and evidence rules, see [TECHNOLOGIES.md](TECHNOLOGIES.md).
 
+Where source paths reliably identify runnable classes, a proposal can include
+[`[[quality.test_classes]]`](guide.md#checking-each-new-test-class) for a specific check
+and report group. Keep helpers outside the selected file endings. The controller compares
+the reported methods with the original inventory and checks the evidence on replay.
+
 ---
 
 ## 1. Option A — Add an in-tree technology module (one file)

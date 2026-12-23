@@ -57,7 +57,7 @@ def relative_path(value):
 
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
                 "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare", "migrations",
-                "integration_reports"}
+                "integration_reports", "test_classes"}
 DERIVED_KEYS = {"name", "argv", "paths"}
 PREPARE_KEYS = {"name", "argv", "inputs", "outputs", "failure_output"}
 REPORT_KEYS = {"reports", "report_format", "report_stdout"}
@@ -259,6 +259,8 @@ def quality_checks(quality):
         seen[name] = check
     if conflict := group_conflict(checks):
         raise Blocked(conflict)
+    from . import class_evidence
+    class_evidence.validate(quality.get("test_classes", []), seen)
     require(isinstance(red, dict) and {"argv", "reports"} <= set(red) <= RED_KEYS,
             "[quality.red] has argv and reports, and may have " + ", ".join(sorted(RED_KEYS - {"argv", "reports"})))
     check_command("red", red, placeholders=True)

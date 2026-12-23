@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Projects can declare `[[quality.test_classes]]` to require a new method from every matching new feature test class in the right module and report group, including on GREEN replay. Renew open baseline approvals after upgrading.
 - `suggest` groups identical choices before numbering them. Use `--limit 5` for up to five choices from the same call. Plain `--json` still returns all checked rows.
 - `new` and `intake` accept repeatable `--requires-source ID` to check that a completed task's verified edits are present before starting work. `--depends-on` still orders tasks. Renew open baseline approvals after upgrading.
 - Cross-provider tasks remember which providers contributed to the current work. Resuming with different roles can no longer send a writer its own work to review. Renew open baseline approvals after upgrading.
