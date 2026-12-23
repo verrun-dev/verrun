@@ -796,7 +796,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if (args[0] if args else kwargs.get("kind")) == "final" and self.data.get("verified_candidate"):
             edits = self.data["edits"]
             migration = self.migration_gate(edits)
-            if self.integration_coverage(edits, migration=migration):
+            if self.integration_coverage(edits, migration=migration) or self.required_test_classes():
                 self.quality_summary()
         if self.data.get("lesson_context") and (args[0] if args else kwargs.get("kind")) == "final":
             self.collect_runs()  # include the last review's lesson usage when COMPLETED is saved
