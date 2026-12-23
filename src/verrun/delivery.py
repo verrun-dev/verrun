@@ -89,9 +89,17 @@ def advice(files):
 
 
 def approved_candidate(flow):
-    """Check the archived diff, final approval and review before claiming either kind of delivery."""
+    """A new delivery claim also requires the current policy."""
     data = flow.data
     if data["stage"] != "COMPLETED" or data.get("policy_hash") != flow.policy_hash():
+        return None
+    return archived_candidate(flow)
+
+
+def archived_candidate(flow):
+    """Check the archived diff, final approval and review against the policy stored at completion."""
+    data = flow.data
+    if data["stage"] != "COMPLETED":
         return None
     flow.prepare(write=False)
     candidate = flow.candidate_hash()

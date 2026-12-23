@@ -13,7 +13,7 @@ import re
 import unicodedata
 import warnings
 
-from . import openapi
+from . import openapi, source_requirements
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
@@ -721,6 +721,11 @@ class Rules:
         """
         return (self.data.get("refinement") or {}).get("risk") in {"security", "deep"}
 
+    def checked_source(self):
+        current = identity(self.root, self.cfg)
+        source_requirements.check(self, current["manifest"])
+        return current
+
     def prepare(self, *, write=True):
         if self.data["stage"] == "COMPLETED":
             if "plan" in self.data:
@@ -730,7 +735,7 @@ class Rules:
                     "Archived final approval differs from its candidate")
             return
         try:
-            current = identity(self.root, self.cfg)
+            current = self.checked_source()
             task_path = self.spec_path
             require(task_path.is_file(), "Task specification is missing")
             task_hash = sha(task_path.read_bytes())
@@ -757,6 +762,8 @@ class Rules:
                 if "plan" in self.data:
                     self.read_artifact(self.data["plan"])
                 return
+        except source_requirements.EvidenceUnavailable:
+            raise  # keep approvals until a readable prerequisite lets us check the source again
         except (Blocked, FileNotFoundError):
             if write and "baseline" in self.data and not self.data.get("stale"):
                 self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
@@ -957,7 +964,7 @@ class Rules:
         if kind == "baseline" and self.data.get("stale"):
             given_by_a_person()
             require(actor == OWNER, "A new source baseline after drift requires a fresh human approval")
-            replacement = identity(self.root, self.cfg)
+            replacement = self.checked_source()
             require_sources_outside_build_folders(replacement["manifest"], self.cfg["quality"]["build_directories"])
             task_hash = sha(self.spec_path.read_bytes())
             if not self.refinement_current(replacement, task_hash):
@@ -974,7 +981,7 @@ class Rules:
                                                     **({"scope": self.approved_scope()} if self.test_updates() else {})}):
                 return False
             given_by_a_person()
-            require(replacement == identity(self.root, self.cfg)
+            require(replacement == self.checked_source()
                     and task_hash == sha(self.spec_path.read_bytes())
                     and policy == self.policy_hash(), "Baseline changed during confirmation")
             # Preserve old artifacts and state before starting a new plan.

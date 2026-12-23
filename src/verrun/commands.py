@@ -138,7 +138,10 @@ def build_parser():
             sub.add_argument("file", type=Path)
             sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
         sub.add_argument("--priority", choices=sorted(PRIORITIES))
-        sub.add_argument("--depends-on", action="append", default=[])
+        sub.add_argument("--depends-on", action="append", default=[], metavar="ID",
+                         help="wait for this task to complete (ordering only, repeatable)")
+        sub.add_argument("--requires-source", action="append", default=[], metavar="ID",
+                         help="also require the verified changes from this task in the source (repeatable)")
         if name == "new":
             sub.add_argument("--subscription-only", action="store_true",
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")

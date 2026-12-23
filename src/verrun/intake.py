@@ -87,7 +87,7 @@ def title_key(title):
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
-def register(root, cfg, text, kind, priority, dependencies, *, imported=False, title=None):
+def register(root, cfg, text, kind, priority, dependencies, *, imported=False, title=None, requires_source=()):
     require(kind in KINDS, "Unknown task kind")
     require(priority in PRIORITIES, "Unknown task priority")
     text = text.strip()
@@ -100,10 +100,14 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
     with intake_lock(local):
         cfg["tasks"].clear()
         load_tasks(root, cfg)
+        dependencies = list(dict.fromkeys([*dependencies, *requires_source]))
         require(set(dependencies) <= set(cfg["tasks"]), "Dependency must be a registered task ID")
         digest = sha(text.encode())
         for key, task in cfg["tasks"].items():
             if title_key(task.get("title", "")) == title_key(title) or task.get("intake_hash") == digest:
+                if imported and requires_source:
+                    require(task.get("requires_source") == list(dict.fromkeys(requires_source)),
+                            f"Existing task {key} has different source requirements. Use a new first line.")
                 return key, False
         ids = [int(key[1:]) for key in cfg["tasks"] if re.fullmatch(r"F\d{3,}", key)]
         parent = safe_path(local, "tasks")
@@ -114,7 +118,9 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
         spec = text + "\n" if imported else f"# {key} · {title}\n\n## Request\n\n{text}\n"
         atomic_write(directory / "SPEC.md", spec.encode())
         write_json(directory / "intake.json", {"id": key, "title": title, "kind": kind, "priority": priority,
-                                               "dependencies": list(dict.fromkeys(dependencies)),
+                                               "dependencies": dependencies,
+                                               **({"requires_source": list(dict.fromkeys(requires_source))}
+                                                  if requires_source else {}),
                                                "intake_hash": digest, "imported": imported})
         return key, True
 

@@ -55,7 +55,22 @@ roles and consent are configured, use `verrun run-all --isolated --priority P1`
 or omit the priority for all open tasks. Each successful task creates a local
 task branch. The source checkout stays in place. A completed dependency does
 not automatically merge its branch. Review and integrate dependencies whose
-code is needed by later tasks before continuing.
+code is needed by later tasks before continuing. Use `--depends-on F001`
+for ordering alone. For an exact prerequisite, register the next task with
+`verrun new feature "Expose the order service" --requires-source F001`.
+Both flags are repeatable and also work with `intake`. A source requirement
+already includes ordering. The dry run lists the requirement without running it.
+
+Before taking a baseline, on resume and on baseline renewal, Verrun checks
+the completed task's local approval, review, diff and passing test evidence.
+It compares the bytes and executable bit of **all** its changed files,
+including tests and generated files, with the current source. A squash or
+applied patch can supply the changes. Normal clean-tree rules for committing
+still apply. A revert, partial integration or later edit to those files will
+stop the task. Inspect the listed paths and retry after integration. Use
+ordering alone when the files are expected to evolve between tasks.
+Closing a task by hand supplies no verified candidate. A historical approval
+does not authorize any work in the receiving task, which uses current policy.
 
 - Build commands require macOS `/usr/bin/sandbox-exec` or Linux
   `/usr/bin/bwrap` with usable namespaces. No fallback runs them on the host.

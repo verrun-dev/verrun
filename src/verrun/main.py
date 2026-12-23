@@ -27,6 +27,7 @@ from . import (check, commit, initialize, metrics, precheck, progress, readiness
 from . import controller, diagnostics, lesson_review, live_status
 from . import call_budget, delivery, scope_requests
 from .delivery import verified_delivery
+from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
 from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, now, profile,
@@ -953,10 +954,11 @@ def duplicate_text(cfg, local, key, text):
     return f"[VERRUN] {key} · duplicate of existing task ({part}), status {stage}.{note}"
 
 
-def same_request(task, text, kind, dependencies):
+def same_request(task, text, kind, dependencies, requires_source=()):
     """Whether a typed request is the saved request of this task: same intake hash, kind and dependencies."""
     return (task.get("intake_hash") == sha(text.strip().encode()) and task.get("kind") == kind
-            and list(task.get("dependencies", [])) == list(dict.fromkeys(dependencies)))
+            and task.get("dependencies", []) == list(dict.fromkeys([*dependencies, *requires_source]))
+            and task.get("requires_source", []) == list(dict.fromkeys(requires_source)))
 
 
 def first_line(text):
@@ -1292,6 +1294,13 @@ def auto_result(flow, *, interactive=False):
 
 def enter_refinement(flow, args, session, typed, auto, flags, claude):
     """Enter refinement from new or an automatic resume. Only a ready specification can continue."""
+    # Avoid a consent question for a call that cannot run. prepare() checks again under the task lock.
+    if flow.task.get("requires_source"):
+        try:
+            flow.checked_source()
+        except SourceRequired as error:
+            print(f"[VERRUN] {error}", file=sys.stderr)
+            return STOPPED if auto else 1
     first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
     if auto:
         if claude:
@@ -1553,14 +1562,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command in {"new", "intake"}:
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
-        key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake")
+        key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake",
+                                requires_source=args.requires_source)
         progress.say(f"[VERRUN] {key} · registered" if created else duplicate_text(cfg, local, key, text))
         cfg["tasks"].clear()
         load_tasks(root, cfg)
         task = cfg["tasks"][key]
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
         differs = (command == "new" and not created and flow.data["stage"] == "BACKLOG"
-                   and not same_request(task, text, args.kind, args.depends_on))
+                   and not same_request(task, text, args.kind, args.depends_on, args.requires_source))
         if differs:
             progress.say("\n".join(other_request_lines(flow, task, text, args.kind, args.depends_on, auto)))
             if auto:
@@ -1670,8 +1680,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             for key, task in pending:
                 stage = State(safe_path(local, task["id"]), task).data["stage"]
                 waiting = set(task.get("dependencies", [])) - completed
+                sources = task.get("requires_source", [])
                 progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
-                             + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else ""))
+                             + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else "")
+                             + (f" · requires source from {', '.join(sources)}" if sources else ""))
             return 0
         if pending and not unattended_execution_available(args.isolated):
             progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
@@ -2089,7 +2101,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             return 130
         except (Blocked, ProcessFailure) as error:
             # A refused approval leaves the task where it was; drift found by prepare() is already recorded.
-            stopped = command != "approve" and flow.data["stage"] not in {
+            stopped = command != "approve" and not isinstance(error, SourceRequired) and flow.data["stage"] not in {
                 "COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
             if stopped:
                 # A model call the owner has not said yes to is a pause, not a fault: resume asks again.
