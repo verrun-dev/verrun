@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import main as app
+from verrun import main as app, scope_requests
 from verrun.core import Blocked, State, load_config
 from verrun.intake import load_tasks, register
 from verrun.workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
@@ -189,6 +189,38 @@ class ReviewExtensionTest(unittest.TestCase):
         self.assertIsNone(flow.resume_review(ask))
         ask.assert_not_called()
         self.assertEqual(len(flow.data["autonomy"]["person_correction"]), 1)
+
+    def test_combined_scope_needs_an_owner_at_approval_and_on_reuse(self):
+        flow = self.flow
+        contract, migration = "src/api.yaml", "db/002.sql"
+        flow.cfg["contracts"] = {"openapi": {contract: "authoritative_editable"}}
+        flow.cfg["quality"]["migrations"] = [{"locations": ["db"]}]
+        detail = flow.data["refinement"]
+        detail["test_files"] = ["tests/test_api.py"]
+        for files in ([contract], [migration], [contract, "other/002.sql"], [contract, migration]):
+            detail["implementation_files"] = files
+            flow.configure_scope(detail)
+            for person in (False, True):
+                auto = app.Auto("run --auto", person=person)
+                reason = auto.refusal(flow, "baseline", [], None)
+                self.assertEqual(bool(reason), not person and len(files) == 2 and migration in files)
+        self.assertIn("registered migration", flow.scope_warning())
+        request = {"entries": [{"operation": "create_file", "path": migration, "reason": "Upgrade"}],
+                   "updates": []}
+        self.assertIn("registered migration", scope_requests.question(flow, request, detail))
+        with self.assertRaisesRegex(Blocked, "registered migration"):
+            flow.approve("baseline", lambda *_: True, actor="automatic")
+        with patch.object(app.views, "approval_summary", return_value="Scope"), \
+                patch.object(app, "terminal_confirm", return_value=False) as confirm:
+            self.assertFalse(app.approval_boundary(flow, auto=app.Auto("run --auto", person=True)))
+            self.assertIn("registered migration", confirm.call_args.args[2])
+        self.assertNotIn("baseline", flow.data["approvals"])
+        self.assertTrue(flow.approve("baseline", lambda *_: True))
+        self.assertTrue(flow.has_approval("baseline"))
+        flow.data["approvals"]["baseline"]["actor"] = "automatic"
+        self.assertFalse(flow.has_approval("baseline"))
+        flow.cfg["contracts"]["openapi"][contract] = "read_only_input"
+        self.assertIsNone(flow.scope_warning())
 
     def test_scope_signal_counts_only_distinct_writable_files_and_stops_auto(self):
         flow = self.flow

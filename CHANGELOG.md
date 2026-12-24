@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changing an editable authoritative OpenAPI contract and a registered migration together requires owner approval of the scope. Renew open baseline approvals after upgrading.
+
 - A reviewed RED task can pair one JVM unit class with integration tests in other modules. Each additional class must prove a new method in its own full-build report group. Renew open baseline approvals after upgrading.
 
 - The writers of a task refined from now on get a fuller map of their files. The test writer's map keeps every row of a scope of up to 16 files (it dropped 5 to 12 of them before), and the implementation writer is told which of its files are new and which exist in the baseline. A task refined earlier gets the prompts it had.

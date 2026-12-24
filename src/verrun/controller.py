@@ -90,6 +90,8 @@ class Controller:
             subject["calls"] = flow.planned_calls()
         summary = views.approval_summary(flow, kind, binding, verbose=True, calls=subject.get("calls"))
         require(isinstance(summary, str) and summary, "Approval preview unavailable")
+        if kind == "baseline" and (warning := flow.scope_warning()):
+            summary += f"\n\n{warning}."
         return {**subject, "digest": json_sha(subject), "summary": summary}
 
 

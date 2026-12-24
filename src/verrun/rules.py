@@ -13,7 +13,7 @@ import re
 import unicodedata
 import warnings
 
-from . import openapi, source_requirements
+from . import migrations, openapi, source_requirements
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
@@ -956,7 +956,19 @@ class Rules:
                     f"{path} is not the approved test file: every existing line must be there unchanged, apart from "
                     "the exact changes approved with the scope")
 
+    def contract_migration_warning(self, detail):
+        """Classify the proposed write set before a baseline is approved, without reading files."""
+        layouts = self.cfg["quality"].get("migrations", [])
+        files = detail.get("implementation_files", [])
+        if not layouts or not any(openapi.writable(self.cfg, path) for path in files):
+            return None
+        if any(migrations.under(path, layout["locations"]) for layout in layouts for path in files):
+            return "A person must approve changing an authoritative OpenAPI contract and a registered migration together"
+
     def has_approval(self, kind):
+        if self.contract_migration_warning(self.data.get("refinement") or {}):
+            if self.data["approvals"].get("baseline", {}).get("actor") != OWNER:
+                return False
         return self.data["approvals"].get(kind, {}).get("binding") == self.approval_value(kind)
 
     def approve(self, kind, confirm, actor=OWNER):
@@ -965,6 +977,10 @@ class Rules:
         by = "Owner" if actor == OWNER else "Automatic run"
 
         def given_by_a_person():
+            if kind == "baseline" and actor != OWNER:
+                warning = self.contract_migration_warning(self.data.get("refinement") or {})
+                if warning:
+                    raise Blocked(warning)
             require(kind != "baseline" or actor == OWNER or not self.test_updates(),
                     "A person approves a change of existing test lines, never an automatic run")
 

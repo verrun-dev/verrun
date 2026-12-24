@@ -123,7 +123,8 @@ def model_confirm(text, kind, count=1):
 
 
 AUTO_STOPS = ("Stops for a person at: a specification that is not ready, "
-              f"scope over {SCOPE_REVIEW_FILES} files, risk deep, a change of existing test lines "
+              f"scope over {SCOPE_REVIEW_FILES} files, combined contract and migration changes, "
+              "risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
@@ -836,8 +837,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
         # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
         lines = bool(auto and not risk and name == "baseline" and auto.asks_lines(flow))
-        large = flow.scope_warning() if auto and auto.person and name == "baseline" else None
-        own = bool(risk) or lines or bool(large)
+        scope_warning = flow.scope_warning() if auto and auto.person and name == "baseline" else None
+        own = bool(risk) or lines or bool(scope_warning)
 
         def confirm(label, binding):
             asked.append(label)
@@ -848,7 +849,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             try:
                 calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
                 summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls,
-                                                 auto_lines=lines and not large)
+                                                 auto_lines=lines and not scope_warning)
                 planned[:] = [calls] if calls is not None and summary else []
             except (VerrunError, KeyError, OSError):
                 # The explanation is a convenience. The exact identity can always be approved as it is.
@@ -866,8 +867,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
                                                                  lines=lines and label == "baseline")] if reason]
-            if large and summary is not False:
-                summary = f"{summary or ''}\n\n{large}."
+            if scope_warning and summary is not False:
+                summary = f"{summary or ''}\n\n{scope_warning}."
             if auto and risk and not refused:
                 progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                              "You are asked here; nothing is approved without your answer.")
@@ -876,11 +877,11 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 notice = ("\n\n[VERRUN] Automatic run · the specification changes existing test lines, which a person "
                           "approves. You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, f"{summary or ''}{notice}", commit=offer)
-            elif large and not refused and summary:
+            elif scope_warning and not refused and summary:
                 answer = terminal_confirm(label, binding, summary, commit=offer)
             elif auto:
-                if large and not summary:
-                    refused[:] = ["the large scope could not be displayed"]
+                if scope_warning and not summary:
+                    refused[:] = ["the scope requiring owner approval could not be displayed"]
                 progress.say("\n" + (summary or f"Approve {label} for this exact identity?\n"
                                      f"{json.dumps(binding, indent=2)}"))
                 answer = False if refused else "commit"

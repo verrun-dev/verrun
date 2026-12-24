@@ -160,6 +160,12 @@ Describe the full use case, including error handling, existing contracts and aff
 
 When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
 
+A write scope combining an editable authoritative OpenAPI contract with a file under a registered
+migration location needs your approval, even for additive changes. An interactive run asks once for
+the scope or its extension. An unattended run pauses. This rule uses configured authority and locations.
+It cannot identify an unconfigured custom migration directory. Separate migration checks and approval
+of destructive SQL still apply.
+
 ### What the refiner is shown about your code
 
 Before the refiner is called, Verrun looks for the files a request is about and gives it the result as evidence. None of it grants access: the scope is what the refiner proposes, the engine validates and you approve.

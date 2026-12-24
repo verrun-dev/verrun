@@ -115,8 +115,10 @@ def park(flow, error):
     flow.state.move("PAUSED", "SCOPE_REQUIRED · waiting for the owner's approval of additional scope")
 
 
-def question(flow, request):
+def question(flow, request, shown):
     lines = [f"\n{flow.task['id']} · Additional scope for the current plan and candidate"]
+    if warning := flow.contract_migration_warning(shown):
+        lines.append(warning + ".")
     for entry in request["entries"]:
         lines.append(f"  {entry['operation']}  {entry['path']}  ·  {entry['reason']}")
     for item in request["updates"]:
@@ -177,7 +179,7 @@ def approve(flow, confirm):
     named = {item["path"] for item in request["entries"] if item["operation"] != "read_context"}
     additions = set(shown["implementation_files"]) - set(data["refinement"]["implementation_files"])
     automatic = [changelog_entry()] if CHANGELOG in additions - named else []
-    if not confirm(question(flow, {**request, "entries": request["entries"] + automatic})):
+    if not confirm(question(flow, {**request, "entries": request["entries"] + automatic}, shown)):
         return False
     require(pending == data.get("pending_scope"), "Scope request changed during confirmation")
     detail = verify(flow, pending)

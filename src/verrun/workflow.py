@@ -616,9 +616,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def scope_warning(self):
         count = len(scope_of(self.task))
+        warning = self.contract_migration_warning(self.task)
         if count > SCOPE_REVIEW_FILES:
-            return (f"Large scope · {count} files. Consider splitting the task before approving more than "
+            size = (f"Large scope · {count} files. Consider splitting the task before approving more than "
                     f"{SCOPE_REVIEW_FILES} files")
+            return f"{size}. {warning}" if warning else size
+        return warning
 
     def configure_scope(self, detail):
         tests = detail["test_files"]
