@@ -117,7 +117,7 @@ class SavedLogMaskingCharacterisationTest(unittest.TestCase):
         self.assertTrue(workflow.saved_log(below_threshold) == below_threshold.encode("utf-8"),
                         "below-threshold broken value stays untouched")
         at_threshold = "s" + "k-" + secret(5) + "\n" + secret(7) + "\n"
-        self.assertEqual(workflow.saved_log(at_threshold), b"[redacted]\n")
+        self.assertTrue(workflow.saved_log(at_threshold) == b"[redacted]\n", "mask at threshold")
 
         pw = secret(16)
         scheme = "https" + "://"
@@ -188,7 +188,8 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
                 cleaned = workflow.clean_native_log(log_path)
             self.assertIs(cleaned, True)
             mock_reader.assert_called_once_with(log_path)
-            self.assertEqual(log_path.read_bytes(), workflow.WITHHELD.encode("utf-8"))
+            self.assertTrue(log_path.read_bytes() == workflow.WITHHELD.encode("utf-8"),
+                            "refused log must be replaced with the withheld marker")
 
     def test_patching_workflow_saved_log_and_atomic_write_takes_effect(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,7 +205,9 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
             with patch.object(workflow, "atomic_write") as mock_write:
                 cleaned_again = workflow.clean_native_log(log_path)
             self.assertIs(cleaned_again, True)
-            mock_write.assert_called_once_with(log_path, b"key [redacted]\n")
+            self.assertEqual(mock_write.call_count, 1)
+            self.assertTrue(mock_write.call_args.args == (log_path, b"key [redacted]\n")
+                            and not mock_write.call_args.kwargs, "only masked bytes may reach atomic_write")
 
     def test_write_failure_removes_raw_file_and_reports_unlink_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -292,17 +295,15 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
             self.assertEqual(data, payload)
             self.assertEqual(opened_flags, [os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK])
 
-            before_fd = os.dup(0)
-            os.close(before_fd)
             for rejected in (folder, link):
                 with self.assertRaises((OSError, workflow.Blocked)):
                     workflow.read_regular(rejected)
-            with patch.object(os, "fstat", return_value=Mock(st_mode=stat.S_IFIFO | 0o600)):
+            with patch.object(os, "fstat", return_value=Mock(st_mode=stat.S_IFIFO | 0o600)) as checked, \
+                    patch.object(os, "close", wraps=os.close) as closed:
                 with self.assertRaises(workflow.Blocked):
                     workflow.read_regular(regular)
-            after_fd = os.dup(0)
-            os.close(after_fd)
-            self.assertEqual(before_fd, after_fd)
+            checked.assert_called_once()
+            closed.assert_called_once_with(checked.call_args.args[0])
 
 
 if __name__ == "__main__":
