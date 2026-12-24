@@ -22,8 +22,8 @@ from . import scope_requests
 from . import integration_failure, verification_coverage as coverage
 from .cli import cli
 from .display import effort_text
-from .finding_routing import (edits_route, edits_test_writer, implementation_findings, outside_scope, routed_edits,
-                              scope_of, test_writer_first)
+from .finding_routing import (edits_route, edits_test_writer, findings_summary, implementation_findings, outside_scope,
+                              routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
                       plain_lines, reported_quota)
 from .intake import (CHANGELOG, HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
@@ -132,16 +132,6 @@ def clean_native_log(path):
     No error gets out: the caller still has the record of the call to save and the snapshot to delete. An interruption
     does, after the raw log is removed."""
     return log_safety.clean_native_log(path, read_regular=read_regular, saved_log=saved_log, atomic_write=atomic_write)
-
-
-def findings_summary(found, step):
-    """One line that counts the findings of a review and says what happens to them."""
-    blocking = sum(1 for item in found if item["severity"] == "blocking")
-    notes = len(found) - blocking
-    counted = f"{blocking} blocking finding{'s' * (blocking != 1)}"
-    if notes:
-        counted += f", {notes} note{'s' * (notes != 1)}"
-    return f"[VERRUN] {counted} · {step}"
 
 
 def failure_signature(records):

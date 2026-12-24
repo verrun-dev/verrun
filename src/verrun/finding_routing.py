@@ -84,3 +84,13 @@ def implementation_findings(task, found, guess=True, updated=frozenset()):
         if route == "implementation" or (route is None and (not guess or guessed(item))):
             kept.append(item)
     return kept
+
+
+def findings_summary(found, step):
+    """One line that counts the findings of a review and says what happens to them."""
+    blocking = sum(1 for item in found if item["severity"] == "blocking")
+    notes = len(found) - blocking
+    counted = f"{blocking} blocking finding{'s' * (blocking != 1)}"
+    if notes:
+        counted += f", {notes} note{'s' * (notes != 1)}"
+    return f"[VERRUN] {counted} · {step}"
