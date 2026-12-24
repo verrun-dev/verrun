@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `init` asks up to five short questions before it drafts `README.md` and `AGENTS.md` in a repository with no source or test file: what the project should solve, how it is used, its technology, its services and the rules for agents. Enter skips a question, the answers go into that one model call as the owner's statements and are saved nowhere, and a repository with source code is asked nothing new.
 - The refiner's note for a request that asks for a migration in a project without `[[quality.migrations]]` names what the engine stops under `src/main/resources/db/` (a Liquibase changelog, an SQL file that a changelog includes, a Flyway migration) and no longer says that every migration file is refused.
 - The layer examples for the refiner name the feature whose layers bear the request word most exactly, and no longer a short or common word: `default`, `a` and `in` are no features. A test named in front (`test_order_service.py`) is a unit test example, and a declared ending also counts after an abbreviation (`OrderDBGateway`). The note on database migrations is given when the request says migration, Flyway or Liquibase, not when it names `CHANGELOG.md`; file names that look like migrations stand in a list of their own, tracked files only. Renew open baseline approvals after upgrading.
 
