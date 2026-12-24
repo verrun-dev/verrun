@@ -345,20 +345,58 @@ def delivered_text(task_id, hand):
             f"It is final: nothing was reopened or changed.\n\nNext:\n  {cli()} report {task_id}")
 
 
-def baseline_outlook(flow):
-    """What approving a new baseline would do, from the two questions Rules.approve asks. Changes nothing.
-
-    KEEP: the saved refinement can be kept. REFINE: a file it relied on or the specification changed.
-    Otherwise the text of the scope problem: today's rules close a file the refinement planned to change.
-    """
+def _baseline_assessment(flow):
+    """Explain the same two decisions Rules.approve makes, using one source snapshot."""
+    data = flow.data
+    if "baseline" not in data:
+        # A stale marker alone still calls for establishing a baseline. There is nothing to compare yet.
+        return None, KEEP
     try:
+        baseline = data["baseline"]
         replacement = identity(flow.root, flow.cfg)
         task_hash = sha(flow.spec_path.read_bytes())
-        if not flow.refinement_current(replacement, task_hash):
-            return REFINE
-        return flow.scope_problem() or KEEP
-    except (VerrunError, OSError, KeyError, AttributeError, subprocess.SubprocessError):
-        return KEEP  # status never fails on Git or a missing file: the text then stays as it was
+        affected = None
+        if detail := data.get("refinement"):
+            paths = set(detail["paths"] + detail["test_files"] + detail["implementation_files"])
+            affected = sum(baseline["manifest"].get(path) != replacement["manifest"].get(path)
+                           for path in paths)
+        current = flow.refinement_current(replacement, task_hash)
+        outlook = (flow.scope_problem() or KEEP) if current else REFINE
+        changes = {"source_changed": baseline != replacement,
+                   "specification_changed": task_hash != data["task_hash"],
+                   "policy_changed": flow.policy_hash() != data["policy_hash"],
+                   "affected_files": affected,
+                   "scope_rejected": current and outlook is not KEEP,
+                   "action": "approve_baseline" if outlook is KEEP else "refine"}
+        return changes, outlook
+    except (VerrunError, OSError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
+        return {"action": "inspect"}, None
+
+
+def baseline_outlook(flow):
+    """Legacy outlook. Advice uses baseline_changes to distinguish an unreadable comparison."""
+    return _baseline_assessment(flow)[1] or KEEP
+
+
+def baseline_changes(flow):
+    """A path-free summary for both the terminal and structured status."""
+    return _baseline_assessment(flow)[0]
+
+
+def baseline_text(changes):
+    if changes["action"] == "inspect":
+        return "Could not compare the saved baseline. Check the checkout and specification."
+    reasons = [label for key, label in (("source_changed", "source"), ("specification_changed", "specification"),
+                                       ("policy_changed", "Verrun rules")) if changes[key]]
+    summary = "Changed: " + ", ".join(reasons) if reasons else "The saved baseline is marked stale"
+    count = changes["affected_files"]
+    if count is None:
+        return summary + ". No saved refinement."
+    if changes["scope_rejected"]:
+        return summary + ". The current rules exclude part of the saved scope."
+    if count:
+        return summary + f". {count} file{'s' if count != 1 else ''} used by the refinement changed."
+    return summary + ". Files used by the refinement are unchanged."
 
 
 def stopped_reason(data, attention=None):
@@ -373,12 +411,12 @@ def stopped_reason(data, attention=None):
     return None
 
 
-def next_step(flow, attention=None):
+def next_step(flow, attention=None, *, changes=None):
     """What the owner does next: one sentence and the exact commands, most useful first.
 
     A command that calls a model comes after ./verrun setup while this project lacks a consent it needs.
     """
-    step = following(flow, attention)
+    step = following(flow, attention, changes=changes)
     if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
         step = {"text": step["text"] + f" First give this project your consent: {cli()} setup.",
                 "commands": [f"{cli()} setup", *step["commands"]]}
@@ -480,13 +518,20 @@ def quota_advice(flow):
             "commands": [command(flow, "status")]}
 
 
-def following(flow, attention):
+def following(flow, attention, *, changes=None):
     data = flow.data
     stage = data["stage"]
     if stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict):
         return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
     if is_drift(data, attention):
-        if baseline_outlook(flow) is not KEEP:
+        changes = changes or baseline_changes(flow) or {}
+        if changes.get("action") == "inspect":
+            return {"text": "Resolve the baseline comparison problem and check status again.",
+                    "commands": [command(flow, "status")]}
+        if changes.get("action") == "refine":
+            if changes["affected_files"] is None:
+                return {"text": "No refinement is saved. Refine the task against the current source (one model call).",
+                        "commands": [command(flow, "refine", live=True)]}
             return {"text": "The files of this task, its specification or the rules changed, so the scope must be "
                             "refined again (one model call). Approving a new baseline with "
                             f"{command(flow, 'approve', '--baseline')} would only send the task back to refine.",
@@ -660,16 +705,22 @@ def status(flow, attention=None, *, settled=False):
     pipeline = flow.cfg["pipelines"][flow.pipeline]
     stage = effective_stage(data)
     cancelled = settled and data["stage"] == "CANCELLED"
-    approval = None if cancelled else pending_approval(data, attention)
+    changes = baseline_changes(flow) if is_drift(data, attention) and not delivered(data) else None
+    # A live, open task cannot ask for approval while it still needs a fresh refinement or inspection.
+    action = changes["action"] if changes and settled and data["stage"] not in {"CANCELLED", "COMPLETED"} else None
+    blocked_approval = action in {"refine", "inspect"}
+    approval = None if cancelled or blocked_approval else pending_approval(data, attention)
     timing = read_timing(data, approval)
     following = ({"text": "Verrun is working. Refresh this view to follow the running task.",
                   "commands": [command(flow, "status")]}
-                 if timing["activity"] == "working" and not attention else next_step(flow, attention))
+                 if timing["activity"] == "working" and not attention else next_step(flow, attention, changes=changes))
     if cancelled and timing["activity"] == "working":
         timing = {**timing, "activity": "cancelled"}
     waiting = approval or timing["approval"]
+    label = {"refine": "Needs a new refinement", "inspect": "Needs a baseline check"}.get(action)
     return {
         "status_version": 1,
+        **({"baseline_changes": changes} if changes else {}),
         "stop_code": stop_code(data, attention, waiting, following),
         "id": flow.task["id"],
         "title": printable(task_title(flow.root, flow.task, data)),
@@ -677,7 +728,7 @@ def status(flow, attention=None, *, settled=False):
         "priority": flow.task.get("priority"),
         "stage": data["stage"],
         "resume_stage": data.get("resume_stage") if data["stage"] in INTERRUPTED else None,
-        "status": headline(data, attention, flow.planned(), flow.root, flow.task["id"]),
+        "status": label or headline(data, attention, flow.planned(), flow.root, flow.task["id"]),
         "delivered_by_hand": (data["delivered_by_hand"] if data["stage"] == "CANCELLED"
                               and isinstance(data.get("delivered_by_hand"), dict) else None),
         "pipeline": flow.pipeline,
@@ -694,7 +745,9 @@ def status(flow, attention=None, *, settled=False):
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "quota": latest_quota(data.get("runs", [])),
-        "stopped": printable(stopped_reason(data, attention)),
+        "stopped": ("The saved baseline needs a new comparison" if action == "inspect" else
+                    "The saved baseline changed" if action and not data.get("approvals") else
+                    printable(stopped_reason(data, attention))),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": waiting,
         "next": following,
@@ -1000,7 +1053,10 @@ def status_text(info, detail=None, *, full=False, colour=False):
         pairs.append(("Approved", ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())))
     if info["stopped"]:
         pairs.append(("Stopped", info["stopped"]))
-    if info["needs_approval"]:
+    changes = info.get("baseline_changes")
+    if changes:
+        pairs.append(("Baseline", baseline_text(changes)))
+    if info["needs_approval"] and (not changes or changes["action"] == "approve_baseline"):
         pairs.append(("Approve", f"the {info['needs_approval']}"
                       + ("" if info["needs_approval"] == "new baseline" else " are waiting for you"
                          if info["needs_approval"] == "extra model calls" else " is waiting for you")))

@@ -83,7 +83,11 @@ class ReadOnlyController(_ProjectReader):
             return {**version, "task": task["id"], "stage": state.data["stage"],
                     "gates": [selected(gate, fields) for gate in state.data.get("gates", [])]}
         info = self.status(self.make_flow(self.root, cfg, task, state))
+        fields = ("source_changed", "specification_changed", "policy_changed", "affected_files",
+                  "scope_rejected", "action")
+        changes = selected(info.get("baseline_changes", {}), fields)
         return {**version, **selected(info, ("id", "stage", "stop_code")),
+                **({"baseline_changes": changes} if changes else {}),
                 "needs_approval": bool(info["needs_approval"]), "model_calls": info["model_calls"]["total"]}
 
 

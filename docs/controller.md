@@ -21,7 +21,12 @@ Clients should check the version, ignore new optional fields and treat all retur
 
 - `list` returns `tasks` with id, saved stage, kind and priority.
 - `status` checks the current source and returns id, stage, stop_code, a needs_approval boolean
-  and the total number of model calls as model_calls.
+  and the total number of model calls as model_calls. When the baseline has drifted,
+  `baseline_changes` gives an action (`approve_baseline`, `refine` or `inspect`). Only the first
+  indicates that the saved scope can be kept. A successful comparison includes source_changed,
+  specification_changed, policy_changed, scope_rejected and affected_files. The count covers
+  distinct files the refinement used, including additions and removals. It is null when there is
+  no saved refinement. An unreadable comparison returns only the inspect action.
 - `events` uses the cursor below and returns only from, to and at for each transition.
 - `report` reads saved gate records without creating REPORT.md. It returns task, stage and gates
   with gate, passed, at and any recorded tests, failures, errors and skipped counts.

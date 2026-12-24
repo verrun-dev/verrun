@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Task status explains changes to the source, specification and rules and counts affected files before suggesting whether to keep the saved scope.
+
 - Quota recovery advice now checks reports from all tasks and suggestions in this checkout and shows when to check again if no provider is available.
 
 - `verrun serve --stdio --read-only` offers versioned task, event and gate summaries without writing reports or accepting approvals.
