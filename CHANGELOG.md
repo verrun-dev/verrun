@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When more files use the scope files than are read, the planner and the reviewers are shown users of every scope file in turn. Before, the users of a file with few could all be left out behind those of a file with many.
+
 - Isolated macOS checks run Python tests in parallel with private terminals and scratch folders. Child processes can enumerate their own open descriptors for faster startup. Renew open baseline approvals after upgrading.
 
 - The planner and the reviewers of a task refined from now on are told which files outside the scope import or name a scope file, tests first, when `rg` is installed. It is a lead from file names and import lines and gives no edit permission. A task refined earlier keeps the prompts it had.

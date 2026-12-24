@@ -129,6 +129,64 @@ class ScopeUsersTest(unittest.TestCase):
         self.assertIsNone(scope_users.users([ORDER], project.manifest, RULES, project.text, project.search, limit=40),
                           "an answer without a single row says nothing")
 
+    def many_and_few(self):
+        """HubService.kt is used by more tests than are read, LeafRule.kt by one test that sorts after them all."""
+        hub, leaf = "src/main/kotlin/shop/HubService.kt", "src/main/kotlin/shop/LeafRule.kt"
+        texts = {hub: "package shop\nclass HubService\n", leaf: "package shop\nclass LeafRule\n"}
+        texts.update({f"src/test/kotlin/shop/Case{number:03}Test.kt": "import shop.HubService\n"
+                      for number in range(scope_users.READS + 7)})
+        last = "src/test/kotlin/shop/ZetaLeafTest.kt"
+        texts[last] = "import shop.LeafRule\n"
+        return Project(texts), hub, leaf, last
+
+    def test_the_users_of_a_file_with_few_are_not_lost_behind_those_of_a_file_with_many(self):
+        project, hub, leaf, last = self.many_and_few()
+        text = scope_users.users([hub, leaf], project.manifest, RULES, project.text, project.search)
+        self.assertLessEqual(len(text.encode()), scope_users.LIMIT)
+        found = json.loads(text)
+        self.assertIn({"file": last, "imports": ["LeafRule"]}, found["users"],
+                      "the only user of LeafRule.kt is read and its row fits, although 71 files sort before it")
+        self.assertEqual(found["used"], {"HubService": scope_users.READS - 1, "LeafRule": 1})
+        self.assertEqual(len(project.read), scope_users.READS, "no more files are read than before")
+        self.assertEqual(found["unread"], 8)
+        self.assertEqual(project.searched, [["HubService", "LeafRule"], ["HubService"], ["LeafRule"]],
+                         "each scope file is searched for by itself only when there is more than is read")
+
+    def test_a_rare_user_stays_visible_even_when_other_tests_import_two_hubs(self):
+        project, hub, leaf, last = self.many_and_few()
+        other = "src/main/kotlin/shop/OtherService.kt"
+        texts = {other: "package shop\nclass OtherService\n", **project.texts}
+        for path in texts:
+            if "/Case" in path:
+                texts[path] += "import shop.OtherService\n"
+        found = Project(texts).users([hub, other, leaf])
+        self.assertIn({"file": last, "imports": ["LeafRule"]}, found["users"])
+
+    def test_the_first_failed_search_ends_the_round(self):
+        project, hub, leaf, last = self.many_and_few()
+        whole = project.search
+
+        def search(code, names):
+            hits = whole(code, names)
+            return hits if len(names) > 1 else None
+
+        project.search = search
+        self.assertEqual(project.users([hub, leaf])["used"], {"HubService": scope_users.READS})
+        self.assertEqual(project.searched, [["HubService", "LeafRule"], ["HubService"]])
+
+    def test_one_search_is_enough_when_every_user_is_read(self):
+        project = Project()
+        project.users([ORDER, PRICE])
+        self.assertEqual(project.searched, [["OrderLine", "Price"]])
+
+    def test_without_an_answer_for_each_file_the_first_users_in_order_are_read(self):
+        project, hub, leaf, last = self.many_and_few()
+        whole = project.search
+        project.search = lambda code, names: whole(code, names) if len(names) > 1 else None
+        found = project.users([hub, leaf])
+        self.assertEqual(found["used"], {"HubService": scope_users.READS})
+        self.assertEqual(found["unread"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()
