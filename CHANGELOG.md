@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun init` reads pytest settings from the first applicable configuration file. Comments and unrelated `pythonpath` settings no longer select pytest or suppress `-o pythonpath=src`.
+
 - `verrun init` recognises a Python project with unittest also from `test.py` and names such as `testCalc.py` or `test2.py` directly in a top-level `test/` or `tests/`.
 
 - The next step keeps showing `--retry-agent` for a task that stopped under another way of starting Verrun, such as `./verrun` before `verrun` or an older engine path.

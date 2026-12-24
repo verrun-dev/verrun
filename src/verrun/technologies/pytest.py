@@ -1,6 +1,8 @@
 """Opt-in proposal for a project whose own pytest runner writes xunit2 XML."""
 import ast
+import configparser
 import re
+import tomllib
 
 from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
 
@@ -10,6 +12,7 @@ STARTER_ORDER = 25
 STARTER = "Python with pytest"
 BUILD_FILES = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
                "requirements.txt", "requirements-dev.txt")
+INI_SECTIONS = {"pytest.ini": ("pytest",), "setup.cfg": ("tool:pytest", "pytest"), "tox.ini": ("pytest",)}
 
 
 def starter(project, about):
@@ -51,12 +54,32 @@ def _pytest_code(text):
     return None
 
 
+def _settings(names, read):
+    """Check the first applicable configuration only. Even an empty pytest.ini selects pytest."""
+    for name in ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+        if name not in names:
+            continue
+        try:
+            text = read(name) or ""
+            if name == "pyproject.toml":
+                options = tomllib.loads(text)["tool"]["pytest"]["ini_options"]
+                found = [options] if isinstance(options, dict) else []
+            else:
+                parser = configparser.RawConfigParser(strict=False, default_section="")
+                parser.read_string(text)
+                found = [parser[section] for section in INI_SECTIONS[name] if parser.has_section(section)]
+        except (configparser.Error, LookupError, TypeError, ValueError, OSError, RecursionError):
+            found = []
+        if found or name == "pytest.ini":
+            return True, bool(found and "pythonpath" in found[0])
+    return False, False
+
+
 def recognise(root, names, read, project, tracked):
     tests = [name for name in names if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", name)]
     if not tests:
         return None
-    configs = "\n".join(read(name) or "" for name in BUILD_FILES if name in names)
-    declared = "pytest.ini" in names or bool(re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs))
+    declared, pythonpath = _settings(names, read)
     functions = False
     if not declared:  # the settings did not choose pytest: sample the tests, and stop at the first import
         for name in tests[:20]:
@@ -80,7 +103,7 @@ def recognise(root, names, read, project, tracked):
     tops = sorted({name.split("/")[0] for name in sources})
     production = ["src"] if "src" in tops else tops
     runner = ["python3", "-B", "-m", "pytest", "-o", "junit_family=xunit2"]
-    if "src" in tops and not re.search(r"^\s*pythonpath\s*=", configs, re.M):
+    if "src" in tops and not pythonpath:
         runner += ["-o", "pythonpath=src"]
     red = [*runner, "--junitxml=build/red.xml", "{test_file}"]
     green = [*runner, "--junitxml=build/tests.xml", folder]
