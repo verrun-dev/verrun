@@ -713,6 +713,9 @@ class Quality:
             del record["tests"]
         profile = build_profile(check["argv"], uses)
         profile.after_reports(record, result)
+        if "postgresql_version" in check:
+            from . import postgresql
+            postgresql.confirm(record, check["postgresql_version"], result.stdout)
         if not record["passed"] and self.docker_unavailable(result, failures):
             record.update(environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
         if check.get("output"):

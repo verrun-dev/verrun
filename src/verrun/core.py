@@ -61,7 +61,7 @@ QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_
 DERIVED_KEYS = {"name", "argv", "paths"}
 PREPARE_KEYS = {"name", "argv", "inputs", "outputs", "failure_output"}
 REPORT_KEYS = {"reports", "report_format", "report_stdout"}
-CHECK_KEYS = REPORT_KEYS | {"name", "argv", "java", "uses", "output", "needs", "when"}
+CHECK_KEYS = REPORT_KEYS | {"name", "argv", "java", "uses", "output", "needs", "when", "postgresql_version"}
 RED_KEYS = REPORT_KEYS | {"argv", "java", "uses", "output", "failure_types", "exit_code", "suite", "assertion", "example",
             "selector_kind", "failure_text", "report_identity", "source_prefix"}
 FAILURE_TEXTS = ("attribute", "attribute_or_body")
@@ -251,6 +251,9 @@ def quality_checks(quality):
                 report_files(name, path, folders)
             require(len(set(reports.values())) == len(reports), f"{name}: two groups of reports name the same files")
         report_settings(name, check, list(check.get("reports", {}).values()))
+        if "postgresql_version" in check:
+            from . import postgresql
+            postgresql.validate(check, quality)
         require(check.get("when", "production") == "production", f'{name}: when can only be "production"')
         if "needs" in check:
             needed = seen.get(check["needs"])

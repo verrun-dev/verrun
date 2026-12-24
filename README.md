@@ -16,6 +16,10 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 >
 > **Upgrading with open tasks?** The approval policy changed. Review each task with a saved baseline and renew its approval with `verrun approve ID --baseline`. If Verrun reports a conflict between two test report groups, rename one in `.verrun/verrun.toml` before running `verrun check` again.
 
+### On main since 0.3.2
+
+For Spring projects, `init` can propose JVM class rules and a Liquibase XML layout. The full build checks the module and report that ran each recognized new unit test. You can also [pin a PostgreSQL integration check](docs/guide.md#checking-the-postgresql-version) to the exact server version. Review the [unreleased changes](CHANGELOG.md#unreleased) before resuming open tasks.
+
 ## Quick start
 
 These examples use [Verrun 0.3.2](#get-started).

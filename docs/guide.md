@@ -553,6 +553,42 @@ Provider consent flags cover model use only. Unattended candidate checks require
 
 `verrun init --review-checks` compares the current proposal with accepted checks in `.verrun/verrun.toml`. It matches checks and preparation steps by name within `[[quality.checks]]` and `[[quality.prepare]]`. It compares `modules`, `build_directories`, `build_paths`, `runtime_programs` and `cache_env` in `[quality]`, plus `[quality.red]`, `[workspace]` and `[classification]`. Tracked files deleted from the working tree are ignored even before `git rm`. This command runs no project code and calls no model.
 
+### Checking the PostgreSQL version
+
+To require an exact PostgreSQL version, add `postgresql_version` to an always-run
+JUnit check that owns an integration report. Keep the runner under the owner's
+control, outside the files the candidate can edit. For example, with a trusted
+`verify-database` executable on the build PATH, add this to the project's checks
+and include the report pattern in `quality.integration_reports`.
+
+```toml
+[[quality.checks]]
+name = "DATABASE"
+argv = ["verify-database"]
+reports = { migration = "target/db-tests/TEST-*.xml" }
+postgresql_version = "14.12"
+```
+
+Use a disposable database. The runner should query `SHOW server_version_num`
+on the connection used for the migration, verify the expected changes ran
+and check the resulting schema and rollback. For Liquibase, distinguish
+`EXECUTED` from `MARK_RAN`. Generate a fresh JUnit report. On success, write
+exactly one line to stdout using the observed number. For 14.12 the line is
+`VERRUN_POSTGRESQL_SERVER_VERSION_NUM=140012`. Never echo a configured value
+or pass through untrusted test output as the assertion.
+
+Verrun checks the runner's assertion, exit status and reports. It has no database
+credentials and cannot authenticate the server independently of that runner.
+An optional Java runtime, conditional check or dependent check cannot be used
+for this assertion.
+
+For Maven projects with a literal `postgresql.target.version` in an approved
+POM, Verrun also checks new Liquibase changes in that module or its listed
+reactor modules. It flags conflicting direct database preconditions and
+`MERGE INTO` before [PostgreSQL 15](https://www.postgresql.org/docs/15/release-15.html).
+These static checks do not infer the running database from a driver version
+or validate arbitrary SQL. Keep the live check enabled.
+
 ### Database migrations and integration evidence
 
 Before a test or implementation writer starts, Verrun checks the current scope for registered migrations. A Liquibase master must already exist in the approved baseline. Each required integration report must have an active JUnit check. A `CONFIGURATION_REQUIRED` stop names the file and the setting to review. Update the project configuration and review the new baseline before resuming. A successful setup check grants no permission to run SQL.

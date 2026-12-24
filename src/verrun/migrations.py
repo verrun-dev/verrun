@@ -297,6 +297,10 @@ def inspect(root, options, manifest, edits):
         require(added <= (proposed.documents.keys() | proposed.scripts)
                 and any(name in added for name in proposed.identities.values()),
                 "A new Liquibase migration must contain a changeSet and be included by the master changelog")
+        from . import postgresql
+        from .technologies._database_target import declared_target
+        if target := declared_target(master, manifest, original, postgresql.VERSION):
+            postgresql.check_changes(target, proposed, baseline, SQL_TOKEN)
         # A new changeSet can execute an unchanged script, even one already used by an older changeSet.
         destructive.update(name for identity, name in proposed.destructive
                            if name in touched or (identity, name) not in baseline.destructive)
