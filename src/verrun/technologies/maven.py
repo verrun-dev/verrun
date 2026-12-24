@@ -15,6 +15,9 @@ STARTER_ORDER = 20
 
 STARTER = "Maven with Java 21"
 TEST_COMMAND = "mvn test"
+# Since Kotlin 2 the Maven plugin compiles in a daemon that stays alive after Maven exits. A check must leave
+# no process behind, so a project with Kotlin sources compiles inside the Maven process instead.
+KOTLIN_IN_PROCESS = "-Dkotlin.compiler.daemon=false"
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -139,8 +142,10 @@ def recognise(root, names, read, project, tracked):
     reports = SUREFIRE
     green_reports = ([f"reports.{json.dumps(label)} = {json.dumps(pattern)}"
                       for label, pattern in enterprise.items()] if enterprise else report_lines(tested, reports))
-    red = ["mvn", "-B", "-ntp", *(["-pl", "{module}"] if modules else []), "clean", "test", "-Dtest={class}"]
-    verify = ["mvn", "-B", "-ntp", "clean", "verify"]
+    kotlin = [KOTLIN_IN_PROCESS] if ".kt" in extensions else []
+    red = ["mvn", "-B", "-ntp", *kotlin, *(["-pl", "{module}"] if modules else []), "clean", "test",
+           "-Dtest={class}"]
+    verify = ["mvn", "-B", "-ntp", *kotlin, "clean", "verify"]
     untested = [module for module in modules if module not in tested]
     units = {module: module for module in tested} if modules else {"": "tests"}
     if enterprise:
@@ -171,6 +176,9 @@ def recognise(root, names, read, project, tracked):
                 (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
+    if kotlin:
+        evidence.append(f"Kotlin sources under src: the commands carry {KOTLIN_IN_PROCESS}, since the Kotlin "
+                        "compiler daemon outlives the build and a check that leaves a process behind is stopped")
     if untested and not enterprise:
         evidence.append(f"no test files under src/test in {', '.join(untested)}: they write no report, so reports "
                         "names none of them; a module needs a line under reports once it gets its first test")

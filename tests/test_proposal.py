@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS / "src"))
 import test_python_project as python_project
 from verrun.core import load_config
 from verrun.proposal import propose
+from verrun.technologies.maven import KOTLIN_IN_PROCESS
 from init_support import VERRUN, calls, converse, python_repository, tools
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
@@ -94,12 +95,49 @@ class ShapeTest(Folder):
         found = proposal(root)
         self.assertEqual(found["shape"], "a Maven project")
         data = self.loads(found["text"])
-        self.assertEqual(data["quality"]["red"]["argv"], ["mvn", "-B", "-ntp", "clean", "test", "-Dtest={class}"])
-        self.assertEqual(data["quality"]["checks"][0]["argv"], ["mvn", "-B", "-ntp", "clean", "verify"])
+        self.assertEqual(data["quality"]["red"]["argv"],
+                         ["mvn", "-B", "-ntp", KOTLIN_IN_PROCESS, "clean", "test", "-Dtest={class}"])
+        self.assertEqual(data["quality"]["checks"][0]["argv"],
+                         ["mvn", "-B", "-ntp", KOTLIN_IN_PROCESS, "clean", "verify"])
         self.assertEqual((data["quality"]["red"]["java"], data["quality"]["checks"][0]["java"]), (21, 21))
         self.assertEqual(data["workspace"], {"files": ["pom.xml", "README.md"], "prefixes": ["src/"]})
         self.assertEqual(data["classification"]["source_extensions"], [".kt"])
         self.assertTrue(any("<java.version>21</java.version> in pom.xml" in line for line in found["evidence"]))
+
+    def test_maven_compiles_kotlin_without_the_daemon_that_outlives_the_build(self):
+        """[kotlin daemon] A check that leaves a process behind is stopped, and the Kotlin daemon stays alive."""
+        kotlin_main = tree(self.folder / "main", {
+            "pom.xml": POM.format(modules=""), "src/main/kotlin/demo/Order.kt": "package demo\nclass Order\n",
+            "src/test/java/demo/CoreTest.java": JAVA_TEST})
+        found = proposal(kotlin_main)
+        data = self.loads(found["text"])
+        for argv in (data["quality"]["red"]["argv"], data["quality"]["checks"][0]["argv"]):
+            self.assertEqual(argv[:4], ["mvn", "-B", "-ntp", "-Dkotlin.compiler.daemon=false"],
+                             "[kotlin daemon] Kotlin under src/main alone is compiled by the same plugin")
+        self.assertEqual(found["commands"], ["mvn -B -ntp -Dkotlin.compiler.daemon=false clean verify"])
+        self.assertEqual(sum("-Dkotlin.compiler.daemon=false" in line for line in found["evidence"]), 1,
+                         "[kotlin daemon] the owner is told once why the commands carry the flag")
+
+    def test_maven_selects_a_kotlin_module_after_the_daemon_flag(self):
+        root = tree(self.folder / "parts", {
+            "pom.xml": POM.format(modules="<modules><module>core</module></modules>"),
+            "core/pom.xml": POM.format(modules=""),
+            "core/src/main/kotlin/demo/Order.kt": "package demo\nclass Order\n",
+            "core/src/test/kotlin/demo/OrderTest.kt": TEST_CLASS.format()})
+        data = self.loads(proposal(root)["text"])
+        self.assertEqual(data["quality"]["red"]["argv"], ["mvn", "-B", "-ntp", KOTLIN_IN_PROCESS, "-pl", "{module}",
+                                                          "clean", "test", "-Dtest={class}"])
+
+    def test_maven_leaves_a_java_project_its_commands(self):
+        root = tree(self.folder / "plain", {"pom.xml": POM.format(modules=""),
+                                            "src/main/java/demo/Core.java": "package demo;\nclass Core {}\n",
+                                            "src/test/java/demo/CoreTest.java": JAVA_TEST})
+        found = proposal(root)
+        data = self.loads(found["text"])
+        self.assertEqual(data["quality"]["red"]["argv"], ["mvn", "-B", "-ntp", "clean", "test", "-Dtest={class}"])
+        self.assertEqual(data["quality"]["checks"][0]["argv"], ["mvn", "-B", "-ntp", "clean", "verify"])
+        self.assertFalse([line for line in found["evidence"] if "kotlin" in line.lower()],
+                         "[kotlin daemon] a project without Kotlin sources hears nothing about the daemon")
 
     def test_a_maven_project_with_modules_names_them(self):
         modules = "<modules><module>api</module><module>core</module></modules>"
