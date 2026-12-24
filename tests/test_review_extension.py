@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from verrun import main as app
 from verrun.core import Blocked, State, load_config
 from verrun.intake import load_tasks, register
-from verrun.workflow import LimitReached, Unauthorized, Workflow
+from verrun.workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
 
 
 class ReviewExtensionTest(unittest.TestCase):
@@ -192,14 +192,20 @@ class ReviewExtensionTest(unittest.TestCase):
 
     def test_scope_signal_counts_only_distinct_writable_files_and_stops_auto(self):
         flow = self.flow
-        flow.task.update(test_files=[f"tests/t{i}.py" for i in range(5)], paths=["src/context.py"])
+        flow.task.update(test_files=[f"tests/t{i}.py" for i in range(14)], paths=["src/context.py"])
         self.assertIsNone(flow.scope_warning())
-        flow.task["test_files"].append("tests/t5.py")
+        flow.task["test_files"].append("tests/t14.py")
         with patch.object(app.views, "approval_summary", return_value="Scope"), \
                 patch.object(app, "terminal_answer", side_effect=AssertionError("unexpected question")):
             self.assertFalse(app.approval_boundary(flow, auto=app.Auto("run --auto")))
-        self.assertIn("Large scope · 7 files", self.output.getvalue())
+        self.assertIn("Large scope · 16 files", self.output.getvalue())
         self.assertNotIn("baseline", flow.data["approvals"])
+
+    def test_the_automatic_run_names_the_threshold_the_scope_signal_uses(self):
+        flow = self.flow
+        self.assertIn(f"scope over {SCOPE_REVIEW_FILES} files", app.AUTO_STOPS)
+        flow.task.update(test_files=[f"tests/t{i}.py" for i in range(SCOPE_REVIEW_FILES)], paths=[])
+        self.assertIn(f"more than {SCOPE_REVIEW_FILES} files", flow.scope_warning())
 
     def test_revision_two_needs_an_answer_before_the_model_runs(self):
         flow = self.flow

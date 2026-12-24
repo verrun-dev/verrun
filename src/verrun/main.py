@@ -37,7 +37,7 @@ from .intake import KINDS, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
 from .providers import NAMES, ProcessFailure, Providers, SignInRequired
 from .quality import Quality
-from .workflow import LimitReached, Unauthorized, Workflow
+from .workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[2]  # a source checkout's top; of no interest once installed
@@ -122,7 +122,8 @@ def model_confirm(text, kind, count=1):
     return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, scope over 6 files, risk deep, a change of existing test lines "
+AUTO_STOPS = ("Stops for a person at: a specification that is not ready, "
+              f"scope over {SCOPE_REVIEW_FILES} files, risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,

@@ -195,7 +195,7 @@ The repository's example uses stand-in models. Its shortened output shows the st
          Nothing was merged or pushed: read it, then merge it yourself.
 ```
 
-Verrun saves the task if the original build fails or a limit is reached. Run `verrun status` for the next command. Deep risk, changes to existing test lines and scopes above six files require an owner decision.
+Verrun saves the task if the original build fails or a limit is reached. Run `verrun status` for the next command. Deep risk, changes to existing test lines and scopes above fifteen files require an owner decision.
 
 ### When it stops before the first call
 

@@ -142,7 +142,7 @@ The increases do not stack. An explicit `--max-calls N` sets the total instead. 
 
 `--auto` applies only to the command you type. Verrun records automatic approvals separately from your own. It can take a ready specification through planning, checks, review and a local commit. You control the merge.
 
-- Review scopes above six files, deep-risk tasks and [changes to existing test lines](#changing-existing-tests) yourself. Production work without a test file also needs your approval unless the refactor uses `preserve`. At an interactive prompt you can decide directly. Otherwise use `verrun approve ID` and `verrun resume ID --auto`.
+- Review scopes above fifteen files, deep-risk tasks and [changes to existing test lines](#changing-existing-tests) yourself. Production work without a test file also needs your approval unless the refactor uses `preserve`. At an interactive prompt you can decide directly. Otherwise use `verrun approve ID` and `verrun resume ID --auto`.
 - A missing provider consent, incomplete specification, changed baseline or rules, failed original build, missing review evidence, exhausted corrections or a blocked commit can stop the run. Follow `verrun status ID` for the next step.
 
 The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `verrun status` shows why it stopped and the command that continues. Both end with STOPPED (YOUR DECISION when an approval waits for you), SAFE and NEXT.

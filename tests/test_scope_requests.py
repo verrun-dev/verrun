@@ -131,7 +131,7 @@ class ScopeRequests(AutoRun):
 
     def test_owner_can_approve_a_large_initial_scope_without_another_command(self):
         self.providers.detail["implementation_files"].extend(
-            legacy.PROD_PATH.replace("P.kt", f"P{number}.kt") for number in range(5))
+            legacy.PROD_PATH.replace("P.kt", f"P{number}.kt") for number in range(14))
         self.terminal = True
         code, output = self.auto(*NEW)
         self.assertEqual(code, 0, output)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A scope is called large above fifteen writable files, no longer above six: the advice to split the task and the stop of an automatic run for the owner's own approval both start there. A README and the changelog the engine adds itself count as files, which left four for code under the old threshold.
+
 - `--requires-source` accepts a new block of release notes in a controller-added changelog while preserving every approved byte and file mode. Explicit changelogs and older approvals stay exact. Renew open baseline approvals after upgrading.
 
 - `init` asks up to five short questions before it drafts `README.md` and `AGENTS.md` in a repository with no source or test file: what the project should solve, how it is used, its technology, its services and the rules for agents. Enter skips a question, the answers go into that one model call as the owner's statements and are saved nowhere, and a repository with source code is asked nothing new.

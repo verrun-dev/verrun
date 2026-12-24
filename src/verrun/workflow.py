@@ -418,6 +418,9 @@ def failure_signature(records):
 
 
 AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search
+# Writable files in one scope above which the engine advises a split and an automatic run leaves the scope
+# approval to a person. Documents count too: the changelog the engine adds itself, a README, a guide.
+SCOPE_REVIEW_FILES = 15
 
 
 def gate_line(record):
@@ -693,8 +696,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def scope_warning(self):
         count = len(scope_of(self.task))
-        if count > 6:
-            return f"Large scope · {count} files. Consider splitting the task before approving more than 6 files"
+        if count > SCOPE_REVIEW_FILES:
+            return (f"Large scope · {count} files. Consider splitting the task before approving more than "
+                    f"{SCOPE_REVIEW_FILES} files")
 
     def configure_scope(self, detail):
         tests = detail["test_files"]
