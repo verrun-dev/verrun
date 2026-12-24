@@ -114,12 +114,20 @@ def python_repository(path, *, readme=None, agents=None):
     return path
 
 
+_terminal_modes = {}  # one private pair per isolated worker
+
+
 def open_terminal():
     """Use the private pair of this test process on an isolated Mac, or open a fresh local one."""
     if "VERRUN_TEST_PTY" not in os.environ:
         return pty.openpty()
     import termios
     master, slave = map(int, os.environ["VERRUN_TEST_PTY"].split(","))
+    device = os.fstat(slave).st_rdev
+    if device not in _terminal_modes:
+        _terminal_modes[device] = termios.tcgetattr(slave)
+    else:
+        termios.tcsetattr(slave, termios.TCSANOW, _terminal_modes[device])
     termios.tcflush(slave, termios.TCIOFLUSH)
     while select.select([master], [], [], 0)[0]:
         os.read(master, 65536)
@@ -138,6 +146,11 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
     session of their own, so the terminal's Ctrl-C reaches only Verrun, which must stop them itself.
     whenever: (text, answer) pairs for a question that may or may not come, answered each time it does.
     """
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        # A background shell can leave SIGINT ignored across exec. Reset only in the child.
+        reset = ("import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                 "os.execvp(sys.argv[1], sys.argv[1:])")
+        argv = [sys.executable, "-I", "-S", "-c", reset, *argv]
     leader, follower = open_terminal()
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=follower, stdout=follower, stderr=follower,
                                close_fds=True)

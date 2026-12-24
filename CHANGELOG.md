@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ordinary checks now create their workspaces in the system temporary directory instead of always using `/tmp`.
+
 - When more files use the scope files than are read, the planner and the reviewers are shown users of every scope file in turn. Before, the users of a file with few could all be left out behind those of a file with many.
 
 - Isolated macOS checks run Python tests in parallel with private terminals and scratch folders. Child processes can enumerate their own open descriptors for faster startup. Renew open baseline approvals after upgrading.
