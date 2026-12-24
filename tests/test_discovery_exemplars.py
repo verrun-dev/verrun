@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.classification import FileRules
 from verrun.intake import discovery
+from verrun.layer_examples import LARGEST
 
 
 RULES = FileRules((".java",), (("src",),), (("tests",),), (".md", ".yaml", ".sql"), (), ())
@@ -52,8 +53,8 @@ class VerticalDiscoveryTests(unittest.TestCase):
             return git_read(root, *args)
 
         cfg = {"workspace": {"files": [], "prefixes": prefixes}, "file_rules": RULES}
-        with patch("verrun.intake.shutil.which", return_value=None), \
-                patch("verrun.intake.git_read", side_effect=fixture_git_read):
+        with patch("verrun.discovery.shutil.which", return_value=None), \
+                patch("verrun.discovery.git_read", side_effect=fixture_git_read):
             return discovery(self.root, cfg, {"id": "F900"}, "Add order cancellation")
 
     def test_coherent_tracked_layers_are_untrusted_hints(self):
@@ -69,8 +70,27 @@ class VerticalDiscoveryTests(unittest.TestCase):
         self.assertLessEqual(len(paths), 8)
         self.assertEqual(self.discover(), (paths, evidence))
 
-    def test_missing_layers_and_nonenterprise_inventory(self):
+    def test_two_layers_of_the_feature_name_the_missing_layers(self):
+        # The layer a request has to add is the one the project lacks: silence would hide exactly that.
         self.inventory([LAYERS["Controller"], LAYERS["Service"], "src/utility.java"])
+        _, evidence = self.discover()
+        hints = evidence.split("Vertical examples (untrusted, unapproved)", 1)[1].split("\n\n")[0]
+        self.assertIn(f"Controller: {LAYERS['Controller']}", hints)
+        self.assertIn(f"Service: {LAYERS['Service']}", hints)
+        self.assertIn("No eligible tracked example for: Repository", hints)
+
+    def test_a_role_is_a_word_at_the_end_of_the_name_and_not_its_last_letters(self):
+        # OrderAudit ends in the letters "it" and OrderContest in "test": neither is a test.
+        self.inventory([*LAYERS.values(), f"{BASE}/orders/OrderAudit.java", f"{BASE}/orders/OrderContest.java"])
+        _, evidence = self.discover()
+        hints = evidence.split("Vertical examples (untrusted, unapproved)", 1)[1].split("\n\n")[0]
+        self.assertIn(f"Integration tests: {LAYERS['Integration tests']}", hints)
+        self.assertIn(f"Unit tests: {LAYERS['Unit tests']}", hints)
+        self.assertNotIn("OrderAudit", hints)
+        self.assertNotIn("OrderContest", hints)
+
+    def test_single_layer_and_nonenterprise_inventory(self):
+        self.inventory([LAYERS["Controller"], "src/utility.java"])
         _, evidence = self.discover()
         self.assertNotIn("Vertical examples (untrusted, unapproved)", evidence)
 
@@ -88,7 +108,7 @@ class VerticalDiscoveryTests(unittest.TestCase):
         repository = self.root / LAYERS["Repository"]
         repository.unlink()
         repository.symlink_to("OrderService.java")
-        (self.root / LAYERS["Entity/DTO"]).write_text("x" * 8193)
+        (self.root / LAYERS["Entity/DTO"]).write_text("x" * (LARGEST + 1))  # generated or data, no example
         (self.root / BASE / "orders/OrderExtraRepository.java").write_text("untracked")
         _, evidence = self.discover(prefixes=("src/",))
         hints = evidence.split("Vertical examples (untrusted, unapproved)", 1)[1]

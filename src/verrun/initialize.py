@@ -53,6 +53,17 @@ DOCUMENTS = {"README.md": "readme", "AGENTS.md": "agents"}
 FEW_SOURCE_FILES = 10  # below this many source and test files, the draft prompt says that style is seen in few files
 CONTEXT_ONLY = "unsupported"  # build_verification in a shared file init wrote: no complete task can run yet
 
+# What only the owner knows about a repository with no source and no test file yet: asked before the draft call,
+# at most five, each one skipped with Enter. (key, question, the document it is asked for, or None for both)
+QUESTIONS = (
+    ("purpose", "What should this project solve, and for whom?", "README.md"),
+    ("use", "How will it be used: a web application, an API, a command, a library?", "README.md"),
+    ("technology", "Which language, framework and build tool will it use?", None),
+    ("services", "Which database or external services will it depend on?", None),
+    ("rules", "What must a coding agent always do, or never do, in this project?", "AGENTS.md"),
+)
+ANSWER_LIMIT = 400  # characters of one answer that reach the prompt
+
 SCHEMA = {"type": "object", "additionalProperties": False,
           "properties": {"readme": {"type": ["string", "null"]}, "agents": {"type": ["string", "null"]}},
           "required": ["readme", "agents"]}
@@ -583,9 +594,10 @@ def overview_text(found, *, for_display=True):
     return "\n".join(lines)
 
 
-def evidence(found, checks=()):
+def evidence(found, checks=(), answers=()):
     """The text a model gets: the overview and the files it rests on. Nothing else from the repository.
-    checks: the lines of accepted_checks, given as configured and not run."""
+    checks: the lines of accepted_checks, given as configured and not run.
+    answers: (question, answer) pairs the owner gave at init, marked as stated by a person and not found."""
     parts = [overview_text(found, for_display=False).replace(str(found["root"]), found["root"].name)]
     counted = len(found["groups"]["sources"]) + len(found["groups"]["tests"])
     if counted < FEW_SOURCE_FILES:
@@ -596,6 +608,12 @@ def evidence(found, checks=()):
     if checks:
         parts.append(f"\n===== {SHARED} [quality] =====\nChecks in {SHARED}, accepted by a person as the checks "
                      "of this project (configured, not run):\n" + "\n".join(checks))
+    if answers:
+        parts.append("\n===== Answers from the owner =====\nGiven at init by the person who owns this repository, "
+                     "not found in it. They say what the project is meant to become: write them as its stated purpose, "
+                     "its intended technology and the owner's rules. Do not describe them as something the repository "
+                     "already holds, and add no command, version or detail the owner did not give.\n"
+                     + "\n".join(f"{question}\n  {answer}" for question, answer in answers))
     return "\n".join(parts)
 
 
@@ -749,7 +767,43 @@ def wanted_documents(found):
     return [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
 
 
-def prompt_for(engine, found, wanted, checks=None):
+def owner_questions(found, wanted):
+    """The questions init asks before a draft, or none: only where the repository has no source and no test file
+    to read, so that its files cannot say what the project is. A question is left out when it is about a document
+    that is not drafted, and the one about technology when a build file already answers it."""
+    if found["groups"]["sources"] or found["groups"]["tests"]:
+        return []
+    return [(key, question) for key, question, document in QUESTIONS
+            if (document is None or document in wanted) and not (key == "technology" and found["groups"]["build"])]
+
+
+def clean_answer(text):
+    """One answer as one line of printable text, no longer than ANSWER_LIMIT."""
+    return " ".join("".join(char if char.isprintable() else " " for char in text).split())[:ANSWER_LIMIT].rstrip()
+
+
+def ask_owner(found, wanted, ask, out):
+    """Ask what the repository cannot show. Returns (question, answer) pairs for the answers given; Enter skips
+    a question. An answer that looks like a credential is left out and said so. Nothing is saved."""
+    questions = owner_questions(found, wanted)
+    if not questions:
+        return []
+    out("\n" + ui.wrap("This repository has no source code yet, so a draft can only say what you tell it. "
+                       f"{len(questions)} short question{'s' if len(questions) > 1 else ''}; "
+                       "press Enter to skip one."))
+    answers = []
+    for number, (_, question) in enumerate(questions, 1):
+        answer = clean_answer(ask(f"› {number}/{len(questions)} {question} "))
+        if not answer:
+            continue
+        if redact(answer) != answer:
+            out(ui.badge("warn", "That answer looks like it holds a credential. It is left out of the draft."))
+            continue
+        answers.append((question, answer))
+    return answers
+
+
+def prompt_for(engine, found, wanted, checks=None, answers=()):
     if checks is None:
         checks = accepted_checks(found["root"])
     kept = [name for name in DOCUMENTS if name not in wanted and name in found["texts"]]
@@ -761,7 +815,7 @@ def prompt_for(engine, found, wanted, checks=None):
                    "yet verified. They are configured, not run: do not claim that the build or the tests pass."
                    if checks else "")
     return prompts.fill("init/documents", documents=" and ".join(wanted), existing=existing,
-                        evidence=evidence(found, checks), checks=instruction)
+                        evidence=evidence(found, checks, answers), checks=instruction)
 
 
 def plain(text):
@@ -883,7 +937,13 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         model, keep = choose(root, cfg, ask, run, out, then)
         if model is None:
             return False
-        sent = list(found["texts"]) + ([SHARED] if checks else [])
+        # The answers go into the prompt of this one call and nowhere else. The saved draft is still found by
+        # the prompt without them, which says what the repository holds.
+        answers = ask_owner(found, wanted, ask, out)
+        if answers:
+            prompt = prompt_for(engine, found, wanted, checks, answers)
+        sent = (list(found["texts"]) + ([SHARED] if checks else [])
+                + ([f"your {len(answers)} answer{'s' if len(answers) > 1 else ''}"] if answers else []))
         claude = model["provider"] == "claude"
         out("\n".join([
             "", f"One model call drafts {' and '.join(wanted)}.",

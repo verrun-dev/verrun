@@ -121,7 +121,9 @@ class EnterpriseUseCases(unittest.TestCase):
         self.git("init", "-q", "--template=")
         # The fixtures have an index but no commits. Only the Git history boundary is synthetic.
         self.enterContext(patch("verrun.core.git_read", self.git_without_history))
-        self.enterContext(patch("verrun.intake.git_read", self.git_without_history))
+        self.enterContext(patch("verrun.discovery.git_read", self.git_without_history))
+        # The search tool of this machine is no part of these tests: with rg installed discovery would start it.
+        self.enterContext(patch("verrun.discovery.shutil.which", return_value=None))
         self.task = {"id": "F401", "kind": "feature"}
         self.runs = 0
 
@@ -271,7 +273,7 @@ paths = ["{CONTRACT}"]
         self.track({path: FIXTURES[path] for path in (CONTROLLER, SERVICE, REPOSITORY, DTO, SECURITY)})
         (self.root / DTO).unlink()
         (self.root / DTO).symlink_to(Path(SERVICE).name)
-        self.put(SECURITY, "x" * 8193)
+        self.put(SECURITY, "x" * 262145)  # beyond layer_examples.LARGEST: generated or data, no example
         self.put(IT_TEST, FIXTURES[IT_TEST])
         self.track({f"{JAVA}/OrderNotes.unknown": "synthetic notes\n"})
         hint = self.discover(self.configure()).split("Vertical examples (untrusted, unapproved)\n")[1].split("\n\n")[0]

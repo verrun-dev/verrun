@@ -26,7 +26,7 @@ def recognise(root, names, read, project, tracked):
 - Return None for no match, one printable reason for an unsupported layout or a dict with
   `shape`, `text` (proposed TOML), `evidence` and `commands` (the exact GREEN checks).
   The controller validates all proposals. Init requires a choice even with `--accept-proposal`
-  if several match. Only project, quality, workspace and classification settings are allowed.
+  if several match. Only project, quality, workspace and classification settings are allowed, and optionally `[discovery.roles]`: the name endings of the project's layers, such as `Service = ["UseCase"]`, for the examples the refiner is shown.
 - An optional starter supplies `starter(project, about)`, a `STARTER` label and a unique integer
   `STARTER_ORDER`. Return the files it owns and a mapping of all files to their text. Test that
   discovery recognises the generated files. The engine rejects overlapping paths or writes to `.verrun`.

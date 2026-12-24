@@ -95,7 +95,7 @@ class ContractTest(unittest.TestCase):
 
     def test_discovery_offers_a_bounded_outline_and_explicit_scope_grants_editing(self):
         cfg = self.config("authoritative_editable")
-        with patch("verrun.intake.git_read", return_value=b""):
+        with patch("verrun.discovery.git_read", return_value=b""):
             paths, evidence = discovery(self.root, cfg, {"id": "F001"}, "Update widgets")
         self.assertIn(PATH, paths)
         self.assertIn("GET", evidence)

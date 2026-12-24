@@ -4,6 +4,28 @@
 
 - `--requires-source` accepts a new block of release notes in a controller-added changelog while preserving every approved byte and file mode. Explicit changelogs and older approvals stay exact. Renew open baseline approvals after upgrading.
 
+- `init` asks up to five short questions before it drafts `README.md` and `AGENTS.md` in a repository with no source or test file: what the project should solve, how it is used, its technology, its services and the rules for agents. Enter skips a question, the answers go into that one model call as the owner's statements and are saved nowhere, and a repository with source code is asked nothing new.
+- The refiner's note for a request that asks for a migration in a project without `[[quality.migrations]]` names what the engine stops under `src/main/resources/db/` (a Liquibase changelog, an SQL file that a changelog includes, a Flyway migration) and no longer says that every migration file is refused.
+- The layer examples for the refiner name the feature whose layers bear the request word most exactly, and no longer a short or common word: `default`, `a` and `in` are no features. A test named in front (`test_order_service.py`) is a unit test example, and a declared ending also counts after an abbreviation (`OrderDBGateway`). The note on database migrations is given when the request says migration, Flyway or Liquibase, not when it names `CHANGELOG.md`; file names that look like migrations stand in a list of their own, tracked files only. Renew open baseline approvals after upgrading.
+
+- The explanation of a failed check no longer calls a script missing that a prepare step or the build writes, looks for a `{module}` script in every module, and names the JDK of `[quality.red]` also when `require_all_java_versions` is false.
+
+- A lessons file that cannot be read is explained by the check the reader stopped at: the schema version, an entry that is no table, an invalid ID or two entries with one ID. Completion no longer says of a lesson that its files are gone when the task used it or added the file.
+
+- Refinement discovery ranks by the module the request names (`modules` in `[quality]`, else the top folder), then by feature words in the file name, then by links: a folder called `service` or `provider` no longer puts every file in it first, and a layer word of the request no longer makes every file of that layer a match. An import counts as stated only when the whole package path agrees with one file or the line gives a relative path, so `import logging` and `java.util.List` are no links to project files. A file the request names by a feature word always stands in the evidence: among the eight paths, the linked files or a list of its own. A file name that cannot be printed takes no part, a changed line can no longer write a block of its own into the evidence, and paths of up to 200 bytes are listed (the limit was 128). Renew open baseline approvals after upgrading.
+
+- A technology module can propose `[discovery.roles]` at `init`, so a project whose layers have names of their own gets them without hand editing. The table is checked like one a person writes. Renew open baseline approvals after upgrading.
+
+- A project can declare its own layer names for the refiner's examples in `[discovery.roles]`, such as `Service = ["UseCase"]`. A test role is given only to a test file and a layer role only to other files, Liquibase changelogs and registered migration locations count as migrations, and a request that asks for a migration is told which `[[quality.migrations]]` layout is registered, or that none is. Renew open baseline approvals after upgrading.
+
+- A failed check before the first model call names what the setup lacks: the missing program, script, JDK, module folder or migration master file, which command needs it, where Verrun looked and what to do.
+
+- The refiner gets a repository lesson about a file that discovery names only as a lead: a layer example, a linked file, another matching test or a co-change hint. Lessons of the same top folder are ordered by the nearest folder, a lesson whose files are all gone is no longer shown, and an invalid `.verrun/lessons.toml` is reported with the entry and the check that stopped it.
+
+- Refinement discovery follows imports and names from the files that match the request: a service, controller or test with no request word in its name is offered when it is linked to one that has. A module the request names comes first, a task ID is no search word, and further linked files are listed as unapproved leads that say whether the link is an import or a name match. Half of those lines are kept for tests, and the excerpt of one file is bounded. Renew open baseline approvals after upgrading.
+
+- Refinement shows layer examples for a feature that two of controller, service and repository share, also when a name holds a technology word such as `OrderJpaRepository`, and names the layers the project lacks. The module the request names comes first, and a large file is named with its size instead of being left out. Renew open baseline approvals after upgrading.
+
 - Pin an integration check to an exact PostgreSQL version. Liquibase checks catch conflicting database requirements and unsupported MERGE statements for literal Maven targets. Renew open baseline approvals after upgrading.
 
 - Maven and Gradle setup can propose a module-local Liquibase location from a literal Spring change-log setting and a matching XML root. Review the integration reports separately.

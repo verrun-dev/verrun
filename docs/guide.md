@@ -160,6 +160,27 @@ Describe the full use case, including error handling, existing contracts and aff
 
 When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
 
+### What the refiner is shown about your code
+
+Before the refiner is called, Verrun looks for the files a request is about and gives it the result as evidence. None of it grants access: the scope is what the refiner proposes, the engine validates and you approve.
+
+- **Eight paths with excerpts.** A file is a candidate when its name holds a word of the request, or when it is linked to such a file: it imports or names it, or is imported or named by it, up to two steps away. The module the request names comes first, so classes of the same name in another module take no place: a module is an entry of `modules` in `[quality]`, else the top folder. Then come the files a feature word names, those that also hold a layer word of the request (`service`, `repository`) first, then the linked files. A file that only a layer word names is one of many and ranks with the linked files. Up to four places go to tests: two to tests that name a chosen file, the others to tests ranked by the request words they hold.
+- **Linked files to inspect.** Up to ten further files with the reason, up to half of them tests. `imports X` and `imported by X` are stated on an import line: every package or folder name on the line agrees with the path of one file, or the line gives a path from the importing file. `names X` and `named by X` are a name match only, also when an import line agrees with a path in part, as `java.util.List` beside a `util/List` of the project. A file name that cannot be printed takes no part, and a path over 200 bytes stands in no list.
+- **Other files named by request words.** The files whose names hold a feature word of the request and that got neither one of the eight places nor a line among the linked files, at most eight: no file the request names is left out.
+- **Vertical examples.** One file per layer (controller, service, repository, entity or DTO, security, OpenAPI, migration, unit and integration tests) of the feature the request names, when at least two of controller, service and repository share a word of three letters or more in one module. Among several such words the one whose layers bear it most exactly is the feature: `OrderService` and `OrderController` before three unrelated `Default…` classes. Layers the project lacks are listed as missing. A file over the usual example size is named with its size.
+- **Project setup this request touches.** When the request asks for a database migration (it says migration, migrering, Flyway or Liquibase; naming `CHANGELOG.md` or migrating from one library to another is no such request): the registered `[[quality.migrations]]` layouts, or that none is registered. In that case the note names what stops with `CONFIGURATION_REQUIRED` under `src/main/resources/db/` (a Liquibase changelog, an SQL file that a changelog includes, a Flyway migration) and says that no other file is checked as a migration. With none registered, up to three tracked files that look like migrations are named in a list of their own, marked as untrusted names.
+
+A project whose layers have other names can declare the endings, in addition to the built-in ones:
+
+```toml
+[discovery.roles]
+Controller = ["Endpoint", "Resource"]
+Service = ["UseCase"]
+Repository = ["Gateway"]
+```
+
+The roles are `Controller`, `Service`, `Repository`, `Entity/DTO`, `Security`, `Unit tests` and `Integration tests`. An ending counts as a whole word at the end of the file name, also after an abbreviation as in `OrderDBGateway`. A test file named in front, as `test_order_service.py` or `TestOrderService`, is a unit test of what follows. A test role is given only to a test file and a layer role only to a file that is not one, as `[classification]` says. The table changes which files are named as examples and nothing else, so it is not part of what an approval binds.
+
 ### Refactoring without changing behaviour
 
 For `verrun new refactor "..." --auto`, describe what must stay the same. A specification with `verification = "preserve"` skips the failing RED stage. Optional additive characterisation tests must run and pass against the original source before implementation. Full GREEN must retain the baseline test inventory and pass the added tests too. If the refactor deliberately changes an interface or business rule, describe the new result explicitly. Choose RED for a reproducible failure, or GREEN when the tests need a new declaration. Both routes allow exact approved `test_updates` on Standard.
@@ -169,6 +190,8 @@ For a transfer larger than 16,000 characters, the writer can use `op = "move_blo
 ### Repository lessons
 
 The refiner, planner, tester, developer and reviewers receive relevant lessons from `.verrun/lessons.toml` by role and file path. Each selection is limited to five lessons and 1,024 bytes.
+
+Lessons about the files of the task come first. For the refiner, which has no approved files yet, the files refinement discovery suggests count as the task, and the files it only names as leads (layer examples, linked files, other matching tests and Git co-change hints) come next. A lesson that only shares the top folder follows, nearest folder first. A lesson of which no named file is left in the source is not shown unless the task is about one of its paths, and completion names it so you can retire it.
 
 After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
@@ -474,6 +497,8 @@ Before the first model call of a task, `verrun new` and `verrun refine` print on
 
 The check before the first call runs by default when standard input and standard output are both a terminal, the project configures checks, and the task is not a documentation task. Verrun then prints `[CHECK] Checking the project before the first model call. --no-check skips it.` and runs the checks once; `--no-check` skips the check and is remembered for the task. A passed record of `verrun check` for this exact source and setup is trusted, so no check runs. In a pipe, a script or CI, nothing is checked unless you ask with `--check`, which works everywhere. A failed check stops before any model is called.
 
+When that check fails, Verrun also says what the configured commands lack, found without running a build: a program that is not on `PATH`, a script that `[workspace]` does not select or that is not executable, a JDK a check or `[quality.red]` names (with `require_all_java_versions = false` only the one `[quality.red]` names), a module folder without source files, and a migration master file that is not listed. Each line says what is missing, which command needs it, where Verrun looked and what to do.
+
 ## Starting in a repository: init
 
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
@@ -528,7 +553,7 @@ Once HEAD exists, a passing check can record readiness for this source and setup
 
 ### Documentation and setup
 
-When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself or request one model call to draft both missing documents. Init shows the provider, model, files to send and subscription use before asking for that call. Review the drafts before saving. A document written in the meantime is kept. An unsaved draft can be reused while the repository is unchanged. Ctrl-C during the call stops the provider. A later call needs a fresh yes.
+When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself or request one model call to draft both missing documents. Init shows the provider, model, files to send and subscription use before asking for that call. In a repository with no source or test file yet, init first asks up to five short questions that the files cannot answer: what the project should solve and for whom, how it will be used, its language and build tool, its database or external services, and what a coding agent must always or never do. Press Enter to skip one. A question is left out when its document already exists or a build file answers it. The answers go into that one call, marked as the owner's statements, and are saved nowhere; one that looks like a credential is left out. Review the drafts before saving. A document written in the meantime is kept. An unsaved draft can be reused while the repository is unchanged. Ctrl-C during the call stops the provider. A later call needs a fresh yes.
 
 You can continue to setup with documents outstanding. Press Enter at `Continue to setup now?` or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
 

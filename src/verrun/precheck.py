@@ -6,9 +6,9 @@ record never replaces a GREEN, a RED or an approval, and a failed record is neve
 """
 import subprocess
 
-from . import check, readiness
+from . import check, readiness, setup_check
 from .cli import cli
-from .core import VerrunError, git_read
+from .core import VerrunError, enumerate_source, git_read
 
 DOCUMENTATION = ("docs", "documentation")  # the kind is called docs
 EMPTY_GROUP = ("no report matched", "the reports ran no test")
@@ -52,6 +52,21 @@ def failed_lines(found):
     return lines
 
 
+def setup_problems(root, cfg, quality=None):
+    """What the configured commands lack on this machine or in this repository, found without a build.
+
+    The gate says it when the checks fail, and does not stop a task on it alone. Checks that run in a sandbox
+    have a command path of their own, so the programs and JDKs of this shell say nothing about them."""
+    try:
+        names, _ = enumerate_source(root, cfg)
+        if quality is not None and getattr(getattr(quality, "execution", None), "isolated", False):
+            return setup_check.problems(root, cfg, names, which=lambda program: program, runtimes=lambda *_: {
+                version: True for version in cfg["quality"].get("java_versions", [])})
+        return setup_check.problems(root, cfg, names)
+    except (VerrunError, OSError, subprocess.SubprocessError):
+        return []  # an explanation that cannot be given never hides the failure it would explain
+
+
 def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=None):
     """True to go on to the refiner. False after saying why not: the task stays registered and unrefined.
 
@@ -68,7 +83,8 @@ def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=
         say(f"[CHECK] Project checks pass on the source · {round(found['seconds'])} s · no model was called yet")
         return True
     next_step = f"{cli()} init --review-checks" if empty_group(found) else f"{cli()} check"
-    say("\n".join([*failed_lines(found), "",
+    # A check that cannot start says little. What this machine or repository lacks is known without a build.
+    say("\n".join([*failed_lines(found), *setup_check.described(setup_problems(root, cfg, quality)), "",
                    "[VERRUN] BLOCKED · The project's checks fail before this change. No model was called.",
                    f"Next: {next_step}",
                    f"To work on the failure itself: {cli()} refine {task_id} --no-check"]))
