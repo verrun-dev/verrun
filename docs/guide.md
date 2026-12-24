@@ -154,6 +154,14 @@ If GREEN passed and a final review reached the correction limit, run `verrun res
 choose one additional correction. Enter leaves the task stopped. A yes counts as a personal intervention.
 Normal call limits, GREEN and independent review still apply. This option does not extend RED or plan limits.
 
+When an extra batch of calls exceeds the automatic budget at a terminal, you can enter a new
+total covering the calls already made, reserved and requested. Enter alone leaves the task paused.
+The limit belongs to this command. Other stops can still require a separate resume.
+In status JSON and the IDE status reply, `status_version` is 1. `stop_code` identifies the reason
+(for example `call_limit`, `scope_extension` or `correction_limit`) or is null. Read `stopped` for
+the explanation and `next` for the recommended action, with the preferred command first.
+Replace the placeholder N in a budget command with your chosen total before running it.
+
 ### Scope extensions and large features
 
 Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.

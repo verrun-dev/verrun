@@ -419,10 +419,9 @@ def following(flow, attention):
             # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
             return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
                     "commands": [command(flow, "refine", live=True)]}
-        if stage == "PAUSED" and data.get(REFUSED_BATCH):
-            stop = budget_stop(flow, stopped_reason(data) or "", flow.calls_made())
-            if stop and stop.cap is not None:
-                return {"text": stop.explanation(), "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
+        if stage == "PAUSED":
+            if step := budget_action(flow, stopped_reason(data), flow.calls_made()):
+                return step
         if limit_stop(data):
             return limit_next(flow)
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
@@ -540,6 +539,25 @@ def delivery_lookup(flow):
         return None
 
 
+def stop_code(data, attention, approval, following):
+    """Stable reason for clients. Keep the explanatory text and alternatives separately."""
+    if is_drift(data, attention):
+        return "baseline_changed"
+    if data.get("pending_scope"):
+        return "scope_extension"
+    if attention:
+        return "attention"
+    if limit_stop(data):
+        return "correction_limit" if not stopped_reason(data).startswith("Plan") else "plan_limit"
+    if following.get("requires_limit"):
+        return "call_limit"
+    if approval:
+        return "approval"
+    if data["stage"] in INTERRUPTED:
+        return data["stage"].lower()
+    return None
+
+
 def status(flow, attention=None, *, settled=False):
     """Everything the status view says, as data. The text view and --json both come from this.
     Only the status command passes settled: a cancelled task then waits for no approval and is not working.
@@ -560,7 +578,10 @@ def status(flow, attention=None, *, settled=False):
                  if timing["activity"] == "working" and not attention else next_step(flow, attention))
     if cancelled and timing["activity"] == "working":
         timing = {**timing, "activity": "cancelled"}
+    waiting = approval or timing["approval"]
     return {
+        "status_version": 1,
+        "stop_code": stop_code(data, attention, waiting, following),
         "id": flow.task["id"],
         "title": printable(task_title(flow.root, flow.task, data)),
         "kind": flow.task.get("kind"),
@@ -586,7 +607,7 @@ def status(flow, attention=None, *, settled=False):
         "quota": latest_quota(data.get("runs", [])),
         "stopped": printable(stopped_reason(data, attention)),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
-        "needs_approval": approval or timing["approval"],
+        "needs_approval": waiting,
         "next": following,
         "tests_before_implementation": tests_first_status(data),
         **({"derived_files": {"writer": [path for path in sorted(data.get("edits") or {}) if path not in data["derived"]],
@@ -753,6 +774,13 @@ def over_limit(flow, reason, total):
     return (stop.used, stop.needed) if stop else None
 
 
+def budget_action(flow, reason, total):
+    stop = budget_stop(flow, reason or "", total)
+    if stop:
+        return {"text": stop.explanation(), "requires_limit": True,
+                "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
+
+
 def budget_stop(flow, reason, total):
     limit = (flow.data.get("autonomy") or {}).get("limit")
     batch = flow.data.get(REFUSED_BATCH)
@@ -781,7 +809,7 @@ def safe_text(flow):
 
 def stop_block(flow, info, setup=None):
     """The last block of a stop: rows of (label, sentences, commands, tone). None unless the task is blocked,
-    failed, paused or waits for the owner. The next step is the one of the status, except for a used-up --max-calls."""
+    failed, paused or waits for the owner. Use the action returned to the other clients."""
     stage, waiting = info["stage"], None if setup else info.get("needs_approval")
     if stage in {"COMPLETED", "CANCELLED"} or not (setup or stage in {"BLOCKED", "FAILED", "PAUSED"} or waiting):
         return None
@@ -791,11 +819,11 @@ def stop_block(flow, info, setup=None):
         shown = "You interrupted the run; the checkpoint is saved"
     following = ({"text": "Give this project your consent, then continue.",
                   "commands": [f"{cli()} setup", one_line(setup[1])]} if setup else info["next"])
+    if stage == "PAUSED" and not setup and "status_version" not in info:
+        following = budget_action(flow, reason, info["model_calls"]["total"]) or following
     text, commands = following["text"], list(following["commands"])
-    if stage == "PAUSED" and not setup and (stop := budget_stop(flow, reason or "", info["model_calls"]["total"])):
-        text = stop.explanation()
-        # Not a command to copy as it is: the limit in force is used up, and the engine never proposes a higher one.
-        commands = ["Type " + command(flow, "resume", "--auto", "--max-calls", "N")]
+    if following.get("requires_limit"):
+        commands[0] = "Type " + commands[0]
     first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
     return [(first[0], [f"{info['id']} · {shown}"], [], first[1]),
             ("SAFE", [safe_text(flow)], [], BOLD),
@@ -885,7 +913,9 @@ def status_text(info, detail=None, *, full=False, colour=False):
         pairs.append(("Approve", f"the {info['needs_approval']}"
                       + ("" if info["needs_approval"] == "new baseline" else " are waiting for you"
                          if info["needs_approval"] == "extra model calls" else " is waiting for you")))
-    pairs.append(("Next", [info["next"]["text"], *info["next"]["commands"]]))
+    step = info["next"]
+    commands = ["Type " + cmd for cmd in step["commands"]] if step.get("requires_limit") else step["commands"]
+    pairs.append(("Next", [step["text"], *commands]))
     if detail:
         pairs.append(("Stage", info["stage"] + (f" (resumes {info['resume_stage']})" if info["resume_stage"] else "")))
         pairs.append(("Source", f"{detail['commit'] or 'pending'} / {detail['source_fingerprint'] or 'pending'}"))

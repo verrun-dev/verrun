@@ -341,6 +341,14 @@ class ModelCallLimitTest(StopBlock):
             self.assertIn(f"It needs {needed} more.", text, f"{MARK} the calls the task waits for: {text}")
         self.assertNotRegex("\n".join(labels["NEXT"]), r"--max-calls \d", f"{MARK} no number is suggested")
 
+    def test_budget_next_is_shared_by_json_and_terminal(self):
+        self.limited()
+        info = json.loads(self.status("--json"))["tasks"][0]
+        self.assertEqual((info["status_version"], info["stop_code"]), (1, "call_limit"))
+        _, labels = self.block(self.status())
+        self.assertEqual(info["next"]["commands"], self.commands(labels))
+        self.assertIn(info["next"]["text"], self.sentences(labels, "NEXT"))
+
     def test_the_resume_that_reaches_the_limit_ends_with_the_block(self):
         output = self.limited()
         self.assertIn("To continue, run the command above with a higher --max-calls than 3.", output,

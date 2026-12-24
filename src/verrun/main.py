@@ -283,6 +283,27 @@ class Auto:
         """Whether `calls` model calls beyond the approved ones get this run's yes. Nothing is said or changed."""
         return self.within(flow, extra=calls)
 
+    def extend_budget(self, flow, extra):
+        """Let the owner fund a specific live batch without restarting the command."""
+        if not self.person or not at_terminal():
+            return False
+        required = calls_ahead(flow) + extra
+        binding = flow.binding(diff=True)
+        try:
+            answer = terminal_answer(
+                f"{flow.task['id']} · This round needs a total of {required} calls including reservations. "
+                f"Enter a new total limit (current {self.budget(flow)}) or press Enter to pause: ").strip()
+        except Blocked:
+            return False
+        if not answer.isascii() or not answer.isdecimal() or len(answer) > 9 or int(answer) < required:
+            return False
+        flow.prepare(write=False)
+        require(binding == flow.binding(diff=True) and required == calls_ahead(flow) + extra,
+                "The candidate or call count changed during confirmation")
+        self.limit = flow.call_limit = int(answer)
+        flow.note_limit()
+        return True
+
     def more(self, flow):
         """Approve a complete batch only when it fits the agreed budget."""
         def answer(calls, reason, approved):
@@ -290,7 +311,7 @@ class Auto:
             rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.budget(flow)}"
             progress.say(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
                          f"{approved} approved · {rule} · why: {reason}")
-            return allowed
+            return allowed or self.extend_budget(flow, len(calls))
         return answer
 
 

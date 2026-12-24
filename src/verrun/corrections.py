@@ -92,7 +92,8 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         elif flow.calls_made() + calls > flow.call_limit:
             save_refusal(flow, calls, flow.calls_made())
             first = str(source or reason).splitlines()
-            flow.spend(extra, first[0][:200] if first and first[0] else None)  # refused: the round does not fit
+            # Reserve the extra calls. The writer counts its start when it is actually invoked.
+            flow.spend(extra, first[0][:200] if first and first[0] else None, reserve=True)
             flow.keep_round(calls, found)  # a yes to a writer whose round does not fit still starts nothing
     flow.data.pop(REFUSED_BATCH, None)  # a correction that goes on is not refused, whatever asked for it
     note = None
