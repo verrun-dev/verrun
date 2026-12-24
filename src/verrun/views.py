@@ -25,7 +25,8 @@ from .quality import red_command, required
 from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
 from .metrics import benchmark, benchmark_lines, checkout_quota, exhausted, latest_quota, stop_reason
 from .timing import read_timing
-from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings, test_writer_first
+from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requires_cross_provider,
+                       test_writer_first)
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -489,6 +490,33 @@ def writer_retry_step(flow):
     return {"text": text, "commands": [command(flow, "resume", "--retry-agent", live=True)]}
 
 
+def quota_returned(quota, failed_at, now):
+    """A refusal without a known reset needs newer positive evidence before suggesting another call."""
+    observed = quota.get("observed_at") or ""
+    if quota.get("status") == "allowed":
+        return observed > failed_at
+    reset = quota.get("resets_at")
+    return quota.get("status") == "rejected" and bool(reset) and reset <= now and observed >= failed_at
+
+
+def independent_quota_advice(flow, latest, spent, now):
+    """Keep the configured roles. A refusal before the call names the provider in the stop event."""
+    label = stopped_reason(flow.data).removesuffix(": quota")
+    before_call = label in flow.cfg["providers"]
+    name = label if before_call else spent.get("provider")
+    quota = latest.get(name, {})
+    failed_at = "" if before_call else spent.get("finished_at") or ""
+    reason = "This pipeline requires cross-provider review. Keep the configured providers."
+    if reset := exhausted(quota, now):
+        advice = f"Wait until {epoch(reset)}, then check status again."
+    elif quota_returned(quota, failed_at, now):
+        return {"text": f"{reason} The reported limit has lifted. Resume with the current roles.",
+                "commands": [command(flow, "resume", live=True)]}
+    else:
+        advice = "Wait for quota to return. Check the provider before resuming with the current roles."
+    return {"text": f"{reason} {advice}", "commands": [command(flow, "status")]}
+
+
 def quota_advice(flow):
     """An earlier refusal may be from a different task, even before this task made a call."""
     runs = flow.data.get("runs", [])
@@ -496,19 +524,16 @@ def quota_advice(flow):
                 key=lambda run: run.get("finished_at", ""), default={})
     latest = checkout_quota(flow.state.directory.parent)
     now = int(time.time())
+    if requires_cross_provider(flow.cfg, flow.pipeline):
+        return independent_quota_advice(flow, latest, spent, now)
     available, resets = [], []
     for name in sorted(flow.cfg["providers"]):
         quota = latest.get(name, {})
         if lifts := exhausted(quota, now):
             resets.append(lifts)
             continue
-        # A failed call can lack a reset time. Do not suggest that same provider without new evidence.
-        if name == spent.get("provider"):
-            observed, failed = quota.get("observed_at") or "", spent.get("finished_at") or ""
-            renewed = quota.get("status") == "allowed" and observed > failed
-            expired = quota.get("status") == "rejected" and quota.get("resets_at") and observed >= failed
-            if not (renewed or expired):
-                continue
+        if name == spent.get("provider") and not quota_returned(quota, spent.get("finished_at") or "", now):
+            continue
         available.append(name)
     if available:
         return {"text": "The provider ran out of quota. Continue on a signed-in provider with available quota.",

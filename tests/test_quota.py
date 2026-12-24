@@ -104,6 +104,7 @@ class TaskTest(resilience.Fixture):
         self.assertIn("from its call at 20", line, "an old figure says how old it is")
 
     def test_a_provider_that_said_it_refuses_calls_is_not_called_again_before_its_reset(self):
+        self.session_mode()  # This case expects a legal switch for all remaining roles.
         lifts = int(time.time()) + 2 * HOUR
         self.providers.reports["refine"] = event(status="rejected", five=1.0, lifts=lifts)
         self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
@@ -122,6 +123,25 @@ class TaskTest(resilience.Fixture):
         self.assertEqual(stopped_on, [], "no call was started on the provider that refuses calls")
         later = len(list((self.root / ".verrun/local/F001").glob("*/result.json")))
         self.assertEqual(later - made, len(self.providers.seen) - 1, "only calls that started are recorded")
+
+    def test_provider_independence_keeps_the_roles_after_a_refusal(self):
+        lifts = int(time.time()) + 2 * HOUR
+        self.providers.reports["refine"] = event(status="rejected", five=1.0, lifts=lifts)
+        self.assertEqual(self.cli("new", "bug", "Keep path encoding stable")[0], 0)
+        self.assertEqual(self.cli("refine", "F001")[0], 0)
+        code, output = self.cli("run", "F001")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.state()["stage"], "BLOCKED")
+        before, calls = self.state(), list(self.providers.seen)
+        self.assertNotIn("provider_override", before)
+        self.assertFalse([p for _, p, _ in calls[1:] if p == "codex"])
+        for text in (output, self.cli("status", "F001")[1]):
+            self.assertIn("cross-provider review", text)
+            self.assertIn(views.epoch(lifts), text)
+            self.assertIn("./verrun status F001", text)
+            self.assertNotIn("--provider", text)
+        self.assertEqual(self.providers.seen, calls)
+        self.assertEqual(self.state(), before)
 
     def test_a_reset_that_has_passed_lets_the_task_go_on(self):
         self.providers.reports["refine"] = event(status="rejected", lifts=int(time.time()) - 60)

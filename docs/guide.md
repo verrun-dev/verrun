@@ -886,7 +886,12 @@ The consent is your statement, not something Verrun can verify. A program cannot
 
 ## When a provider runs out of quota
 
-Verrun saves the checkpoint, stays on subscription usage and prints the command to continue:
+Verrun saves the checkpoint and stays on subscription usage. With cross-provider review, the remaining
+writers and reviewers must keep separate providers. Status shows when to check again if the provider
+reported a reset. Once the limit has lifted, resume with the configured roles using `verrun resume F001`.
+
+With session-based review, status can suggest another provider. It checks quota reports from all tasks
+and suggestions in the checkout. For example, if Claude is available:
 
 ```sh
 verrun resume F001 --provider claude

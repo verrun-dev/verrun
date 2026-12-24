@@ -202,6 +202,11 @@ def read_agents(root):
     return {"text": data[:AGENTS_LIMIT].decode("utf-8", errors="ignore") if cut else text, "cut": cut}
 
 
+def requires_cross_provider(cfg, pipeline):
+    """A task-wide override assigns every remaining writer and reviewer to the same provider."""
+    return cfg["pipelines"][pipeline].get("independence", "provider") == "provider"
+
+
 def require_quota(local, model):
     """Stop before a call the provider has said it will refuse.
 
@@ -360,8 +365,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         require(choice["provider"] in self.cfg["providers"]
                 and valid_model(choice["provider"], choice["model"] or "default"), "Invalid provider or model")
         previous, self.data["provider_override"] = current, choice
-        pipeline = self.cfg["pipelines"][self.pipeline]
-        if pipeline.get("independence", "provider") == "provider":
+        if requires_cross_provider(self.cfg, self.pipeline):
             reviewers = {"architect", "code_reviewer"} | ({"security_reviewer"} if self.security_review() else set())
             if not cross_provider({role: self.model_for(role)["provider"] for role in STAGE_ROLES}, reviewers):
                 if previous:

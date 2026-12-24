@@ -30,7 +30,9 @@ class QuotaAdvice(unittest.TestCase):
         spent = {"provider": "claude", "failure_kind": "quota", "finished_at": STOPPED}
         self.flow = SimpleNamespace(
             state=SimpleNamespace(directory=self.local / "F001"),
-            cfg={"providers": {"claude": {}, "codex": {}}},
+            pipeline="standard",
+            cfg={"providers": {"claude": {}, "codex": {}},
+                 "pipelines": {"standard": {"independence": "session"}}},
             task={"id": "F001"},
             data={"stage": "BLOCKED", "runs": [spent],
                   "events": [{"from": "RUN", "to": "BLOCKED", "note": "The writer's call failed: quota"}]})
