@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognising a Python project with unittest stops reading test files at the first one that uses unittest, and the evidence names that file instead of saying that every test file imports unittest.
+
 - If the refiner marks a task ready without naming any implementation files, Verrun asks once more within the call limit. This shares the single retry for title and section errors.
 
 - The proposed `verrun.toml` for a Python project with several unittest files now says, in a comment above the UNITTEST command, how to add `"--jobs", "0"` for a parallel GREEN when the test files are independent. The proposed command itself is unchanged.

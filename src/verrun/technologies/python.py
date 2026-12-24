@@ -77,9 +77,15 @@ def recognise(root, names, read, project, tracked):
     if len(folders) != 1 or any("/" not in name for name in tests):
         return "its Python tests are not in one folder at the top of the repository"
     folder = folders[0]
-    texts = [read(name) or "" for name in tests[:20]]
-    if not any(_uses_unittest(text) for text in texts):
-        if any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts):
+    found, pytest_seen = None, False
+    for name in tests[:20]:  # a sample, read in order: the first file that uses unittest settles it
+        text = read(name) or ""
+        if _uses_unittest(text):
+            found = name
+            break
+        pytest_seen = pytest_seen or bool(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M))
+    if found is None:
+        if pytest_seen:
             return "its tests use pytest and need a pytest configuration"
         return "its Python tests show no unittest runner or test case"
     sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")
@@ -105,7 +111,9 @@ def recognise(root, names, read, project, tracked):
         "[workspace]", f"files = {array(existing(root, (*ROOT_FILES[:1], *PYTHON_BUILD_FILES, *ROOT_FILES[1:])))}",
         f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
         *classification(root, [".py"], production, [folder])]
-    evidence = [f"{len(tests)} test file{'s' * (len(tests) > 1)} in {folder}/ that import unittest, such as {tests[0]}",
+    counted = (f"1 test file in {folder}/ that import unittest, such as {found}" if len(tests) == 1
+               else f"{len(tests)} test files in {folder}/: unittest is used in {found}")
+    evidence = [counted,
                 f"Python source in {', '.join(top + '/' for top in production)}: imported with --path {path}",
                 "the engine's own unittest runner writes the JUnit XML reports to build/, which Git must ignore"]
     if parallel:
