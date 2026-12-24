@@ -3,7 +3,7 @@ import ast
 import re
 
 from verrun.proposal_common import ROOT_FILES, starter_documents
-from verrun.technologies._python import imports, parse
+from verrun.technologies._python import imports, parse, test_layout
 from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
@@ -74,6 +74,9 @@ def recognise(root, names, read, project, tracked):
     tests = named + [name for name in names if OTHER_TEST_NAME.fullmatch(name)]  # Keep the existing sample first.
     if not tests:
         return None
+    tests, source_notes = test_layout(tests, read, tracked)
+    if not tests:
+        return "the Python test layout is ambiguous. Check test-like filenames under src/ before choosing a test folder"
     folders = sorted({name.split("/")[0] for name in tests if "/" in name})
     if len(folders) != 1 or any("/" not in name for name in tests):
         return "its Python tests are not in one folder at the top of the repository"
@@ -89,7 +92,7 @@ def recognise(root, names, read, project, tracked):
             break
         pytest_seen = pytest_seen or ("pytest" in text and imports(tree, "pytest"))
     if found is None:
-        if not named:
+        if OTHER_TEST_NAME.fullmatch(tests[0]):
             return None
         if pytest_seen:
             return "its tests use pytest and need a pytest configuration"
@@ -111,6 +114,7 @@ def recognise(root, names, read, project, tracked):
     evidence = [counted,
                 f"Python source in {', '.join(top + '/' for top in production)}: imported with --path {path}",
                 "the engine's own unittest runner writes the JUnit XML reports to build/, which Git must ignore"]
+    evidence.extend(source_notes)
     if parallel:
         evidence.append(PARALLEL_EVIDENCE)
     return propose(PythonProject(

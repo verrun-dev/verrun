@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python init and check reviews can recognise ordinary source modules with test filenames under `src/` and list them in the proposal evidence. Check reviews guard against moving accepted tests into production code.
+
 - Quota recovery advice keeps writers and reviewers on separate providers when the pipeline requires it. Session-based pipelines can still suggest a provider switch.
 
 - Task status explains changes to the source, specification and rules and counts affected files before suggesting whether to keep the saved scope.

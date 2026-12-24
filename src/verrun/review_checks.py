@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from typing import NamedTuple
 
-from . import initialize, ui, verification_coverage
+from . import classification, initialize, ui, verification_coverage
 from .cli import cli
 from .core import atomic_write
 
@@ -256,6 +256,20 @@ def today_of(root, accepted=None, *, ask=None, as_json=False, out=print):
     return ("ambiguous", f"multiple build configurations match ({shapes})", matches)
 
 
+def reclassifies_tests(root, accepted, proposed):
+    """An inference about project layout must never turn an accepted test into production code."""
+    old, new = (dig(doc, "classification") for doc in (accepted, proposed))
+    if all(old.get(key) == new.get(key) for key in ("test_directories", "test_patterns")):
+        return False
+    try:
+        before = classification.file_rules(old)
+        after = classification.file_rules(new)
+    except ValueError:
+        return True  # cannot rule out losing tests
+    return any(before.category(name) == "test" and after.category(name) == "production"
+               for name in initialize.tracked(root))
+
+
 def open_tasks(root, cfg):
     """The IDs of the tasks that are not finished: they need verrun approve ID --baseline once after a change."""
     local = root / cfg["verrun"]["local_directory"]
@@ -387,6 +401,8 @@ def _review(root, engine, ask, as_json, out):
     downgrade = coverage.setup_problem(proposed_checks)
     if removes_integration_reports(accepted_checks, proposed_checks):
         downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
+    if not downgrade and reclassifies_tests(root, accepted, todays):
+        downgrade = "Today's proposal could reclassify accepted tests as production code"
     if downgrade:
         message = downgrade + ". Review the build and report configuration by hand."
         out(json.dumps({"proposal": None, "reason": message, "differences": [],

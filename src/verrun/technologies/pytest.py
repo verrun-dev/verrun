@@ -5,7 +5,7 @@ import re
 import tomllib
 
 from verrun.proposal_common import ROOT_FILES, starter_documents
-from verrun.technologies._python import imports, parse
+from verrun.technologies._python import imports, parse, test_layout
 from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
@@ -78,8 +78,10 @@ def _settings(names, read):
             found = []
         found = [table for table in found if isinstance(table, (dict, configparser.SectionProxy))]
         if found or name in ALWAYS_SELECTS:
-            return True, bool(found and "pythonpath" in found[0])
-    return False, False
+            options = found[0] if found else {}
+            collection = {"python_files", "python_functions", "python_classes", "testpaths", "addopts"}
+            return True, "pythonpath" in options, bool(collection.intersection(options))
+    return False, False, False
 
 
 def recognise(root, names, read, project, tracked):
@@ -89,7 +91,10 @@ def recognise(root, names, read, project, tracked):
     settings = _settings(names, read)
     if settings is None:
         return "pyproject.toml mixes [tool.pytest] settings with [tool.pytest.ini_options]. Choose one format"
-    declared, pythonpath = settings
+    declared, pythonpath, custom = settings
+    tests, source_notes = test_layout(tests, read, tracked, custom_collection=custom)
+    if not tests:
+        return "the pytest layout is ambiguous. Check test-like filenames under src/ and collection settings"
     functions = False
     if not declared:  # the settings did not choose pytest: sample the tests, and stop at the first import
         for name in tests[:20]:
@@ -123,4 +128,5 @@ def recognise(root, names, read, project, tracked):
         selector_kind="file_path", suite="the exact repository-relative test file",
         assertion="a Python assert statement", example='assert actual == expected, "{marker} reason"',
         evidence=[f"{reason} · {len(tests)} test files in {folder}/",
-                  "The project's pytest process writes xunit2 reports; configured plugins remain enabled."]))
+                  "The project's pytest process writes xunit2 reports; configured plugins remain enabled.",
+                  *source_notes]))

@@ -441,6 +441,26 @@ class CheckLastLineTest(unittest.TestCase):
         self.assertTrue(text.splitlines()[-2].startswith("✗ Check failed"))
 
 
+class AcceptedTestLayoutTest(Repository):
+    def test_a_source_like_module_already_classified_as_a_test_is_protected(self):
+        self.python()
+        self.put("src/special/test_calc.py", "def score(items):\n    return len(items)\n")
+        self.commit()
+        text = self.accept()
+        self.assertEqual(json.loads(self.review(as_json=True)[1])["proposal"], "a Python project tested with unittest")
+        for extra in ('test_directories = ["tests", "src/special"]',
+                      'test_directories = ["tests"]\ntest_patterns = ["test_*.py"]'):
+            with self.subTest(extra=extra):
+                saved = self.accept(text, ('test_directories = ["tests"]', extra))
+                code, result = self.review(as_json=True)
+                self.assertEqual(code, 0, result)
+                doc = json.loads(result)
+                self.assertIsNone(doc["proposal"])
+                self.assertIn("reclassify", doc["reason"])
+                self.assertEqual(doc["differences"], [])
+                self.assertEqual(self.shared(), saved.encode())
+
+
 class MultipleProposalsReviewTest(Repository):
     def dual_python(self):
         self.put("pyproject.toml", '[project]\nname = "dual"\n\n[tool.pytest.ini_options]\npythonpath = ["src"]\n')
