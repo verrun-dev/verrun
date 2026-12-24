@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun serve --stdio --read-only` offers versioned task, event and gate summaries without writing reports or accepting approvals.
+
 - The call estimate for a revised plan now counts the reviews left in the new review round, instead of showing none while one of them is still to come.
 
 - If you type a higher call limit at the terminal but it still falls short of the requested batch, Verrun lets you correct the total once before pausing. Enter pauses immediately.

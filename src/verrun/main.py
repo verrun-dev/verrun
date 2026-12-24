@@ -1526,7 +1526,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     root = standing or ROOT
     if args.command == "serve":
         progress.style(False)
-        interface = controller.Controller(root, lambda *parts: flow_for(*parts, args), look, terminal_confirm)
+        def make_flow(*parts):
+            return flow_for(*parts, args)
+
+        if args.read_only:
+            interface = controller.ReadOnlyController(root, make_flow, look)
+        else:
+            interface = controller.Controller(root, make_flow, look, terminal_confirm)
         return controller.serve(interface, sys.stdin, sys.stdout)
     interactive = at_terminal()
     initializing = args.command == "init"

@@ -6,6 +6,31 @@ reply per request to stdout and exits at EOF. Keep requests within 65,536
 characters, including the newline. Use a separate process to run a task.
 No HTTP listener, authentication token or repository script is required.
 
+## Monitor without approval access
+
+Start `verrun serve --stdio --read-only` for a local monitoring client. This selects a separate
+protocol. Only the following methods are available. Each result includes `schema_version: 1`.
+Clients should check the version, ignore new optional fields and treat all returned strings as data.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"list","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"status","params":{"task":"F001"}}
+{"jsonrpc":"2.0","id":3,"method":"events","params":{"task":"F001","cursor":0}}
+{"jsonrpc":"2.0","id":4,"method":"report","params":{"task":"F001"}}
+```
+
+- `list` returns `tasks` with id, saved stage, kind and priority.
+- `status` checks the current source and returns id, stage, stop_code, a needs_approval boolean
+  and the total number of model calls as model_calls.
+- `events` uses the cursor below and returns only from, to and at for each transition.
+- `report` reads saved gate records without creating REPORT.md. It returns task, stage and gates
+  with gate, passed, at and any recorded tests, failures, errors and skipped counts.
+  These are historical attempts. A passing gate alone does not establish current approval.
+
+No method accepts a decision. Unknown methods return -32601. Invalid requests and unreadable task
+data return generic errors. No titles, commands, event notes, patches or approval details are included.
+This local protocol does not authenticate remote clients. Keep the process private to the checkout.
+
 ## Follow a task
 
 Replace `F001` with the ID from `verrun list`.

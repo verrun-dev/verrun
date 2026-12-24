@@ -76,6 +76,8 @@ def build_parser():
     machine = "print one JSON document instead of text"
     server = commands.add_parser("serve", help="serve task status, events, diffs and approval previews")
     server.add_argument("--stdio", action="store_true", required=True)
+    server.add_argument("--read-only", action="store_true",
+                        help="serve only versioned task summaries, events and check counts")
     sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
     sub.add_argument("--accept-proposal", action="store_true",
                      help="write a single proposed build configuration without asking. Multiple matches require "

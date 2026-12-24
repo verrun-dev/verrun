@@ -19,39 +19,92 @@ FIELDS = {"status": set(), "events": {"cursor"}, "diff": set(), "approval": set(
           "approve": {"kind", "digest", "decision"}}
 
 
-class Controller:
-    def __init__(self, root, make_flow, inspect, confirm=None):
+class _ProjectReader:
+    def __init__(self, root, make_flow, inspect):
         self.root = Path(root).resolve()
         self.make_flow = make_flow
         self.inspect = inspect
-        self.confirm = confirm
 
     def project(self):
         cfg = load_config(self.root / ".verrun/verrun.toml")
         load_tasks(self.root, cfg)
         return cfg, safe_path(self.root, cfg["verrun"]["local_directory"])
 
-    def call(self, method, params):
-        require(method in FIELDS and isinstance(params, dict) and set(params) <= FIELDS[method] | {"task"},
-                "Unknown method or parameter")
+    def task_state(self, params):
         key = params.get("task")
         require(isinstance(key, str) and key, "A task ID is required")
         cfg, local = self.project()
         task = next((t for t in cfg["tasks"].values() if t["id"] == key), None)
         require(task, "Unknown task")
-        directory = safe_path(local, key)
-        state = State(directory, task)
+        return cfg, task, State(safe_path(local, key), task)
+
+    def status(self, flow):
+        flow.collect_runs()
+        return views.status(flow, self.inspect(flow), settled=True)
+
+
+def event_page(state, params):
+    cursor = params.get("cursor", 0)
+    events = state.data["events"]
+    require(type(cursor) is int and 0 <= cursor <= len(events), "Invalid event cursor")
+    page = events[cursor:cursor + 100]
+    return {"task": params["task"], "events": page, "cursor": cursor + len(page), "stage": state.data["stage"]}
+
+
+def selected(record, fields):
+    """Never forward a nested record, a command, a note or an unrecognised field."""
+    return {key: record[key] for key in fields if key in record and
+            (record[key] is None or isinstance(record[key], (str, int, float)))}
+
+
+class ReadOnlyController(_ProjectReader):
+    """A separate protocol with no approval callback or route to a write operation."""
+    fields = {"list": set(), "status": {"task"}, "events": {"task", "cursor"}, "report": {"task"}}
+
+    def call(self, method, params):
+        require(method in self.fields and isinstance(params, dict) and set(params) <= self.fields[method],
+                "Unknown method or parameter")
+        version = {"schema_version": 1}
+        if method == "list":
+            cfg, local = self.project()
+            # No titles or commit lookups: a list needs only the registration and saved stage.
+            tasks = []
+            for item in cfg["tasks"].values():
+                stage = State(safe_path(local, item["id"]), item).data["stage"]
+                tasks.append({"id": item["id"], "stage": stage, "kind": item.get("kind"),
+                              "priority": item.get("priority")})
+            return {**version, "tasks": tasks}
+        cfg, task, state = self.task_state(params)
         if method == "events":
-            cursor = params.get("cursor", 0)
-            events = state.data["events"]
-            require(type(cursor) is int and 0 <= cursor <= len(events), "Invalid event cursor")
-            page = events[cursor:cursor + 100]
-            return {"task": key, "events": page, "cursor": cursor + len(page), "stage": state.data["stage"]}
+            page = event_page(state, params)
+            return {**version, **page, "events": [selected(e, ("from", "to", "at")) for e in page["events"]]}
+        if method == "report":
+            fields = ("gate", "passed", "at", "tests", "errors", "failures", "skipped")
+            return {**version, "task": task["id"], "stage": state.data["stage"],
+                    "gates": [selected(gate, fields) for gate in state.data.get("gates", [])]}
+        info = self.status(self.make_flow(self.root, cfg, task, state))
+        return {**version, **selected(info, ("id", "stage", "stop_code")),
+                "needs_approval": bool(info["needs_approval"]), "model_calls": info["model_calls"]["total"]}
+
+
+class Controller(_ProjectReader):
+    fields = FIELDS
+
+    def __init__(self, root, make_flow, inspect, confirm=None):
+        super().__init__(root, make_flow, inspect)
+        self.confirm = confirm
+
+    def call(self, method, params):
+        require(method in FIELDS and isinstance(params, dict) and set(params) <= FIELDS[method] | {"task"},
+                "Unknown method or parameter")
+        cfg, task, state = self.task_state(params)
+        key, directory = task["id"], state.directory
+        if method == "events":
+            return event_page(state, params)
         if method != "approve":
             flow = self.make_flow(self.root, cfg, task, state)
             if method == "status":
-                flow.collect_runs()
-                return views.status(flow, self.inspect(flow), settled=True)
+                return self.status(flow)
             flow.prepare(write=False)
             if method == "diff":
                 return {"task": key, "diff": flow.diff_text(), "candidate": flow.candidate_hash()}
@@ -109,7 +162,7 @@ def serve(controller, source, output):
                     and type(request.get("id")) in {str, int} and isinstance(request.get("method"), str),
                     "A JSON-RPC 2.0 request with an ID is required")
             key = request["id"]
-            if request["method"] not in FIELDS:
+            if request["method"] not in controller.fields:
                 reply = {"error": {"code": -32601, "message": "Unknown method"}}
             else:
                 with redirect_stdout(StringIO()):
@@ -119,6 +172,7 @@ def serve(controller, source, output):
             reply = {"error": {"code": -32603, "message": "Repository command failed"}}
         except (ValueError, TypeError, KeyError, OSError, RecursionError, VerrunError) as error:
             reply = {"error": {"code": -32700 if isinstance(error, json.JSONDecodeError) else -32602,
-                               "message": redact(str(error))[:512]}}
+                               "message": ("Invalid request or unreadable task" if isinstance(controller, ReadOnlyController)
+                                           else redact(str(error))[:512])}}
         print(json.dumps({"jsonrpc": "2.0", "id": key, **reply}, ensure_ascii=True), file=output, flush=True)
     return 0
