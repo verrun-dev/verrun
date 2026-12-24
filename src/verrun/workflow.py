@@ -15,7 +15,7 @@ import time
 from .core import (Blocked, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity,
                    json_sha, now, profile, require, safe_path, sha, snapshot, tree_signature, write_json)
 from . import adoption, call_budget, checkpoints, cochange, corrections, lesson_review, openapi
-from .corrections import NO_CORRECTION
+from .corrections import NO_CORRECTION, failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import scope_requests
@@ -132,17 +132,6 @@ def clean_native_log(path):
     No error gets out: the caller still has the record of the call to save and the snapshot to delete. An interruption
     does, after the raw log is removed."""
     return log_safety.clean_native_log(path, read_regular=read_regular, saved_log=saved_log, atomic_write=atomic_write)
-
-
-def failure_signature(records):
-    """How checks failed, worded the same for the same failure: no times, addresses, paths of one run or counts."""
-    def plain(text):
-        text = re.sub(r"(?<![\w.])/(?:[^\s/:]+/)+", "", str(text or ""))  # the folders of an absolute path
-        return re.sub(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+"
-                      r"|(?<=@)[0-9a-f]+\b|\btmp\w+|\d+", "#", text)  # Java prints an object as Type@1b6d3586
-    return [[record["gate"], record.get("exit_code"),
-             sorted([item.get("suite"), item["test"], item.get("type"), plain(item.get("message"))]
-                    for item in record.get("failure_details") or [])] for record in records if not record["passed"]]
 
 
 AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search

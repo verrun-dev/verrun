@@ -1,4 +1,6 @@
 """Correction rounds and the review evidence retained across them."""
+import re
+
 from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
 from .quality import own_test
@@ -167,3 +169,14 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         role = flow.implementation_role()
         flow.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
     flow.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")
+
+
+def failure_signature(records):
+    """How checks failed, worded the same for the same failure: no times, addresses, paths of one run or counts."""
+    def plain(text):
+        text = re.sub(r"(?<![\w.])/(?:[^\s/:]+/)+", "", str(text or ""))  # the folders of an absolute path
+        return re.sub(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+"
+                      r"|(?<=@)[0-9a-f]+\b|\btmp\w+|\d+", "#", text)  # Java prints an object as Type@1b6d3586
+    return [[record["gate"], record.get("exit_code"),
+             sorted([item.get("suite"), item["test"], item.get("type"), plain(item.get("message"))]
+                    for item in record.get("failure_details") or [])] for record in records if not record["passed"]]
