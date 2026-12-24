@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- If you type a higher call limit at the terminal but it still falls short of the requested batch, Verrun lets you correct the total once before pausing. Enter pauses immediately.
+
 - `verrun init` reads pytest 9 settings from `[pytest]` in `pytest.toml`, which comes first even when empty, and from native `[tool.pytest]` values in `pyproject.toml`. An existing `pytest.toml` becomes a working file.
 
 - Both Python plugins now recognise `import os, pytest` and ignore apparent imports in strings or invalid source when explaining which runner to use.

@@ -289,18 +289,28 @@ class Auto:
             return False
         required = calls_ahead(flow) + extra
         binding = flow.binding(diff=True)
-        try:
-            answer = terminal_answer(
-                f"{flow.task['id']} · This round needs a total of {required} calls including reservations. "
-                f"Enter a new total limit (current {self.budget(flow)}) or press Enter to pause: ").strip()
-        except Blocked:
-            return False
-        if not answer.isascii() or not answer.isdecimal() or len(answer) > 9 or int(answer) < required:
-            return False
+        current = self.budget(flow)
+        message = f"{flow.task['id']} · This round needs a total of {required} calls including reservations. "
+        for attempt in range(2):
+            try:
+                answer = terminal_answer(
+                    f"{message}Enter a new total limit (current {current}) or press Enter to pause: ").strip()
+            except Blocked:
+                return False
+            if not answer.isascii() or not answer.isdecimal() or len(answer) > 9:
+                return False
+            total = int(answer)
+            if total >= required:
+                break
+            # Only a requested increase that falls short gets one chance to correct the total.
+            if attempt or total <= current:
+                return False
+            message = (f"{flow.task['id']} · {total} is too low for this round. The limit is unchanged. "
+                       f"The minimum total including reservations is {required}. ")
         flow.prepare(write=False)
         require(binding == flow.binding(diff=True) and required == calls_ahead(flow) + extra,
                 "The candidate or call count changed during confirmation")
-        self.limit = flow.call_limit = int(answer)
+        self.limit = flow.call_limit = total
         flow.note_limit()
         return True
 
