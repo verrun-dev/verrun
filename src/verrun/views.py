@@ -23,7 +23,7 @@ from . import scope_mentions
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
-from .metrics import benchmark, benchmark_lines, exhausted, latest_quota
+from .metrics import benchmark, benchmark_lines, exhausted, latest_quota, stop_reason
 from .timing import read_timing
 from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings, test_writer_first
 
@@ -385,6 +385,27 @@ def next_step(flow, attention=None):
     return step
 
 
+def writer_retry_step(flow):
+    """Only offer a fresh answer when the controller says a plain resume would replay the empty one."""
+    data = flow.data
+    if data["stage"] != "BLOCKED" or data.get("resume_stage") not in {"IMPLEMENTATION", "TEST_IMPLEMENTATION"}:
+        return None
+    reason = stopped_reason(data) or ""
+    if (stop_reason({"note": reason}) != "writer_no_changes"
+            or "A resume replays this saved answer: add --retry-agent to ask again" not in reason):
+        return None
+    retry = command(flow, "resume", "--retry-agent", live=True)
+    if data["resume_stage"] == "IMPLEMENTATION" and ", or --recheck to build the same candidate" in reason:
+        try:
+            if flow.recheck_refusal() is None:
+                return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
+                        "commands": [command(flow, "resume", "--recheck", live=True), retry]}
+        except (Blocked, KeyError, OSError):
+            pass  # Without a matching candidate, only offer a fresh answer.
+    return {"text": "Read the writer's report, then request a fresh answer with a new model call.",
+            "commands": [retry]}
+
+
 def following(flow, attention):
     data = flow.data
     stage = data["stage"]
@@ -424,6 +445,8 @@ def following(flow, attention):
                 return step
         if limit_stop(data):
             return limit_next(flow)
+        if step := writer_retry_step(flow):
+            return step
         text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
                 else "Fix what stopped it, then continue from the saved checkpoint.")
         return {"text": text, "commands": [command(flow, "resume", live=True)]}

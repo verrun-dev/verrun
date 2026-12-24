@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When a plain resume would replay an empty writer answer, the next step now shows `--retry-agent` and offers `--recheck` first when the same failed build can run again.
+
 - `verrun report --stats` and debug reports now distinguish malformed specifications, scope errors, failing baseline builds, writers returning no changes and reviews needing more evidence.
 
 - When looking for pytest, the Python plugin ignores examples in strings and comments, recognises imports such as `import os, pytest` and stops reading test files once a setting or import confirms pytest.
