@@ -1,4 +1,5 @@
 """Opt-in proposal for a project whose own pytest runner writes xunit2 XML."""
+import ast
 import re
 
 from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
@@ -30,15 +31,41 @@ def test_counts_words_split_on_whitespace():
     }
 
 
+def _pytest_code(text):
+    """Return "import" for an absolute pytest import, "function" for a synchronous module-level test_ function,
+    else None. Only parsed code counts: a docstring, a string or a comment that looks like either does not."""
+    if "pytest" not in text and not re.search(r"^def\s+test_", text, re.M):
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if "pytest" in text:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(item.name.split(".")[0] == "pytest" for item in node.names):
+                return "import"
+            if isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "pytest":
+                return "import"
+    if any(isinstance(node, ast.FunctionDef) and node.name.startswith("test_") for node in tree.body):
+        return "function"
+    return None
+
+
 def recognise(root, names, read, project, tracked):
     tests = [name for name in names if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", name)]
     if not tests:
         return None
-    texts = [read(name) or "" for name in tests[:20]]
     configs = "\n".join(read(name) or "" for name in BUILD_FILES if name in names)
-    declared = (any(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M) for text in texts)
-                or "pytest.ini" in names or re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs))
-    if not declared and not any(re.search(r"^def\s+test_\w+\s*\(", text, re.M) for text in texts):
+    declared = "pytest.ini" in names or bool(re.search(r"\[(?:tool\.pytest\.ini_options|pytest)\]", configs))
+    functions = False
+    if not declared:  # the settings did not choose pytest: sample the tests, and stop at the first import
+        for name in tests[:20]:
+            found = _pytest_code(read(name) or "")
+            if found == "import":
+                declared = True
+                break
+            functions = functions or found == "function"
+    if not declared and not functions:
         return None
     folders = sorted({name.split("/")[0] for name in tests if "/" in name})
     if len(folders) != 1 or any("/" not in name for name in tests):

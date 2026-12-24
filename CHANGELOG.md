@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When looking for pytest, the Python plugin ignores examples in strings and comments, recognises imports such as `import os, pytest` and stops reading test files once a setting or import confirms pytest.
+
 - Recognising a Python project with unittest stops reading test files at the first one that uses unittest, and the evidence names that file instead of saying that every test file imports unittest.
 
 - If the refiner marks a task ready without naming any implementation files, Verrun asks once more within the call limit. This shares the single retry for title and section errors.
