@@ -1,7 +1,7 @@
 """PromptContext for the task workflow."""
 import json
 from .core import assigned_role, profile, project_document
-from . import lesson_review, openapi, progress, prompts, writer_locations
+from . import lesson_review, module_red, openapi, progress, prompts, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
 from .test_selectors import refine_selectors
@@ -129,6 +129,11 @@ class PromptContext:
         test_scope = f"{source} files {listed(locations)}"
         if not allows_multiple_test_folders(self.cfg["quality"]):
             test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
+            if module_red.available(self.cfg["quality"]):
+                test_scope += (". With a reviewed plan RED can instead select one unit test class and add "
+                               "integration tests in other listed modules with a dedicated integration report. "
+                               "Add a new method in each such class, put the RED marker in an assertion message "
+                               "in every test file and keep each package aligned with its path")
         return {
             "test_scope": test_scope,
             "implementation_scope": listed(production)

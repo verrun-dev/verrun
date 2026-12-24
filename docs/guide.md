@@ -452,6 +452,29 @@ Set the correct `module` on each rule for separate modules. Different report gro
 cannot distinguish the files. For inferred classes, Verrun checks for collisions once
 it has the test source. GREEN still verifies the methods in the full build.
 
+### RED across modules
+
+Use a pipeline with a reviewed plan for one failing unit class in a module such as
+`payments` and integration tests in other modules such as `app`. Select the unit class
+by its full name in `red_suite`. RED and negative RED still run that selector. Every test
+file must carry the task marker in an assertion message. Each integration class must
+also contribute a new method in the full build, even in a file that already had tests.
+
+List each module in `quality.modules`. Set `selector_kind = "jvm_class"`, use the default
+JUnit identity and include `{module}` in both the RED command and its report path.
+The command also needs `{suite}`, `{class}` or `{test_file}` to select the test.
+For example, with `{module}/target/surefire-reports/TEST-*.xml`, the full build needs
+one mandatory group for `payments/target/surefire-reports/TEST-*.xml`. List the
+integration pattern, for example `app/target/failsafe-reports/TEST-*.xml`, in
+`quality.integration_reports` and give it a separate mandatory group. Only one
+matching unconditional group per module is supported for each role.
+
+Use a conventional path such as `app/src/test/java/example/RefundIT.java` with
+package `example` and class `RefundIT`. The workspace and test classification must
+allow it. An ambiguous selector, a second unit module or multiple independent RED
+selectors require a narrower task. A passing count, a new parameter of an old
+method or a method reported in another group cannot supply the missing evidence.
+
 ### Following a task in your IDE
 
 To see the tests and the code arrive while Verrun works, turn the IDE worktree on once:

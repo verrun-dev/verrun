@@ -7,7 +7,7 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import feature_evidence, integration_failure, migration_evidence, verification_coverage as coverage
+from . import feature_evidence, integration_failure, migration_evidence, module_red, verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -214,11 +214,14 @@ class Verification:
         explicit = class_evidence.expected(rules, task, manifest)
         if detail is not None:
             return explicit
-        return feature_evidence.with_unit_reports(options, task, manifest, writer_edits(self.data), explicit, records)
+        edits = writer_edits(self.data)
+        explicit.update(feature_evidence.companion_classes(options, task, manifest, edits))
+        return feature_evidence.with_unit_reports(options, task, manifest, edits, explicit, records)
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):
             return
+        module_red.verify_primary(self.cfg["quality"], self.task, self.data.get("red_tests"), records)
         if classes := self.required_test_classes(records=records):
             class_evidence.verify(evidence, classes, writer_edits(self.data))
         if needs_new_test_method(self.task, self.data["baseline"]["manifest"]):
@@ -315,6 +318,9 @@ class Verification:
             "evidence": "baseline-inventory",
             "reduced": self.quality.compare_baseline_inventory(known),
         }
+        if all(record["passed"] for record in records):
+            module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
+                                      records[-1]["baseline_inventory"])
         if needs_new_test_method(self.task, base["manifest"]):
             records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                 self.task, known, self.quality.inventories)

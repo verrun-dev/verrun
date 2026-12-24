@@ -3,7 +3,8 @@ from pathlib import PurePosixPath
 import re
 
 from .class_evidence import RequiredClass
-from .core import require
+from .core import require, sha
+from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .intake import declared_suite_name
@@ -16,11 +17,9 @@ TEST = re.compile(r"@(?:\w+\.)*(?:Test|RepeatedTest|ParameterizedTest)\b")
 NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:[^"\\\n]|\\.)*"', re.S)
 
 
-def unit_owner(path, text):
+def test_owner(path, text):
     """Look for concrete test classes. Do not assign a report to a helper or abstract base."""
     stem = PurePosixPath(path).stem
-    if stem.startswith("IT"):
-        return None
     code = NON_CODE.sub(" ", text)
     if not TEST.search(code):
         return None
@@ -31,6 +30,20 @@ def unit_owner(path, text):
             f"MISSING_EVIDENCE: {path} has no matching class declaration for {stem}. "
             "Check the file name and the declared test class.")
     return declared_suite_name(stem, code) or stem
+
+
+def unit_owner(path, text):
+    return None if PurePosixPath(path).stem.startswith("IT") else test_owner(path, text)
+
+
+def companion_classes(options, task, manifest, edits):
+    classes = module_red.companions(options, task)
+    for item in classes:
+        text = edits.get(item.path)
+        require(text and sha(text.encode()) != manifest.get(item.path, {}).get("sha256")
+                and test_owner(item.path, text) == item.owner,
+                f"MISSING_EVIDENCE: expected an edited integration test {item.path} declaring {item.owner}")
+    return classes
 
 
 def with_unit_reports(options, task, manifest, edits, explicit, records):

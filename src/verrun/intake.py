@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from . import openapi
+from . import module_red, openapi
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
@@ -334,6 +334,14 @@ def validate_scope(root, cfg, detail):
         valid = valid_selector(suite, tests, kind)
         if allows_multiple_test_folders(cfg["quality"]):
             require(valid, f"{label} requires the path of one approved test file")
+        elif red and valid and len({path.split("/")[0] for path in tests}) > 1 and module_red.available(cfg["quality"]):
+            pipeline = cfg["pipelines"].get(detail.get("pipeline"))
+            require(pipeline is not None and pipeline.get("plan", True),
+                    "Cross-module RED requires a pipeline with a reviewed plan")
+            for item in module_red.companions(cfg["quality"], detail):
+                name = declared_suite(root, item.path)
+                require(name is None or name == item.owner,
+                        f"Integration test package must match its path: {item.path} ({item.owner})")
         else:
             require(valid and len({path.split("/")[0] for path in tests}) == 1,
                     f"{label} requires a named test suite, and test files in one configured module or top folder")

@@ -54,6 +54,10 @@ top-level module folders with readable POMs in the project inventory. Configure
 reports explicitly for nested reactors, profiles that change the module list,
 or integration tests under `src/it/`. Review existing settings with `verrun init --review-checks`.
 
+On main, a [cross-module RED task](docs/guide.md#red-across-modules) can reproduce a bug in
+`payments` and verify it through an integration test in `app`. The full build must report a
+new method in each additional integration class, including classes that already existed.
+
 Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
 Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
 and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files

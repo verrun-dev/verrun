@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from verrun import class_evidence
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.evidence.groups import report_key
-from verrun.quality import Quality
+from verrun.intake import validate_scope
+from verrun.quality import Quality, red_command
 from verrun.workflow import Workflow
 
 
@@ -19,6 +20,8 @@ UNIT = "{module}/target/surefire-reports/TEST-*.xml"
 FIRST = "payments/src/test/java/demo/PriceTest.java"
 SECOND = "payments/src/test/java/demo/TaxTest.java"
 OWNER = "demo.PriceTest"
+IT = "orders/src/test/java/demo/PriceIT.java"
+INTEGRATION = "orders/target/failsafe-reports/TEST-*.xml"
 
 
 def source(name):
@@ -58,6 +61,114 @@ class FeatureEvidenceTest(unittest.TestCase):
     def run_green(self, number):
         self.flow.data["edits"][SOURCE] = f"package demo; class Price {{ int value = {number}; }}\n"
         return self.flow.quality_run("green")[-1]
+
+    def cross_module(self):
+        self.flow.cfg["workspace"]["prefixes"] = ["payments/src/", "orders/src/"]
+        self.options.update(integration_reports=[INTEGRATION])
+        self.options["red"].update(selector_kind="jvm_class", argv=["build", "{module}", "{suite}"])
+        self.options["checks"][0]["reports"]["integration"] = INTEGRATION
+        self.extra["integration"] = [("demo.PriceIT", "correctPrice")]
+        self.flow.task.update(verification="red", red_suite=OWNER, red_selector_kind="jvm_class",
+                              pipeline="standard", paths=[])
+        accepted = [{"module": "payments", "suite": "example", "class": OWNER, "name": "correctPrice"}]
+        self.flow.data["red_tests"] = accepted
+        self.enterContext(patch.object(Quality, "red", return_value=[{"red_tests": accepted, "passed": True}]))
+        self.files({IT: source("PriceIT"), FIRST: source("PriceTest")})
+
+    def scope(self, **changes):
+        validate_scope(self.flow.root, self.flow.cfg, {**self.flow.task, **changes})
+
+    def test_cross_module_red_selects_the_unit_file_even_when_listed_last(self):
+        self.cross_module()
+        self.scope()
+        self.assertEqual(red_command(self.flow.task, self.options["red"]),
+                         (["build", "payments", OWNER], UNIT.format(module="payments")))
+        self.assertIn("integration tests in other listed modules", self.flow.scope_wording()["test_scope"])
+        self.assertEqual(self.run_green(1)["integration_status"], "VERIFIED")
+        self.assertEqual({item.identity for item in self.flow.required_test_classes()},
+                         {("CHECK-integration", "orders", "demo.PriceIT")})
+        self.assertEqual(self.run_green(1)["integration_status"], "VERIFIED")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_cross_module_red_keeps_ambiguous_primary_and_duplicate_owner_closed(self):
+        self.cross_module()
+        with self.assertRaisesRegex(Blocked, "exactly one"):
+            self.scope(test_files=[FIRST, FIRST.replace("payments/", "orders/")])
+        with self.assertRaisesRegex(Blocked, "Ambiguous integration"):
+            self.scope(test_files=[FIRST, IT, IT.replace("/java/", "/kotlin/").replace(".java", ".kt")])
+
+    def test_cross_module_red_needs_review_and_a_module_specific_command(self):
+        self.cross_module()
+        with self.assertRaisesRegex(Blocked, "reviewed plan"):
+            self.scope(pipeline="fast")
+        with self.assertRaisesRegex(Blocked, "one configured module"):
+            self.scope(verification="preserve")
+        with self.assertRaisesRegex(Blocked, "separate integration"):
+            self.scope(test_files=[FIRST, IT.replace("PriceIT", "OtherTest")])
+        with self.assertRaisesRegex(Blocked, "reviewed plan"):
+            self.scope(pipeline="removed")
+        for selector in ("{suite}", "{module}"):
+            self.options["red"]["argv"] = ["build", selector]
+            with self.assertRaisesRegex(Blocked, "one configured module"):
+                self.scope()
+
+    def test_cross_module_red_cannot_pass_in_another_group_in_the_same_module(self):
+        self.cross_module()
+        self.options["checks"][0]["reports"]["unrelated"] = "payments/target/other/TEST-*.xml"
+        self.extra["unrelated"], self.extra["second"] = self.extra["second"], []
+        self.reject("CHECK-second")
+
+    def test_cross_module_red_requires_a_unique_unconditional_report_for_each_module(self):
+        self.cross_module()
+        check = self.options["checks"][0]
+        check["reports"].pop("integration")
+        with self.assertRaisesRegex(Blocked, "report group for orders"):
+            self.scope()
+        check["reports"].update(it=INTEGRATION, duplicate=INTEGRATION)
+        with self.assertRaisesRegex(Blocked, "report group for orders"):
+            self.scope()
+        check["when"] = "production"
+        with self.assertRaisesRegex(Blocked, "report group for payments"):
+            self.scope()
+        self.options["integration_reports"] = []
+        with self.assertRaisesRegex(Blocked, "one configured module"):
+            self.scope()
+
+    def test_another_group_or_module_cannot_cover_the_integration_test(self):
+        self.cross_module()
+        self.extra["first"] += self.extra["integration"]
+        self.extra["second"] += self.extra["integration"]
+        self.extra["integration"] = [("elsewhere.PriceIT", "correctPrice")]
+        self.reject(IT)
+
+    def test_missing_companion_edit_and_changed_package_stop_even_with_a_good_report(self):
+        self.cross_module()
+        text = self.flow.data["edits"].pop(IT)
+        self.reject(IT)
+        self.flow.data["edits"][IT] = text.replace("demo", "other")
+        self.reject(IT)
+
+    def test_existing_companion_still_needs_a_new_method_in_its_own_class(self):
+        self.cross_module()
+        path = self.flow.root / IT
+        path.parent.mkdir(parents=True)
+        path.write_text(source("PriceIT").replace("correctPrice", "oldMethod"))
+        fingerprint, manifest = read_manifest(self.flow.root, [SOURCE, IT])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        self.flow.data["edits"][IT] = path.read_text()
+        self.reject(IT)
+        self.flow.data["edits"][IT] = path.read_text().replace("void old", "void correctPrice() {} @Test void old")
+        self.extra["integration"] = []
+        self.reject(IT)
+        self.extra["integration"] = [("demo.PriceIT", "correctPrice")]
+        self.assertEqual(self.run_green(2)["integration_status"], "VERIFIED")
+
+    def test_each_integration_class_must_have_its_own_new_method(self):
+        self.cross_module()
+        other = IT.replace("PriceIT", "TaxIT")
+        self.files({IT: source("PriceIT"), FIRST: source("PriceTest"), other: source("TaxIT")})
+        self.scope()
+        self.reject(other)
 
     def files(self, files):
         self.flow.task.update(kind="feature", test_files=list(files))
