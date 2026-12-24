@@ -10,6 +10,8 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import shutil
+import sys
 import unicodedata
 import warnings
 
@@ -1102,6 +1104,38 @@ class Rules:
         if reason:
             progress.say(f"[VERRUN] {reason}\nA new refinement is required.\n\nNext:\n  {cli()} refine "
                          f"{self.task['id']}")
+
+    def require_green_test_syntax(self):
+        """Compile every retained new Python test without executing it or resolving imports.
+
+        Use the local grammar only for a GREEN check run by this interpreter. Existing files
+        may still need the engine's approved line changes. RED and preserve have their own gates.
+        """
+        execution = getattr(self.quality, "execution", None)
+        if self.task.get("verification") != "green" or getattr(execution, "isolated", False):
+            return
+        paths = [path for path in self.task["test_files"]
+                 if path.endswith(".py") and path in self.data["edits"] and self.new_test(path)]
+        if not paths:
+            return
+        try:
+            if not any((program := shutil.which(check["argv"][0])) and Path(program).samefile(sys.executable)
+                       for check in self.cfg["quality"]["checks"] if check.get("reports")):
+                return
+        except OSError:
+            return  # The build owns missing or inaccessible runtimes.
+        errors = []
+        for path in paths:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    compile(self.data["edits"][path], path, "exec", dont_inherit=True)
+            except SyntaxError as error:
+                # A compiler message can quote the submitted text. Keep just its location and class.
+                errors.append(f"{path}:{error.lineno or 1}: {type(error).__name__}")
+            except (ValueError, OverflowError, MemoryError, RecursionError):
+                continue  # No proof of a syntax error.
+        require(not errors, "New Python tests must compile: " + ", ".join(errors))
 
     def apply(self, result, *, tests):
         proposed = {}

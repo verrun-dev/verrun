@@ -1296,6 +1296,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         budget = budget if limit is None else min(budget, limit)
         used = self.data.get("red_corrections", 0)
         proof = "Characterisation did not pass" if self.preserve_route() else "RED assertion was not demonstrated"
+        if self.task.get("verification") == "green":
+            proof = "GREEN test proposal rejected"
         require(used < budget, f"{proof} after {used} test correction(s). {reason}")
         if failed is not None:
             note = self.seen_before("red", self.candidate_hash(), failure_signature(failed),
@@ -2098,6 +2100,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 if result["changes"] or not self.updates_may_suffice():
                     self.apply(result, tests=True)
                     self.remember_provider("test_writer")
+                self.require_green_test_syntax()
                 if self.preserve_route():
                     self.characterisation_edits()  # an explicitly named suite must be among the edited tests
             except Blocked as error:
@@ -2308,6 +2311,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             else:
                 self.stop_when_the_source_fails(records)
                 self.correction(self.green_evidence(records), failing=self.failed_tests(records), failed=records)
+                if self.data["stage"] == "TEST_IMPLEMENTATION":
+                    return  # tests_back kept the new tests, and only implementation corrections use --recheck
                 # Kept so that the same candidate can be built again without a model call, by the owner or, once
                 # in an automatic run, by the engine. The failed check and its first failing test go with it.
                 marker = {"candidate": self.candidate_hash(), **self.first_build_failure(records)}

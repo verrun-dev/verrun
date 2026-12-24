@@ -1,9 +1,10 @@
 """Correction rounds and the review evidence retained across them."""
 import re
 
+from .build_profiles import has_test_syntax_error
 from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
-from .quality import own_test
+from .quality import BUILD_SAID_CHARACTERS, BUILD_SAID_LINES, own_test
 from .rules import blocking_findings
 
 
@@ -45,10 +46,33 @@ def review_corrections(flow):
     return flow.data.get("review_corrections", 0)
 
 
+def new_test_syntax(flow, records):
+    """A single failed GREEN check, before reports, on a candidate whose baseline built successfully."""
+    failed = [item for item in records if not item["passed"] and not item.get("reason")]
+    if len(failed) != 1 or flow.task.get("verification") != "green":
+        return False
+    record = failed[0]
+    # A capped summary may omit another diagnostic, including a production error.
+    said = record.get("build_said") or []
+    if not said or len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS:
+        return False
+    if (record.get("exit_code") != 1 or record.get("tests") != 0 or record.get("failure_details")
+            or record.get("failures") or record.get("errors") or record.get("environment_failure")
+            or not (record.get("baseline") or {}).get("passed")
+            or record.get("candidate") != flow.candidate_hash()
+            or (flow.data.get("auto_recheck") or {}).get("outcome") == "pending"):
+        return False
+    new = {path: flow.data["edits"][path] for path in flow.task.get("test_files", ())
+           if flow.new_test(path) and path in flow.data["edits"]}
+    return bool(new) and has_test_syntax_error(record, new)
+
+
 def correction(flow, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
                owner_extra=False,
                test_writer_first, implementation_findings, failure_signature, redact_history):
     updated, flagged = flow.updated_paths(), bool(tests)
+    if failed and not failing and not review and new_test_syntax(flow, failed):
+        tests = True
     if review and item is not None:
         blocking = blocking_findings(item)
         # A security review asking for changes is never an approval. Keep it separately for the owner,
@@ -87,8 +111,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         # review(s) are still among the approved calls, where the owner is asked about the writer alone. That
         # question is put here, before anything is counted or moved, and the status names the whole round.
         calls = 1 + flow.final_reviews()
-        extra = (flow.beyond_approved([flow.call("correct", flow.implementation_role())], False)[1]
-                 if failed is not None and flow.data.get("model_calls") is not None else [])
+        extra = []
+        if failed is not None and flow.data.get("model_calls") is not None:
+            writer = flow.call("tests", "test_writer") if tests else flow.call("correct", flow.implementation_role())
+            extra = flow.beyond_approved([writer], False)[1]
         if not extra or any(call["stage"] == "final-review" for call in extra):
             flow.keep_round(calls, found)
         elif flow.calls_made() + calls > flow.call_limit:
@@ -143,6 +169,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     flow.data.pop("green_correction", None)
     flow.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
     if tests and flow.test_route():
+        if failed:
+            flow.tests_back("GREEN found a syntax error in a new test. Repair the syntax.\n\n" + reason,
+                            f"Test correction {count}/{budget}: GREEN found a syntax error in a new test")
+            return
         if left:
             # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.
             text = flow.correction_reason(item, only=left)

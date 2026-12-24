@@ -1,0 +1,198 @@
+"""GREEN corrections on synthetic test proposals and Maven records. No compiler or provider CLI."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.build_profiles import has_test_syntax_error
+from verrun.corrections import new_test_syntax
+from verrun.core import Blocked, State, load_config
+from verrun.workflow import LimitReached, Workflow
+
+
+PROD = "shop-dsl/src/main/kotlin/Api.kt"
+PYTHON = "shop-dsl/src/test/test_api.py"
+OTHER = "shop-dsl/src/test/test_other.py"
+IMPORT = "from future_api import new_call\n\ndef test_api():\n    assert new_call() == 3\n"
+KOTLIN = "shop-dsl/src/test/kotlin/ApiTest.kt"
+BROKEN = "class ApiTest {\n    @Test fun ok() = assertTrue(newCall()\n}\n"
+FIXED = BROKEN.replace("newCall()", "newCall())")
+JAVA = "shop-dsl/src/test/java/OtherTest.java"
+JAVA_OK = "class OtherTest {\n    @Test void ok() { assertTrue(newCall()); }\n}\n"
+PARSE = f"[ERROR] /build/candidate/{KOTLIN}: (2, 41) Expecting ')'"
+SIGNATURE = f"[ERROR] /build/candidate/{KOTLIN}: (2, 34) No value passed for parameter 'size'"
+
+
+def failure(*lines, **extra):
+    return [{"gate": "MAVEN-JAVA-21", "command": ["mvn", "-B", "verify"], "exit_code": 1,
+             "passed": False, "tests": 0, "failures": 0, "errors": 0, "failure_details": [],
+             "build_said": list(lines), "baseline": {"passed": True}, **extra}]
+
+
+def insert(path, content):
+    return {"path": path, "content": content}
+
+
+class GreenSyntaxRouting(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stdout(StringIO()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cfg = load_config(Path(__file__).parent / "fixtures/maven-project/.verrun/verrun.toml", include_local=False)
+        self.calls = []
+
+    def start(self, proposals, *runs, empty_correction=False):
+        task = {"id": "F001", "directory": "task", "verification": "green",
+                "test_files": [item["path"] for item in proposals[0]], "implementation_files": [PROD]}
+        if PYTHON in task["test_files"]:
+            self.cfg["quality"]["checks"][0]["argv"] = [sys.executable, "-B", "-m", "unittest"]
+        state = State(self.root / "task", task, "fast")
+        state.data.update(stage="TEST_IMPLEMENTATION", baseline={"manifest": {}, "fingerprint": "approved"})
+        flow = Workflow(self.root, self.cfg, task, state, None, None)
+        checks = iter(runs)
+        writes = iter(proposals)
+
+        def invoke(stage, role, allowed, context, **options):
+            self.calls.append(stage)
+            if stage == "tests":
+                return {"changes": next(writes)}
+            if stage == "correct" and empty_correction:
+                return flow.check_delivery({"changes": []}, "No change", {}, stage, allowed, {"path": "report.md"})
+            return {"changes": [insert(PROD, stage + "\n")]}
+
+        def build(stage):
+            records = next(checks, [{"gate": "GREEN", "passed": True}])
+            return [dict(record, candidate=flow.candidate_hash()) for record in records]
+
+        flow.invoke = invoke
+        flow.quality_run = Mock(side_effect=build)
+        return flow
+
+    def drive(self, flow, stop="FINAL_REVIEW"):
+        for _ in range(12):
+            if flow.data["stage"] == stop:
+                return
+            flow.implement(flow.data["stage"])
+        self.fail("Unbounded correction loop")
+
+    def test_new_python_test_retries_for_parser_and_compile_errors_before_implementation(self):
+        flow = self.start([[insert(OTHER, IMPORT), insert(PYTHON, "def test_api(:\n    pass\n")],
+                           [insert(PYTHON, "return 42\n")], [insert(PYTHON, IMPORT)]])
+        self.drive(flow, stop="IMPLEMENTATION")
+        self.assertEqual(self.calls.count("tests"), 3)
+        self.assertEqual(self.calls.count("implement"), 0)
+        self.assertEqual(flow.quality_run.call_count, 0)
+        self.assertEqual(flow.data["red_corrections"], 2)
+        self.assertEqual(flow.data["edits"], {OTHER: IMPORT, PYTHON: IMPORT})
+        self.assertIn(f"{PYTHON}:1", flow.data["red_feedback"])
+        self.assertIn("SyntaxError", flow.data["red_feedback"])
+
+    def test_no_budget_for_invalid_python_never_starts_implementation(self):
+        self.cfg["verrun"]["max_correction_iterations"] = 0
+        flow = self.start([[insert(PYTHON, "return 42\n")]])
+        with self.assertRaisesRegex(Blocked, "GREEN.*SyntaxError"):
+            self.drive(flow)
+        self.assertEqual(self.calls.count("implement"), 0)
+        self.assertEqual(self.calls.count("tests"), 1)
+
+    def test_missing_reports_after_parser_error_return_only_to_tester_and_keep_previous_correction(self):
+        flow = self.start([[insert(KOTLIN, BROKEN), insert(JAVA, JAVA_OK)], [insert(KOTLIN, FIXED)]],
+                          failure(SIGNATURE), failure(PARSE))
+        self.drive(flow, stop="GREEN_VERIFICATION")
+        self.drive(flow, stop="TEST_IMPLEMENTATION")
+        self.assertEqual(flow.data["stage"], "TEST_IMPLEMENTATION")
+        self.assertNotIn("green_correction", flow.data)
+        self.assertIn(KOTLIN, flow.data["correction_reason"])
+        self.assertNotIn("final review", flow.data["correction_reason"])
+        self.drive(flow)
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+        self.assertEqual(self.calls.count("correct"), 1)
+        self.assertEqual(self.calls.count("tests"), 2)
+        self.assertEqual(flow.data["corrections"], 2)
+        self.assertEqual(flow.data["edits"], {PROD: "correct\n", KOTLIN: FIXED, JAVA: JAVA_OK})
+        self.assertEqual(flow.quality_run.call_count, 3)
+
+    def test_wrong_production_signature_at_a_test_line_stays_with_the_developer(self):
+        flow = self.start([[insert(KOTLIN, FIXED)]], failure(SIGNATURE))
+        self.drive(flow)
+        self.assertEqual(flow.data["stage"], "FINAL_REVIEW")
+        self.assertEqual(self.calls.count("correct"), 1)
+        self.assertEqual(self.calls.count("tests"), 1)
+        self.assertEqual(flow.data["edits"][KOTLIN], FIXED)
+
+    def test_environment_failure_never_goes_to_either_writer(self):
+        flow = self.start([[insert(KOTLIN, BROKEN)]], failure(PARSE, environment_failure=True))
+        with self.assertRaisesRegex(Blocked, "environment"):
+            self.drive(flow)
+        self.assertEqual(flow.data["corrections"], 0)
+        self.assertEqual(self.calls.count("correct"), 0)
+        self.assertEqual(self.calls.count("tests"), 1)
+
+    def test_empty_correction_after_mixed_diagnostics_never_hands_over_the_tests(self):
+        flow = self.start([[insert(KOTLIN, BROKEN)]], failure(PARSE, SIGNATURE), empty_correction=True)
+        with self.assertRaisesRegex(Blocked, "proposed no file changes"):
+            self.drive(flow)
+        self.assertEqual(flow.data["stage"], "IMPLEMENTATION")
+        self.assertEqual(flow.data["corrections"], 1)
+        self.assertEqual(self.calls.count("correct"), 1)
+        self.assertEqual(self.calls.count("tests"), 1)
+        self.assertIn(SIGNATURE, flow.data["correction_reason"])
+        self.assertIn("green_correction", flow.data)
+
+    def test_parser_error_never_borrows_from_another_budget(self):
+        self.cfg["verrun"]["max_correction_iterations"] = 1
+        flow = self.start([[insert(KOTLIN, BROKEN)]], failure(SIGNATURE), failure(PARSE))
+        with self.assertRaisesRegex(Blocked, "Correction limit reached"):
+            self.drive(flow)
+        self.assertEqual(flow.data["corrections"], 1)
+        self.assertEqual(self.calls.count("correct"), 1)
+        self.assertEqual(self.calls.count("tests"), 1)
+
+    def test_compiler_location_needs_matching_source_and_no_conflicting_diagnostic(self):
+        java = f"[ERROR] /build/candidate/{JAVA}:[2,44] ';' expected"
+        files = {KOTLIN: BROKEN, JAVA: JAVA_OK.replace(";", "")}
+        self.assertTrue(has_test_syntax_error(failure(PARSE, java)[0], files))
+        for line in (SIGNATURE, PARSE.replace("Expecting ')'", "Unresolved reference: newCall"),
+                     PARSE.replace(KOTLIN, "shop-dsl/src/test/kotlin/Existing.kt"), PARSE.replace(KOTLIN, PROD),
+                     PARSE.replace("(2, 41)", "(20, 41)"), PARSE.replace(KOTLIN, f"other/{KOTLIN}")):
+            with self.subTest(line=line):
+                self.assertFalse(has_test_syntax_error(failure(PARSE, line)[0], files))
+        self.assertFalse(has_test_syntax_error(failure(PARSE)[0], {KOTLIN: FIXED + '// (\nval example = "("\n'}))
+        self.assertFalse(has_test_syntax_error(failure(java)[0], {JAVA: JAVA_OK}))
+        self.assertFalse(has_test_syntax_error(failure(PARSE, command=["other"])[0], files))
+
+    def test_existing_test_and_unrecognised_interpreter_defer_to_the_build(self):
+        flow = self.start([[insert(PYTHON, "return 42\n")]])
+        flow.data["edits"] = {PYTHON: "return 42\n"}
+        flow.data["baseline"]["manifest"][PYTHON] = {"kind": "F"}
+        flow.require_green_test_syntax()
+        flow.data["baseline"]["manifest"].clear()
+        self.cfg["quality"]["checks"][0]["argv"] = ["/missing/interpreter"]
+        flow.require_green_test_syntax()
+
+    def test_unverified_or_truncated_evidence_never_authorises_a_test_correction(self):
+        flow = self.start([[insert(KOTLIN, BROKEN)]])
+        self.drive(flow, "GREEN_VERIFICATION")
+        record = failure(PARSE, candidate=flow.candidate_hash())[0]
+        self.assertTrue(new_test_syntax(flow, [record]))
+        for extra in ({"candidate": "old"}, {"baseline": {}}, {"tests": 1}, {"exit_code": 0},
+                      {"build_said": [PARSE] * 5}, {"build_said": [PARSE, "[ERROR] " + "x" * 600]}):
+            with self.subTest(keys=list(extra)):
+                self.assertFalse(new_test_syntax(flow, [{**record, **extra}]))
+        self.assertFalse(new_test_syntax(flow, [record, record]))
+        flow.data["baseline"]["manifest"][KOTLIN] = {"kind": "F"}
+        self.assertFalse(new_test_syntax(flow, [record]))
+
+    def test_call_limit_stops_before_charging_a_test_correction_that_cannot_fit(self):
+        flow = self.start([[insert(KOTLIN, BROKEN)]], failure(PARSE))
+        self.drive(flow, "GREEN_VERIFICATION")
+        flow.call_limit = 1
+        with self.assertRaises(LimitReached):
+            self.drive(flow)
+        self.assertEqual(flow.data["stage"], "GREEN_VERIFICATION")
+        self.assertEqual(flow.data["corrections"], 0)
+        self.assertEqual(self.calls, ["tests", "implement"])

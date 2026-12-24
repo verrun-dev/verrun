@@ -141,6 +141,51 @@ def gradle_could_not_fetch(stdout, stderr):
     return False
 
 
+# Saved compiler output is untrusted. Recognise only missing punctuation corroborated by
+# the new test source. A type error, an unresolved name or a test path alone proves nothing.
+MAVEN_LOCATION = re.compile(
+    r"\[ERROR\] (?:file://)?(?:/[^:]+/candidate/)?(?P<path>[^:]+\.(?:java|kt)):"
+    r" ?(?P<place>\[\d+, ?\d+\]|\(\d+, ?\d+\)|\d+:\d+)(?: Syntax error:)? (?P<why>.+?)\.?")
+MAVEN_ENVELOPE = re.compile(
+    r"\[ERROR\] (?:COMPILATION ERROR :|-> \[Help \d+\]|"
+    r"Failed to execute goal \S+:(?:test-compile|testCompile) .*: Compilation (?:failure|error).*)")
+
+
+def has_test_syntax_error(record, tests):
+    """All visible diagnostics must agree with a parser error in the supplied new test files."""
+    if not record.get("command") or build_profile(record["command"]).summary_kind != "maven":
+        return False
+    found = False
+    for line in record.get("build_said") or ():
+        if MAVEN_ENVELOPE.fullmatch(line):
+            continue
+        error = MAVEN_LOCATION.fullmatch(line)
+        if not error or error["path"] not in tests:
+            return False
+        text = tests[error["path"]]
+        lines = text.splitlines()
+        row, column = map(int, re.findall(r"\d+", error["place"]))
+        if not 1 <= row <= len(lines) or not 1 <= column <= len(lines[row - 1]) + 1:
+            return False
+        why = error["why"]
+        if why == "';' expected" and error["path"].endswith(".java"):
+            source = lines[row - 1]
+            if not source[:column - 1].rstrip().endswith(")") or source[column - 1:].strip() not in ("", "}"):
+                return False
+        else:
+            # Do not use delimiters inside comments or strings as corroboration.
+            if any(token in text for token in ('"""', "/*", "`", "\\u")):
+                return False
+            code = re.sub(r'//[^\n]*|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'', "", text)
+            if '"' in code or "'" in code:
+                return False
+            if not any(why in (f"Expecting '{end}'", f"'{end}' expected") and code.count(start) > code.count(end)
+                       for start, end in ("()", "[]", "{}")):
+                return False
+        found = True
+    return found
+
+
 def maven_arguments(settings, repo=None):
     """Maven's launcher expands MAVEN_ARGS as shell words without preserving quotes."""
     from .core import Blocked
