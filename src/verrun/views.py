@@ -387,19 +387,43 @@ def next_step(flow, attention=None):
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
 WRONG_LINES = "The implementation writer says that a change of existing test lines approved with the scope is wrong ("
+WRONG_LINES_END = " to ask the writer again."
+ASKS_ANEW = " Another correction from here would only repeat it. To ask the writer anew: "
+ASKS_ANEW_END = ". To change what is asked for, edit "
+
+
+def asks_again(note, task_id, before, after):
+    """Whether a command saved in a stop note is `<one launcher> resume <this task> --retry-agent`, nothing more.
+
+    The launcher is whatever Verrun was started by when the note was written (./verrun, verrun, a quoted engine
+    path), so it need not be today's. It is only checked to be one shell word; it is never run or shown.
+    """
+    _, opening, remainder = note.rpartition(before)
+    fragment, closing, _ = remainder.partition(after)
+    if not opening or not closing:
+        return False
+    launcher, tail, rest = fragment.rpartition(f" resume {task_id} --retry-agent")
+    if not tail or rest or not launcher.isprintable() or launcher != launcher.strip():
+        return False
+    try:
+        words = shlex.split(launcher)
+    except ValueError:  # an unfinished quote
+        return False
+    return len(words) == 1 and bool(words[0]) and not words[0].startswith("-")
 
 
 def writer_retry_step(flow):
     """Only offer a fresh answer when the engine's own stop says a plain resume would repeat the saved one.
 
     The stop is recognised by its exact wording and stage; the command is built here, never taken from the note.
-    It is advice only: nothing runs and no approval is given.
+    Only the launcher in a saved command may differ from today's. It is advice only: nothing runs and no approval
+    is given.
     """
     data, stage = flow.data, flow.data.get("resume_stage")
     if data["stage"] != "BLOCKED" or stage not in {"REFINING", "IMPLEMENTATION", "TEST_IMPLEMENTATION"}:
         return None
     reason = stopped_reason(data) or ""
-    asks = f"{cli()} resume {flow.task['id']} --retry-agent"
+    name = flow.task["id"]
     if stage == "REFINING":
         if not reason.endswith(". " + REPLAYS):
             return None
@@ -415,12 +439,11 @@ def writer_retry_step(flow):
             except (Blocked, KeyError, OSError):
                 pass  # Without a matching candidate, only offer a fresh answer.
         text = "Read the writer's report, then request a fresh answer with a new model call."
-    elif (stage == "IMPLEMENTATION" and reason.startswith(WRONG_LINES)
-          and reason.endswith(f"--baseline, or {asks} to ask the writer again.")):
+    elif (stage == "IMPLEMENTATION" and reason.startswith(WRONG_LINES) and reason.endswith(WRONG_LINES_END)
+          and asks_again(reason, name, " --baseline, or ", WRONG_LINES_END)):
         text = ("Read the writer's report. Only you can correct the specification and approve the baseline again. "
                 "If the approved lines are right, request a fresh writer answer with a new model call.")
-    elif (reason.startswith("No progress: ") and " Another correction from here would only repeat it. "
-          f"To ask the writer anew: {asks}. " in reason):
+    elif reason.startswith("No progress: ") and asks_again(reason, name, ASKS_ANEW, ASKS_ANEW_END):
         text = ("The writer sent a refused proposal again. Read the reason, then request a fresh answer with a new "
                 "model call.")
     else:
