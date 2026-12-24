@@ -7,6 +7,7 @@ own wording and nothing that changes with the agent files. Each variant covers o
 import copy
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -19,11 +20,11 @@ sys.path.insert(0, str(SCRIPTS / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from init_support import PROJECT
-from verrun import prompts, writer_locations
+from verrun import prompts, scope_users, writer_locations
 from verrun.classification import file_rules
 from verrun.core import Blocked, State, load_config
 from verrun.workflow import Workflow
-from verrun.workflow_context import PROMPT_CONTEXT, WRITER_MAPS
+from verrun.workflow_context import PROMPT_CONTEXT, SCOPE_USERS, WRITER_MAPS
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "prompts"
 ROLES = ("refiner", "planner", "orchestrator", "architect", "tester", "test_writer", "developer", "code_reviewer")
@@ -321,6 +322,88 @@ class ImplementationMapTest(PromptFixture):
         found = json.loads(content)
         self.assertEqual(found["omitted"], 16 - len(found["files"]))
         self.assertEqual([row["file"] for row in found["files"]], files[:len(found["files"])])
+
+
+class ScopeUsersPromptTest(PromptFixture):
+    """Those who plan and review are told which files outside the scope use its files, when the task carries the marker."""
+    label = scope_users.HEADING + "\n"
+    USER = PROD_FILE.replace("Path.kt", "Route.kt")
+    USER_TEST = TEST_FILE.replace("PathTest", "RouteTest")
+    told = ("plan", "consolidate", "review", "rereview", "final-review")
+
+    def setup_users(self, marker=SCOPE_USERS, **options):
+        self.detail = refinement(**options)
+        self.reader = self.flow(detail=self.detail, plan=True,
+                                task={"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
+                                      "test_files": self.detail["test_files"],
+                                      "implementation_files": self.detail["implementation_files"]})
+        texts = {PROD_FILE: "package com.example.shop.dsl\nclass Path\n",
+                 self.USER: "package com.example.shop.dsl\nimport com.example.shop.dsl.Path\nclass Route\n",
+                 self.USER_TEST: "package com.example.shop.dsl\nimport com.example.shop.dsl.Path\nclass RouteTest\n"}
+        for path, text in texts.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        self.reader.data["baseline"] = {"fingerprint": "f" * 64, "manifest": {path: {"kind": "F"} for path in texts}}
+        if marker is not None:
+            self.reader.data[PROMPT_CONTEXT] = marker
+
+    def prompt(self, stage):
+        allowed = self.detail["test_files"] if stage == "tests" else self.detail["implementation_files"]
+        return "\n\n".join(self.reader.stage_wording(stage, () if stage in self.told else allowed))
+
+    def searching(self):
+        """A search without the search tool: the files of the scratch project that hold one of the names."""
+        def search(root, code, pattern, *, ignore_case=True):
+            self.assertFalse(ignore_case)
+            return {path for path in code if re.search(pattern, (root / path).read_text())}
+        return (patch("verrun.scope_users.shutil.which", return_value="/usr/bin/rg"),
+                patch("verrun.scope_users.discovery._search", side_effect=search))
+
+    def test_the_planner_and_the_reviewers_are_told_and_the_writers_are_not(self):
+        self.setup_users()
+        available, search = self.searching()
+        with available, search as searched:
+            for stage in self.told:
+                content = self.prompt(stage)
+                self.assertTrue(content.endswith(self.label + content.split(self.label)[1]), stage)
+                self.assertEqual(json.loads(content.split(self.label)[1]), {"used": {"Path": 2}, "users": [
+                    {"file": self.USER_TEST, "imports": ["Path"]}, {"file": self.USER, "imports": ["Path"]}]}, stage)
+            for stage in ("tests", "implement", "correct"):
+                self.assertNotIn(self.label, self.prompt(stage), stage)
+            self.assertEqual(searched.call_count, 1, "read once for one baseline and one scope")
+            self.reader.task["implementation_files"] = [PROD_FILE, self.USER]
+            self.assertEqual(json.loads(self.prompt("plan").split(self.label)[1]), {"used": {"Path": 1}, "users": [
+                {"file": self.USER_TEST, "imports": ["Path"]}]}, "another scope is read again")
+            self.assertEqual(searched.call_count, 2)
+
+    def test_a_task_refined_before_the_marker_gets_the_prompt_it_had(self):
+        available, search = self.searching()
+        with available, search as searched:
+            self.setup_users(marker=None)
+            before = {stage: self.prompt(stage) for stage in self.told}
+            self.reader.data[PROMPT_CONTEXT] = WRITER_MAPS
+            self.assertEqual({stage: self.prompt(stage) for stage in self.told}, before, "the earlier generation")
+            self.assertEqual(searched.call_count, 0, "and nothing is searched for it")
+            self.reader.data[PROMPT_CONTEXT] = SCOPE_USERS
+            for stage in self.told:
+                self.assertEqual(self.prompt(stage).split("\n\n")[:-1], before[stage].split("\n\n"),
+                                 f"{stage}: one part after the parts the prompt had, and none of them changed")
+
+    def test_nothing_is_said_without_a_search_tool_a_baseline_or_a_user(self):
+        self.setup_users()
+        with patch("verrun.scope_users.shutil.which", return_value=None):
+            self.assertNotIn(self.label, self.prompt("plan"), "no search tool: no claim")
+        self.setup_users()
+        available, search = self.searching()
+        with available, search:
+            del self.reader.data["baseline"]
+            self.assertNotIn(self.label, self.prompt("plan"), "no baseline, no claim about it")
+        self.setup_users()
+        available, search = self.searching()
+        with available, search:
+            self.reader.task["implementation_files"] = [PROD_FILE, self.USER]
+            self.reader.task["test_files"] = [self.USER_TEST]
+            self.assertNotIn(self.label, self.prompt("review"), "every user is in the scope")
 
 
 class GoldenPromptTest(PromptFixture):

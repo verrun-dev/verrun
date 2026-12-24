@@ -1,7 +1,7 @@
 """PromptContext for the task workflow."""
 import json
 from .core import assigned_role, profile, project_document
-from . import lesson_review, module_red, openapi, progress, prompts, writer_locations
+from . import lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
 from .test_selectors import refine_selectors
@@ -28,7 +28,9 @@ AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; f
 # without it, and a saved answer is still found under the prompt it was saved for.
 PROMPT_CONTEXT = "prompt_context"
 WRITER_MAPS = 1  # every row of the test writer's map, and a map of the implementation files for their writer
-CONTEXT_LEVEL = WRITER_MAPS  # what a task refined by this engine gets
+SCOPE_USERS = 2  # for those who plan and review: the files outside the scope that import or name a scope file
+CONTEXT_LEVEL = SCOPE_USERS  # what a task refined by this engine gets
+USER_STAGES = PLAN_STAGES | PLAN_REVIEWS | {"final-review"}
 
 
 class PromptContext:
@@ -57,6 +59,21 @@ class PromptContext:
         """Whether this task was refined with derived context of that generation (PROMPT_CONTEXT)."""
         level = self.data.get(PROMPT_CONTEXT)
         return isinstance(level, int) and not isinstance(level, bool) and level >= generation
+
+    def scope_users(self):
+        """The files outside the approved scope that use its files, as one part of a prompt, or None.
+
+        Read once for a baseline and a scope: every stage of one command then carries the same text."""
+        baseline = self.data.get("baseline") or {}
+        manifest = baseline.get("manifest")
+        if manifest is None or not self.carries(SCOPE_USERS):
+            return None
+        scope = [*(self.task.get("test_files") or []), *(self.task.get("implementation_files") or [])]
+        key = (baseline.get("fingerprint"), tuple(scope))
+        if getattr(self, "_scope_users", (None,))[0] != key:
+            self._scope_users = (key, scope_users.of_workspace(self.root, self.cfg, scope, manifest))
+        found = self._scope_users[1]
+        return f"{scope_users.HEADING}\n{found}" if found else None
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
@@ -203,6 +220,8 @@ class PromptContext:
                     parts.append(self.wording("progress-tests"))
             elif stage == "correct":
                 parts.append(self.wording("correct"))
+        if stage in USER_STAGES and (found := self.scope_users()):
+            parts.append(found)
         return parts
 
     def test_updates_wording(self, stage):
