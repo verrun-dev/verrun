@@ -1,4 +1,5 @@
 """Bind conventional new unit tests to full-build reports when the project has no matching rule."""
+import ast
 from pathlib import PurePosixPath
 import re
 
@@ -48,8 +49,30 @@ def added_test_classes(root, manifest, edits):
     return result
 
 
-def check_python_methods(root, manifest, edits, baseline, candidate):
-    """For classes identified by exact source origins, check each direct new test definition."""
+def direct_cases(text):
+    """Recognize module-level unittest.TestCase subclasses without importing project code."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+    modules, bases, cases = set(), set(), {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            modules.update(item.asname or item.name for item in node.names if item.name == "unittest")
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module == "unittest":
+            bases.update(item.asname or item.name for item in node.names if item.name == "TestCase")
+        elif isinstance(node, ast.ClassDef) and any(
+                (isinstance(base, ast.Name) and base.id in bases)
+                or (isinstance(base, ast.Attribute) and base.attr == "TestCase"
+                    and isinstance(base.value, ast.Name) and base.value.id in modules)
+                for base in node.bases):
+            cases[node.name] = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                and item.name.startswith("test")]
+    return cases
+
+
+def check_python_methods(root, manifest, edits, baseline, candidate, updates=()):
+    """Bind direct additions and approved replacements to exact Python origins when available."""
     def origins(groups):
         return {("/".join(filter(None, (method.module, method.owner))), method.method)
                 for group in groups.values() for method, count in group.items()
@@ -59,21 +82,46 @@ def check_python_methods(root, manifest, edits, baseline, candidate):
         return {(owner, name) for owner, scope in (python_scopes(text) or {}).items()
                 for name, (direct, _) in scope["defined"].items() if direct and name.startswith("test")}
 
-    if not any(path.endswith(".py") for path in edits):
+    paths = {path for path in edits if path.endswith(".py")}
+    paths.update(item["path"] for item in updates if item["path"].endswith(".py"))
+    if not paths:
         return
     old, current = origins(baseline), origins(candidate)
-    # Never infer a class from the filename. Helpers and mixins can be inherited in other modules.
+    if not current:
+        return  # A package or class display name alone does not establish a file origin.
+    native = any("." in name for _, name in current)
     owners = {(path, name.rpartition(".")[0]) for path, name in old | current}
     added = current - old
-    for path, text in edits.items():
-        if not path.endswith(".py") or not any(file == path for file, _ in owners):
-            continue
+    for path in sorted(paths):
         before = "" if manifest.get(path, {}).get("kind", "M") == "M" else safe_path(root, path).read_text()
-        for owner, name in sorted(declarations(text) - declarations(before)):
-            if (path, owner) in owners:
-                method = ".".join(filter(None, (owner, name)))
-                require((path, method) in added,
-                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+        if path in edits:
+            text = edits[path]
+            cases = direct_cases(text) if native else {}
+            for owner, name in sorted(declarations(text) - declarations(before)):
+                if (path, owner) in owners or any(method.name == name for method in cases.get(owner, ())):
+                    method = ".".join(filter(None, (owner, name)))
+                    require((path, method) in added,
+                            f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+        changed = [item for item in updates if item["path"] == path]
+        if not native or not changed:
+            continue
+        existing = direct_cases(before)
+        for item in changed:
+            # Approved anchors are unique whole lines in the original. Only bind replacements
+            # entirely inside one direct test body, leaving fixtures and shared helpers alone.
+            anchor = item["before"].removesuffix("\n")
+            source = "\n" + before + "\n"
+            start = source.find("\n" + anchor + "\n")
+            if start < 0:
+                continue
+            first = source.count("\n", 0, start + 1)
+            last = first + anchor.count("\n")
+            for owner, methods in existing.items():
+                for method in methods:
+                    if method.lineno < first and last <= method.end_lineno:
+                        name = f"{owner}.{method.name}"
+                        require((path, name) in current,
+                                f"MISSING_EVIDENCE: GREEN did not run the updated test in {path}: {name}")
 
 
 def unit_owner(path, text):

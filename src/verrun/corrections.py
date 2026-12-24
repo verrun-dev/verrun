@@ -54,7 +54,8 @@ def new_test_syntax(flow, records):
     record = failed[0]
     # A capped summary may omit another diagnostic, including a production error.
     said = record.get("build_said") or []
-    if not said or len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS:
+    if (record.get("diagnostics_complete") is not True or not said
+            or len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS):
         return False
     if (record.get("exit_code") != 1 or record.get("tests") != 0 or record.get("failure_details")
             or record.get("failures") or record.get("errors") or record.get("environment_failure")
@@ -171,7 +172,8 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     if tests and flow.test_route():
         if failed:
             flow.tests_back("GREEN found a syntax error in a new test. Repair the syntax.\n\n" + reason,
-                            f"Test correction {count}/{budget}: GREEN found a syntax error in a new test")
+                            f"Test correction {count}/{budget}: GREEN found a syntax error in a new test",
+                            syntax_only=True)
             return
         if left:
             # Saved before the test writer is called: a pause, a stop or a crash continues with the second step.

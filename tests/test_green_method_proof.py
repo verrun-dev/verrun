@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.evidence.inventory import MethodId
+from verrun.feature_evidence import check_python_methods
 from verrun.quality import Quality, needs_new_test_method, new_test_methods
 from verrun.workflow import Workflow
 
@@ -85,6 +86,39 @@ class GreenMethodProofTest(unittest.TestCase):
         self.extra = [(path, "test_new")]
         self.assertEqual(self.check()["new_test_methods"], 1)
 
+    def test_one_new_native_file_cannot_supply_evidence_for_an_undiscovered_second_file(self):
+        first, second = "tests/test_a.py", "tests/test_b.py"
+        self.flow.task["test_files"] = [first, second]
+        del self.flow.data["edits"][TEST]
+        for path, name in ((first, "test_a"), (second, "test_b")):
+            self.flow.data["edits"][path] = ("import unittest\nclass Rate(unittest.TestCase):\n"
+                                             f"    def {name}(self): self.assertTrue(True)\n")
+        self.extra = [(first, "test_a")]
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*test_b.py.*Rate.test_b"):
+            self.check()
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+        self.extra.append((second, "test_b"))
+        self.assertEqual(self.check()["new_test_methods"], 2)
+
+    def test_an_unreported_second_class_is_recognised_with_simple_import_aliases(self):
+        for statement, base in (("import unittest as ut", "ut.TestCase"),
+                                ("from unittest import TestCase", "TestCase"),
+                                ("from unittest import TestCase as Case", "Case")):
+            self.flow.data["edits"][TEST] = OLD + ADDED + f"{statement}\nclass Missing({base}):\n" + ADDED
+            self.extra = [(TEST, "test_new")]
+            with self.subTest(statement=statement), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*Missing.test_new"):
+                self.check()
+
+    def test_no_source_origin_means_no_inferred_class_identity(self):
+        edits = {TEST: "import unittest\nclass Missing(unittest.TestCase):\n" + ADDED}
+        candidate = {"group": {MethodId("", "tests.test_rate", "test_new"): 1}}
+        check_python_methods(self.flow.root, {}, edits, {}, candidate)
+
+    def test_an_unrelated_class_with_the_same_base_name_is_not_inferred(self):
+        self.flow.data["edits"][TEST] += "from app import TestCase\nclass Mixin(TestCase):\n" + ADDED
+        self.extra = [(TEST, "test_new")]
+        self.assertEqual(self.check()["new_test_methods"], 1)
+
     def test_an_existing_file_cannot_cover_the_same_method_added_in_a_second_file(self):
         path = "tests/test_tax.py"
         self.flow.task["test_files"].append(path)
@@ -142,6 +176,20 @@ class GreenMethodProofTest(unittest.TestCase):
         candidate = {"group": {MethodId("", "tests.test_rate.Rate", "test_new"): 1,
                                MethodId("", "tests.test_wrong.Rate", "test_extra"): 1}}
         self.assertEqual(new_test_methods(task, {}, candidate), 1)
+
+    def test_approved_assertion_needs_its_own_existing_test_to_run(self):
+        source = "import unittest\nclass Rate(unittest.TestCase):\n    def test_old(self):\n        assert 1\n"
+        (self.flow.root / TEST).write_text(source)
+        fingerprint, manifest = read_manifest(self.flow.root, [TEST, SOURCE])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        del self.flow.data["edits"][TEST]
+        self.flow.data["refinement"] = {"test_updates": [UPDATE]}
+        self.flow.use_test_updates()
+        self.base_methods = [("tests/test_elsewhere.py", "test_old")]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*Rate.test_old"):
+            self.check()
+        self.extra = [(TEST, "test_old")]
+        self.assertNotIn("new_test_methods", self.check())
 
     def test_approved_replacement_alone_does_not_require_an_extra_method(self):
         del self.flow.data["edits"][TEST]

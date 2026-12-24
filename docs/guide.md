@@ -404,10 +404,12 @@ improvements, bugs, security tasks and behavior-changing refactors. Approved `te
 require a new method. Repeating an old method in another report or adding a parameter to it does not count.
 
 The `jvm_class` selector checks the class name and reported module. Python reports with exact source
-origins also let Verrun check each direct new test definition in a reported class. Other report formats
-may identify only a package or binary. If GREEN stops with `MISSING_EVIDENCE`, check discovery and the
-required reports. These checks cannot prove every test ran or that its assertions cover the requested
-behavior. Independent review still applies.
+origins also let Verrun check each direct new test definition in a reported class. For top-level classes
+directly extending `unittest.TestCase`, Verrun checks new methods even if the entire class or file is
+missing from the report. An approved replacement inside one such test body requires that existing
+method to run. Other report formats may identify only a package or binary. If GREEN stops with
+`MISSING_EVIDENCE`, check discovery and the required reports. These checks cannot prove every test
+ran or that its assertions cover the requested behavior. Independent review still applies.
 
 ### Checking each new test class
 

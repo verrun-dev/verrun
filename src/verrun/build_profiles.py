@@ -148,7 +148,8 @@ MAVEN_LOCATION = re.compile(
     r" ?(?P<place>\[\d+, ?\d+\]|\(\d+, ?\d+\)|\d+:\d+)(?: Syntax error:)? (?P<why>.+?)\.?")
 MAVEN_ENVELOPE = re.compile(
     r"\[ERROR\] (?:COMPILATION ERROR :|-> \[Help \d+\]|"
-    r"Failed to execute goal \S+:(?:test-compile|testCompile) .*: Compilation (?:failure|error).*)")
+    r"Failed to execute goal \S+:(?:test-compile|testCompile) (?:\([^)]+\) )?on project \S+: "
+    r"Compilation (?:failure|error):? ?)")
 
 
 def has_test_syntax_error(record, tests):
@@ -170,7 +171,10 @@ def has_test_syntax_error(record, tests):
         why = error["why"]
         if why == "';' expected" and error["path"].endswith(".java"):
             source = lines[row - 1]
-            if not source[:column - 1].rstrip().endswith(")") or source[column - 1:].strip() not in ("", "}"):
+            # A line ending in ')' can continue on the next line. Require a closing brace in code.
+            if any(token in text for token in ('"""', "/*", "\\u")) or "//" in source:
+                return False
+            if not source[:column - 1].rstrip().endswith(")") or source[column - 1:].strip() != "}":
                 return False
         else:
             # Do not use delimiters inside comments or strings as corroboration.
@@ -321,6 +325,23 @@ class BuildProfile:
 
     def hint(self, output):
         return build_hint(output) if self.settings else None
+
+    def complete_diagnostics(self, result, summary):
+        """A short error summary may have omitted compiler output on either stream."""
+        if self.summary_kind != "maven" or not summary:
+            return False
+        lines = []
+        for text in (result.stdout, result.stderr):
+            for raw in COLOR.sub("", text).splitlines():
+                line = " ".join(raw.split())
+                if not line or line.startswith("[INFO] "):
+                    continue
+                if not line.startswith("[ERROR] "):
+                    return False
+                lines.append(line)
+                if len(lines) > len(summary):
+                    return False
+        return lines == summary
 
     def summary(self, streams, limit):
         def lines(text):

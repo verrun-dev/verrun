@@ -740,6 +740,8 @@ class Quality:
             empty = [label for label, counts in groups.items() if not counts["tests"]]
             record["build_said"] = (["no test was reported for " + ", ".join(empty)] if not result.code and empty
                                     else build_said(check["argv"], uses, result))
+            if result.code and profile.complete_diagnostics(result, record["build_said"]):
+                record["diagnostics_complete"] = True
         return record
 
     def baseline(self, check, before, evidence, runtime):

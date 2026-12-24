@@ -1318,10 +1318,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # The attempt number keeps a repeated rejection from replaying the saved, already rejected proposal.
         self.data["red_feedback"] = f"Correction {used + 1} of {budget}. {reason}"
         # What is dropped is named until it is sent again or the tests pass RED: it could be lost unseen.
-        dropped = self.data.setdefault("dropped_tests", {})
-        dropped.update({path: self.diff_text([path]) for path in self.task["test_files"]
-                        if path in self.data["edits"] and not self.new_test(path)})
-        self.keep_new_tests()
+        if self.task.get("verification") != "green":
+            dropped = self.data.setdefault("dropped_tests", {})
+            dropped.update({path: self.diff_text([path]) for path in self.task["test_files"]
+                            if path in self.data["edits"] and not self.new_test(path)})
+            self.keep_new_tests()
         self.data.setdefault("failures_seen", []).append(note)
         note = f"Test correction {used + 1}/{budget}: {reason[:160]}"
         if self.data["stage"] == "TEST_IMPLEMENTATION":
@@ -1548,7 +1549,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                          + (f" and {len(failing) - 10} more" if len(failing) > 10 else ""))
         return " · ".join([record["gate"], "expected failure verified", *facts])
 
-    def tests_back(self, reason, note):
+    def tests_back(self, reason, note, *, syntax_only=False):
         """Return the tests to their writer. Only the test writer changes tests: the rejected proposal leaves
         the candidate and the production changes stay, so the writer sees the implementation the tests run against.
 
@@ -1556,8 +1557,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         tests have failed without them."""
         self.undo_test_updates()  # the writer gets its own proposal back; the engine makes the changes again later
         self.data.pop("red_test_text", None)  # tests that change have no RED proof until they fail again
-        rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
-        kept = self.keep_new_tests()
+        # A parser error isolated to a new file says nothing about additions in existing files.
+        # Keep those edits in the writer's snapshot, including across a rejected correction.
+        rejected = ""
+        if not syntax_only or self.red_route():
+            rejected = self.diff_text([path for path in self.task["test_files"] if not self.new_test(path)])
+            kept = self.keep_new_tests()
         if self.red_route():
             # A derived file is made again by the next GREEN build, so it is not set aside.
             derived = self.data.pop("derived", None) or {}

@@ -333,9 +333,10 @@ class Verification:
         if all(record["passed"] for record in records):
             module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                       records[-1]["baseline_inventory"])
-            if scope := self.new_method_scope():
+            if class_evidence.green_test_scope(self.task):
                 feature_evidence.check_python_methods(self.root, base["manifest"], self.green_test_additions(),
-                                                      known, self.quality.inventories)
+                                                      known, self.quality.inventories, self.test_updates())
+            if scope := self.new_method_scope():
                 records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                     scope, known, self.quality.inventories)
         if classes := self.required_test_classes(records=records):

@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,8 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun.build_profiles import has_test_syntax_error
+from verrun.build_profiles import build_profile, has_test_syntax_error
+from verrun.quality import build_said
 from verrun.corrections import new_test_syntax
 from verrun.core import Blocked, State, load_config
 from verrun.workflow import LimitReached, Workflow
@@ -31,7 +33,7 @@ SIGNATURE = f"[ERROR] /build/candidate/{KOTLIN}: (2, 34) No value passed for par
 def failure(*lines, **extra):
     return [{"gate": "MAVEN-JAVA-21", "command": ["mvn", "-B", "verify"], "exit_code": 1,
              "passed": False, "tests": 0, "failures": 0, "errors": 0, "failure_details": [],
-             "build_said": list(lines), "baseline": {"passed": True}, **extra}]
+             "build_said": list(lines), "diagnostics_complete": True, "baseline": {"passed": True}, **extra}]
 
 
 def insert(path, content):
@@ -124,6 +126,41 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual(self.calls.count("tests"), 1)
         self.assertEqual(flow.data["edits"][KOTLIN], FIXED)
 
+    def test_syntax_only_retry_keeps_additions_in_existing_sibling_files(self):
+        for path, bad, fixed, sibling in ((PYTHON, "return 1\n", IMPORT, OTHER), (KOTLIN, BROKEN, FIXED, JAVA)):
+            with self.subTest(path=path):
+                self.setUp()
+                before = "# original\n" if path == PYTHON else "// original\n"
+                contents = before + (IMPORT if path == PYTHON else JAVA_OK)
+                source = self.root / sibling
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(before)
+                builds = [] if path == PYTHON else [failure(PARSE)]
+                flow = self.start([[insert(path, bad), insert(sibling, contents)], [insert(path, fixed)]], *builds)
+                flow.data["baseline"]["manifest"][sibling] = {"kind": "F"}
+                self.drive(flow)
+                self.assertEqual(flow.data["edits"].get(sibling), contents)
+                self.assertEqual(source.read_text(), before)
+
+    def test_diagnostic_does_not_turn_a_valid_java_continuation_into_a_test_failure(self):
+        for source in ("    void ok()\n    {\n    }", "    void ok() { a()\n        .b(); }",
+                       "    // missing()\n    }"):
+            column = source.index("\n") + 1
+            record = failure(f"[ERROR] {JAVA}:[2,{column}] ';' expected")[0]
+            self.assertFalse(has_test_syntax_error(record, {JAVA: "class Test {\n" + source + "\n}"}))
+        summary = "[ERROR] Failed to execute goal a:b:test-compile on project X: Compilation failure: unresolved name"
+        self.assertFalse(has_test_syntax_error(failure(PARSE, summary)[0], {KOTLIN: BROKEN}))
+
+    def test_filtered_compiler_error_on_other_stream_disqualifies_summary(self):
+        command = ["mvn", "verify"]
+        profile = build_profile(command)
+        run = SimpleNamespace(stdout="[INFO] compiling\n" + PARSE, stderr="")
+        summary = build_said(command, (), run)
+        self.assertTrue(profile.complete_diagnostics(run, summary))
+        run.stderr = "e: /build/candidate/src/main/Rate.kt:2:45 Unresolved reference: tax"
+        self.assertEqual(build_said(command, (), run), summary)
+        self.assertFalse(profile.complete_diagnostics(run, summary))
+
     def test_environment_failure_never_goes_to_either_writer(self):
         flow = self.start([[insert(KOTLIN, BROKEN)]], failure(PARSE, environment_failure=True))
         with self.assertRaisesRegex(Blocked, "environment"):
@@ -180,6 +217,7 @@ class GreenSyntaxRouting(unittest.TestCase):
         record = failure(PARSE, candidate=flow.candidate_hash())[0]
         self.assertTrue(new_test_syntax(flow, [record]))
         for extra in ({"candidate": "old"}, {"baseline": {}}, {"tests": 1}, {"exit_code": 0},
+                      {"diagnostics_complete": False},
                       {"build_said": [PARSE] * 5}, {"build_said": [PARSE, "[ERROR] " + "x" * 600]}):
             with self.subTest(keys=list(extra)):
                 self.assertFalse(new_test_syntax(flow, [{**record, **extra}]))
