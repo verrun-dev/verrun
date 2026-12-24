@@ -820,7 +820,9 @@ def call_estimate(flow):
             return None, False
         needed, allowance = len(roles), data.get("model_calls")
         if stage in {"PLAN_READY", "PLAN_REVIEW"} and allowance:  # a review that is saved is not a call to come
-            needed = min(needed, allowance["planned"].get("review", 0) - allowance["started"].get("review", 0))
+            # A revised plan is reviewed under "rereview"; an old state with no round counts as the first review.
+            key = "rereview" if data.get("review_round") == "rereview" else "review"
+            needed = min(needed, allowance["planned"].get(key, 0) - allowance["started"].get(key, 0))
         elif (stage == "FINAL_REVIEW" and (review := data.get("final_review"))
               and review.get("verdict") == "CHANGES_REQUIRED" and mixed_round(flow, review)):
             # A mixed final review that the limit stopped: both writers and the reviews that follow them are to come.
