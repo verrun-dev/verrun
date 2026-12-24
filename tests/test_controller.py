@@ -28,6 +28,7 @@ class ControllerTest(unittest.TestCase):
         state.save()
         self.flow = Mock(task=self.task, data=state.data, state=state)
         self.calls = [{'stage': 'implement', 'model': 'writer'}, {'stage': 'final-review', 'model': 'reviewer'}]
+        self.flow.scope_warning.return_value = None
         self.flow.planned_calls.return_value = self.calls
         self.flow.approval_value.return_value = {'scope': {}, 'policy_hash': 'a'}
         self.flow.approve.side_effect = lambda kind, cb: cb(kind, self.flow.approval_value(kind))
@@ -48,6 +49,14 @@ class ControllerTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'subject changed'):
             self.client.call('approve', request)
         self.assertEqual(self.confirm.call_count, 2)
+
+    def test_scope_warning_is_present_in_preview_and_confirmation(self):
+        self.flow.scope_warning.return_value = "Combined contract and migration"
+        preview = self.client.call("approval", {"task": "F001"})
+        self.assertIn("Combined contract and migration", preview["summary"])
+        self.client.call("approve", {"task": "F001", "kind": "baseline",
+                                     "digest": preview["digest"], "decision": "approve"})
+        self.confirm.assert_called_once_with("baseline", preview["binding"], preview["summary"])
 
     def test_baseline_grants_only_the_previewed_calls_once(self):
         self.flow.approve.side_effect = lambda kind, cb: Rules.approve(self.flow, kind, cb)
