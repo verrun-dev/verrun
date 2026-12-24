@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun report --stats` and debug reports now distinguish malformed specifications, scope errors, failing baseline builds, writers returning no changes and reviews needing more evidence.
+
 - When looking for pytest, the Python plugin ignores examples in strings and comments, recognises imports such as `import os, pytest` and stops reading test files once a setting or import confirms pytest.
 
 - Recognising a Python project with unittest stops reading test files at the first one that uses unittest, and the evidence names that file instead of saying that every test file imports unittest.

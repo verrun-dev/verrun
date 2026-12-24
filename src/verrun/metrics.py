@@ -307,6 +307,21 @@ def last_activity(data, runs, events):
     return latest
 
 
+# The controller's own fixed openings of a stop note, as intake.py, workflow.py and workflow_reviews.py word
+# them. Read after every older group, so a note that matched before still gets the same reason.
+STATIC_STOPS = (
+    ("refinement_format", ("Invalid refinement title:", "Refined specification is missing required sections (")),
+    ("refinement_scope", ("A ready specification requires concrete implementation scope",
+                          "Test and production scope must be separate")),
+    ("writer_no_changes", ("The writer proposed no file changes;",
+                           "The implementation writer changed nothing and its report names ")),
+    ("review_evidence", ("Independent review requires more evidence", "Final review requires more evidence",
+                         "Final security review requires more evidence")),
+)
+# The gate name comes first, so this is looked for in the first line only: later lines quote the build.
+BASELINE_FAILED = " also fails without this task's changes: the approved source does not build "
+
+
 def stop_reason(event):
     """Group the controller's notes without printing arbitrary diagnostics or model text."""
     note = event.get("note")
@@ -329,6 +344,11 @@ def stop_reason(event):
     failure = note.rsplit(": ", 1)[-1]
     if failure in ("quota", "timeout", "process_error", "model_unavailable", "authentication", "permission"):
         return failure
+    for reason, openings in STATIC_STOPS:
+        if note.startswith(openings):
+            return reason
+    if BASELINE_FAILED in note.split("\n", 1)[0]:
+        return "baseline_failed"
     return "other"
 
 
