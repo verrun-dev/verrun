@@ -13,6 +13,7 @@ from dataclasses import asdict
 
 from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, safe_path, sha)
+from .class_evidence import green_test_scope
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
@@ -251,17 +252,29 @@ def required(check, task):
     return "when" not in check or bool(task.get("production_changed", task.get("consumer_required")))
 
 
-def needs_new_test_method(task, manifest):
-    """A GREEN-only feature introducing test files has no accepted RED identities to look for."""
-    return (task.get("kind") == "feature" and task.get("verification") == "green"
-            and any(path not in manifest for path in task.get("test_files", ())))
+def needs_new_test_method(task, manifest, additions=()):
+    """A new test file or a writer addition needs discovery. Approved replacements alone do not."""
+    return green_test_scope(task) and any(
+        path not in manifest or manifest[path].get("kind") == "M" or path in additions
+        for path in task["test_files"])
 
 
 def new_test_methods(task, baseline, candidate):
     """Count distinct logical methods, never extra parameters or a repeat in another report group."""
+    def matches(method):
+        # An origin from the Python runner survives inventory normalization as the exact source path.
+        paths = task.get("test_files", ())
+        if method.owner.endswith(".py"):
+            return "/".join(filter(None, (method.module, method.owner))) in paths
+        kind = task.get("red_selector_kind")
+        if kind == "python_module" or (kind == "file_path" and paths and all(p.endswith(".py") for p in paths)):
+            case = {"module": method.module, "class": method.owner}
+            return any(failure_in_file(case, path, kind) for path in paths)
+        return method_in_scope(task, method)
+
     original = {method for group in baseline.values() for method in group}
-    return len({method for group in candidate.values() for method in group
-                if method not in original and method_in_scope(task, method)})
+    return len({method for group in candidate.values() for method, count in group.items()
+                if count > 0 and method not in original and matches(method)})
 
 
 def report_paths(directory, pattern):

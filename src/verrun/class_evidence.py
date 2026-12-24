@@ -43,13 +43,19 @@ class RequiredClass(NamedTuple):
         return self.group, self.module, self.owner
 
 
-def expected(rules, task, manifest):
-    """Only new files matching an explicit convention. Helpers outside it need no fabricated tests."""
-    if not rules or task.get("kind") != "feature" or task.get("verification") not in {"green", "red"}:
+def green_test_scope(task):
+    """A GREEN-only change can need test discovery evidence regardless of its task label."""
+    return task.get("verification") == "green" and task.get("kind") != "docs" and bool(task.get("test_files"))
+
+
+def expected(rules, task, manifest, additions=()):
+    """Bind new files and known method additions to their configured report groups."""
+    red_feature = task.get("kind") == "feature" and task.get("verification") == "red"
+    if not rules or not (green_test_scope(task) or red_feature):
         return set()
     result, files = set(), {}
     for path in task.get("test_files", ()):
-        if path in manifest and manifest[path].get("kind") != "M":
+        if path not in additions and path in manifest and manifest[path].get("kind") != "M":
             continue
         for rule in rules:
             prefix = rule["root"] + "/"

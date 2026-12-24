@@ -267,8 +267,34 @@ class FeatureEvidenceTest(unittest.TestCase):
         item, = self.flow.required_test_classes()
         self.assertEqual(item.identity, ("CHECK-single", "", "demo.RateTests"))
 
-    def test_preexisting_files_and_non_feature_routes_keep_their_contract(self):
-        for kind, verification in [("feature", "red"), ("bug", "green"), ("refactor", "preserve")]:
+    def test_new_methods_in_an_existing_class_need_the_matching_report(self):
+        path = self.flow.root / FIRST
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source("PriceTest").replace("correctPrice", "oldPrice"))
+        fingerprint, manifest = read_manifest(self.flow.root, [SOURCE, FIRST])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        self.flow.task["kind"] = "improvement"
+        old = path.read_text()
+        self.flow.data["edits"][FIRST] = old + "// @Test has no effect in a comment\n"
+        self.assertFalse(self.flow.required_test_classes())
+        self.flow.data["edits"][FIRST] = old.replace("void old", "void correctPrice() {} @Test void old")
+        self.extra["first"], self.extra["second"] = self.extra["second"], []
+        self.reject(FIRST)
+        self.options["test_classes"] = [dict(root="payments/src/test/java", module="payments",
+                                             suffixes=["Test.java"], check="CHECK", report="second")]
+        self.reject(FIRST)
+        self.extra["second"] = [(OWNER + "$Nested", "correctPrice[1]")]
+        self.run_green(2)
+
+    def test_green_requires_the_right_class_across_task_kinds(self):
+        self.extra["second"] = [("demo.OtherTest", "different")]
+        for kind in ("bug", "improvement", "refactor", "security"):
+            with self.subTest(kind=kind):
+                self.flow.task.update(kind=kind)
+                self.reject(FIRST)
+
+    def test_preexisting_files_and_other_routes_keep_their_contract(self):
+        for kind, verification in [("feature", "red"), ("bug", "red"), ("refactor", "preserve")]:
             self.flow.task.update(kind=kind, verification=verification)
             self.assertFalse(self.flow.required_test_classes())
         self.flow.task.update(kind="feature", verification="green")

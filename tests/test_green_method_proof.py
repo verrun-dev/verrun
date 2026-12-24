@@ -1,0 +1,160 @@
+"""Exercise GREEN against local synthetic reports without a build or provider."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.core import Blocked, State, load_config, read_manifest
+from verrun.evidence.inventory import MethodId
+from verrun.quality import Quality, needs_new_test_method, new_test_methods
+from verrun.workflow import Workflow
+
+
+TEST = "tests/test_rate.py"
+SOURCE = "src/rate.py"
+OLD = "class Rate:\n    def test_old(self):\n        assert 1\n"
+ADDED = "    def test_new(self):\n        assert 2\n"
+UPDATE = dict(path=TEST, before="        assert 1", after="        assert 3", reason="The rule changed")
+
+
+class GreenMethodProofTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for path, text in [(TEST, OLD), (SOURCE, "value = 1\n")]:
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text(text)
+        cfg = load_config(Path(__file__).parent / "fixtures/python-project/.verrun/verrun.toml", include_local=False)
+        local = root / cfg["verrun"]["local_directory"]
+        task = dict(id="F001", directory=".verrun/local/tasks/F001", kind="improvement",
+                    implementation_files=[SOURCE], test_files=[TEST], verification="green", production_changed=True)
+        self.flow = Workflow(root, cfg, task, State(local / task["id"], task), None, Quality(cfg))
+        fingerprint, manifest = read_manifest(root, [TEST, SOURCE])
+        base = dict(commit="a" * 40, fingerprint=fingerprint, manifest=manifest, untracked=[])
+        self.flow.data.update(baseline=base, edits={TEST: OLD + ADDED, SOURCE: "value = 2\n"})
+        self.flow.state.save()
+        self.enterContext(patch("verrun.workflow.identity", return_value=base))
+        self.enterContext(patch.object(Quality, "runtime_identity", return_value=[{"python3": ["stub", 1]}, {}]))
+        self.enterContext(patch.object(Quality, "process", side_effect=AssertionError("unexpected command")))
+        self.enterContext(patch.object(Quality, "green", autospec=True, side_effect=self.green))
+        self.base_methods = [(TEST, "test_old")]
+        self.extra = []
+        self.passed = True
+
+    def green(self, quality, task, workspace, evidence, before, edited, derived=None):
+        methods = self.base_methods + (self.extra if edited else [])
+        body = "".join(f'<testcase name="{name}" origin="{path}::Rate.{name}"/>' for path, name in methods)
+        (workspace / "build").mkdir()
+        (workspace / "build/tests.xml").write_text(
+            f'<testsuite name="tests" tests="{len(methods)}" errors="0" failures="0">{body}</testsuite>')
+        counts, _ = quality.collect(workspace, "build/tests.xml", evidence, "UNITTEST-tests")
+        passed = self.passed or not edited
+        return [dict(gate="UNITTEST", passed=passed, exit_code=0 if passed else 1, reports={"tests": counts}, **counts)]
+
+    def check(self):
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+        return self.flow.quality_run("green")[-1]["baseline_inventory"]
+
+    def test_new_files_need_proof_including_explicit_missing_manifest_entries(self):
+        task = self.flow.task
+        for kind in ("feature", "improvement", "bug", "security", "refactor"):
+            for manifest in ({}, {TEST: {"kind": "M"}}):
+                with self.subTest(kind=kind, manifest=manifest):
+                    self.assertTrue(needs_new_test_method(dict(task, kind=kind), manifest))
+        for change in (dict(kind="docs"), dict(verification="preserve"), dict(verification="red"),
+                       dict(test_files=[])):
+            self.assertFalse(needs_new_test_method({**task, **change}, {}))
+
+    def test_existing_file_additions_cannot_pass_with_only_the_old_inventory(self):
+        for kind in ("feature", "improvement", "bug", "refactor", "security"):
+            self.flow.task["kind"] = kind
+            with self.subTest(kind=kind), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method"):
+                self.check()
+            self.assertFalse(self.flow.data.get("quality_checkpoints"))
+
+    def test_new_file_needs_a_report_from_its_own_origin(self):
+        path = "tests/test_new.py"
+        self.flow.task["test_files"] = [path]
+        del self.flow.data["edits"][TEST]
+        self.flow.data["edits"][path] = "class Rate:\n" + ADDED
+        self.extra = [(TEST, "test_new")]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+            self.check()
+        self.extra = [(path, "test_new")]
+        self.assertEqual(self.check()["new_test_methods"], 1)
+
+    def test_an_existing_file_cannot_cover_the_same_method_added_in_a_second_file(self):
+        path = "tests/test_tax.py"
+        self.flow.task["test_files"].append(path)
+        (self.flow.root / path).write_text(OLD)
+        fingerprint, manifest = read_manifest(self.flow.root, [TEST, SOURCE, path])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        self.flow.data["edits"][path] = OLD + ADDED
+        self.base_methods.append((path, "test_old"))
+        self.extra = [(TEST, "test_new")]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*test_tax.py"):
+            self.check()
+        self.extra.append((path, "test_new"))
+        self.assertEqual(self.check()["new_test_methods"], 2)
+
+    def test_an_extra_invocation_or_a_different_file_cannot_supply_the_method(self):
+        for extra in ([(TEST, "test_old")], [("tests/unrelated.py", "test_new")]):
+            self.extra = extra
+            with self.subTest(extra=extra), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+                self.check()
+
+    def test_failed_gate_keeps_its_diagnosis_even_if_both_inventories_are_available(self):
+        self.passed = False
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+        with patch("verrun.workflow_verification.parallel_green",
+                   side_effect=lambda candidate, quality, baseline, original: (candidate(), baseline())):
+            result = self.flow.quality_run("green")[-1]
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["exit_code"], 1)
+        self.assertNotIn("new_test_methods", result["baseline_inventory"])
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+
+    def test_same_method_with_two_subtests_counts_once_and_replay_requires_evidence(self):
+        self.extra = [(TEST, "test_new")] * 2
+        self.assertEqual(self.check()["new_test_methods"], 1)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        checkpoint["records"][-1]["baseline_inventory"].pop("new_test_methods")
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+            self.check()
+
+    def test_one_visible_addition_cannot_hide_another_in_the_same_reported_class(self):
+        self.flow.data["edits"][TEST] += ADDED.replace("test_new", "test_hidden")
+        self.extra = [(TEST, "test_new")]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*test_hidden"):
+            self.check()
+        self.extra.append((TEST, "test_hidden"))
+        self.assertEqual(self.check()["new_test_methods"], 2)
+
+    def test_an_unreported_helper_class_is_not_assumed_to_be_a_test_owner(self):
+        self.flow.data["edits"][TEST] += "class Mixin:\n    def test_inherited(self): pass\n"
+        self.extra = [(TEST, "test_new")]
+        self.assertEqual(self.check()["new_test_methods"], 1)
+
+    def test_dotted_report_owners_without_an_origin_must_match_the_python_file(self):
+        task = dict(self.flow.task, red_selector_kind="file_path")
+        candidate = {"group": {MethodId("", "tests.test_rate.Rate", "test_new"): 1,
+                               MethodId("", "tests.test_wrong.Rate", "test_extra"): 1}}
+        self.assertEqual(new_test_methods(task, {}, candidate), 1)
+
+    def test_approved_replacement_alone_does_not_require_an_extra_method(self):
+        del self.flow.data["edits"][TEST]
+        self.flow.data["refinement"] = {"test_updates": [UPDATE]}
+        self.flow.use_test_updates()
+        self.assertNotIn("new_test_methods", self.check())
+
+    def test_an_approved_replacement_does_not_hide_a_writer_addition_in_the_same_file(self):
+        self.flow.data["refinement"] = {"test_updates": [UPDATE]}
+        self.flow.use_test_updates()
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+            self.check()
+
+
+if __name__ == "__main__":
+    unittest.main()

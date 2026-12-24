@@ -2,13 +2,14 @@
 from pathlib import PurePosixPath
 import re
 
-from .class_evidence import RequiredClass
-from .core import require, sha
+from .class_evidence import RequiredClass, green_test_scope
+from .core import require, safe_path, sha
 from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .intake import declared_suite_name
 from .quality import module_of, required
+from .rules import python_scopes
 from .test_selectors import selector_kind
 
 
@@ -32,6 +33,49 @@ def test_owner(path, text):
     return declared_suite_name(stem, code) or stem
 
 
+def added_test_classes(root, manifest, edits):
+    """Only additional annotations in existing test sources can trigger a new class obligation."""
+    def annotations(source):
+        return len(TEST.findall(NON_CODE.sub(" ", source)))
+
+    result = set()
+    for path, text in edits.items():
+        if not path.endswith((".java", ".kt")) or manifest.get(path, {}).get("kind") not in {"F", "X"}:
+            continue
+        source = safe_path(root, path)
+        if source.is_file() and annotations(text) > annotations(source.read_text()):
+            result.add(path)
+    return result
+
+
+def check_python_methods(root, manifest, edits, baseline, candidate):
+    """For classes identified by exact source origins, check each direct new test definition."""
+    def origins(groups):
+        return {("/".join(filter(None, (method.module, method.owner))), method.method)
+                for group in groups.values() for method, count in group.items()
+                if count > 0 and method.owner.endswith(".py")}
+
+    def declarations(text):
+        return {(owner, name) for owner, scope in (python_scopes(text) or {}).items()
+                for name, (direct, _) in scope["defined"].items() if direct and name.startswith("test")}
+
+    if not any(path.endswith(".py") for path in edits):
+        return
+    old, current = origins(baseline), origins(candidate)
+    # Never infer a class from the filename. Helpers and mixins can be inherited in other modules.
+    owners = {(path, name.rpartition(".")[0]) for path, name in old | current}
+    added = current - old
+    for path, text in edits.items():
+        if not path.endswith(".py") or not any(file == path for file, _ in owners):
+            continue
+        before = "" if manifest.get(path, {}).get("kind", "M") == "M" else safe_path(root, path).read_text()
+        for owner, name in sorted(declarations(text) - declarations(before)):
+            if (path, owner) in owners:
+                method = ".".join(filter(None, (owner, name)))
+                require((path, method) in added,
+                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+
+
 def unit_owner(path, text):
     return None if PurePosixPath(path).stem.startswith("IT") else test_owner(path, text)
 
@@ -46,11 +90,11 @@ def companion_classes(options, task, manifest, edits):
     return classes
 
 
-def with_unit_reports(options, task, manifest, edits, explicit, records):
+def with_unit_reports(options, task, manifest, edits, explicit, records, additions=()):
     """Explicit matches win. Infer only the report shared by the test selector and full build."""
     red = options.get("red", {})
     pattern = red.get("reports")
-    if (task.get("kind") != "feature" or task.get("verification") != "green" or not pattern
+    if (not green_test_scope(task) or not pattern
             or not selector_kind(red).declared_name or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default" or "{" in pattern.replace("{module}", "")):
         return explicit
@@ -63,7 +107,7 @@ def with_unit_reports(options, task, manifest, edits, explicit, records):
     covered = {item.path for item in explicit}
     files = {(item.module, item.owner): item.path for item in explicit}
     for path in task.get("test_files") or ():
-        if path in covered or manifest.get(path, {}).get("kind", "M") != "M":
+        if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
             continue
         match = UNIT.fullmatch(path)
         if not match or not (owner := unit_owner(path, edits.get(path) or "")):

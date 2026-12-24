@@ -398,12 +398,16 @@ baseline inventory when the commit, source fingerprint, build settings, runtime,
 and evidence version match. A missing runtime identity or a damaged cache forces a fresh baseline run.
 Each GREEN stores its own copy of the baseline evidence, so deleting the cache leaves past checkpoints intact.
 
-For a `feature` using GREEN without RED, when the approved scope names a new test file, the reports must
-show at least one new logical test method compared with the baseline. Repeating an old method in another
-report or adding a parameter to it does not count. With the `jvm_class` selector the method must also match
-an approved test file by class name and module when reported. If GREEN stops with `MISSING_EVIDENCE`,
-check that the build discovers the test and that the required reports include it. This check alone cannot
-prove every new test ran or that its assertions cover the requested behavior. Independent review still applies.
+For GREEN without RED, a new test file in scope or test writer additions in existing files require
+at least one new logical test method in the reports compared with the baseline. This applies to features,
+improvements, bugs, security tasks and behavior-changing refactors. Approved `test_updates` alone do not
+require a new method. Repeating an old method in another report or adding a parameter to it does not count.
+
+The `jvm_class` selector checks the class name and reported module. Python reports with exact source
+origins also let Verrun check each direct new test definition in a reported class. Other report formats
+may identify only a package or binary. If GREEN stops with `MISSING_EVIDENCE`, check discovery and the
+required reports. These checks cannot prove every test ran or that its assertions cover the requested
+behavior. Independent review still applies.
 
 ### Checking each new test class
 
@@ -430,8 +434,8 @@ check = "MAVEN"
 report = "integration"
 ```
 
-For a feature with RED or GREEN verification, each matching new test file in scope must
-contribute a new logical method in that group during the full build. For example,
+For the GREEN-only tasks above and for features with RED verification, each matching new test file
+in scope must contribute a new logical method in that group during the full build. For example,
 `src/test/java/example/RateChecks.java` needs a method reported under `example.RateChecks`
 or one of its nested classes. A method already in any baseline group does not count.
 If the build overlooks that class, GREEN names the missing file and group. Fix the discovery
@@ -446,12 +450,13 @@ file endings. Keep helpers and abstract classes outside them. This convention as
 path under the root gives the fully qualified class name. It cannot establish that every
 method ran.
 
-For GREEN-only features, Verrun also checks new unit test files that have no matching
-rule, including in existing configurations. This applies under `src/test/java` and
+For GREEN-only tasks above, Verrun also checks unit test files that have no matching rule.
+Both explicit and inferred checks apply to new files and to existing Java or Kotlin files where
+the test writer adds test annotations. The inferred convention applies under `src/test/java` and
 `src/test/kotlin` to files ending in `Test.java`, `Tests.java`, `Test.kt` or `Tests.kt`.
 Verrun looks for a concrete class named after the file and a `@Test`, `@RepeatedTest` or
 `@ParameterizedTest` annotation. It uses the declared package. Names starting with `IT`,
-abstract bases and files without these markers keep the general feature check.
+abstract bases and files without these markers keep the general discovery check.
 
 This check uses the default JUnit identity with a `legacy` or `jvm_class` selector.
 The `[quality.red]` report pattern must be fixed apart from an optional `{module}`.

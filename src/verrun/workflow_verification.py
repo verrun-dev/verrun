@@ -210,13 +210,25 @@ class Verification:
             if not rules or detail.get("outcome") != "ready":
                 return set()
             task = {"kind": task["kind"], "verification": detail["verification"], "test_files": detail["test_files"]}
+            return class_evidence.expected(rules, task, self.data["baseline"]["manifest"])
         manifest = self.data["baseline"]["manifest"]
-        explicit = class_evidence.expected(rules, task, manifest)
-        if detail is not None:
-            return explicit
+        additions = feature_evidence.added_test_classes(self.root, manifest, self.green_test_additions())
+        explicit = class_evidence.expected(rules, task, manifest, additions)
         edits = writer_edits(self.data)
         explicit.update(feature_evidence.companion_classes(options, task, manifest, edits))
-        return feature_evidence.with_unit_reports(options, task, manifest, edits, explicit, records)
+        return feature_evidence.with_unit_reports(options, task, manifest, edits, explicit, records, additions)
+
+    def green_test_additions(self):
+        """The built-in inventory covers writer additions, excluding engine-owned replacements."""
+        if class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality):
+            return self.tests_before_updates()
+        return {}
+
+    def new_method_scope(self):
+        manifest = self.data["baseline"]["manifest"]
+        additions = self.green_test_additions()
+        if needs_new_test_method(self.task, manifest, additions):
+            return {**self.task, "test_files": list(additions) or self.task["test_files"]}
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):
@@ -224,11 +236,11 @@ class Verification:
         module_red.verify_primary(self.cfg["quality"], self.task, self.data.get("red_tests"), records)
         if classes := self.required_test_classes(records=records):
             class_evidence.verify(evidence, classes, writer_edits(self.data))
-        if needs_new_test_method(self.task, self.data["baseline"]["manifest"]):
+        if self.new_method_scope():
             count = next((r["baseline_inventory"].get("new_test_methods") for r in records
                           if isinstance(r.get("baseline_inventory"), dict)), None)
             require(type(count) is int and count > 0,
-                    "MISSING_EVIDENCE: GREEN did not confirm a new test method for this feature. "
+                    "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests. "
                     "Check test discovery, file names and required test reports before retrying.")
 
     def store_derived(self, found):
@@ -321,9 +333,11 @@ class Verification:
         if all(record["passed"] for record in records):
             module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                       records[-1]["baseline_inventory"])
-        if needs_new_test_method(self.task, base["manifest"]):
-            records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
-                self.task, known, self.quality.inventories)
+            if scope := self.new_method_scope():
+                feature_evidence.check_python_methods(self.root, base["manifest"], self.green_test_additions(),
+                                                      known, self.quality.inventories)
+                records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
+                    scope, known, self.quality.inventories)
         if classes := self.required_test_classes(records=records):
             class_evidence.record(evidence, classes, known, self.quality.inventories)
             records[-1]["baseline_inventory"]["required_classes"] = len(classes)
