@@ -24,7 +24,7 @@ from .cli import cli
 from .display import effort_text
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
                       plain_lines, reported_quota)
-from .intake import (HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
+from .intake import (CHANGELOG, HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
                      discovery, plan_reason, planned_instead, production, PLAN_FILES, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
@@ -49,6 +49,14 @@ engine_identity()  # computed now, so it names the code this process loaded, not
 MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
 # The refusal of a refined title, as intake.clean_title words it. A missing title ("a title is required") is another kind.
 TITLE_REFUSED = re.compile(re.escape("Invalid refinement title: at most 60 characters on one line"))
+
+
+def refinement_checkpoint(artifact, detail, requested):
+    """Only the controller can add this fact, after validating the original model scope."""
+    pending = {"artifact": artifact, "detail": detail}
+    if CHANGELOG in detail["implementation_files"] and CHANGELOG not in requested:
+        pending["automatic_changelog"] = True
+    return pending
 
 
 def refused_title_length(item, saved):
@@ -831,9 +839,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                   and not provider and not getattr(self.providers, "retry_agent", False) else None)
         if reused:
             self.prepare()
-            content, detail, record = reused
+            content, detail, record, requested = reused
             artifact = self.artifact(f"history/suggest-refine-{sha(content.encode())}.md", content)
-            pending = {"artifact": artifact, "detail": detail}
+            pending = refinement_checkpoint(artifact, detail, requested)
             self.data.setdefault("reused", []).append(f"suggest:{record}")
             self.data["suggest_reuse"] = {"reused": True, "record": record}
             self.data["pending_refinement"] = pending
@@ -909,7 +917,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             break
         self.required_test_classes(detail)
         self.data.pop("refine_refusals", None)
-        pending = {"artifact": item["artifact"], "detail": detail}
+        pending = refinement_checkpoint(item["artifact"], detail, item["refinement"]["implementation_files"])
         self.data["pending_refinement"] = pending
         self.state.save()
         self.finish_refinement(pending)
@@ -992,7 +1000,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             detail = validate_refinement(self.root, self.cfg, task, self.chosen(details), content)
         except Blocked:
             return refuse("specification", item)
-        return content, detail, record
+        return content, detail, record, implementation
 
     def chosen(self, detail):
         """The refiner recommends a pipeline and the owner decides: an explicit --pipeline replaces the
@@ -1026,6 +1034,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.pipeline = detail["pipeline"]
         self.data["pipeline"] = self.pipeline
         self.data["refinement"] = detail
+        self.data.pop("automatic_changelog", None)
+        if pending.get("automatic_changelog") is True:
+            self.data["automatic_changelog"] = True
         self.configure_scope(detail)
         self.data["task_hash"] = sha(content.encode())
         self.data["policy_hash"] = self.policy_hash()

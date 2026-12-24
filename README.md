@@ -134,7 +134,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 <summary>Good to know the first time</summary>
 
 - **No idea what to start with?** `verrun suggest` shows up to three distinct choices with one model call. Use `verrun suggest --limit 5` for up to five. Type a number to start one or press Enter to finish. You can then choose automatic approvals.
-- **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check for the [exact verified files](docs/controller.md#offline-batch-checks) before starting. Use `--depends-on F001` for ordering alone.
+- **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check the [verified files](docs/controller.md#offline-batch-checks) before starting. On main, later release notes can coexist with a changelog Verrun added to scope automatically. Use `--depends-on F001` for ordering alone.
 - **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved.
 - **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine. The [plugin walkthrough](docs/plugin-quickstart.md#6-where-to-start-when-extending-the-engine) says which file to edit for a technology, report format, selector kind or build profile.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.

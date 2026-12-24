@@ -838,6 +838,7 @@ class Rules:
         kind = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         characterisation = detail["verification"] == "preserve" and detail.get("red_suite") is not None
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
+                **({"automatic_changelog": True} if self.data.get("automatic_changelog") is True else {}),
                 **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
                    if kind != "legacy" and (detail["verification"] == "red" or characterisation) else {}),
                 **({"characterisation_suite": detail["red_suite"]} if characterisation else {}),

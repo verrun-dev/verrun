@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--requires-source` accepts a new block of release notes in a controller-added changelog while preserving every approved byte and file mode. Explicit changelogs and older approvals stay exact. Renew open baseline approvals after upgrading.
+
 - Pin an integration check to an exact PostgreSQL version. Liquibase checks catch conflicting database requirements and unsupported MERGE statements for literal Maven targets. Renew open baseline approvals after upgrading.
 
 - Maven and Gradle setup can propose a module-local Liquibase location from a literal Spring change-log setting and a matching XML root. Review the integration reports separately.

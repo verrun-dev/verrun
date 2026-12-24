@@ -184,6 +184,7 @@ def approve(flow, confirm):
     require(detail == shown, "Proposed scope changed during confirmation")
     if automatic:
         pending["automatic"] = automatic
+        data["automatic_changelog"] = True
     old = data["approvals"]
     if any(item["operation"] != "read_context" for item in request["entries"]):
         flow.undo_test_updates()

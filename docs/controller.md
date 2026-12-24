@@ -66,9 +66,18 @@ the completed task's local approval, review, diff and passing test evidence.
 It compares the bytes and executable bit of **all** its changed files,
 including tests and generated files, with the current source. A squash or
 applied patch can supply the changes. Normal clean-tree rules for committing
-still apply. A revert, partial integration or later edit to those files will
+still apply. A revert, partial integration or replacement of approved content will
 stop the task. Inspect the listed paths and retry after integration. Use
 ordering alone when the files are expected to evolve between tasks.
+
+One narrow exception allows later release notes. When Verrun added
+`CHANGELOG.md` to the approved scope automatically, a single new block of
+complete `- ` bullet lines and blank lines may follow the `## Unreleased`
+heading or the final newline. All previous bytes and the file mode must
+remain intact. A changelog named explicitly in the scope and older approvals
+without this provenance still require identical content. A new task binds
+its own baseline to the full current file, including the added lines.
+
 Closing a task by hand supplies no verified candidate. A historical approval
 does not authorize any work in the receiving task, which uses current policy.
 
