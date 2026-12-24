@@ -385,25 +385,47 @@ def next_step(flow, attention=None):
     return step
 
 
+REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
+WRONG_LINES = "The implementation writer says that a change of existing test lines approved with the scope is wrong ("
+
+
 def writer_retry_step(flow):
-    """Only offer a fresh answer when the controller says a plain resume would replay the empty one."""
-    data = flow.data
-    if data["stage"] != "BLOCKED" or data.get("resume_stage") not in {"IMPLEMENTATION", "TEST_IMPLEMENTATION"}:
+    """Only offer a fresh answer when the engine's own stop says a plain resume would repeat the saved one.
+
+    The stop is recognised by its exact wording and stage; the command is built here, never taken from the note.
+    It is advice only: nothing runs and no approval is given.
+    """
+    data, stage = flow.data, flow.data.get("resume_stage")
+    if data["stage"] != "BLOCKED" or stage not in {"REFINING", "IMPLEMENTATION", "TEST_IMPLEMENTATION"}:
         return None
     reason = stopped_reason(data) or ""
-    if (stop_reason({"note": reason}) != "writer_no_changes"
-            or "A resume replays this saved answer: add --retry-agent to ask again" not in reason):
+    asks = f"{cli()} resume {flow.task['id']} --retry-agent"
+    if stage == "REFINING":
+        if not reason.endswith(". " + REPLAYS):
+            return None
+        text = ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
+                "refinement with a new model call.")
+    elif stop_reason({"note": reason}) == "writer_no_changes" and REPLAYS in reason:
+        if stage == "IMPLEMENTATION" and ", or --recheck to build the same candidate" in reason:
+            try:
+                if flow.recheck_refusal() is None:
+                    return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
+                            "commands": [command(flow, "resume", "--recheck", live=True),
+                                         command(flow, "resume", "--retry-agent", live=True)]}
+            except (Blocked, KeyError, OSError):
+                pass  # Without a matching candidate, only offer a fresh answer.
+        text = "Read the writer's report, then request a fresh answer with a new model call."
+    elif (stage == "IMPLEMENTATION" and reason.startswith(WRONG_LINES)
+          and reason.endswith(f"--baseline, or {asks} to ask the writer again.")):
+        text = ("Read the writer's report. Only you can correct the specification and approve the baseline again. "
+                "If the approved lines are right, request a fresh writer answer with a new model call.")
+    elif (reason.startswith("No progress: ") and " Another correction from here would only repeat it. "
+          f"To ask the writer anew: {asks}. " in reason):
+        text = ("The writer sent a refused proposal again. Read the reason, then request a fresh answer with a new "
+                "model call.")
+    else:
         return None
-    retry = command(flow, "resume", "--retry-agent", live=True)
-    if data["resume_stage"] == "IMPLEMENTATION" and ", or --recheck to build the same candidate" in reason:
-        try:
-            if flow.recheck_refusal() is None:
-                return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
-                        "commands": [command(flow, "resume", "--recheck", live=True), retry]}
-        except (Blocked, KeyError, OSError):
-            pass  # Without a matching candidate, only offer a fresh answer.
-    return {"text": "Read the writer's report, then request a fresh answer with a new model call.",
-            "commands": [retry]}
+    return {"text": text, "commands": [command(flow, "resume", "--retry-agent", live=True)]}
 
 
 def following(flow, attention):
