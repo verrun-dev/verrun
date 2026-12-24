@@ -5,6 +5,7 @@ import re
 import tomllib
 
 from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
+from verrun.technologies._python import imports, parse
 
 __all__ = ["recognise"]
 ORDER = 25
@@ -39,16 +40,11 @@ def _pytest_code(text):
     else None. Only parsed code counts: a docstring, a string or a comment that looks like either does not."""
     if "pytest" not in text and not re.search(r"^def\s+test_", text, re.M):
         return None
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
+    tree = parse(text)
+    if tree is None:
         return None
-    if "pytest" in text:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import) and any(item.name.split(".")[0] == "pytest" for item in node.names):
-                return "import"
-            if isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "pytest":
-                return "import"
+    if "pytest" in text and imports(tree, "pytest"):
+        return "import"
     if any(isinstance(node, ast.FunctionDef) and node.name.startswith("test_") for node in tree.body):
         return "function"
     return None

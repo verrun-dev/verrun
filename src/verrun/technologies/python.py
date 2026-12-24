@@ -3,6 +3,7 @@ import ast
 import re
 
 from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
+from verrun.technologies._python import imports, parse
 
 __all__ = ["recognise"]
 ORDER = 20
@@ -52,12 +53,8 @@ def starter(project, about):
     return own, files
 
 
-def _uses_unittest(text):
+def _uses_unittest(tree):
     """Mock helpers work with any test runner. Look for the runner or a test case instead."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
-        return False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import) and any(item.name == "unittest" for item in node.names):
             return True
@@ -83,10 +80,13 @@ def recognise(root, names, read, project, tracked):
     found, pytest_seen = None, False
     for name in tests[:20]:  # a sample, read in order: the first file that uses unittest settles it
         text = read(name) or ""
-        if _uses_unittest(text):
+        tree = parse(text)
+        if tree is None:
+            continue
+        if _uses_unittest(tree):
             found = name
             break
-        pytest_seen = pytest_seen or bool(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M))
+        pytest_seen = pytest_seen or ("pytest" in text and imports(tree, "pytest"))
     if found is None:
         if not named:
             return None

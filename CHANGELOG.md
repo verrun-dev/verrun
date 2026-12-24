@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Both Python plugins now recognise `import os, pytest` and ignore apparent imports in strings or invalid source when explaining which runner to use.
+
 - `verrun init` reads pytest settings from the first applicable configuration file. Comments and unrelated `pythonpath` settings no longer select pytest or suppress `-o pythonpath=src`.
 
 - `verrun init` recognises a Python project with unittest also from `test.py` and names such as `testCalc.py` or `test2.py` directly in a top-level `test/` or `tests/`.
