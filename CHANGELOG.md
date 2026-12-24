@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- If the refiner marks a task ready without naming any implementation files, Verrun asks once more within the call limit. This shares the single retry for title and section errors.
+
 - The proposed `verrun.toml` for a Python project with several unittest files now says, in a comment above the UNITTEST command, how to add `"--jobs", "0"` for a parallel GREEN when the test files are independent. The proposed command itself is unchanged.
 
 - Ordinary checks now create their workspaces in the system temporary directory instead of always using `/tmp`.

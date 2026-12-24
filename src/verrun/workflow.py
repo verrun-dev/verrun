@@ -56,6 +56,7 @@ engine_identity()  # computed now, so it names the code this process loaded, not
 MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
 # The refusal of a refined title, as intake.clean_title words it. A missing title ("a title is required") is another kind.
 TITLE_REFUSED = re.compile(re.escape("Invalid refinement title: at most 60 characters on one line"))
+EMPTY_IMPLEMENTATION = "A ready specification requires concrete implementation scope"
 
 
 def refinement_checkpoint(artifact, detail, requested):
@@ -609,7 +610,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             except Blocked as error:
                 found = MISSING_SECTIONS.fullmatch(str(error))
                 titled = TITLE_REFUSED.fullmatch(str(error))
-                if not (found or titled):
+                missing_files = str(error) == EMPTY_IMPLEMENTATION
+                if not (found or titled or missing_files):
                     raise
                 length = refused_title_length(item, self.last_deliverable) if titled else None
                 # Read before the refused deliverable is deleted: the new call must see the draft it keeps.
@@ -628,6 +630,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 if found:
                     note = (f"{error}. Missing sections: {found.group(1)}. Write the whole specification again, "
                             "with each missing section as its own ## heading.")
+                elif missing_files:
+                    note = (f"{error}. Write the whole specification again. For ready, list the files the change "
+                            "requires in implementation_files. If the scope is unclear, use needs_clarification "
+                            "and ask what is missing. Do not invent a file to make the list nonempty.")
                 else:
                     note = (f"{error}. "
                             + (f"The refused title was {length} characters long. " if length is not None else "")
