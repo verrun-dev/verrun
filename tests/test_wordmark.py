@@ -6,7 +6,6 @@ real CLIs: no test signs in anywhere or calls a model. The repositories are temp
 """
 import os
 from pathlib import Path
-import pty
 import re
 import subprocess
 import tempfile
@@ -137,7 +136,7 @@ class NotShownTest(Repositories):
         repo = self.ready()
         self.verrun(repo, "init")
         target = self.folder / "out.txt"
-        leader, follower = pty.openpty()
+        leader, follower = support.open_terminal()
         try:
             with target.open("w") as stream:
                 subprocess.run([str(VERRUN), "setup"], cwd=repo, env=self.env, stdin=follower, stdout=stream,

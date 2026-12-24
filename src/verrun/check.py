@@ -181,7 +181,7 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     kept = home / "logs"
     require(not kept.is_symlink(), f"{kept.relative_to(root).as_posix()} is a link: remove it")
     started, began = time.monotonic(), readiness.moment()
-    with one_run(home), tempfile.TemporaryDirectory(prefix="verrun-workspace-check-", dir="/tmp") as temporary:
+    with one_run(home), tempfile.TemporaryDirectory(prefix="verrun-workspace-check-") as temporary:
         work, evidence = Path(temporary) / "tree", Path(temporary) / "logs"
         evidence.mkdir()
         try:

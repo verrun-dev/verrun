@@ -31,6 +31,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 import os
+from queue import SimpleQueue
 import re
 import subprocess
 import sys
@@ -200,7 +201,7 @@ def cases_of(report):
     return cases
 
 
-def in_processes(folder, pattern, paths, jobs, parts):
+def in_processes(folder, pattern, paths, jobs, parts, terminals=()):
     """Run the test files below a folder in processes of their own, `jobs` at a time, and return every case.
 
     Each process is this runner on one file name, so a file is loaded and named exactly as in a run in one
@@ -211,13 +212,27 @@ def in_processes(folder, pattern, paths, jobs, parts):
         sizes[path.name] = sizes.get(path.name, 0) + path.stat().st_size
     names = sorted(sizes)
 
+    available = SimpleQueue()
+    for pair in terminals:
+        available.put(pair)
+
     def run(name):
+        if not terminals:
+            return run_file(name, ())
+        pair = available.get()
+        try:
+            return run_file(name, pair)
+        finally:
+            available.put(pair)
+
+    def run_file(name, pair):
         part = parts / f"{names.index(name)}.xml"
+        terminal = ["--private-tty", *map(str, pair)] if pair else []
         done = subprocess.run(
             [sys.executable, *(["-B"] if sys.dont_write_bytecode else []), os.path.abspath(__file__), "--output",
-             str(part), "--discover", folder, "--pattern", name,
+             str(part), "--discover", folder, "--pattern", name, *terminal,
              *(item for path in paths for item in ("--path", path))],
-            capture_output=True, text=True, errors="replace")
+            pass_fds=pair, capture_output=True, text=True, errors="replace")
         try:
             cases = cases_of(part)
         except (OSError, ET.ParseError):  # it was stopped, or stopped itself, before it could say what happened
@@ -281,6 +296,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=1, metavar="N",
                         help="with --discover: run the test files in processes of their own, N at a time "
                              "(0: one per processor); default 1, every test in this process")
+    parser.add_argument("--private-tty", nargs=2, type=int, action="append", default=[], help=argparse.SUPPRESS)
     parser.add_argument("files", nargs="*", help="test files to run")
     args = parser.parse_args(argv)
     if not args.discover and not args.files:
@@ -296,12 +312,14 @@ def main(argv=None):
     if jobs > 1 and chooses_its_own_tests(args.discover):
         print(f"A package below {args.discover} defines load_tests: every test runs in this process.")
         jobs = 1
+    if args.private_tty and jobs == 1:
+        os.environ["VERRUN_TEST_PTY"] = ",".join(map(str, args.private_tty[0]))
     load(args.files, args.discover if jobs == 1 else None, args.pattern, recorder).run(recorder)
     cases = recorder.cases
     if jobs > 1:
         # The parts are kept out of the project: a test that reads the project's Git status sees no file come and go.
         with tempfile.TemporaryDirectory(prefix="unittest-junit-") as parts:
-            cases = in_processes(args.discover, args.pattern, args.path, jobs, Path(parts)) + cases
+            cases = in_processes(args.discover, args.pattern, args.path, jobs, Path(parts), args.private_tty) + cases
     temporary = output.with_name(output.name + ".part")
     document(cases, time.monotonic() - started).write(temporary, encoding="utf-8", xml_declaration=True)
     os.replace(temporary, output)

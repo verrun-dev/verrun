@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -81,6 +82,8 @@ def tools(folder):
     codex.write_text(f"#!{sys.executable}\n{FAKE_CODEX}")
     codex.chmod(0o755)
     (folder / "python3").symlink_to(sys.executable)
+    # Keep the resolved toolchain Git when macOS restricts xcode-select in the sandbox.
+    (folder / "git").symlink_to(shutil.which("git"))
     home = folder.parent / "home"
     home.mkdir(exist_ok=True)
     environment = {"PATH": f"{folder}:/usr/bin:/bin", "HOME": str(home), "LANG": "en_US.UTF-8",
@@ -111,6 +114,18 @@ def python_repository(path, *, readme=None, agents=None):
     return path
 
 
+def open_terminal():
+    """Use the private pair of this test process on an isolated Mac, or open a fresh local one."""
+    if "VERRUN_TEST_PTY" not in os.environ:
+        return pty.openpty()
+    import termios
+    master, slave = map(int, os.environ["VERRUN_TEST_PTY"].split(","))
+    termios.tcflush(slave, termios.TCIOFLUSH)
+    while select.select([master], [], [], 0)[0]:
+        os.read(master, 65536)
+    return os.dup(master), os.dup(slave)
+
+
 INTERRUPT = object()  # as an answer: Ctrl-C at that question instead of a typed line
 
 
@@ -123,7 +138,7 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
     session of their own, so the terminal's Ctrl-C reaches only Verrun, which must stop them itself.
     whenever: (text, answer) pairs for a question that may or may not come, answered each time it does.
     """
-    leader, follower = pty.openpty()
+    leader, follower = open_terminal()
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=follower, stdout=follower, stderr=follower,
                                close_fds=True)
     os.close(follower)

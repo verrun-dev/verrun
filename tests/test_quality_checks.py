@@ -946,6 +946,7 @@ class DoctorSourceTest(fast.FastFlow):
     def doctor(self, *flags):
         # doctor reads names from Git and never a file's content: it stays quick in a large repository.
         with patch("verrun.onboarding.capabilities", return_value=("/bin/claude", "1.0")), \
+                patch("verrun.onboarding.build_programs", return_value={"mvn": "/bin/mvn"}), \
                 patch("verrun.core.read_manifest", side_effect=AssertionError("doctor hashed the source")):
             return self.cli("doctor", *flags)
 

@@ -9,7 +9,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-import pty
 import re
 import select
 import shutil
@@ -20,6 +19,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import init_support
 import test_verrun as legacy
 import test_resilience as resilience
 from verrun import main as app
@@ -382,7 +382,7 @@ class ApprovalTest(Presentation):
 
     def test_an_answer_typed_before_the_question_appeared_is_discarded(self):
         # A long run leaves time to press keys by habit: a y typed then must never approve what comes later.
-        master, slave = pty.openpty()
+        master, slave = init_support.open_terminal()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         os.write(master, b"y\n")
@@ -390,7 +390,8 @@ class ApprovalTest(Presentation):
 
         def ask():
             try:
-                tty = f"/dev/fd/{slave}" if sys.platform == "darwin" else os.ttyname(slave)
+                fd = os.environ.get("VERRUN_TEST_PTY", str(slave)).split(",")[-1]
+                tty = f"/dev/fd/{fd}" if sys.platform == "darwin" else os.ttyname(slave)
                 result["answer"] = app.terminal_answer("Approve? ", tty)
             except Exception as error:  # reported by the test below instead of dying silently in the thread
                 result["error"] = error

@@ -9,7 +9,7 @@ processes of the owner, as Verrun always has, in scratch folders under a configu
 such as one that runs inside enforced OS isolation, can resolve paths and runtime identity in its own
 environment behind the same contract.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -72,8 +72,8 @@ class BuildExecution:
     mode = "local"
     isolated = False
 
-    def __init__(self, scratch_root="/tmp"):
-        self.scratch_root = Path(scratch_root)
+    def __init__(self, scratch_root=None):
+        self.scratch_root = Path(tempfile.gettempdir() if scratch_root is None else scratch_root)
 
     @contextmanager
     def scratch(self, prefix):
@@ -94,7 +94,7 @@ class LocalExecution(BuildExecution):
     mode = "local"
     isolated = False
 
-    def __init__(self, scratch_root="/tmp"):
+    def __init__(self, scratch_root=None):
         super().__init__(scratch_root)
         self.tool_versions = {}
 
@@ -114,15 +114,47 @@ _APPLE_LIBRARIES = ("/System/Library", "/usr/lib", "/usr/share", "/opt/homebrew/
 _LINUX_LIBRARIES = ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share", "/etc/ld.so.cache")
 
 
-def _mac_command(program, roots, readonly):
+@contextmanager
+def _mac_terminals(command):
+    """Open private terminals for the bundled runner before entering the sandbox."""
+    from .build_profiles import private_terminal_count
+    with ExitStack() as stack:
+        terminals = []
+        for _ in range(private_terminal_count(command, ENGINE)):
+            try:
+                pair = os.openpty()
+            except OSError as error:
+                raise Blocked(f"Cannot allocate a private terminal for isolated tests: {error}") from error
+            for fd in pair:
+                stack.callback(os.close, fd)
+            terminals.append(pair)
+        yield terminals
+
+
+def _mac_command(program, roots, readonly, terminals=()):
     # User-controlled paths are sandbox parameters, never fragments of profile code.
     args = [program]
     profile = ['(version 1)', '(deny default)', '(import "dyld-support.sb")',
-               '(allow process-fork)',
+               # A check may have to reap its own process group after its leader has exited.
+               '(allow process-fork)', '(allow signal (target same-sandbox))',
+               # Python uses hw.ncpu for --jobs 0. /bin/sh consults this one system symlink.
+               '(allow sysctl-read (sysctl-name "hw.ncpu"))',
+               '(allow file-read-metadata (literal "/private/var/select/sh"))',
+               # Let subprocess list its own descriptors for close_fds, never open arbitrary entries.
+               '(allow file-read* (literal "/dev/fd"))',
+               # Nested Git clients that clear GIT_* must still see no host system configuration.
+               '(deny file-read* file-test-existence (with errno ENOENT)'
+               ' (literal "/etc/gitconfig") (literal "/private/etc/gitconfig")'
+               ' (literal "/etc/gitattributes") (literal "/private/etc/gitattributes"))',
                '(allow file-read* (literal "/dev/null") (literal "/dev/zero")'
                ' (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime"))',
                '(allow file-write-data (literal "/dev/null"))',
                '(allow file-read-metadata (literal "/") (literal "/dev") (literal "/private"))']
+    for index, (_, slave) in enumerate(terminals):
+        # Only a terminal allocated for this check. Never grant access to /dev/tty or other sessions.
+        args += ["-D", f"TTY{index}={os.ttyname(slave)}"]
+        profile.append(f'(allow file-ioctl (literal (param "TTY{index}")))')
+        profile.append(f'(allow file-read* file-write-data (literal "/dev/fd/{slave}"))')
     for path in _COMMANDS + _APPLE_COMMANDS + _APPLE_LIBRARIES:
         profile.append(f'(allow file-read* process-exec (subpath "{path}"))')
         profile.append(f'(allow file-read-metadata (path-ancestors "{path}"))')
@@ -171,7 +203,7 @@ class IsolatedExecution(BuildExecution):
         except OSError:
             return False
 
-    def __init__(self, scratch_root="/tmp"):
+    def __init__(self, scratch_root=None):
         require(self.available(), "No supported OS sandbox is available for isolated checks")
         self.system = sys.platform
         self.program = _BACKENDS[self.system]
@@ -250,5 +282,11 @@ class IsolatedExecution(BuildExecution):
                 require(source.is_file() and not source.is_symlink(), "Invalid isolated diff source")
                 readonly.append(source.resolve())
         roots = {"WORK": work, "SCRATCH": scratch, "CACHE": self.cache}
-        wrap = _mac_command if self.system == "darwin" else _linux_command
-        return runner([*wrap(self.program, roots, readonly), *command], work, **options)
+        if self.system != "darwin":
+            return runner([*_linux_command(self.program, roots, readonly), *command], work, **options)
+        with _mac_terminals(command) as terminals:
+            for pair in terminals:
+                command.extend(("--private-tty", *map(str, pair)))
+            if terminals:
+                options["pass_fds"] = tuple(fd for pair in terminals for fd in pair)
+            return runner([*_mac_command(self.program, roots, readonly, terminals), *command], work, **options)

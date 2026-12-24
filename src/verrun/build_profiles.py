@@ -11,6 +11,19 @@ BUILD_TOOLS = {"maven": "mvn"}
 INSTALL = {"mvn": "install Maven"}
 
 
+def private_terminal_count(command, engine):
+    """Only the bundled Python test runner uses a private terminal per parallel slot."""
+    if Path(command[0]).name != "python3" or command[1:3] != ["-B", str(engine / "unittest_junit.py")]:
+        return 0
+    if "--jobs" not in command:
+        return 1
+    try:
+        jobs = int(command[command.index("--jobs") + 1])
+    except (IndexError, ValueError):
+        return 0  # The runner reports a malformed job count.
+    return min(jobs or os.cpu_count() or 1, 16)
+
+
 def fetcher(item):
     """Maven is named only for a check that starts Maven; any other build says "The build"."""
     program = (item.get("command") or [""])[0]

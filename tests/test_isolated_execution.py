@@ -24,7 +24,7 @@ class IsolationTest(unittest.TestCase):
         # Resolve test commands without assuming how the host packages coreutils or Git.
         self.bin = self.base / "tools"
         self.bin.mkdir()
-        for name in ("echo", "git"):
+        for name in ("echo", "git", "python3"):
             tool = self.bin / name
             tool.write_text("#!/bin/sh\nexit 1\n")
             tool.chmod(0o700)
@@ -72,6 +72,48 @@ class IsolationTest(unittest.TestCase):
         self.assertIn("CACHE=" + str(backend.cache), argv)
         self.assertIn("file-write*", profile)
         self.assertNotIn(str(self.old), " ".join(argv))
+
+    def test_nested_build_scratch_follows_the_private_temporary_directory(self):
+        with patch.object(tempfile, "tempdir", str(self.base)):
+            with execution.LocalExecution().scratch("nested-") as path:
+                self.assertEqual(path.parent, self.base)
+            self.assertFalse(path.exists())
+
+    def test_macos_can_enumerate_own_descriptors_and_count_cpus_without_opening_devices(self):
+        argv = self.command(self.create("darwin"))
+        profile = argv[argv.index("-p") + 1]
+        self.assertIn('(allow file-read* (literal "/dev/fd"))', profile)
+        self.assertIn('(allow sysctl-read (sysctl-name "hw.ncpu"))', profile)
+        self.assertIn('(allow signal (target same-sandbox))', profile)
+        self.assertIn('(with errno ENOENT)', profile)
+        self.assertNotIn('(subpath "/dev', profile)
+        self.assertNotIn("pass_fds", self.runner.call_args.kwargs)
+
+    def test_macos_passes_only_private_pairs_to_the_bundled_runner_and_closes_them(self):
+        backend = self.create("darwin")
+        script = str(execution.ENGINE / "unittest_junit.py")
+        with patch.object(execution.os, "cpu_count", return_value=2), \
+                patch.object(execution.os, "openpty", side_effect=[(41, 42), (43, 44)]), \
+                patch.object(execution.os, "ttyname", side_effect=lambda fd: f"/dev/ttys{fd}"), \
+                patch.object(execution.os, "close") as close:
+            self.command(backend, ["echo", "-B", script])
+            self.assertNotIn("pass_fds", self.runner.call_args.kwargs)
+            argv = self.command(backend, ["python3", "-B", script, "--jobs", "0"])
+        self.assertEqual(self.runner.call_args.kwargs["pass_fds"], (41, 42, 43, 44))
+        self.assertEqual(argv[-6:], ["--private-tty", "41", "42", "--private-tty", "43", "44"])
+        self.assertIn("TTY0=/dev/ttys42", argv)
+        self.assertIn("TTY1=/dev/ttys44", argv)
+        self.assertNotIn("/dev/tty", argv[argv.index("-p") + 1])
+        self.assertCountEqual([call.args[0] for call in close.call_args_list], [41, 42, 43, 44])
+
+    def test_mac_partial_terminal_allocation_is_cleaned_up_on_error(self):
+        command = ["python3", "-B", str(execution.ENGINE / "unittest_junit.py"), "--jobs", "0"]
+        with patch.object(execution.os, "cpu_count", return_value=2), \
+                patch.object(execution.os, "openpty", side_effect=[(41, 42), OSError("no devices")]), \
+                patch.object(execution.os, "close") as close:
+            with self.assertRaisesRegex(Blocked, "no devices"), execution._mac_terminals(command):
+                self.fail("cannot run with a partially allocated pool")
+        self.assertCountEqual([call.args[0] for call in close.call_args_list], [41, 42])
 
     def test_linux_mounts_only_declared_inputs_and_scopes_writes(self):
         backend = self.create("linux")

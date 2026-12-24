@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Isolated macOS checks run Python tests in parallel with private terminals and scratch folders. Child processes can enumerate their own open descriptors for faster startup. Renew open baseline approvals after upgrading.
+
 - The planner and the reviewers of a task refined from now on are told which files outside the scope import or name a scope file, tests first, when `rg` is installed. It is a lead from file names and import lines and gives no edit permission. A task refined earlier keeps the prompts it had.
 
 - Status and IDE clients share the terminal's next step and a versioned stop code. At an interactive automatic run's extra-call prompt, enter a new total to continue or press Enter to pause.

@@ -461,7 +461,7 @@ class Verification:
                 progress.say(f"[VERRUN] Reused {label.upper()} evidence for identical candidate")
                 return records
         focused_stop = None
-        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-", dir="/tmp") as temporary:
+        with tempfile.TemporaryDirectory(prefix=f"{stage}-workspace-") as temporary:
             directory = Path(temporary).resolve()
             work, original = directory / "candidate", directory / "baseline"
             # What the writers wrote. A derived file is made by the GREEN build and never kept for RED.

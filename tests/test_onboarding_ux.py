@@ -106,9 +106,12 @@ class GradleOverviewTest(unittest.TestCase):
     def test_colours_are_terminal_only_and_never_reach_evidence_or_toml(self):
         found = initialize.discover(self.root)
         plain = initialize.evidence(found)
+        # Keep the sandbox's Git executable when clearing the display settings.
+        tools = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
         for stream, env, colour in [(StringIO(), {}, False), (Terminal(), {}, True),
                                     (Terminal(), {"NO_COLOR": ""}, False), (Terminal(), {"TERM": "dumb"}, False)]:
-            with self.subTest(env=env, tty=stream.isatty()), patch.dict(os.environ, env, clear=True), redirect_stdout(stream):
+            with self.subTest(env=env, tty=stream.isatty()), \
+                    patch.dict(os.environ, {**tools, **env}, clear=True), redirect_stdout(stream):
                 text = initialize.overview_text(found)
                 self.assertEqual("\x1b" in text, colour)
                 self.assertEqual(initialize.evidence(found), plain)

@@ -165,13 +165,13 @@ def run_streaming(argv, cwd, label, timeout, heartbeat, input_text, env, cancel)
 
 
 def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env=None, cancel=None,
-                progress=True, quiescent=False):
+                progress=True, quiescent=False, pass_fds=()):
     started = time.monotonic()
     if cancel is not None and cancel.is_set():
         raise ProcessFailure("cancelled", label)
     try:
         child = subprocess.Popen(argv, cwd=cwd, env=environment() if env is None else env,
-                                 stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                                 pass_fds=pass_fds, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                  errors="replace", start_new_session=True)
     except OSError as error:
