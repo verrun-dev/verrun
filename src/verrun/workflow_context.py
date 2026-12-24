@@ -22,6 +22,14 @@ NO_EARLIER_FINDINGS = "- None: you gave no blocking findings in that round."
 
 AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; fixed, not a setting
 
+# Optional state key, set when a task is refined (Workflow.finish_refinement) and so before any approval: the
+# generation of derived context its prompts carry. A task refined before a generation existed has no key or a
+# lower number and gets the prompts it had, byte for byte: nothing new enters under an approval that was given
+# without it, and a saved answer is still found under the prompt it was saved for.
+PROMPT_CONTEXT = "prompt_context"
+WRITER_MAPS = 1  # every row of the test writer's map, and a map of the implementation files for their writer
+CONTEXT_LEVEL = WRITER_MAPS  # what a task refined by this engine gets
+
 
 class PromptContext:
     def agents_wording(self):
@@ -44,6 +52,11 @@ class PromptContext:
         if found["cut"]:
             text += "\n\n" + self.wording("project-guidance-cut", limit=AGENTS_LIMIT)
         return self.wording("project-guidance", text=text)
+
+    def carries(self, generation):
+        """Whether this task was refined with derived context of that generation (PROMPT_CONTEXT)."""
+        level = self.data.get(PROMPT_CONTEXT)
+        return isinstance(level, int) and not isinstance(level, bool) and level >= generation
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
@@ -167,13 +180,18 @@ class PromptContext:
                              "are JSON strings representing text in the original file. Use only unique nonempty "
                              f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
                              "Keep surrounding contract content intact.")
+            manifest = self.data.get("baseline", {}).get("manifest")
+            full = self.carries(WRITER_MAPS)
             if stage == "tests":
                 parts += [self.wording("tests"), *self.tests_wording(detail)]
-                manifest = self.data.get("baseline", {}).get("manifest")
-                if locations := writer_locations.locations(self.cfg, self.task, detail, allowed, manifest):
+                limit = writer_locations.FULL_LIMIT if full else writer_locations.LIMIT
+                if locations := writer_locations.locations(self.cfg, self.task, detail, allowed, manifest, limit):
                     parts.append("Test locations (baseline data only, no additional edit permissions)\n" + locations)
             else:
                 parts.append(self.wording("implement"))
+                if full and (files := writer_locations.implementation(self.cfg, self.task, allowed, manifest)):
+                    parts.append("Implementation files (baseline data only, no additional edit permissions)\n"
+                                 + files)
             if stage == "tests" and self.data.get("correction_reason"):
                 parts.append(self.wording("tests-correction"))
                 if self.progress_tests():

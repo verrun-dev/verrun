@@ -19,10 +19,11 @@ sys.path.insert(0, str(SCRIPTS / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from init_support import PROJECT
-from verrun import prompts
+from verrun import prompts, writer_locations
 from verrun.classification import file_rules
 from verrun.core import Blocked, State, load_config
 from verrun.workflow import Workflow
+from verrun.workflow_context import PROMPT_CONTEXT, WRITER_MAPS
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "prompts"
 ROLES = ("refiner", "planner", "orchestrator", "architect", "tester", "test_writer", "developer", "code_reviewer")
@@ -227,6 +228,99 @@ class WriterMapTest(PromptFixture):
         content = self.prompt().split(self.label)[1].splitlines()[0]
         self.assertLessEqual(len(content.encode()), 1024)
         self.assertGreater(self.locations()["omitted"], 0)
+
+    def test_a_task_refined_with_the_marker_keeps_every_row_of_a_sixteen_file_scope(self):
+        files = [TEST_FILE.replace("PathTest", f"Area{number}Test") for number in range(16)]
+        self.setup_map(verification="green", red_suite=None, test_files=files)
+        self.assertGreater(self.locations()["omitted"], 0, "without the marker the map is bounded as before")
+        before = self.prompt()
+        for unusable in (0, True, "1", None):
+            self.writer.data[PROMPT_CONTEXT] = unusable
+            self.assertEqual(before, self.prompt(), f"{unusable!r} is not a generation of derived context")
+        self.writer.data[PROMPT_CONTEXT] = WRITER_MAPS
+        full = self.locations()
+        self.assertEqual([target["file"] for target in full["targets"]], files)
+        self.assertNotIn("omitted", full)
+        content = self.prompt().split(self.label)[1].splitlines()[0]
+        self.assertLessEqual(len(content.encode()), writer_locations.FULL_LIMIT)
+        # The higher bound is a bound still: whole rows go, never part of a path.
+        self.setup_map(verification="green", red_suite=None,
+                       test_files=[TEST_FILE.replace("Path", "Long" * 60 + str(number)) for number in range(16)])
+        self.writer.data[PROMPT_CONTEXT] = WRITER_MAPS
+        content = self.prompt().split(self.label)[1].splitlines()[0]
+        self.assertLessEqual(len(content.encode()), writer_locations.FULL_LIMIT)
+        self.assertGreater(json.loads(content)["omitted"], 0)
+
+
+class ImplementationMapTest(PromptFixture):
+    """The implementation writer is told which of its files exist in the baseline, when the task carries the marker."""
+    label = "Implementation files (baseline data only, no additional edit permissions)\n"
+
+    def setup_map(self, files, manifest, marker=WRITER_MAPS):
+        self.detail = refinement(implementation_files=files, **GREEN)
+        self.writer = self.flow(detail=self.detail)
+        self.writer.data["baseline"] = {"manifest": manifest}
+        if marker is not None:
+            self.writer.data[PROMPT_CONTEXT] = marker
+
+    def prompt(self, stage="implement", allowed=None):
+        files = self.detail["implementation_files"] if allowed is None else allowed
+        return "\n\n".join(self.writer.stage_wording(stage, files))
+
+    def rows(self, **options):
+        content = self.prompt(**options)
+        self.assertIn(self.label, content)
+        return json.loads(content.split(self.label)[1].splitlines()[0])
+
+    def test_new_and_existing_files_are_told_apart_from_the_manifest_alone(self):
+        class LookupOnly(dict):
+            def __iter__(self):
+                raise AssertionError("walked repository")
+            keys = items = values = __iter__
+
+        fresh = PROD_FILE.replace("Path.kt", "Segment.kt")
+        self.setup_map([PROD_FILE, fresh, "README.md"],
+                       LookupOnly({PROD_FILE: {"kind": "F"}, "README.md": {"kind": "X"}}))
+        self.assertEqual(self.rows()["files"], [
+            {"file": PROD_FILE, "baseline": "existing", "kind": "production", "module": "shop-dsl"},
+            {"file": fresh, "baseline": "new", "kind": "production", "module": "shop-dsl"},
+            {"file": "README.md", "baseline": "existing", "kind": "documentation"}])
+        self.assertEqual(self.rows(stage="correct"), self.rows())
+        self.assertNotIn("argv", self.prompt())
+        for stage in ("tests", "final-review", "plan", "review"):
+            self.assertNotIn(self.label, self.prompt(stage), stage)
+
+    def test_a_task_without_the_marker_gets_the_prompt_it_had(self):
+        self.setup_map([PROD_FILE], {PROD_FILE: {"kind": "F"}}, marker=None)
+        before = self.prompt()
+        self.assertNotIn(self.label, before)
+        self.writer.data[PROMPT_CONTEXT] = WRITER_MAPS
+        self.assertEqual(self.prompt().replace(self.label, "").split("\n\n")[:-1], before.split("\n\n"),
+                         "the map is one part after the parts the prompt had, and changes none of them")
+
+    def test_no_map_for_a_file_outside_the_scope_a_link_or_a_test(self):
+        self.setup_map([PROD_FILE], {PROD_FILE: {"kind": "F"}})
+        self.assertNotIn(self.label, self.prompt(allowed=[PROD_FILE, "pom.xml"]), "a file the scope does not name")
+        self.assertNotIn(self.label, self.prompt(allowed=[]), "nothing to write")
+        self.writer.data["baseline"]["manifest"][PROD_FILE] = {"kind": "L"}
+        self.assertNotIn(self.label, self.prompt(), "a link is not described as a file")
+        self.setup_map([PROD_FILE, TEST_FILE], {PROD_FILE: {"kind": "F"}})
+        self.assertNotIn(self.label, self.prompt(), "a test file is not an implementation file")
+        self.setup_map([PROD_FILE], {PROD_FILE: {"kind": "F"}})
+        del self.writer.data["baseline"]
+        self.assertNotIn(self.label, self.prompt(), "no baseline, no claim about it")
+
+    def test_a_large_scope_fits_and_a_larger_one_loses_whole_rows(self):
+        files = [PROD_FILE.replace("Path.kt", f"Area{number}.kt") for number in range(16)]
+        self.setup_map(files, {})
+        self.assertEqual([row["file"] for row in self.rows()["files"]], files)
+        files = [PROD_FILE.replace("Path", "Long" * 40 + str(number)) for number in range(16)]
+        self.setup_map(files, {})
+        content = self.prompt().split(self.label)[1].splitlines()[0]
+        self.assertLessEqual(len(content.encode()), writer_locations.IMPLEMENTATION_LIMIT)
+        found = json.loads(content)
+        self.assertEqual(found["omitted"], 16 - len(found["files"]))
+        self.assertEqual([row["file"] for row in found["files"]], files[:len(found["files"])])
 
 
 class GoldenPromptTest(PromptFixture):

@@ -1,4 +1,4 @@
-"""Bounded test-writer hints from the approved scope and technology configuration."""
+"""Bounded writer hints from the approved scope, the baseline manifest and the technology configuration."""
 import json
 from pathlib import PurePosixPath
 
@@ -8,6 +8,10 @@ from .test_selectors import valid_selector
 
 
 LIMIT = 1024
+# A task refined by an engine that stores PromptContext's marker gets every row of a scope of the size the
+# refiner may name: 16 files with an example each were measured at 2 994 bytes for ordinary Kotlin paths.
+FULL_LIMIT = 4096
+IMPLEMENTATION_LIMIT = 2048
 
 
 def selection(rule, suite, files):
@@ -23,7 +27,46 @@ def selection(rule, suite, files):
             **{key: rule[key] for key in ("java", "uses") if key in rule}}
 
 
-def locations(cfg, task, detail, allowed, manifest):
+def bounded(result, key, total, limit):
+    """The JSON text with whole rows dropped from the end until it fits. Never truncate a path or JSON."""
+    while result[key]:
+        text = json.dumps(result, separators=(",", ":"))
+        if len(text) <= limit:  # ASCII JSON
+            return text
+        result[key].pop()
+        result["omitted"] = total - len(result[key])
+    return None
+
+
+def implementation(cfg, task, allowed, manifest, limit=IMPLEMENTATION_LIMIT):
+    """Which of the files this writer may change exist in the baseline, and what kind each is.
+
+    The edit contract treats a new file and an existing one differently, and the writer otherwise has to open
+    every path to learn which is which. Lookups in the approved manifest only: nothing is searched or read.
+    """
+    files = task.get("implementation_files")
+    if not files or manifest is None or not allowed or any(path not in files for path in allowed):
+        return None
+    rules, modules = cfg["file_rules"], cfg["quality"].get("modules", ())
+    result = {"files": []}
+    for path in allowed:
+        try:
+            relative_path(path)
+        except Blocked:
+            return None
+        kind = (manifest.get(path) or {}).get("kind") if path in manifest else "M"
+        category = rules.category(path)
+        if not path.isprintable() or kind not in ("F", "X", "M") or category == "test":
+            return None
+        row = {"file": path, "baseline": "new" if kind == "M" else "existing", "kind": category}
+        module = path.partition("/")[0]
+        if modules and module in modules:
+            row["module"] = module
+        result["files"].append(row)
+    return bounded(result, "files", len(allowed), limit)
+
+
+def locations(cfg, task, detail, allowed, manifest, limit=LIMIT):
     """Look up paths in the approved manifest, independently of the size of the rest of the tree."""
     files = task.get("test_files")
     if not files or manifest is None or list(allowed) != files or detail.get("test_files") != files:
@@ -65,13 +108,7 @@ def locations(cfg, task, detail, allowed, manifest):
             target["example"] = example
         result["targets"].append(target)
 
-    # Drop whole rows, keeping the selected test first. Never truncate a path or JSON.
+    # Drop whole rows, keeping the selected test first.
     if selected:
         result["targets"].sort(key=lambda target: target["file"] != selected["file"])
-    while result["targets"]:
-        text = json.dumps(result, separators=(",", ":"))
-        if len(text) <= LIMIT:  # ASCII JSON
-            return text
-        result["targets"].pop()
-        result["omitted"] = len(files) - len(result["targets"])
-    return None
+    return bounded(result, "targets", len(files), limit)

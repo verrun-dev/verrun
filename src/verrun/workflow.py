@@ -36,7 +36,8 @@ from .rules import any_cut, effective_verdict, shown_finding
 from .rules import blocking_findings, finding_registry_digest
 from .review_tracking import ReviewRound, approval_digests
 from .timing import TaskTimer
-from .workflow_context import PromptContext, AGENTS_LIMIT, PLAN_REVIEWS, PLAN_STAGES, REREVIEW_EARLIER
+from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_REVIEWS, PLAN_STAGES, PROMPT_CONTEXT,
+                               REREVIEW_EARLIER)
 from .workflow_reviews import ReviewRounds
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
@@ -1038,6 +1039,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.pipeline = detail["pipeline"]
         self.data["pipeline"] = self.pipeline
         self.data["refinement"] = detail
+        self.data[PROMPT_CONTEXT] = CONTEXT_LEVEL
         self.data.pop("automatic_changelog", None)
         if pending.get("automatic_changelog") is True:
             self.data["automatic_changelog"] = True
@@ -2121,7 +2123,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # checkpoint, previous writer response or final approval can establish anything about this attempt.
         keep = ("task_id", "pipeline", "events", "runs", "timing", "autonomy", "model_calls", "extra_calls_by",
                 "provider_override",
-                "baseline", "agents", "lesson_context", "task_hash", "policy_hash", "refinement", "scope_extensions", "plan", "plan_revisions",
+                "baseline", "agents", "lesson_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement", "scope_extensions", "plan", "plan_revisions",
                 "reviews", "review_round", "plan_review_round", "consolidation_from")
         proposal = copy(self)
         data = proposal.data = {key: deepcopy(old[key]) for key in keep if key in old}
