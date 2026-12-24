@@ -1,13 +1,12 @@
 """Java or Kotlin with the Gradle wrapper, or the Java starter with a local Gradle installation."""
-import json
 from pathlib import Path
 import re
 
-from verrun.proposal_common import (CUT, ROOT_FILES, TOO_LONG, array, classification,
-                                   existing, header, report_lines, starter_documents)
+from verrun.proposal_common import CUT, TOO_LONG, starter_documents
 from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_IT, GRADLE_REPORTS, GRADLE_SETTINGS,
                                          blanked, gradle_modules, gradle_signals, without_comments)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
 
@@ -21,6 +20,7 @@ GRADLE_WRAPPER = ("gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle
 GRADLE_FOLDERS = ["build", ".gradle"]  # where Gradle writes in a project folder; the Kotlin plugin adds .kotlin
 GRADLE_RUNS_ON = 17  # the oldest JDK a current Gradle itself starts on; an older toolchain is found by Gradle
 UNREADABLE = "its {name} could not be read: it is no plain text, or it holds text that looks like a credential"
+JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, liquibase_proposal)
 
 STARTER_SCRIPTS = {
     "settings.gradle.kts": 'rootProject.name = "words"\n',
@@ -131,8 +131,7 @@ def recognise(root, names, read, project, tracked):
             name.endswith("AndroidManifest.xml") for name in names):
         return "it is an Android project, which has other test tasks and source folders"
     bases = [module + "/" for module in modules] or [""]
-    tests, extensions, tested = jvm_sources(names, tracked, modules)
-    added, said = resources(names, bases)
+    tests, extensions, _ = sources = jvm_sources(names, tracked, modules)
     folders = [*GRADLE_FOLDERS, *([".kotlin"] if ".kt" in extensions else [])]
     prefixes = ["src/"] if installed else [
         "gradle/", *(["buildSrc/"] if any(name.startswith("buildSrc/") for name in names) else []),
@@ -149,38 +148,13 @@ def recognise(root, names, read, project, tracked):
     versions = sorted({int(number) for number in
                        re.findall(r"\b(?:jvmToolchain|JavaLanguageVersion\.of)\(\s*(\d+)\s*\)", blanked(texts))})
     version = versions[0] if len(versions) == 1 and versions[0] >= GRADLE_RUNS_ON else None
-    java = [f"java = {version}"] if version else []
-    assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
     runner = ["gradle" if installed else "./gradlew", "--no-daemon", "--console=plain"]
-    red = [*runner, ":{module}:test" if modules else "test", "--tests", "{suite}"]
-    verify = [*runner, "clean", "build"]
-    top = existing(root, (*settings, *builds, "gradle.properties", "gradlew", *ROOT_FILES))
-    units = {module: module for module in tested} if modules else {"": "tests"}
-    rules, note = class_rules(tests, known, source, "GRADLE", units)
-    migrations, migration_notes = liquibase_proposal(bases, known, names, source)
-    lines = header(project) + [
-        "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
-        f"build_directories = {array(folders)}", 'cache_env = "GRADLE_USER_HOME"', "",
-        "[quality.red]", 'selector_kind = "jvm_class"', f"argv = {array(red)}",
-        f"reports = {json.dumps(('{module}/' if modules else '') + GRADLE_REPORTS)}", *java,
-        'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',
-        'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
-        f"example = '{example}'", "",
-        "[[quality.checks]]", 'name = "GRADLE"', f"argv = {array(verify)}", *java,
-        *report_lines(tested, GRADLE_REPORTS), "",
-        *rules, *migrations,
-        "[workspace]", f"files = {array(top)}", f"prefixes = {array(list(dict.fromkeys(prefixes)))}", "",
-        *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
-                        ["*/src/test"] if modules else ["src/test"])]
     declared = ("several Java toolchains" if len(versions) > 1 else f"a Java {versions[0]} toolchain" if versions
                 else "no Java toolchain written as a number")
     build = ("The Verrun starter uses the installed gradle command and JDK 17" if installed else
              f"{(settings or builds)[0]} and the Gradle wrapper at the top of the repository: a Gradle project"
              + (f" with the projects {', '.join(modules)}" if modules else " with one project"))
-    evidence = [build,
-                f"{len(tests)} {' and '.join(JVM[extension] for extension in extensions)} test "
-                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}",
-                (f"a Java {version} toolchain in {', '.join(scripts)}: the checks run on JDK {version}" if version
+    evidence = [(f"a Java {version} toolchain in {', '.join(scripts)}: the checks run on JDK {version}" if version
                  else f"{declared} in the build scripts: the checks run on the JDK your shell uses"),
                 "Gradle writes one JUnit XML report per test class to build/test-results/test/, which Git must ignore",
                 "the checks get a Gradle home of their own (GRADLE_USER_HOME), so your personal gradle.properties and "
@@ -188,10 +162,11 @@ def recognise(root, names, read, project, tracked):
                 ("the test dependencies" if installed else "Gradle and the dependencies again"),
                 "the checks run in a copy that holds the files of [workspace] only: a file the build reads from "
                 "another place, such as config/, must be added there"]
-    evidence.extend(migration_notes)
-    if said:
-        evidence.append(said)
-    if containers:
-        evidence.append("The Gradle build declares a Testcontainers dependency")
-    return {"shape": "a Gradle project", "text": "\n".join(lines) + "\n", "evidence": evidence,
-            "commands": [" ".join(verify)]}
+    return propose(JvmProject(
+        tool="Gradle", root=root, name=project, names=names, inventory=known, read=source, modules=modules,
+        sources=sources, build_files=(*settings, *builds, "gradle.properties", "gradlew"),
+        build_directories=folders, cache_env="GRADLE_USER_HOME",
+        red=[*runner, ":{module}:test" if modules else "test", "--tests", "{suite}"],
+        verify=[*runner, "clean", "build"], report=GRADLE_REPORTS, java=version,
+        prefixes=tuple(dict.fromkeys(prefixes)), summary=build, evidence=evidence,
+        closing_evidence=["The Gradle build declares a Testcontainers dependency"] if containers else ()), JVM_RULES)

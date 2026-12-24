@@ -1,10 +1,9 @@
 """The proposal for a Maven project. Nothing here runs a command or writes a file."""
-import json
 import re
 
-from verrun.proposal_common import (ROOT_FILES, array, classification,
-                                   existing, header, report_lines, starter_documents)
+from verrun.proposal_common import starter_documents
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
 from verrun.technologies._pom import SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, maven_layout, maven_reports
@@ -18,6 +17,7 @@ TEST_COMMAND = "mvn test"
 # Since Kotlin 2 the Maven plugin compiles in a daemon that stays alive after Maven exits. A check must leave
 # no process behind, so a project with Kotlin sources compiles inside the Maven process instead.
 KOTLIN_IN_PROCESS = "-Dkotlin.compiler.daemon=false"
+JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, liquibase_proposal)
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -131,49 +131,14 @@ def recognise(root, names, read, project, tracked):
         return str(error)
     metadata = projects[""]
     modules = metadata.modules
-    bases = [module + "/" for module in modules] or [""]
-    tests, extensions, tested = jvm_sources(names, tracked, modules)
+    tests, extensions, tested = sources = jvm_sources(names, tracked, modules)
     if not tests:
         return "it has a pom.xml and no Kotlin or Java tests under src/test"
-    added, said = resources(names, bases)
     version, tag = metadata.version, metadata.property_name
-    java = [f"java = {version}"] if version else []
-    assertion, example = RED_NOTES[".kt" if ".kt" in extensions else ".java"]
-    reports = SUREFIRE
-    green_reports = ([f"reports.{json.dumps(label)} = {json.dumps(pattern)}"
-                      for label, pattern in enterprise.items()] if enterprise else report_lines(tested, reports))
     kotlin = [KOTLIN_IN_PROCESS] if ".kt" in extensions else []
-    red = ["mvn", "-B", "-ntp", *kotlin, *(["-pl", "{module}"] if modules else []), "clean", "test",
-           "-Dtest={class}"]
     verify = ["mvn", "-B", "-ntp", *kotlin, "clean", "verify"]
     untested = [module for module in modules if module not in tested]
-    units = {module: module for module in tested} if modules else {"": "tests"}
-    if enterprise:
-        units = {pattern.removesuffix(SUREFIRE).rstrip("/"): label
-                 for label, pattern in enterprise.items() if pattern.endswith(SUREFIRE)}
-    rules, note = class_rules(tests, inventory, read, "MAVEN", units)
-    migrations, migration_notes = liquibase_proposal(bases, inventory, names, read)
-    lines = header(project) + [
-        "[quality]", 'diff = ["git", "diff", "--check"]', *([f"modules = {array(modules)}"] if modules else []),
-        'build_directories = ["target"]', 'cache_env = "MAVEN_REPO_LOCAL"', "",
-        "[quality.red]", 'selector_kind = "jvm_class"', f"argv = {array(red)}",
-        f"reports = {json.dumps(('{module}/' if modules else '') + reports)}", *java, 'uses = ["maven"]',
-        'failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]',
-        'output = ["BUILD FAILURE", "There are test failures"]',
-        'suite = "the fully qualified test class, package.ClassName"', f"assertion = {json.dumps(assertion)}",
-        f"example = '{example}'", "",
-        "[[quality.checks]]", 'name = "MAVEN"', f"argv = {array(verify)}", *java, 'uses = ["maven"]',
-        *green_reports, "",
-        *rules, *migrations,
-        "[workspace]", f"files = {array(existing(root, ('pom.xml', *ROOT_FILES)))}",
-        f"prefixes = {array([base + 'src/' for base in bases] if not modules else bases)}", "",
-        *classification(root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
-                        ["*/src/test"] if modules else ["src/test"])]
-    evidence = ["pom.xml at the top of the repository: a Maven project"
-                + (f" with the modules {', '.join(modules)}" if modules else " with one module"),
-                f"{len(tests)} {' and '.join(JVM[extension] for extension in extensions)} test "
-                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}",
-                (f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
+    evidence = [(f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
     if kotlin:
@@ -184,10 +149,15 @@ def recognise(root, names, read, project, tracked):
                         "names none of them; a module needs a line under reports once it gets its first test")
     if enterprise:
         evidence.append("Maven Failsafe is bound to the verify lifecycle and writes separate integration test reports")
-    if any(project.testcontainers for project in projects.values()):
+    if any(pom.testcontainers for pom in projects.values()):
         evidence.append("The Maven build declares a Testcontainers dependency")
-    evidence.extend(migration_notes)
-    if said:
-        evidence.append(said)
-    return {"shape": "a Maven project", "text": "\n".join(lines) + "\n", "evidence": evidence,
-            "commands": [" ".join(verify)]}
+    return propose(JvmProject(
+        tool="Maven", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
+        sources=sources, build_files=("pom.xml",), build_directories=("target",), cache_env="MAVEN_REPO_LOCAL",
+        red=["mvn", "-B", "-ntp", *kotlin, *(["-pl", "{module}"] if modules else []), "clean", "test",
+             "-Dtest={class}"],
+        verify=verify, report=SUREFIRE, reports=enterprise, java=version, uses=("maven",),
+        red_output=("BUILD FAILURE", "There are test failures"),
+        summary="pom.xml at the top of the repository: a Maven project"
+                + (f" with the modules {', '.join(modules)}" if modules else " with one module"),
+        evidence=evidence), JVM_RULES)
