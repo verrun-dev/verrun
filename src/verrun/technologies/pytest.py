@@ -12,7 +12,8 @@ ORDER = 25
 STARTER_ORDER = 25
 STARTER = "Python with pytest"
 BUILD_FILES = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
-               "requirements.txt", "requirements-dev.txt")
+               "requirements.txt", "requirements-dev.txt", "pytest.toml")
+ALWAYS_SELECTS = ("pytest.toml", "pytest.ini")
 INI_SECTIONS = {"pytest.ini": ("pytest",), "setup.cfg": ("tool:pytest", "pytest"), "tox.ini": ("pytest",)}
 
 
@@ -51,22 +52,31 @@ def _pytest_code(text):
 
 
 def _settings(names, read):
-    """Check the first applicable configuration only. Even an empty pytest.ini selects pytest."""
-    for name in ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+    """Check the first applicable configuration only, in pytest's own order. Even an empty pytest.toml or
+    pytest.ini selects pytest. Return None for conflicting native and INI settings."""
+    for name in ("pytest.toml", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
         if name not in names:
             continue
         try:
             text = read(name) or ""
-            if name == "pyproject.toml":
-                options = tomllib.loads(text)["tool"]["pytest"]["ini_options"]
-                found = [options] if isinstance(options, dict) else []
+            if name == "pytest.toml":
+                found = [tomllib.loads(text)["pytest"]]
+            elif name == "pyproject.toml":
+                tool = tomllib.loads(text)["tool"]["pytest"]
+                if not isinstance(tool, dict):
+                    continue
+                legacy = tool.pop("ini_options", None)
+                if tool and legacy:
+                    return None
+                found = [tool or legacy]
             else:
                 parser = configparser.RawConfigParser(strict=False, default_section="")
                 parser.read_string(text)
                 found = [parser[section] for section in INI_SECTIONS[name] if parser.has_section(section)]
         except (configparser.Error, LookupError, TypeError, ValueError, OSError, RecursionError):
             found = []
-        if found or name == "pytest.ini":
+        found = [table for table in found if isinstance(table, (dict, configparser.SectionProxy))]
+        if found or name in ALWAYS_SELECTS:
             return True, bool(found and "pythonpath" in found[0])
     return False, False
 
@@ -75,7 +85,10 @@ def recognise(root, names, read, project, tracked):
     tests = [name for name in names if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", name)]
     if not tests:
         return None
-    declared, pythonpath = _settings(names, read)
+    settings = _settings(names, read)
+    if settings is None:
+        return "pyproject.toml mixes [tool.pytest] settings with [tool.pytest.ini_options]. Choose one format"
+    declared, pythonpath = settings
     functions = False
     if not declared:  # the settings did not choose pytest: sample the tests, and stop at the first import
         for name in tests[:20]:

@@ -138,7 +138,7 @@ class PythonpathTest(unittest.TestCase):
 
     def test_the_build_files_stay_working_files(self):
         self.assertEqual(plugin.BUILD_FILES, ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
-                                              "requirements.txt", "requirements-dev.txt"))
+                                              "requirements.txt", "requirements-dev.txt", "pytest.toml"))
 
 
 if __name__ == "__main__":

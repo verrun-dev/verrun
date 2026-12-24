@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun init` reads pytest 9 settings from `[pytest]` in `pytest.toml`, which comes first even when empty, and from native `[tool.pytest]` values in `pyproject.toml`. An existing `pytest.toml` becomes a working file.
+
 - Both Python plugins now recognise `import os, pytest` and ignore apparent imports in strings or invalid source when explaining which runner to use.
 
 - `verrun init` reads pytest settings from the first applicable configuration file. Comments and unrelated `pythonpath` settings no longer select pytest or suppress `-o pythonpath=src`.
