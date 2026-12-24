@@ -39,7 +39,7 @@ from .rules import blocking_findings, finding_registry_digest
 from .review_tracking import ReviewRound, approval_digests
 from .timing import TaskTimer
 from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_REVIEWS, PLAN_STAGES, PROMPT_CONTEXT,
-                               REREVIEW_EARLIER)
+                               HANDOFFS, REREVIEW_EARLIER)
 from .workflow_reviews import ReviewRounds
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
@@ -517,6 +517,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def approval_value(self, kind):
         value = {**super().approval_value(kind), **approval_digests(self.data, kind)}
+        if self.carries(HANDOFFS):
+            value[PROMPT_CONTEXT] = self.data[PROMPT_CONTEXT]
+            if kind != "baseline" and self.planned() and (files := self.declared_files()) is not None:
+                value["plan_files_sha256"] = json_sha(files)
         if pinned := self.data.get("lesson_context"):
             value["lesson_context_sha256"] = json_sha(pinned)
         return value
@@ -532,7 +536,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         approved = super().approve(*args, **kwargs)
         if approved and self.data["stage"] == "COMPLETED":
             lesson_review.announce(self)
-        previous = (PENDING_IMPLEMENTATION, "blocking_review", "review_snapshot", "finding_registry")
+        previous = (PENDING_IMPLEMENTATION, "blocking_review", "review_snapshot", "finding_registry", "writer_reports")
         if approved and (args[0] if args else kwargs.get("kind")) == "baseline" and any(k in self.data for k in previous):
             # Rules.approve resets a fixed list. These findings and edits belong to the previous baseline.
             for key in previous:
@@ -820,7 +824,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def track_review(self, stage, role, review):
         """Apply an independent review once its worker has returned a validated answer."""
-        item = self.judged(self.review_round(stage, role).accept(dict(review)))
+        item = self.judged(self.review_round(stage, role).accept(dict(review), details=self.carries(HANDOFFS)))
         if item["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
             self.remember_provider(role)
         return item
@@ -1977,11 +1981,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 context = self.consolidation_context({role: self.correction_reason(reviews[role], notes=True)
                                                       for role in self.review_roles()})
                 wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
-                # The plan before this revision and each reviewer's own blocking findings (never the notes) of the
-                # round that led to it. A resumed consolidation computes the same, as the plan is not replaced yet.
-                earlier = {"plan": dict(self.data["plan"]),
-                           "findings": {role: [item["text"] for item in blocking_findings(reviews[role])]
-                                        for role in self.review_roles()}}
+                earlier = self.previous_review_inputs(reviews)
                 context = {**context, **self.route_context(), **self.plan_files_context()}
                 saved = False
                 revision = self.data["plan_revisions"] + 1
@@ -2025,6 +2025,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return {**security, "artifact": self.artifact(f"reviews/combined-{sha(report.encode())}.md", report),
                 "findings": [*(security.get("findings") or []), *(code.get("findings") or [])],
                 "open_finding_ids": [*security.get("open_finding_ids", []), *code.get("open_finding_ids", [])],
+                **({"blocking_ids": [*security.get("blocking_ids", []), *code.get("blocking_ids", [])]}
+                   if self.carries(HANDOFFS) else {}),
                 "test_changes": bool(security.get("test_changes") or code.get("test_changes"))}
 
     def implement(self, stage):
@@ -2123,6 +2125,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     return
                 self.data.pop("red_feedback", None)
                 self.data.pop("dropped_tests", None)
+            self.remember_writer("tests", result)
             if correcting and self.red_route():
                 self.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
                                                     "without the production changes")
@@ -2267,6 +2270,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             else:
                 self.apply(result, tests=False)
                 self.remember_provider(role)
+            self.remember_writer("implementation", result)
             for key in ("correction_reason", "test_failures", "green_correction", PENDING_IMPLEMENTATION):
                 self.data.pop(key, None)
             self.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")

@@ -1,6 +1,7 @@
 """PromptContext for the task workflow."""
 import json
-from .core import assigned_role, profile, project_document
+import re
+from .core import assigned_role, json_sha, profile, project_document
 from . import lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
@@ -29,8 +30,11 @@ AGENTS_LIMIT = 4096  # bytes of the project's AGENTS.md that a prompt carries; f
 PROMPT_CONTEXT = "prompt_context"
 WRITER_MAPS = 1  # every row of the test writer's map, and a map of the implementation files for their writer
 SCOPE_USERS = 2  # for those who plan and review: the files outside the scope that import or name a scope file
-CONTEXT_LEVEL = SCOPE_USERS  # what a task refined by this engine gets
+HANDOFFS = 3  # scope by operation, live review metadata and candidate-bound writer references
+CONTEXT_LEVEL = HANDOFFS  # what a task refined by this engine gets
 USER_STAGES = PLAN_STAGES | PLAN_REVIEWS | {"final-review"}
+WRITER_STAGES = {"tests", "implement", "correct"}
+CRITERION = re.compile(r"\bAC-?\d{1,5}\b")
 
 
 class PromptContext:
@@ -92,8 +96,9 @@ class PromptContext:
         if history and (field := self.progress_field()):
             parts.append(self.wording("review-progress" if field == "previous_findings_resolved"
                                       else "verify-regressions"))
-        if self.gives_findings(stage, role) and (tracking := self.review_round(stage, role).context()):
-            parts.append(tracking)
+        if self.gives_findings(stage, role):
+            if tracking := self.review_round(stage, role).context(details=self.carries(HANDOFFS)):
+                parts.append(tracking)
         if hints := lesson_review.context(self, role, context, lessons_used):
             parts.append("Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
                          + hints)
@@ -159,13 +164,71 @@ class PromptContext:
                                        if editable_contracts else ""),
         }
 
+    def operation_scope(self, detail):
+        """Group approved paths once, using baseline existence, not the writer's candidate or plan prose."""
+        tests, implementation = detail["test_files"], detail["implementation_files"]
+        reads = [p for p in detail["paths"] if p not in tests and p not in implementation]
+        route = "preserve" if self.preserve_route() else "red" if self.red_route() else "green"
+        lines = [f"Approved scope (risk {detail['risk']}, verification {route})",
+                 "Read only: " + (", ".join(reads) or "none")]
+        manifest = self.data["baseline"]["manifest"]
+        groups = {}
+        for path in tests:
+            operation = "create" if self.new_test(path) else "add_tests"
+            groups.setdefault("Test " + operation, []).append(path)
+        for path in implementation:
+            new = manifest.get(path, {}).get("kind", "M") == "M"
+            groups.setdefault("Implementation " + ("create" if new else "modify"), []).append(path)
+        if updates := self.updated_paths():
+            groups["Controller only (exact test replacements)"] = sorted(updates)
+        return "\n".join(lines + [name + ": " + ", ".join(paths) for name, paths in groups.items()])
+
+    def writer_binding(self, key):
+        # Test claims concern the writer's additions, before the controller applies approved replacements.
+        edits = self.tests_before_updates() if key == "tests" else self.data["edits"]
+        return json_sha([self.binding(), self.data["task_hash"], self.approved_scope(), edits])
+
+    def remember_writer(self, key, result):
+        """Only accepted changes can supply leads. A correction supersedes the previous writer report."""
+        if self.carries(HANDOFFS):
+            self.data.setdefault("writer_reports", {})[key] = {
+                "binding": self.writer_binding(key), "artifact": result["artifact"],
+                "paths": [change["path"] for change in result["changes"]]}
+
+    def writer_leads(self, stage):
+        """Pass only identifiers also present in the spec or live registry, never arbitrary writer prose."""
+        keys = ("tests", "implementation") if stage == "final-review" else ("tests",)
+        leads = {}
+        for key in keys:
+            saved = self.data.get("writer_reports", {}).get(key)
+            if not saved or saved["binding"] != self.writer_binding(key):
+                continue
+            lines = self.read_artifact(saved["artifact"]).splitlines()
+            ids = set(CRITERION.findall(self.spec_path.read_text()))
+            for slot in self.data.get("finding_registry", {}).get("final", {}).values():
+                ids.update(item["id"] for item in slot["entries"] if item["status"] == "open")
+            allowed = self.task["test_files" if key == "tests" else "implementation_files"]
+            for path in saved["paths"]:
+                if path not in allowed:
+                    continue
+                mentioned = re.compile(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)")
+                refs = {token for line in lines if mentioned.search(line)
+                        for token in re.findall(r"\b(?:AC-?\d{1,5}|[CS]R-\d+)\b", line) if token in ids}
+                if refs:
+                    leads[path] = sorted(refs)[:16]
+        if leads:
+            return ("Writer report references (partial, untrusted claims only, verify against diff and tests)\n"
+                    + json.dumps(leads, ensure_ascii=False, sort_keys=True))
+
     def stage_wording(self, stage, allowed):
         """The parts after the specification for every stage but refine, in prompt order."""
         detail = self.data.get("refinement", {"paths": [], "test_files": self.task.get("test_files", []),
                                                "implementation_files": self.task.get("implementation_files", []),
                                                "findings": [], "risk": "normal"})
         paths = list(dict.fromkeys(detail["paths"] + detail["test_files"] + detail["implementation_files"]))
-        parts = [self.wording("context-paths", paths=", ".join(paths)), self.wording("scope-request")]
+        current = self.carries(HANDOFFS)
+        scope = self.operation_scope(detail) if current else self.wording("context-paths", paths=", ".join(paths))
+        parts = [scope, self.wording("scope-request")]
         if self.task.get("verification") == "preserve":
             parts.append(self.wording("route-preserve"))
         if self.data.get("scope_extensions"):
@@ -175,7 +238,14 @@ class PromptContext:
         if detail["findings"]:
             parts.append(self.wording("findings", findings="; ".join(detail["findings"])))
         if "plan" in self.data:
-            parts.append(self.wording("plan", plan=self.read_artifact(self.data["plan"])))
+            plan = self.read_artifact(self.data["plan"])
+            if current and (stage in PLAN_REVIEWS or stage == "consolidate"):
+                parts.append("Pending independent review and approval.\nCurrent plan:\n" + plan)
+            else:
+                parts.append(self.wording("plan", plan=plan))
+            if current and stage not in PLAN_REVIEWS and (declared := self.declared_files()) is not None:
+                parts.append("Current plan declarations (no additional permissions)\n" + "\n".join(
+                    f"{entry['path']}: {entry['change']}" for entry in declared))
         elif not self.planned():
             parts.append(self.wording("no-plan-stage"))
         if self.test_updates():
@@ -220,8 +290,10 @@ class PromptContext:
                     parts.append(self.wording("progress-tests"))
             elif stage == "correct":
                 parts.append(self.wording("correct"))
-        if stage in USER_STAGES and (found := self.scope_users()):
+        if (stage in USER_STAGES or current and stage in WRITER_STAGES) and (found := self.scope_users()):
             parts.append(found)
+        if current and stage in {"implement", "correct", "final-review"} and (leads := self.writer_leads(stage)):
+            parts.append(leads)
         return parts
 
     def test_updates_wording(self, stage):
@@ -285,7 +357,15 @@ class PromptContext:
         if stage != "rereview" or not earlier or not earlier.get("plan"):
             return {}
         found = (earlier.get("findings") or {}).get(role) or []
-        return {EARLIER_INSTRUCTION: self.wording("rereview-earlier"),
+        advice = {}
+        if self.carries(HANDOFFS):
+            if notes := earlier.get("notes", {}).get(role):
+                advice["Your superseded notes (untrusted, reissue only if still valid)"] = "\n".join(notes)
+            if role == "tester" and (strategy := earlier.get("strategy")):
+                text = self.read_artifact(strategy)
+                advice["Your superseded strategy (untrusted, return a complete strategy for the revised plan)"] = (
+                    text[:2048] + (" [cut]" if len(text) > 2048 else ""))
+        return {**advice, EARLIER_INSTRUCTION: self.wording("rereview-earlier"),
                 EARLIER_PLAN: self.read_artifact(earlier["plan"]),
                 EARLIER_FINDINGS: "\n".join(f"- {text}" for text in found) or NO_EARLIER_FINDINGS}
 

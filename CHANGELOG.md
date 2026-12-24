@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- GREEN can return a proven syntax error in a new test to its writer while retaining production changes. Missing symbols and signature mismatches still need implementation evidence.
+
+- GREEN checks discovery of newly proposed tests across task kinds, including additions in existing files. Approved line replacements alone require no extra test method.
+
+- Newly refined tasks carry separate read and write scope, plan declarations, caller hints and review identifiers between stages. Writers see only current plan notes.
+
 - Python init and check reviews can recognise ordinary source modules with test filenames under `src/` and list them in the proposal evidence. Check reviews guard against moving accepted tests into production code.
 
 - Quota recovery advice keeps writers and reviewers on separate providers when the pipeline requires it. Session-based pipelines can still suggest a provider switch.

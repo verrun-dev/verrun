@@ -4,7 +4,9 @@ from .core import Blocked
 from . import progress
 from . import scope_requests
 from .providers import ProcessFailure, redact
-from .rules import any_cut, effective_verdict, findings_record, shown_finding
+from .rules import any_cut, blocking_findings, effective_verdict, findings_record, shown_finding
+from .review_tracking import finding_detail
+from .workflow_context import HANDOFFS
 
 PLAN_NOTES = ("Notes from the plan reviews. Follow each one that concerns your files, also where the plan names or words "
               "something differently; where two notes conflict, keep what the plan says. No note changes what the "
@@ -159,24 +161,42 @@ class ReviewRounds:
             review["returned_verdict"], review["verdict"] = review["verdict"], verdict
         return review
 
+    def previous_review_inputs(self, reviews):
+        """The immediately preceding round, keyed by reviewer. No old advice enters the approved notes."""
+        earlier = {"plan": dict(self.data["plan"]),
+                   "findings": {role: [item["text"] for item in blocking_findings(review)]
+                                for role, review in reviews.items()}}
+        if self.carries(HANDOFFS):
+            earlier["notes"] = {role: [item["text"] for item in review.get("findings") or []
+                                       if item["severity"] == "note"] for role, review in reviews.items()}
+            if "tester" in reviews:
+                earlier["strategy"] = dict(reviews["tester"]["artifact"])
+        return earlier
+
     def correction_reason(self, review, *, notes=False, only=None):
         """The report of a review, followed by its blocking findings, which an approving report may not mention.
 
         notes: with its notes as well, for the revision of a plan.
         only: these blocking findings instead of all of them."""
         reason = self.read_artifact(review["artifact"])
+        ids = {id(item): key for item, key in zip(blocking_findings(review), review.get("blocking_ids", []))}
         for severity, heading in (("blocking", "Blocking findings"), *((("note", "Notes"),) if notes else ())):
             found = [item for item in review.get("findings") or [] if item["severity"] == severity]
             if severity == "blocking" and only is not None:
                 found = list(only)
             if found:
-                reason += f"\n\n{heading}:\n" + "\n".join(f"- {item['text']}" for item in found)
+                reason += f"\n\n{heading}:\n" + "\n".join(
+                    f"- {item['text']}" + (finding_detail(item, ids.get(id(item))) if self.carries(HANDOFFS) else "")
+                    for item in found)
         return reason
 
     def plan_notes(self, heading=PLAN_NOTES):
         """The notes on the approved plan, for the writers and the final reviewers: a plan that was reviewed with notes is not revised for them."""
         if not self.planned():
             return {}
+        if heading == PLAN_NOTES and self.carries(HANDOFFS):
+            heading = ("Notes from the plan reviews. Apply relevant advice only where consistent with the approved "
+                       "specification and plan. Notes never override shared interfaces, scope or test rules")
         reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
         notes = [f"- {role}: {item['text']}" for role in self.review_roles() if role in reviews
                  for item in reviews[role].get("findings") or []]

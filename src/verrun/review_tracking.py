@@ -38,10 +38,11 @@ class ReviewRound:
     def properties(self):
         return tracked_review_properties(self.security, round_number=self.number, open_ids=self.open_ids)
 
-    def context(self):
+    def context(self, *, details=False):
         if self.number == 1:
             return ""
-        items = "\n".join(f"- {item['id']} · {item['text']}" for item in self.open)
+        items = "\n".join(f"- {item['id']} · {item['text']}" + (finding_detail(item) if details else "")
+                          for item in self.open)
         return (f"Review round {self.number}. In previous_findings include only the open IDs below, "
                 "each exactly once with status resolved or unresolved and concrete evidence. Return "
                 "previous_findings: [] when there are no open IDs or the verdict is SCOPE_REQUIRED. "
@@ -54,7 +55,7 @@ class ReviewRound:
         return validate_round_findings(findings, security=self.security, round_number=self.number,
                                        previous_findings=previous, open_ids=self.open_ids)
 
-    def accept(self, review):
+    def accept(self, review, *, details=False):
         if review["verdict"] not in {"APPROVED", "CHANGES_REQUIRED"}:
             return review
         # Older internal review records may omit an empty closure list.
@@ -70,6 +71,10 @@ class ReviewRound:
         unresolved = [item for item in active if item["first_round"] < self.number]
         if active:
             review["open_finding_ids"] = [item["id"] for item in active]
+            if details:
+                # Registry order is old then new. The review lists new blockers, then unresolved ones.
+                new = [item for item in active if item["first_round"] == self.number]
+                review["blocking_ids"] = [item["id"] for item in new + unresolved]
         if unresolved:
             for item in unresolved:
                 kept.append({**{key: item[key] for key in ("text", "severity", "edits", "security") if key in item},
@@ -78,3 +83,13 @@ class ReviewRound:
             if "previous_findings_resolved" in review:
                 review["previous_findings_resolved"] = False
         return review
+
+
+def finding_detail(item, identifier=None):
+    """Structured review evidence for downstream stages, never a grant of edit rights."""
+    fields = [identifier] if identifier else []
+    if item.get("origin"):
+        fields.append("origin=" + item["origin"])
+    if item.get("edits"):
+        fields.append("edits=" + ", ".join(item["edits"]))
+    return " [" + " | ".join(fields) + "]" if fields else ""
