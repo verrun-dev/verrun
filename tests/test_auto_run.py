@@ -358,6 +358,25 @@ class DefaultBudgetTest(AutoRun):
         self.assertEqual(self.state()["model_calls"]["extra"], 0)
         self.assertLessEqual(len(self.stages()), 10)
 
+    def test_owner_can_fund_the_extra_batch_in_place(self):
+        self.fail_the_first_build()
+        self.terminal, self.look = True, "5"
+        code, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "final-review"])
+        self.assertEqual(self.state()["autonomy"]["limit"], 5)
+        self.assertEqual(len(self.state()["autonomy"]["raised_call_limit"]), 1)
+        self.assertEqual(self.state()["model_calls"]["extra"], 1)
+
+    def test_declining_an_interactive_extra_batch_preserves_the_limit(self):
+        self.fail_the_first_build()
+        self.terminal, self.look = True, "\n"
+        code, output = self.auto(*NEW, "--max-calls", "4")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement"])
+        self.assertEqual(self.state()["model_calls"]["extra"], 0)
+        self.assertEqual(self.state()["autonomy"]["limit"], 4)
+
     def test_a_failed_build_is_corrected_inside_the_default_limit(self):
         builds = self.fail_the_first_build()
         code, output = self.auto(*NEW)

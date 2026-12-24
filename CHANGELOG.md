@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Status and IDE clients share the terminal's next step and a versioned stop code. At an interactive automatic run's extra-call prompt, enter a new total to continue or press Enter to pause.
+
 - Changing an editable authoritative OpenAPI contract and a registered migration together requires owner approval of the scope. Renew open baseline approvals after upgrading.
 
 - A reviewed RED task can pair one JVM unit class with integration tests in other modules. Each additional class must prove a new method in its own full-build report group. Renew open baseline approvals after upgrading.
