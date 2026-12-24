@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun init` recognises a Python project with unittest also from `test.py` and names such as `testCalc.py` or `test2.py` directly in a top-level `test/` or `tests/`.
+
 - The next step keeps showing `--retry-agent` for a task that stopped under another way of starting Verrun, such as `./verrun` before `verrun` or an older engine path.
 
 - The next step now shows `--retry-agent` after a refused change of existing test lines in a refinement, a writer that calls approved test lines wrong, and a writer that repeats a refused proposal.

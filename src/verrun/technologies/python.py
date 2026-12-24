@@ -11,6 +11,8 @@ STARTER_ORDER = 10
 PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt")
 STARTER = "Python with unittest"
 TEST_COMMAND = "PYTHONPATH=src python3 -m unittest discover -s tests"
+# The engine's runner discovers test*.py. Besides test_*.py anywhere, these names count directly in test/ or tests/.
+OTHER_TEST_NAME = re.compile(r"tests?/test([A-Z0-9][A-Za-z0-9_]*)?\.py")
 
 # Shown only when there is more than one test file. The proposed argv itself stays serial.
 PARALLEL_COMMENT = [
@@ -70,7 +72,8 @@ def _uses_unittest(text):
 
 
 def recognise(root, names, read, project, tracked):
-    tests = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
+    named = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
+    tests = named + [name for name in names if OTHER_TEST_NAME.fullmatch(name)]  # Keep the existing sample first.
     if not tests:
         return None
     folders = sorted({name.split("/")[0] for name in tests if "/" in name})
@@ -85,6 +88,8 @@ def recognise(root, names, read, project, tracked):
             break
         pytest_seen = pytest_seen or bool(re.search(r"^\s*(import|from)\s+pytest\b", text, re.M))
     if found is None:
+        if not named:
+            return None
         if pytest_seen:
             return "its tests use pytest and need a pytest configuration"
         return "its Python tests show no unittest runner or test case"
