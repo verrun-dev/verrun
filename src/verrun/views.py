@@ -23,7 +23,7 @@ from . import scope_mentions
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
-from .metrics import benchmark, benchmark_lines, exhausted, latest_quota, stop_reason
+from .metrics import benchmark, benchmark_lines, checkout_quota, exhausted, latest_quota, stop_reason
 from .timing import read_timing
 from .workflow import REFUSED_BATCH, TESTS_FIRST, implementation_findings, test_writer_first
 
@@ -451,6 +451,35 @@ def writer_retry_step(flow):
     return {"text": text, "commands": [command(flow, "resume", "--retry-agent", live=True)]}
 
 
+def quota_advice(flow):
+    """An earlier refusal may be from a different task, even before this task made a call."""
+    runs = flow.data.get("runs", [])
+    spent = max((run for run in runs if run.get("failure_kind") == "quota"),
+                key=lambda run: run.get("finished_at", ""), default={})
+    latest = checkout_quota(flow.state.directory.parent)
+    now = int(time.time())
+    available, resets = [], []
+    for name in sorted(flow.cfg["providers"]):
+        quota = latest.get(name, {})
+        if lifts := exhausted(quota, now):
+            resets.append(lifts)
+            continue
+        # A failed call can lack a reset time. Do not suggest that same provider without new evidence.
+        if name == spent.get("provider"):
+            observed, failed = quota.get("observed_at") or "", spent.get("finished_at") or ""
+            renewed = quota.get("status") == "allowed" and observed > failed
+            expired = quota.get("status") == "rejected" and quota.get("resets_at") and observed >= failed
+            if not (renewed or expired):
+                continue
+        available.append(name)
+    if available:
+        return {"text": "The provider ran out of quota. Continue on a signed-in provider with available quota.",
+                "commands": [command(flow, "resume", "--provider", name, live=True) for name in available]}
+    until = f" until {epoch(min(resets))}" if resets else " for quota to return"
+    return {"text": f"No alternative provider is available. Wait{until}, then check status again.",
+            "commands": [command(flow, "status")]}
+
+
 def following(flow, attention):
     data = flow.data
     stage = data["stage"]
@@ -472,15 +501,7 @@ def following(flow, attention):
     if stage in INTERRUPTED:
         # Older saved runs may be in directory order. The blocking event identifies the stop.
         if stage == "BLOCKED" and (stopped_reason(data) or "").endswith(": quota"):
-            spent = max((run for run in data.get("runs", []) if run.get("failure_kind") == "quota"),
-                        key=lambda run: run.get("finished_at", ""), default={})
-            # A stop before the call, on a refusal the provider reported earlier, leaves no failed run to name it.
-            refusing = {name for name, quota in latest_quota(data.get("runs", [])).items()
-                        if exhausted(quota, int(time.time()))}
-            others = [name for name in sorted(flow.cfg["providers"])
-                      if name != spent.get("provider") and name not in refusing]
-            return {"text": "The provider ran out of quota. Continue on another signed-in provider.",
-                    "commands": [command(flow, "resume", "--provider", name, live=True) for name in others]}
+            return quota_advice(flow)
         if stage == "BLOCKED" and data.get("resume_stage") == "BACKLOG":
             # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
             return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
@@ -1018,15 +1039,7 @@ def task_list(root, cfg, local):
 
 def quota_section(local):
     """The latest reported quota per provider across all tasks of this checkout; empty when none reported."""
-    runs = []
-    for path in local.glob("*/*/result.json"):
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict):
-            runs.append(record)
-    latest = latest_quota(runs)
+    latest = checkout_quota(local)
     if not latest:
         return ""
     return "\n".join(["Quota", *("  " + quota_text(name, latest[name]) for name in sorted(latest))])

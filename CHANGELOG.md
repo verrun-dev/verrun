@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Quota recovery advice now checks reports from all tasks and suggestions in this checkout and shows when to check again if no provider is available.
+
 - `verrun serve --stdio --read-only` offers versioned task, event and gate summaries without writing reports or accepting approvals.
 
 - The call estimate for a revised plan now counts the reviews left in the new review round, instead of showing none while one of them is still to come.

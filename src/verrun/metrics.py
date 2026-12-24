@@ -98,6 +98,19 @@ def latest_quota(runs):
     return latest
 
 
+def checkout_quota(local):
+    """Fresh provider reports from every task and suggest in this checkout, shared by advice and execution."""
+    runs = []
+    for path in local.glob("*/*/result.json"):  # read here, not stored: reviews run in parallel
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("quota"), dict):
+            runs.append({key: record.get(key) for key in ("provider", "quota", "started_at", "finished_at")})
+    return latest_quota(runs)
+
+
 def exhausted(quota, at):
     """The epoch second a reported limit lifts, while it still refuses calls; None when nothing is known to refuse."""
     if not quota or quota.get("status") != "rejected":

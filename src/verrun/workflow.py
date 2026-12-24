@@ -24,7 +24,7 @@ from .cli import cli
 from .display import effort_text
 from .finding_routing import (edits_route, edits_test_writer, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
-from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, latest_quota,
+from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
 from .intake import (CHANGELOG, HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
                      discovery, plan_reason, planned_instead, production, PLAN_FILES, validate_plan_files, validate_refinement)
@@ -209,15 +209,7 @@ def require_quota(local, model):
     again before then would count a call and get the same answer, so the caller stops here instead. Every call
     of one checkout shares the provider subscription, so the reports of every task and of verrun suggest count:
     each is a result.json two folders below the local directory."""
-    runs = []
-    for path in local.glob("*/*/result.json"):  # read here, not stored: reviews run in parallel
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict):
-            runs.append(record)
-    lifts = exhausted(latest_quota(runs).get(model["provider"]), int(time.time()))
+    lifts = exhausted(checkout_quota(local).get(model["provider"]), int(time.time()))
     if lifts:
         failure = ProcessFailure("quota", model["provider"])
         failure.provider, failure.resets_at = model["provider"], lifts
