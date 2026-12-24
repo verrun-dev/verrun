@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The proposed `verrun.toml` for a Python project with several unittest files now says, in a comment above the UNITTEST command, how to add `"--jobs", "0"` for a parallel GREEN when the test files are independent. The proposed command itself is unchanged.
+
 - Ordinary checks now create their workspaces in the system temporary directory instead of always using `/tmp`.
 
 - When more files use the scope files than are read, the planner and the reviewers are shown users of every scope file in turn. Before, the users of a file with few could all be left out behind those of a file with many.

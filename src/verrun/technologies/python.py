@@ -12,6 +12,15 @@ PYTHON_BUILD_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.t
 STARTER = "Python with unittest"
 TEST_COMMAND = "PYTHONPATH=src python3 -m unittest discover -s tests"
 
+# Shown only when there is more than one test file. The proposed argv itself stays serial.
+PARALLEL_COMMENT = [
+    '# For independent test files, insert "--jobs", "0", before "--discover" to run GREEN in parallel.',
+    "# Each distinct test filename can run in a process of its own, up to one per CPU.",
+    "# Keep the serial command when tests share a resource such as a database, port or file.",
+]
+PARALLEL_EVIDENCE = ('GREEN runs the test files one after another: verrun.toml says how to add "--jobs", "0" '
+                     "to the UNITTEST argv when the files are independent")
+
 WORDS = '''def word_count(text):
     """The number of words in text, split on white space."""
     return len(text.split())
@@ -84,12 +93,13 @@ def recognise(root, names, read, project, tracked):
         return "it has Python tests and no Python source folder"
     path, production = ("src", ["src"]) if "src" in tops else (".", tops)
     runner = ["python3", "-B", "{engine_unittest_junit}", "--path", path, "--output"]
+    parallel = PARALLEL_COMMENT if len(tests) > 1 else []
     lines = header(project) + [
         "[quality]", 'diff = ["git", "diff", "--check"]', 'build_directories = ["build", "__pycache__"]', "",
         "[quality.red]", f"argv = {array([*runner, 'build/red.xml', '{test_file}'])}", 'reports = "build/red.xml"',
         'failure_types = ["AssertionError"]', 'suite = "the name of the test file without .py"',
         'assertion = "a unittest assert method"', "example = 'self.assertEqual(0, count, \"{marker} reason\")'", "",
-        "[[quality.checks]]", 'name = "UNITTEST"',
+        "[[quality.checks]]", 'name = "UNITTEST"', *parallel,
         f"argv = {array([*runner, 'build/tests.xml', '--discover', folder])}",
         'reports = { tests = "build/tests.xml" }', "",
         "[workspace]", f"files = {array(existing(root, (*ROOT_FILES[:1], *PYTHON_BUILD_FILES, *ROOT_FILES[1:])))}",
@@ -98,5 +108,7 @@ def recognise(root, names, read, project, tracked):
     evidence = [f"{len(tests)} test file{'s' * (len(tests) > 1)} in {folder}/ that import unittest, such as {tests[0]}",
                 f"Python source in {', '.join(top + '/' for top in production)}: imported with --path {path}",
                 "the engine's own unittest runner writes the JUnit XML reports to build/, which Git must ignore"]
+    if parallel:
+        evidence.append(PARALLEL_EVIDENCE)
     return {"shape": "a Python project tested with unittest", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join([*runner, "build/tests.xml", "--discover", folder])]}
