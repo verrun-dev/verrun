@@ -4,8 +4,9 @@ import configparser
 import re
 import tomllib
 
-from verrun.proposal_common import ROOT_FILES, array, classification, existing, header, starter_documents
+from verrun.proposal_common import ROOT_FILES, starter_documents
 from verrun.technologies._python import imports, parse
+from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
 ORDER = 25
@@ -114,21 +115,12 @@ def recognise(root, names, read, project, tracked):
     runner = ["python3", "-B", "-m", "pytest", "-o", "junit_family=xunit2"]
     if "src" in tops and not pythonpath:
         runner += ["-o", "pythonpath=src"]
-    red = [*runner, "--junitxml=build/red.xml", "{test_file}"]
-    green = [*runner, "--junitxml=build/tests.xml", folder]
-    text = header(project) + [
-        "[quality]", 'diff = ["git", "diff", "--check"]',
-        'build_directories = ["build", "__pycache__", ".pytest_cache"]', "",
-        "[quality.red]", f"argv = {array(red)}", 'reports = "build/red.xml"',
-        'selector_kind = "file_path"', 'suite = "the exact repository-relative test file"',
-        'assertion = "a Python assert statement"', 'example = \'assert actual == expected, "{marker} reason"\'', "",
-        "[[quality.checks]]", 'name = "PYTEST"', f"argv = {array(green)}",
-        'reports = { tests = "build/tests.xml" }', "",
-        "[workspace]", f"files = {array(existing(root, (*ROOT_FILES, *BUILD_FILES)))}",
-        f"prefixes = {array([top + '/' for top in dict.fromkeys([*production, folder])])}", "",
-        *classification(root, [".py"], production, [folder])]
     reason = "pytest is declared or imported by the project" if declared else "Top-level test functions can run with pytest"
-    return {"shape": "a Python project tested with pytest", "text": "\n".join(text) + "\n",
-            "evidence": [f"{reason} · {len(tests)} test files in {folder}/",
-                         "The project's pytest process writes xunit2 reports; configured plugins remain enabled."],
-            "commands": [" ".join(green)]}
+    return propose(PythonProject(
+        runner="pytest", root=root, name=project, folder=folder, production=production,
+        workspace_files=(*ROOT_FILES, *BUILD_FILES), build_directories=("build", "__pycache__", ".pytest_cache"),
+        red=[*runner, f"--junitxml={RED_REPORT}", "{test_file}"], green=[*runner, f"--junitxml={GREEN_REPORT}", folder],
+        selector_kind="file_path", suite="the exact repository-relative test file",
+        assertion="a Python assert statement", example='assert actual == expected, "{marker} reason"',
+        evidence=[f"{reason} · {len(tests)} test files in {folder}/",
+                  "The project's pytest process writes xunit2 reports; configured plugins remain enabled."]))
