@@ -24,7 +24,7 @@ from verrun import prompts, scope_users, writer_locations
 from verrun.classification import file_rules
 from verrun.core import Blocked, State, load_config
 from verrun.workflow import Workflow
-from verrun.workflow_context import PROMPT_CONTEXT, SCOPE_USERS, WRITER_MAPS
+from verrun.workflow_context import CONTEXT_LEVEL, PROMPT_CONTEXT, SCOPE_USERS, WRITER_MAPS
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "prompts"
 ROLES = ("refiner", "planner", "orchestrator", "architect", "tester", "test_writer", "developer", "code_reviewer")
@@ -98,6 +98,11 @@ VARIANTS = {
                                    refinement(pipeline="fast", risk="low", findings=[], **GREEN), False,
                                    (PROD_FILE,), {}),
 }
+# The variants above carry no context marker, as a task refined by an older engine. These are what a new task gets.
+CURRENT = "current-"
+VARIANTS.update({CURRENT + name: VARIANTS[name] for name in (
+    "plan", "consolidate", "review", "rereview", "tests-red", "tests-green-with-plan", "implement",
+    "implement-correction", "final-review", "final-review-test-route")})
 
 
 class PromptFixture(unittest.TestCase):
@@ -132,6 +137,10 @@ class PromptFixture(unittest.TestCase):
             task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
                     "test_files": [TEST_FILE], "implementation_files": [PROD_FILE]}
         flow = self.flow(pipeline, detail, plan, task)
+        if name.startswith(CURRENT):
+            # Only files of the scope are in the baseline, so no search for other users can change the prompt.
+            flow.data.update({PROMPT_CONTEXT: CONTEXT_LEVEL, "agents": flow.read_agents(), "baseline": {
+                "fingerprint": "f" * 64, "manifest": {TEST_FILE: {"kind": "F"}, PROD_FILE: {"kind": "F"}}}})
         if name in {"review-progress", "progress-tests", "verify-regressions"}:
             flow.cfg["verrun"]["max_correction_iterations"] = 1
             history = [{"round": 1, "findings": ["A space must be encoded."]}]
@@ -413,6 +422,17 @@ class GoldenPromptTest(PromptFixture):
                 golden = GOLDEN / f"{name}.txt"
                 self.assertTrue(golden.is_file(), f"missing golden file {golden.name}")
                 self.assertEqual(self.render(name), golden.read_bytes())
+
+    def test_what_a_new_task_gets_is_pinned_and_keeps_the_rules_for_scope_and_moves(self):
+        for name in (name for name in VARIANTS if name.startswith(CURRENT)):
+            with self.subTest(variant=name):
+                text = self.render(name).decode()
+                self.assertNotEqual(text, self.render(name.removeprefix(CURRENT)).decode())
+                self.assertIn("SCOPE_REQUIRED", text)
+        for name in ("plan", "consolidate"):
+            self.assertIn("move_block with distinct approved source and destination",
+                          self.render(CURRENT + name).decode())
+        self.assertIn("Pending independent review and approval.", self.render(CURRENT + "consolidate").decode())
 
     def test_every_golden_file_belongs_to_a_variant(self):
         self.assertEqual(sorted(path.stem for path in GOLDEN.glob("*.txt")), sorted(VARIANTS))
