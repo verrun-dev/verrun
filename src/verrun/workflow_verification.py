@@ -7,7 +7,8 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import feature_evidence, integration_failure, migration_evidence, module_red, verification_coverage as coverage
+from . import feature_evidence, green_requirements, integration_failure, migration_evidence, module_red
+from . import verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
@@ -205,19 +206,16 @@ class Verification:
     def required_test_classes(self, detail=None, *, records=()):
         """Check a proposed scope without applying it, or the active scope at GREEN."""
         options = self.cfg["quality"]
-        rules = options.get("test_classes")
         task = self.task
         if detail is not None:
+            rules = options.get("test_classes")
             if not rules or detail.get("outcome") != "ready":
                 return set()
             task = {"kind": task["kind"], "verification": detail["verification"], "test_files": detail["test_files"]}
             return class_evidence.expected(rules, task, self.data["baseline"]["manifest"])
         manifest = self.data["baseline"]["manifest"]
         additions = feature_evidence.added_test_classes(self.root, manifest, self.green_test_additions())
-        explicit = class_evidence.expected(rules, task, manifest, additions)
-        edits = writer_edits(self.data)
-        explicit.update(feature_evidence.companion_classes(options, task, manifest, edits))
-        return feature_evidence.with_unit_reports(options, task, manifest, edits, explicit, records, additions)
+        return green_requirements.required_classes(options, task, manifest, writer_edits(self.data), additions, records)
 
     def green_test_additions(self):
         """The built-in inventory covers writer additions, excluding engine-owned replacements."""
@@ -228,8 +226,7 @@ class Verification:
     def new_method_scope(self):
         manifest = self.data["baseline"]["manifest"]
         additions = self.green_test_additions()
-        if needs_new_test_method(self.task, manifest, additions):
-            return {**self.task, "test_files": list(additions) or self.task["test_files"]}
+        return green_requirements.new_method_scope(self.task, manifest, additions, needs_new_test_method)
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):
@@ -242,11 +239,7 @@ class Verification:
                        for path, text in self.green_test_additions().items() if path in paths}
             class_evidence.verify(evidence, classes, writer_edits(self.data), options=self.cfg["quality"], sources=sources)
         if self.new_method_scope():
-            count = next((r["baseline_inventory"].get("new_test_methods") for r in records
-                          if isinstance(r.get("baseline_inventory"), dict)), None)
-            require(type(count) is int and count > 0,
-                    "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests. "
-                    "Check test discovery, file names and required test reports before retrying.")
+            green_requirements.require_method_count(records)
 
     def store_derived(self, found):
         owners = self.data.pop("derived", {})
