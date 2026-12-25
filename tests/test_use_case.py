@@ -139,6 +139,13 @@ class CommandTest(fixtures.Suggest):
             code = app.main(["new", *argv], self.root)
         return code, out.getvalue()
 
+    def written(self):
+        """Every project file with its content, and Git's own view. Not the files inside .git: Git's background
+        maintenance after the fixture's commit adds and removes its lock there at any time."""
+        files = {path.relative_to(self.root).as_posix(): path.read_bytes() if path.is_file() else None
+                 for path in self.root.rglob("*") if ".git" not in path.relative_to(self.root).parts}
+        return files, self.git("status", "--porcelain", "--ignored"), self.git("for-each-ref")
+
     def spec(self):
         return (self.tasks / "F001/SPEC.md").read_text()
 
@@ -155,13 +162,13 @@ class CommandTest(fixtures.Suggest):
         self.assertEqual(self.spec(), f"# F001 · {REQUEST}\n\n## Request\n\n{REQUEST}\n")
 
     def test_cancel_or_a_closed_terminal_registers_and_writes_nothing(self):
-        before = sorted(self.root.rglob("*"))
+        before = self.written()
         for lines, expected in (([*FEATURE, "q"], 0), (FEATURE[:3], 130)):
             with self.subTest(expected=expected):
                 code, output = self.new("--describe", "--subscription-only", REQUEST, lines=lines)
                 self.assertEqual(code, expected, output)
                 self.start.assert_not_called()
-                self.assertEqual(sorted(self.root.rglob("*")), before)
+                self.assertEqual(self.written(), before)
 
     def test_what_would_refuse_the_task_is_said_before_the_first_question(self):
         with self.assertRaisesRegex(Blocked, "needs an interactive terminal.* intake FILE"):
