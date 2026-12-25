@@ -1,4 +1,5 @@
 """Correction rounds and the review evidence retained across them."""
+from . import correction_metrics
 from .build_profiles import has_test_syntax_error
 from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
@@ -128,6 +129,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     history = flow.data.setdefault("correction_history", [])
     entry = {"round": flow.data["corrections"], "source": redact_history(str(source or ""))[:200],
              "reason": redact_history(str(reason))[:600]}
+    code = (correction_metrics.Reason.REVIEW if review else
+            correction_metrics.Reason.SYNTAX if failed and tests else correction_metrics.Reason.GREEN)
+    entry.update(correction_metrics.start_round(flow, history, code, item if review else None,
+                                                failing, failed, redact_history))
     if review and item is not None:
         # Each blocking finding of the final review is kept whole, as its own text, beside the shortened report.
         tail = "\n\nBlocking findings:\n" + "\n".join(f"- {found_item['text']}" for found_item in blocking)
@@ -148,6 +153,8 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         # Keep the archive on the oldest retained entry. A build recheck pops the newest
         # entry, and a new baseline or refinement clears the whole history.
         old = history.pop(0)
+        if counts := correction_metrics.reason_counts([old]):
+            history[0]["earlier_reason_counts"] = dict(counts)
         earlier = old.get("earlier_reviews", [])
         if old.get("findings"):
             earlier.append({"round": old["round"], "findings": old["findings"],
