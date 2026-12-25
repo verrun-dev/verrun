@@ -194,7 +194,7 @@ class ReviewRounds:
         """The notes on the approved plan, for the writers and the final reviewers: a plan that was reviewed with notes is not revised for them."""
         if not self.planned():
             return {}
-        if heading == PLAN_NOTES and self.carries(HANDOFFS):
+        if self.carries(HANDOFFS):
             heading = ("Notes from the plan reviews. Apply relevant advice only where consistent with the approved "
                        "specification and plan. Notes never override shared interfaces, scope or test rules")
         reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))

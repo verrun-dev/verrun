@@ -8,6 +8,7 @@ import ast
 import difflib
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -1112,15 +1113,23 @@ class Rules:
         may still need the engine's approved line changes. RED and preserve have their own gates.
         """
         execution = getattr(self.quality, "execution", None)
-        if self.task.get("verification") != "green" or getattr(execution, "isolated", False):
+        if self.task.get("verification") != "green":
             return
         paths = [path for path in self.task["test_files"]
                  if path.endswith(".py") and path in self.data["edits"] and self.new_test(path)]
         if not paths:
             return
         try:
-            if not any((program := shutil.which(check["argv"][0])) and Path(program).samefile(sys.executable)
-                       for check in self.cfg["quality"]["checks"] if check.get("reports")):
+            search = None
+            if getattr(execution, "isolated", False):
+                if not getattr(execution, "commands", None):
+                    return
+                search = os.pathsep.join(execution.commands)
+            programs = [check["argv"][0] for check in self.cfg["quality"]["checks"]
+                        if check.get("reports") and Path(check["argv"][0]).name.startswith("python")]
+            if not programs or not all((search is None or "/" not in name)
+                                       and (program := shutil.which(name, path=search))
+                                       and Path(program).samefile(sys.executable) for name in programs):
                 return
         except OSError:
             return  # The build owns missing or inaccessible runtimes.

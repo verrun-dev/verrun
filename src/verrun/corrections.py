@@ -53,9 +53,12 @@ def new_test_syntax(flow, records):
         return False
     record = failed[0]
     # A capped summary may omit another diagnostic, including a production error.
+    if diagnostics := record.get("syntax_diagnostics"):
+        record = {**record, "build_said": diagnostics}
     said = record.get("build_said") or []
     if (record.get("diagnostics_complete") is not True or not said
-            or len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS):
+            or not record.get("syntax_diagnostics") and (
+                len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS)):
         return False
     if (record.get("exit_code") != 1 or record.get("tests") != 0 or record.get("failure_details")
             or record.get("failures") or record.get("errors") or record.get("environment_failure")
@@ -189,7 +192,9 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         return
     # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
     if (flow.test_route() and not flow.red_route() and failing
-            and all(own_test(flow.task, test) for test in failing)):
+            and all(own_test(flow.task, test) for test in failing)
+            and all(test.get("type", "").rsplit(".", 1)[-1] in {"AssertionError", "AssertionFailedError"}
+                    for test in failing)):
         # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
         flow.data["test_failures"] = failing
     elif flow.in_updated_tests(failing):

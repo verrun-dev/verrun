@@ -178,6 +178,8 @@ def has_test_syntax_error(record, tests):
                 return False
         else:
             # Do not use delimiters inside comments or strings as corroboration.
+            if error["path"].endswith(".kt"):
+                text = re.sub(r"`[^`\r\n]+`", "identifier", text)
             if any(token in text for token in ('"""', "/*", "`", "\\u")):
                 return False
             code = re.sub(r'//[^\n]*|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'', "", text)
@@ -328,20 +330,28 @@ class BuildProfile:
 
     def complete_diagnostics(self, result, summary):
         """A short error summary may have omitted compiler output on either stream."""
-        if self.summary_kind != "maven" or not summary:
-            return False
-        lines = []
-        for text in (result.stdout, result.stderr):
-            for raw in COLOR.sub("", text).splitlines():
+        streams = [COLOR.sub("", text) for text in (result.stdout, result.stderr)]
+        return bool(summary) and self.syntax_diagnostics(streams) == summary
+
+    def syntax_diagnostics(self, streams):
+        """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
+        if self.summary_kind != "maven":
+            return []
+        locations = {}
+        for stream in streams:
+            for raw in stream.splitlines():
                 line = " ".join(raw.split())
-                if not line or line.startswith("[INFO] "):
+                if not line or line.startswith(("[INFO] ", "[WARNING] ", "Picked up JAVA_TOOL_OPTIONS:",
+                                                "OpenJDK 64-Bit Server VM warning: Sharing is only supported")):
                     continue
-                if not line.startswith("[ERROR] "):
-                    return False
-                lines.append(line)
-                if len(lines) > len(summary):
-                    return False
-        return lines == summary
+                if MAVEN_ENVELOPE.fullmatch(line):
+                    continue
+                if len(line) > 600 or not MAVEN_LOCATION.fullmatch(line):
+                    return []
+                locations[line] = None
+                if len(locations) > 8:
+                    return []
+        return list(locations)
 
     def summary(self, streams, limit):
         def lines(text):

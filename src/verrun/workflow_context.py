@@ -244,8 +244,17 @@ class PromptContext:
             else:
                 parts.append(self.wording("plan", plan=plan))
             if current and stage not in PLAN_REVIEWS and (declared := self.declared_files()) is not None:
-                parts.append("Current plan declarations (no additional permissions)\n" + "\n".join(
-                    f"{entry['path']}: {entry['change']}" for entry in declared))
+                if stage == "final-review":
+                    # Review the actual candidate. A scope addition may legitimately explain a difference.
+                    planned = {entry["path"] for entry in declared}
+                    changed = set(self.data["edits"]) - set(self.data.get("derived") or {})
+                    if planned != changed:
+                        parts.append("Compare plan and diff against approved scope additions\n" + json.dumps({
+                            "planned but unchanged": sorted(planned - changed),
+                            "changed outside declaration": sorted(changed - planned)}))
+                else:
+                    parts.append("Current plan declarations (no additional permissions)\n" + "\n".join(
+                        f"{entry['path']}: {entry['change']}" for entry in declared))
         elif not self.planned():
             parts.append(self.wording("no-plan-stage"))
         if self.test_updates():

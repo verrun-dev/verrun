@@ -54,7 +54,9 @@ class Handoffs(unittest.TestCase):
                 self.assertIn("caller outside scope", text)
                 if stage in ("review", "rereview", "consolidate"):
                     self.assertNotIn("Use the approved plan", text)
-                if stage in ("tests", "implement", "correct", "final-review", "consolidate"):
+                if stage == "final-review":
+                    self.assertIn('"planned but unchanged": ["' + PROD + '"]', text)
+                if stage in ("tests", "implement", "correct", "consolidate"):
                     self.assertIn(PROD + ": modify", text)
         self.flow.data["plan_files"]["plan_sha256"] = "old"
         self.assertNotIn(PROD + ": modify", self.render("implement"))

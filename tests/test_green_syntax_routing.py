@@ -161,6 +161,38 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual(build_said(command, (), run), summary)
         self.assertFalse(profile.complete_diagnostics(run, summary))
 
+    def test_complete_diagnostics_before_clipping_keep_kotlin_identifiers(self):
+        profile = build_profile(["mvn"])
+        output = "[WARNING] deprecated API\n" + (PARSE + "\n") * 6 + "[ERROR] -> [Help 1]"
+        lines = profile.syntax_diagnostics([output, "Picked up JAVA_TOOL_OPTIONS: -Xmx128m"])
+        self.assertEqual(lines, [PARSE])
+        test = BROKEN.replace("ok()", "`rejects blank key`()")
+        self.assertTrue(has_test_syntax_error(failure(*lines)[0], {KOTLIN: test}))
+        self.assertEqual(profile.syntax_diagnostics([output, "e: production error"]), [])
+        self.assertFalse(has_test_syntax_error(failure(*lines, SIGNATURE)[0], {KOTLIN: test}))
+
+    def test_signature_exception_does_not_let_an_empty_fix_rewrite_tests(self):
+        error = {"suite": "ApiTest", "test": "ok", "type": "TypeError", "message": "missing argument"}
+        flow = self.start([[insert(KOTLIN, FIXED)]], failure(tests=1, errors=1, failure_details=[error]),
+                          empty_correction=True)
+        self.drive(flow, "IMPLEMENTATION")
+        self.drive(flow, "GREEN_VERIFICATION")
+        self.drive(flow, "IMPLEMENTATION")
+        self.assertNotIn("test_failures", flow.data)
+        with self.assertRaisesRegex(Blocked, "proposed no file changes"):
+            self.drive(flow)
+
+    def test_isolated_python_preflight_requires_same_executable(self):
+        flow = self.start([[insert(PYTHON, "return 42\n")]])
+        flow.data["edits"][PYTHON] = "return 42\n"
+        executable = Path(sys.executable)
+        self.cfg["quality"]["checks"][0]["argv"][0] = executable.name
+        flow.quality = SimpleNamespace(execution=SimpleNamespace(isolated=True, commands=[str(executable.parent)]))
+        with self.assertRaisesRegex(Blocked, "SyntaxError"):
+            flow.require_green_test_syntax()
+        flow.quality.execution.commands = [str(self.root)]
+        flow.require_green_test_syntax()
+
     def test_environment_failure_never_goes_to_either_writer(self):
         flow = self.start([[insert(KOTLIN, BROKEN)]], failure(PARSE, environment_failure=True))
         with self.assertRaisesRegex(Blocked, "environment"):

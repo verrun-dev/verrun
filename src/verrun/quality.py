@@ -740,8 +740,11 @@ class Quality:
             empty = [label for label, counts in groups.items() if not counts["tests"]]
             record["build_said"] = (["no test was reported for " + ", ".join(empty)] if not result.code and empty
                                     else build_said(check["argv"], uses, result))
-            if result.code and profile.complete_diagnostics(result, record["build_said"]):
-                record["diagnostics_complete"] = True
+            if result.code and not record.get("tests"):
+                streams = [clean_stream(result.stdout), clean_stream(result.stderr)]
+                if diagnostics := profile.syntax_diagnostics(streams):
+                    record["syntax_diagnostics"] = diagnostics
+                    record["diagnostics_complete"] = True
         return record
 
     def baseline(self, check, before, evidence, runtime):

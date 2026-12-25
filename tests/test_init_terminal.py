@@ -42,6 +42,31 @@ class ConversationTest(unittest.TestCase):
             finally:
                 termios.tcsetattr(slave, termios.TCSANOW, original)
 
+    def test_output_queued_between_select_timeout_and_child_exit_is_read(self):
+        original = select.select
+        first = True
+
+        def timeout_then_output(readers, writers, errors, timeout):
+            nonlocal first
+            if first and timeout:
+                first = False
+                # The child writes and exits just after the timeout, before the parent polls.
+                child[0].wait(timeout=10)
+                return [], [], []
+            return original(readers, writers, errors, timeout)
+
+        child = []
+        start = init_support.subprocess.Popen
+
+        def remember(*args, **kwargs):
+            child.append(start(*args, **kwargs))
+            return child[0]
+
+        with patch.object(init_support.subprocess, "Popen", remember), patch.object(select, "select", timeout_then_output):
+            code, text = init_support.converse([sys.executable, "-B", "-c", "print(42)"], Path.cwd(),
+                                               os.environ.copy(), [])
+        self.assertEqual((code, text.strip()), (0, "42"))
+
     def test_a_background_parent_can_still_interrupt_the_child(self):
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:

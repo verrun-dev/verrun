@@ -81,6 +81,11 @@ class Runner(Quality):
                 groups = {label: {"tests": 1, "failures": 0, "errors": 0, "skipped": 0} for label in check["reports"]}
                 records.append({"gate": check["name"], "passed": True, "exit_code": 0, "tests": len(groups),
                                 "failures": 0, "errors": 0, "skipped": 0, "reports": groups, "expected_output": True})
+        if task.get("verification") == "green":
+            # Model the single method in the scripted test writer's proposal.
+            added = ((workspace / TEST_PATH).read_text() == test_verrun.expected_test(task["id"])
+                     and "fun redaction(" not in (before / TEST_PATH).read_text())
+            records[-1]["baseline_inventory"] = {"new_test_methods": int(added), "reduced": []}
         return records
 
 

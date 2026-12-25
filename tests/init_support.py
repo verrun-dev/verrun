@@ -154,7 +154,7 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
     leader, follower = open_terminal()
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=follower, stdout=follower, stderr=follower,
                                close_fds=True)
-    os.close(follower)
+    # Keep the slave open until all output has been read. macOS may discard it on last close.
     output, pending, deadline = b"", list(answers), time.monotonic() + timeout
     try:
         while True:
@@ -185,11 +185,14 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
                     break
                 output += chunk
             elif process.poll() is not None:
-                break
+                # A child may have written its last line after select timed out, before poll.
+                if not select.select([leader], [], [], 0)[0]:
+                    break
             if time.monotonic() > deadline:
                 process.kill()
                 raise AssertionError("no answer to the questions in time:\n" + output.decode(errors="replace"))
     finally:
+        os.close(follower)
         os.close(leader)
     code = process.wait(timeout=30)
     text = output.replace(b"\x00", b"").decode(errors="replace").replace("\r\n", "\n")

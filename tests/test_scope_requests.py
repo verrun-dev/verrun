@@ -146,6 +146,17 @@ class ScopeRequests(AutoRun):
         if mixed:
             entries.append(CREATE)
             self.providers.detail.update(verification="green", red_suite=None)
+            original_green = self.gates.green
+
+            def green(task, workspace, evidence, before, edited):
+                records = original_green(task, workspace, evidence, before, edited)
+                added = {p for p in task["test_files"] if (workspace / p).is_file()
+                         and "fun redaction(" in (workspace / p).read_text()
+                         and (not (before / p).exists() or "fun redaction(" not in (before / p).read_text())}
+                records[-1]["baseline_inventory"] = {"new_test_methods": len(added), "reduced": []}
+                return records
+
+            self.gates.green = green
         original = self.providers.invoke
 
         def invoke(role, model, prompt, cwd, schema):
