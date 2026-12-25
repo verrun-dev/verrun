@@ -622,6 +622,8 @@ The Spring Boot starter asks for the first thing the service manages, for exampl
 
 It also asks whether the service looks something up in another service over HTTP. A yes adds a price lookup with a timeout, and tests it against a local WireMock server for a normal answer, an unusable answer, an error and a timeout. A no adds no dependency for it.
 
+The last question is whether its tests should also use a real PostgreSQL. A yes adds `*PostgresIT`, which starts a PostgreSQL container with Testcontainers, and binds Maven Failsafe so that it gets its own report. `mvn test` still runs without Docker. The full check, `mvn verify`, needs Docker running and downloads the image the first time. Without Docker the check fails with `ENVIRONMENT_FAILURE` and nothing is skipped. A task run with `--isolated` has no access to Docker, so run tasks in such a project without it. A no adds no dependency for it.
+
 Press Enter to skip the starter. If `AGENTS.md` is missing, init asks what agents should know about the project. Review the files it displays and answer `y` to create them. Declining stops before settings are written. Existing documents are kept. A conflicting or ignored source, test or build file stops creation. Init checks again before writing and removes files it created if a conflict appears during the write. Creating the starter runs no build, downloads nothing and calls no model.
 
 You can check a starter before its first commit. This diagnostic run saves no readiness record or reusable baseline inventory. Inspect `git status` and the generated files, including `.verrun/verrun.toml`. Once you are happy with them, make the initial commit before step 3.

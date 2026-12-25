@@ -9,8 +9,11 @@ STARTER_ORDER = 80
 
 STARTER = "Spring Boot service with Maven and Java 21"
 STARTER_SUBJECT = "Order"
-STARTER_QUESTIONS = (("http", "Does it look up something in another service over HTTP? Adds an example price lookup"),)
+STARTER_QUESTIONS = (("http", "Does it look up something in another service over HTTP? Adds an example price lookup"),
+                     ("postgres", "Should its tests also use a real PostgreSQL? Adds a test that needs Docker in every full check"))
 TEST_COMMAND = "mvn test"
+FULL_COMMAND = "mvn verify"
+POSTGRES_IMAGE = "postgres:17-alpine"
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -56,7 +59,7 @@ POM = '''<?xml version="1.0" encoding="UTF-8"?>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
       <scope>test</scope>
-    </dependency>@WIREMOCK@
+    </dependency>@WIREMOCK@@CONTAINERS@
   </dependencies>
 
   <build>
@@ -64,7 +67,7 @@ POM = '''<?xml version="1.0" encoding="UTF-8"?>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
-      </plugin>
+      </plugin>@FAILSAFE@
     </plugins>
   </build>
 </project>
@@ -351,6 +354,114 @@ WIREMOCK = '''
       <scope>test</scope>
     </dependency>'''
 
+CONTAINERS = '''
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-testcontainers</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>'''
+
+# Failsafe runs *IT classes in mvn verify and writes reports of its own. Verrun requires those for Testcontainers.
+FAILSAFE = '''
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <executions>
+          <execution>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>'''
+
+POSTGRES_TEST = '''package demo.@PACKAGE@;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Collections;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** What H2 cannot show. The database is a container made for this class. DATABASE_URL is not used. */
+@SpringBootTest
+@Testcontainers
+class @SUBJECT@PostgresIT {
+    private static final int CALLERS = 8;
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer DATABASE = new PostgreSQLContainer("@IMAGE@");
+
+    @Autowired
+    private @SUBJECT@Service service;
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @BeforeEach
+    void emptyTable() {
+        jdbc.sql("delete from @TABLE@").update();
+    }
+
+    @Test
+    void theDatabaseIsPostgreSql() {
+        assertTrue(jdbc.sql("select version()").query(String.class).single().startsWith("PostgreSQL 17"));
+    }
+
+    @Test
+    void storesItAndReadsItBack() {
+        var created = service.create("A-1");
+        assertEquals(created, service.find(created.id()).orElseThrow());
+    }
+
+    @Test
+    void onlyOneOfManyCallersAtTheSameTimeGetsTheReference() throws Exception {
+        var together = new CyclicBarrier(CALLERS);
+        Callable<Boolean> caller = () -> {
+            together.await(30, TimeUnit.SECONDS);
+            try {
+                service.create("A-1");
+                return true;
+            } catch (ReferenceTakenException taken) {
+                return false;
+            }
+        };
+        int created = 0;
+        try (var callers = Executors.newFixedThreadPool(CALLERS)) {
+            for (var answer : callers.invokeAll(Collections.nCopies(CALLERS, caller))) {
+                created += answer.get() ? 1 : 0;
+            }
+        }
+        assertEquals(1, created);
+        assertEquals(1, jdbc.sql("select count(*) from @TABLE@").query(Integer.class).single());
+    }
+}
+'''
+
 PRICE_CLIENT = '''package demo.pricing;
 
 import java.math.BigDecimal;
@@ -597,6 +708,14 @@ start it with `mvn spring-boot:run`. `src/main/resources/schema.sql` creates the
 prove PostgreSQL's locking, concurrency or own SQL. Test those against PostgreSQL.
 '''
 
+POSTGRES_NOTES = '''
+### Tests against PostgreSQL
+
+`mvn verify` runs the same tests and then every `*IT` class. `@SUBJECT@PostgresIT` starts `@IMAGE@` in Docker with
+Testcontainers and removes it afterwards. Docker must be running, and the first run downloads the image. Without Docker
+these tests fail. They are never skipped, because a skipped test proves nothing.
+'''
+
 
 def plural(word):
     if re.search(r"[^aeiou]y$", word):
@@ -611,7 +730,9 @@ def starter(project, about, subject, options):
     package = path.replace("-", "")
     artifact = re.sub(r"[^a-z0-9-]", "-", project.lower()).strip("-") or "project"
     values = {"SUBJECT": subject, "PACKAGE": package, "PATH": path, "TABLE": words.replace("-", "_") + "_record",
-              "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"), "WIREMOCK": WIREMOCK if "http" in options else ""}
+              "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"), "WIREMOCK": WIREMOCK if "http" in options else "",
+              "CONTAINERS": CONTAINERS if "postgres" in options else "",
+              "FAILSAFE": FAILSAFE if "postgres" in options else "", "IMAGE": POSTGRES_IMAGE}
     main, test = f"src/main/java/demo/{package}/{subject}", f"src/test/java/demo/{package}/{subject}"
     templates = {
         "pom.xml": POM, "src/main/java/demo/Application.java": APPLICATION, main + ".java": DOMAIN,
@@ -626,13 +747,17 @@ def starter(project, about, subject, options):
                       source + "LookupClient.java": PRICE_CLIENT, source + "UnavailableException.java": PRICE_UNAVAILABLE,
                       source + "LookupController.java": PRICE_CONTROLLER, tests + "LookupClientTest.java": PRICE_CLIENT_TEST,
                       tests + "LookupApiTest.java": PRICE_API_TEST}
+    if "postgres" in options:
+        templates[test + "PostgresIT.java"] = POSTGRES_TEST
 
     def filled(text):
         return re.sub("@(" + "|".join(values) + ")@", lambda found: values[found[1]], text)
 
     files = {name: filled(text) for name, text in templates.items()}
-    documents = starter_documents(project, about, "src/main/java/demo/", "src/test/java/demo/", TEST_COMMAND, "target/")
-    documents["README.md"] += DATABASE_NOTES + (filled(PRICE_NOTES) if "http" in options else "")
+    documents = starter_documents(project, about, "src/main/java/demo/", "src/test/java/demo/",
+                                  FULL_COMMAND if "postgres" in options else TEST_COMMAND, "target/")
+    documents["README.md"] += (DATABASE_NOTES + (filled(POSTGRES_NOTES) if "postgres" in options else "")
+                               + (filled(PRICE_NOTES) if "http" in options else ""))
     return tuple(files), {**files, **documents, ".gitignore": "target/\n"}
 
 

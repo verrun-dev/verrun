@@ -24,7 +24,7 @@ class SpringBootStarterTest(fixtures.Starter):
             seen.append(self.outside_verrun(repo))
             return "n"
 
-        code, text, _ = self.run_init(repo, [NUMBER, "delivery note", "", "", decline])
+        code, text, _ = self.run_init(repo, [NUMBER, "delivery note", "", "", "", decline])
         self.assertEqual(code, 1, text)
         self.assertEqual((seen, self.outside_verrun(repo)), ([["README.md"]], ["README.md"]))
         plan = text[text.index("These files would be written"):text.index("----- ")]
@@ -34,7 +34,7 @@ class SpringBootStarterTest(fixtures.Starter):
 
     def test_a_yes_writes_a_project_maven_recognises_and_a_repeat_changes_nothing(self):
         repo = self.repository("shop-api")
-        code, text, _ = self.run_init(repo, [NUMBER, "", "", "Takes orders.", "y"], {fixtures.SETTINGS_QUESTION: "y"})
+        code, text, _ = self.run_init(repo, [NUMBER, "", "", "", "Takes orders.", "y"], {fixtures.SETTINGS_QUESTION: "y"})
         self.assertEqual(code, 0, text)
         self.assertIn("pom.xml at the top of the repository: a Maven project", self.proposal(repo)["evidence"][0]
                       + str(self.proposal(repo)))
@@ -46,15 +46,26 @@ class SpringBootStarterTest(fixtures.Starter):
 
     def test_an_unusable_subject_is_asked_again_and_enter_takes_the_example(self):
         repo = self.repository("shop-api")
-        _, text, asked = self.run_init(repo, [NUMBER, "string", "../x", "", "", "", "n"])
+        _, text, asked = self.run_init(repo, [NUMBER, "string", "../x", "", "", "", "", "n"])
         self.assertEqual(sum("first thing the service manages" in question for question in asked), 3)
         self.assertIn("demo/orders/Order.java", text)
 
     def test_a_yes_to_http_puts_wiremock_in_the_plan(self):
-        _, text, asked = self.run_init(self.repository("shop-api"), [NUMBER, "", "y", "", "n"])
+        _, text, asked = self.run_init(self.repository("shop-api"), [NUMBER, "", "y", "", "", "n"])
         self.assertIn("[y/N]", asked[2])
         self.assertIn("20 new", text)
         self.assertIn("src/test/java/demo/pricing/PriceLookupClientTest.java", text)
+
+    def test_a_yes_to_postgresql_says_it_needs_docker_and_gives_the_integration_tests_their_own_report(self):
+        repo = self.repository("shop-api")
+        code, text, asked = self.run_init(repo, [NUMBER, "", "", "y", "", "y"], {fixtures.SETTINGS_QUESTION: "y"})
+        self.assertEqual(code, 0, text)
+        self.assertIn("needs Docker in every full check", " ".join(asked[3].split()))
+        self.assertIn("[y/N]", asked[3])
+        self.assertIn("src/test/java/demo/orders/OrderPostgresIT.java", text)
+        settings = (repo / ".verrun/verrun.toml").read_text()
+        self.assertIn('reports."unit" = "target/surefire-reports/TEST-*.xml"', settings)
+        self.assertIn('reports."integration" = "target/failsafe-reports/TEST-*.xml"', settings)
 
     def test_a_starter_without_a_subject_asks_what_it_asked_before(self):
         _, _, asked = self.run_init(self.repository(), ["1", "", "n"])
@@ -97,6 +108,31 @@ class GeneratedServiceTest(unittest.TestCase):
                 self.assertEqual(changed, {"pom.xml", "README.md", "src/main/resources/application.yml"})
         pom = extended["pom.xml"].split("<artifactId>wiremock-standalone</artifactId>")[1].split("</dependency>")[0]
         self.assertIn("<scope>test</scope>", pom)
+
+    def test_postgresql_in_docker_is_added_only_when_asked_for_and_only_for_tests(self):
+        for subject in ("Order", "Container"):
+            with self.subTest(subject=subject):
+                plain, extended = self.generated(subject, ()), self.generated(subject, ("postgres",))
+                added, = set(extended) - set(plain)
+                self.assertTrue(added.endswith(f"/{subject}PostgresIT.java"), added)
+                self.assertEqual({name for name in plain if plain[name] != extended[name]},
+                                 {"pom.xml", "README.md", "AGENTS.md"})
+                self.assertNotIn("testcontainers", "".join(plain.values()).lower())
+                self.assertIn("    mvn test\n", plain["AGENTS.md"])
+                self.assertIn("    mvn verify\n", extended["AGENTS.md"])
+        for artifact in ("spring-boot-testcontainers", "testcontainers-junit-jupiter", "testcontainers-postgresql"):
+            dependency = extended["pom.xml"].split(f"<artifactId>{artifact}</artifactId>")[1].split("</dependency>")[0]
+            self.assertIn("<scope>test</scope>", dependency)
+        # Verrun stops on a skipped test, and a test that falls back to another database proves nothing.
+        self.assertNotIn("disabledWithoutDocker", extended[added])
+        self.assertIn("@ServiceConnection", extended[added])
+        self.assertNotIn("@ActiveProfiles", extended[added])
+
+    def test_both_examples_fit_together(self):
+        files = self.generated("Order", ("http", "postgres"))
+        for expected in ("wiremock-standalone", "testcontainers-postgresql", "maven-failsafe-plugin"):
+            self.assertEqual(files["pom.xml"].count(expected), 1)
+        self.assertEqual(len(files), len(self.generated("Order", ())) + 6)
 
     def test_h2_is_only_for_tests_and_no_password_is_written(self):
         files = self.generated("Order")
