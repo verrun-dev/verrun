@@ -309,3 +309,44 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual(flow.data["stage"], "GREEN_VERIFICATION")
         self.assertEqual(flow.data["corrections"], 0)
         self.assertEqual(self.calls, ["tests", "implement"])
+
+    def test_java_and_kotlin_maven_footer_diagnostics_and_safety_boundaries(self):
+        from verrun.build_profiles import build_profile, maven_could_not_fetch
+        profile = build_profile(["mvn", "test"])
+        java_line = f"[ERROR] /build/candidate/{JAVA}:[2,44] ';' expected"
+        kotlin_line = f"[ERROR] /build/candidate/{KOTLIN}:(2, 41) Expecting ')'"
+        java_out = "\n".join([
+            "[ERROR] COMPILATION ERROR :",
+            java_line,
+            "[ERROR] 1 error",
+            "[ERROR] -> [Help 1]",
+            "[ERROR] For more information about the errors and possible solutions, please read the following articles:",
+            "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/CompilationFailureException",
+        ])
+        kotlin_out = "\n".join([
+            "[ERROR] Failed to execute goal org.jetbrains.kotlin:kotlin-maven-plugin:2.0.0:test-compile (test-compile) on project shop: Compilation failure",
+            kotlin_line,
+            "[ERROR] -> [Help 1]",
+            "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException",
+        ])
+        java_files = {JAVA: JAVA_OK.replace(";", "")}
+        kt_files = {KOTLIN: BROKEN}
+        java_diag = profile.syntax_diagnostics([java_out, ""])
+        self.assertEqual(java_diag, [java_line])
+        self.assertTrue(has_test_syntax_error({"command": ["mvn", "test"], "build_said": java_diag}, java_files))
+        kt_diag = profile.syntax_diagnostics([kotlin_out, ""])
+        self.assertEqual(kt_diag, [kotlin_line])
+        self.assertTrue(has_test_syntax_error({"command": ["mvn", "test"], "build_said": kt_diag}, kt_files))
+        # Mixed production error in opposite stream must never route to test writer.
+        prod_stderr = f"[ERROR] /build/candidate/{PROD}:[1,1] cannot find symbol"
+        mixed_diag = profile.syntax_diagnostics([java_out, prod_stderr])
+        self.assertFalse(has_test_syntax_error({"command": ["mvn", "test"], "build_said": mixed_diag}, java_files))
+        # Truncated or semantic error must not route to test writer.
+        self.assertEqual(profile.syntax_diagnostics([java_out.replace(java_line, "[ERROR] " + "x" * 605), ""]), [])
+        sem_out = java_out.replace("';' expected", "cannot find symbol")
+        self.assertFalse(has_test_syntax_error(
+            {"command": ["mvn", "test"], "build_said": profile.syntax_diagnostics([sem_out, ""])}, java_files))
+        # Dependency resolution failure is an environment failure, never syntax.
+        env_out = "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/DependencyResolutionException\n"
+        self.assertEqual(profile.syntax_diagnostics([env_out, ""]), [])
+        self.assertTrue(maven_could_not_fetch(env_out, ""))
