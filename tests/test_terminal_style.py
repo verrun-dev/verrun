@@ -60,6 +60,9 @@ def terminal_environment(case):
     environ.start()
     case.addCleanup(environ.stop)
     os.environ.pop("NO_COLOR", None)
+    # The simulated owner terminal must not inherit the build runner's CI mode.
+    for name in progress.CI_VARIABLES:
+        os.environ.pop(name, None)
 
 
 class Screen(StringIO):
