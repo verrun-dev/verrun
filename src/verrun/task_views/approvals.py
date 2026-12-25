@@ -1,0 +1,164 @@
+"""The wording of the four approvals: a new baseline, the scope, the plan and the verified result.
+
+`views.approval_summary` is the entry. It decides whether a summary may be shown at all: it reads the
+source identity, the exported diff and the approved test updates, and declines when one does not match the
+binding. What is here turns those facts into the labelled rows the owner reads, one function per approval,
+each returning its heading and its rows in order. `render` makes the text from them.
+
+Nothing here checks a binding or decides an approval. The functions take what they show as arguments,
+`command` and `mention_lines` among them, so this module imports nothing from `views`.
+"""
+import json
+
+from ..candidate_views import (candidate_text, gate_lines, latest_gates, note_lines, returned_text, review_lines,
+                               source_changes)
+from ..progress import BOLD, BOLD_YELLOW
+from ..status_views import rows, when
+from ..workflow_verification import TESTS_FIRST
+
+# What each kind of verification promises, as the scope approval says it.
+PROOF = {"red": "new tests must fail before the fix (RED), then everything passes (GREEN)",
+         "green": "the full build passes (GREEN)",
+         "preserve": "preserve the baseline test inventory in GREEN. Any added tests must also pass "
+                     "on the original source"}
+
+
+def automatic_scope(flow, name, binding, calls, existing, *, file_name, mention_lines):
+    """The short scope approval of an automatic run that changes existing test lines.
+
+    The owner has already accepted the automatic budget. Highlight the exact exceptions
+    while keeping the approved files and the size of the planned batch visible."""
+    scope = binding["scope"]
+    paths = ", ".join(map(file_name, scope["test_files"] + scope["implementation_files"]))
+    return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
+                      f"Scope · {paths}", *mention_lines(flow), *existing,
+                      f"Approving also says yes to these {len(calls)} model calls within the task limit."])
+
+
+def new_baseline(data, binding, current, show, existing):
+    """A changed source, specification or rule set: why the earlier approvals ended, and what a new one keeps.
+
+    `current` is the source identity the caller has just held to the binding."""
+    old = data.get("baseline", {})
+    reasons = []
+    if binding["policy_hash"] != data.get("policy_hash"):
+        reasons.append("Verrun rules changed: a controller module that enforces approvals, a policy or "
+                       "instruction file, or the gate and scope configuration.")
+    if binding["task_hash"] != data.get("task_hash"):
+        reasons.append("The specification changed.")
+    if binding["baseline_commit"] != old.get("commit"):
+        reasons.append(f"Git moved from commit {str(old.get('commit'))[:10]} to {binding['baseline_commit'][:10]}.")
+    differing = source_changes(old.get("manifest", {}), current["manifest"])
+    if differing:
+        reasons.append(f"Source files in scope changed ({len(differing)}):")
+        reasons += [f"  {letter} {path}" for letter, path in differing[:20]]
+        if len(differing) > 20:
+            reasons.append(f"  and {len(differing) - 20} more")
+    if not reasons:
+        reasons.append("The saved state no longer matched its recorded evidence.")
+    kept = ["The refined specification and its scope, so no new refine call.",
+            "Saved agent results are reused where their inputs are unchanged."]
+    pairs = [("Why", ["An approval is tied to the exact source, specification and Verrun rules it was given for.",
+                      *reasons]),
+             ("You approve", [f"The working tree as it is now as the new starting point: commit "
+                              f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
+                              f"Specification: {show}", *existing]),
+             ("Kept", kept),
+             ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
+             ("Then", "Planning starts from this baseline.")]
+    return "New baseline approval", pairs
+
+
+def scope(flow, binding, show, existing, *, file_name, mention_lines):
+    """What the task is and which files it may touch, before anything is planned or written."""
+    data = flow.data
+    granted = binding.get("scope")
+    pairs = [("Why", "Nothing is planned or written before you accept what the task is and which files it may touch.")]
+    subject = [f"Specification: {flow.spec_path.relative_to(flow.root).as_posix()}  (read it: {show})"]
+    if granted:
+        subject += [f"Test files: {', '.join(map(file_name, granted['test_files'])) or 'none'}",
+                    f"Implementation files: {', '.join(map(file_name, granted['implementation_files']))}",
+                    "Verification: " + PROOF[granted["verification"]],
+                    f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
+                    + ("reviews by separate providers" if binding["review_independence"] == "provider"
+                       else "reviews in separate sessions, not separate providers")]
+    subject += mention_lines(flow)
+    title = data.get("refinement", {}).get("title")
+    if title:
+        subject.append(f"Commit title: {title}")
+    subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
+                   f"({len(data['baseline']['manifest'])} files in scope)")
+    subject += existing
+    after = (["The plan is drafted and reviewed independently.",
+              "You approve the plan before any code is written."] if flow.planned() else
+             [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
+              "written from this specification,",
+              "verified by the same build checks and reviewed independently.",
+              "This is the only approval before you approve the verified result."])
+    pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."), ("Then", after)]
+    return "Scope approval", pairs
+
+
+def plan(flow, binding, *, command):
+    """The plan the independent reviews approved, with their verdicts and the notes the writers get."""
+    data = flow.data
+    text = flow.read_artifact(data["plan"])
+    reviews = data["reviews"].get(data.get("plan_review_round", "rereview"), {})
+    roles = sorted(binding["re_reviews"])
+    verdicts = [f"{role} {reviews[role]['verdict']}{returned_text(reviews[role])}" for role in roles]
+    notes = [line for role in roles for line in (
+        *([f"Report of the {role}: {flow.shown(reviews[role]['artifact']['path'])}"]
+          if reviews[role].get("returned_verdict") else []),
+        *note_lines(f"Notes from the {role}, which the writers get", reviews[role]))]
+    pairs = [("Why", ["Tests and code are written only from a plan you have accepted.",
+                      "The independent reviews approved exactly this plan."]),
+             ("You approve", [f"The plan, {len(text.splitlines())} lines  (read it: {command(flow, 'show', '--plan')})",
+                              "Reviews: " + " · ".join(verdicts), *notes]),
+             ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
+             ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
+                       "You approve the result before the task completes."])]
+    return "Plan approval", pairs
+
+
+def final(flow, binding, diff, updates, *, command, file_name, colour):
+    """The verified candidate: what changed, which checks and reviews it passed, and what approving does.
+
+    `diff` is the exported diff the caller has just held to the binding."""
+    data = flow.data
+    checks = gate_lines([gate for gate in latest_gates(data, binding["diff_hash"]).values()
+                         if gate["gate"] != TESTS_FIRST])
+    # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
+    if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
+        checks.insert(0, "new tests failed before the fix (RED)")
+    path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
+    pairs = [("Why", ["The candidate passed the build checks and an independent review.",
+                      "Approving completes the task. It does not apply anything to your working tree."]),
+             ("You approve", ["The verified candidate: " + candidate_text(data, diff)[0],
+                              *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),
+                              *(["Existing test lines changed as approved with the scope: "
+                                 + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
+                              "Checks:", *("  " + line for line in checks or ["see the report"]),
+                              *review_lines(data, binding),
+                              f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
+             ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
+             ("Then", f"The task is completed. Apply {file_name(path)} yourself when you want it.")]
+    return "Final approval", pairs
+
+
+def model_calls(calls, lines):
+    """The row that says which model calls a scope approval also says yes to. `lines` words each of them."""
+    count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
+    return ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
+                            if calls else "None are planned.",
+                            *("  " + line for line in lines),
+                            "The build checks, Git, reports and cleanup call no model. Any model call beyond "
+                            "these asks you first."])
+
+
+def render(heading, name, pairs, binding, *, verbose, colour):
+    """The summary as text: the heading, the labelled rows and, when asked for, the exact stored identity."""
+    tones = {label: (BOLD_YELLOW if label == "You approve" else BOLD) for label, _ in pairs} if colour else None
+    lines = [f"{heading} · {name}", *rows(pairs, tints=tones)]
+    if verbose:
+        lines += ["", "Exact identity stored with the approval:", json.dumps(binding, indent=2)]
+    return "\n".join(lines)

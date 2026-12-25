@@ -26,7 +26,7 @@ from .finding_routing import (edits_route, edits_test_writer, findings_summary, 
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
-from .intake import (CHANGELOG, HEADINGS, RefusedTestUpdate, added_lines, clean_title, MOVE_KEYS, REFINEMENT, apply_edit_contract,
+from .intake import (CHANGELOG, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT, apply_edit_contract,
                      discovery, plan_reason, planned_instead, production, PLAN_FILES, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
@@ -42,6 +42,7 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
+from .workflow_steps import quality_evidence, suggestion_reuse
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
 from . import log_safety
@@ -130,6 +131,14 @@ AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit
 # Writable files in one scope above which the engine advises a split and an automatic run leaves the scope
 # approval to a person. Documents count too: the changelog the engine adds itself, a README, a guide.
 SCOPE_REVIEW_FILES = 15
+
+
+def runtime_labels(record, build_tool=False):
+    """The versions a check ran on, as its record names them. Which tools exist is the workflow's knowledge."""
+    labels = [f"JDK {record['jdk']}"] if record.get("jdk") else []
+    if build_tool and record.get("maven"):
+        labels.append(record["maven"].split(" (")[0])
+    return labels
 
 
 def gate_line(record):
@@ -551,8 +560,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         spec = self.spec_path.read_text()
         self.owner_pipeline = pipeline
         self.reuse_refused = None
-        reused = (self.suggested_refinement(spec) if self.data["stage"] == "BACKLOG"
-                  and not provider and not getattr(self.providers, "retry_agent", False) else None)
+        fresh = getattr(self.providers, "retry_agent", False)
+        reused = self.suggested_refinement(spec) if suggestion_reuse.allowed(self.data["stage"], provider, fresh) else None
         if reused:
             self.prepare()
             content, detail, record, requested = reused
@@ -652,76 +661,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         from . import suggest
 
         self.reuse_refused = None
-        task = self.task
-        prefix = f"# {task['id']} · {task.get('title')}\n\n## Request\n\n"
-        if not task.get("title") or not spec.startswith(prefix) or not spec.endswith("\n"):
-            return None
-        request = spec[len(prefix):-1]
-        if sha(request.encode()) != task.get("intake_hash"):
-            return None
-        local = safe_path(self.root, self.cfg["verrun"]["local_directory"])
-        baseline = self.data["baseline"]
-        seen = {}
-
-        def refuse(reason, item=None):
-            self.reuse_refused = {"reason": reason, "item": item}
-
-        eligible = (not task.get("imported") and not task.get("dependencies")
-                    and self.cfg["quality"].get("red", {}).get("argv"))
-        if task.get("kind") not in {"bug", "improvement"} or not eligible:
-            # Looked up only to say why: a task that cannot reuse a suggestion gets its evidence as leads at most.
-            held = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task.get("kind"), request, seen)
-            if held or seen.get("reason"):
-                refuse("task" if task.get("kind") in {"bug", "improvement"} else "kind",
-                       held[0] if held else seen.get("item"))
-            return None
-        matched = suggest.matching_suggestion(self.root, self.cfg, local, baseline, task["kind"], request, seen)
-        if not matched:
-            if seen.get("reason"):
-                refuse(seen["reason"], seen.get("item"))
-            return None
-        item, record = matched
-        rules = self.cfg["file_rules"]
-        files = item["files"]
-        tests = [path for path in files if rules.writable_test(path)]
-        implementation = [path for path in files if path not in tests]
-        if (len(files) > 3 or len(set(files)) != len(files) or len(tests) != 1
-                or sum(rules.writable_production(path) for path in implementation) != 1):
-            return refuse("scope", item)
-        findings = list(dict.fromkeys(item["evidence"]))
-        manifest = baseline["manifest"]
-        existing = [path for path in files if manifest.get(path, {}).get("kind") in {"F", "X"}]
-        paths = list(dict.fromkeys(item["paths"] + existing))
-        details = {**item["analysis"], "outcome": "ready", "title": item["title"], "verification": "red",
-                   "paths": paths, "findings": findings, "test_files": tests,
-                   "implementation_files": implementation, "test_updates": []}
-        if details["pipeline"] not in self.cfg["pipelines"]:
-            return refuse("pipeline", item)
-        try:
-            title = clean_title(item["title"])
-        except Blocked:
-            return refuse("title", item)
-        try:
-            sections = {
-                "Problem": "See the request under Requirements.",
-                "User value": item["benefit"],
-                "Current behavior": "\n".join(f"- {finding}" for finding in findings),
-                "Desired behavior": "See the request under Requirements.",
-                "Requirements": request,
-                "Acceptance criteria": item["verification"],
-                "Examples": "See the request and acceptance criteria.",
-                "Scope": "\n".join(f"- `{path}`" for path in files),
-                "Security and compatibility": "The suggest analysis assessed this scope as low risk.",
-                "Dependencies": "No registered task dependencies.",
-                "Out of scope": "See the request. Changes are limited to the files in the approved scope.",
-                "Uncertainties": "Reproduce the reported behavior with the approved test before changing production code.",
-            }
-            content = f"# {task['id']} · {title}\n\n" + "\n\n".join(
-                f"## {heading}\n\n{sections[heading]}" for heading in HEADINGS) + "\n"
-            detail = validate_refinement(self.root, self.cfg, task, self.chosen(details), content)
-        except Blocked:
-            return refuse("specification", item)
-        return content, detail, record, implementation
+        reused, self.reuse_refused = suggestion_reuse.examine(self, spec, find=suggest.matching_suggestion,
+                                                               validate=validate_refinement)
+        return reused
 
     def chosen(self, detail):
         """The refiner recommends a pipeline and the owner decides: an explicit --pipeline replaces the
@@ -1383,162 +1325,19 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         """What the final reviewer reads about the checks: the latest GREEN that passed for the exact verified
         candidate, and the approved RED of the tests before the fix. One run each, never a mix of attempts;
         the full logs stay in the evidence directories named here."""
-        candidate, real = self.data["verified_candidate"], isinstance(self.quality, Quality)
-        batches = {}  # one quality run each, in the order they ran
-        for record in self.data["gates"]:
-            batches.setdefault((record.get("candidate"), str(record.get("evidence") or "")), []).append(record)
-
-        def passed_batch(stage, fingerprint, checkpoint_fingerprint, suite=None):
-            def matches(key, records, expected):
-                identity, folder = key
-                return (identity and folder.startswith(f"{stage}-evidence-")
-                        and (expected is None or identity == expected) and all(record["passed"] for record in records))
-
-            if real and (self.auto or self.quality.require_permit or self.quality.permit is not None):
-                self.require_build(self.quality, "probe")
-            runtime = self.quality.runtime_identity(self.root) if real else None
-            accepted = self.data.get("red_tests") if stage == "green" and self.red_route() else None
-            identity = checkpoints.key(stage, self.data["baseline"]["commit"], checkpoint_fingerprint,
-                                       self.cfg["quality"], runtime, self.data["policy_hash"], accepted=accepted, suite=suite)
-            checkpoint = self.data.get("quality_checkpoints", {}).get(identity)
-            for key, records in reversed(batches.items()):
-                if matches(key, records, fingerprint):
-                    if real:
-                        require(checkpoint and key[0] == checkpoint_fingerprint,
-                                "No current runtime and policy checkpoint")
-                        checked = self.checked_quality_records(checkpoint, stage=stage, candidate=key[0],
-                                                               passing=not any(r.get("missing") for r in records))
-                        require(checked == records, "Live verification records differ from the checkpoint")
-                    return key, records
-
-            # A new approval clears the gate history. Only a reusable checkpoint of these exact inputs can supply it.
-            if checkpoints.current(checkpoint, self.data["policy_hash"]) and checkpoints.reusable(checkpoint, stage):
-                records = self.checked_quality_records(checkpoint, stage=stage, candidate=checkpoint_fingerprint)
-                key = records[0]["candidate"], records[0]["evidence"]
-                if matches(key, records, checkpoint_fingerprint):
-                    return key, records
-            return None
-
-        green = passed_batch("green", candidate, candidate)
-        require(green, "The final review needs the GREEN evidence of the verified candidate; inspect the local evidence")
-        (_, folder), records = green
-        names = [record["gate"] for record in records]
-        diffs = sum(name.startswith("DIFF-") for name in names)
-        directory = safe_path(self.state.directory, folder)
-        edits = self.data["edits"]
-        migration = self.migration_gate(edits)
-        if integration := self.integration_coverage(edits, migration=migration):
-            checks = [check for check in self.cfg["quality"]["checks"] if required(check, self.task)]
-            require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
-            status, problem = coverage.task_evidence(integration, checks, records, directory)
-            require(coverage.INTEGRATION_GATE in names and status == "VERIFIED",
-                    f"MISSING_EVIDENCE: {problem or 'integration verification gate is missing'}")
-        complete = len(names) == len(set(names)) and directory.is_dir()
-        if real:
-            options = self.cfg["quality"]
-            expected = {check["name"] for check in options["checks"] if required(check, self.task)}
-            expected.update(entry["name"] for entry in options.get("derived", []))
-            complete = complete and expected <= set(names) and diffs == len(self.data["edits"]) and all(
-                (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
-        require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "
-                          "inspect the local evidence")
-        lines = [f"GREEN of the verified candidate {candidate[:12]}, full logs in {folder}:",
-                 f"Diff checks (git diff --check per changed file): {diffs} passed"]
-        lines += [self.gate_line(record, real) for record in records if not record["gate"].startswith("DIFF-")]
-        counted = [record for record in records if type(record.get("tests")) is int]
-        if counted:
-            totals = [sum(record.get(key) if type(record.get(key)) is int else 0 for record in counted)
-                      for key in ("failures", "errors", "skipped")]
-            lines.append("Failed, erroring and skipped tests across these checks: "
-                         f"{totals[0]}, {totals[1]}, {totals[2]}; GREEN passes only when all three are 0.")
-        else:
-            lines.append("No check in this GREEN reported test counts.")
-        accepted = next((record["accepted_red"] for record in records if type(record.get("accepted_red")) is int), None)
-        if accepted:
-            lines.append(f"RED tests that passed in this GREEN: {accepted}")
-        for record in records:
-            if control := record.get("negative_red"):
-                lines.append(f"Negative RED after GREEN: {control['accepted']} accepted regressions fail again "
-                             "on original production code.")
-            for reduced in record.get("baseline_inventory", {}).get("reduced", []):
-                lines.append("Baseline test inventory: fewer runs (review required): " + json.dumps(reduced, sort_keys=True))
-        red_route = self.red_route()
-        red = None
-        if red_route:
-            tests = self.tests_in_red()
-            test_candidate = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": tests})
-            # The live history records the accepted RED. If it was cleared, only these pre-fix inputs can supply it.
-            red = passed_batch("red", None, test_candidate)
-        if self.preserve_route():
-            before = None
-            if self.test_route():
-                fingerprint = self.characterisation_hash()
-                before = passed_batch("green", fingerprint, fingerprint, suite="characterisation")
-                require(before, "Missing characterisation evidence for the approved tests")
-                lines.append(f"Characterisation on original production code passed. Full logs in {before[0][1]}.")
-            self.require_preserved_tests(records, before[1] if before else None)
-            lines.append("Preserve: the complete baseline test inventory passed after refactoring.")
-        elif red:
-            (before, folder), records = red
-            lines.append(f"RED before the fix, a separate candidate {before[:12]} with the tests only, "
-                         f"full logs in {folder}:")
-            lines += [self.red_line(record) for record in records]
-        elif red_route:
-            lines.append("RED: no approved result from before the fix is recorded.")
-        else:
-            lines.append("RED: not on this route; GREEN alone verifies the tests.")
-            if fact := self.tests_first_fact():
-                lines.append("New tests before implementation: " + fact)
-        return "\n".join(lines)
+        return quality_evidence.quality_summary(self)
 
     def gate_line(self, record, real):
         """One check of a passed GREEN: version labels and counts, held to the result they explain."""
-        gate = record["gate"]
         if record.get("reason"):
-            return f"{gate} · not run: {record['reason']} · allowed by policy"
-        facts = [f"JDK {record['jdk']}"] if record.get("jdk") else []
-        if record.get("maven"):
-            facts.append(record["maven"].split(" (")[0])
-        check = next((check for check in self.cfg["quality"]["checks"] if check["name"] == gate), None) if real else None
-        groups = record.get("reports")
-        if groups == {} and "tests" not in record:
-            # A check that asks for no test report: its exit code decided, and the text it had to print.
-            require(record.get("exit_code") == 0 and not any(record.get(key) for key in ("failures", "errors", "skipped"))
-                    and (not check or ("reports" not in check
-                                       and (not check.get("output") or record.get("expected_output") is True))),
-                    f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
-            facts.append("exit code 0, no test report asked for")
-        elif check or groups is not None or type(record.get("tests")) is int:
-            counts = {key: record.get(key, 0) for key in ("tests", "failures", "errors", "skipped")}
-            # A passed check ran tests in every group of reports the project asked for, and printed what it had to.
-            require(type(counts["tests"]) is int and counts["tests"] > 0
-                    and not any(counts[key] for key in ("failures", "errors", "skipped"))
-                    and all(type(group.get("tests")) is int and group["tests"] > 0
-                            and not any(group.get(key, 0) for key in ("failures", "errors", "skipped"))
-                            for group in (groups or {}).values())
-                    and (not check or (set(groups or {}) == set(check.get("reports", {}))
-                                       and (not check.get("output") or record.get("expected_output") is True))),
-                    f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
-            facts.append(f"{counts['tests']} tests, 0 failed")
-            if len(groups or {}) > 1:
-                facts += [f"{label} {group['tests']} tests" for label, group in groups.items()]
-        if record.get("missing"):
-            facts.append("runtime marked unavailable")
-        return " · ".join([gate, "passed", *facts])
+            # It never started: no configuration or version is read for it, whatever its record holds.
+            return quality_evidence.gate_line((), record, ())
+        checks = self.cfg["quality"]["checks"] if real else ()
+        return quality_evidence.gate_line(checks, record, runtime_labels(record, build_tool=True))
 
     def red_line(self, record):
         """The approved RED: how many tests failed on the marker before the fix, and which."""
-        facts = [f"JDK {record['jdk']}"] if record.get("jdk") else []
-        facts += [f"{record[key]} {key}" for key in ("tests", "failures", "errors") if type(record.get(key)) is int]
-        failing = record.get("assertions") or [item.get("test") for item in record.get("failure_details") or []]
-        failing = [name for name in failing if name]
-        marker, suite = self.task.get("red_marker"), self.task.get("red_suite")
-        if marker:
-            facts.append(f"failures carry {marker}" + (f" in {suite}" if suite else ""))
-        if failing:
-            facts.append("failing: " + ", ".join(failing[:10])
-                         + (f" and {len(failing) - 10} more" if len(failing) > 10 else ""))
-        return " · ".join([record["gate"], "expected failure verified", *facts])
+        return quality_evidence.red_line(self.task, record, runtime_labels(record))
 
     def tests_back(self, reason, note, *, syntax_only=False):
         """Return the tests to their writer. Only the test writer changes tests: the rejected proposal leaves

@@ -21,14 +21,17 @@ import termios
 import tomllib
 from uuid import uuid4
 
-from . import (check, commit, initialize, precheck, progress, readiness, review_checks, scope_mentions,
-               suggest, ui, use_case, use_case_editor, views, worktree, reverify)
+from . import (check, commit, initialize, precheck, progress, readiness, review_checks, suggest, ui, use_case,
+               use_case_editor, views, worktree, reverify)
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
-from . import call_budget, delivery, scope_requests
+from . import delivery, scope_requests
 from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
+from .cli_commands import approval_rules, task_stops
+from .cli_commands.approval_rules import PERSON_RISKS, calls_ahead
+from .cli_commands.task_stops import limit_reached, sign_in_required, signed_out, step_name
 from .cli_inspect import compare_commit, describe, emit, look, report, show
 from .cli_worktree import current, diff, review, review_copies, worktree_command
 from .core import (Blocked, VerrunError, INTERRUPTED, State, identity, load_config, now, profile,
@@ -125,18 +128,6 @@ AUTO_STOPS = ("Stops for a person at: a specification that is not ready, "
               "risk deep, a change of existing test lines "
               "(asked of the owner at a terminal), "
               "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
-# An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
-# and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
-PERSON_RISKS = {"deep"}
-
-
-def calls_ahead(flow, planned=None):
-    """Model calls of this task that were made, plus the approved ones that have not started yet."""
-    made = flow.calls_made()
-    allowance = flow.data.get("model_calls")
-    if allowance is None:
-        return made + len(flow.planned_calls() if planned is None else planned)
-    return made + call_budget.unstarted(allowance)
 
 
 @dataclass
@@ -248,34 +239,7 @@ class Auto:
         asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are.
         lines: the owner answers the scope approval of a task with changed test lines at the terminal. It lifts
         only the test-lines reason: a new source baseline, the scope and call-limit reasons still stop the run."""
-        risk = (flow.data.get("refinement") or {}).get("risk")
-        if label == "new source baseline":
-            return "the source, the specification or the Verrun rules changed since the last approval"
-        if label == "baseline" and not self.person and (warning := flow.scope_warning()):
-            return warning
-        if risk in PERSON_RISKS and not asked:
-            return f"the task's risk is {risk}, which a person approves"
-        if label == "baseline" and flow.test_updates() and not asked and not lines:
-            return "the specification changes existing test lines, which a person approves"
-        if label == "baseline" and not asked and (outside := scope_mentions.contradictions(flow)):
-            many = len(outside) > 1
-            return (f"{scope_mentions.listed(outside)} {'are' if many else 'is'} named by the specification but "
-                    f"not in the scope, and no task may change {'them' if many else 'it'} under [classification]")
-        if label == "baseline" and not asked:
-            refined = flow.data.get("refinement") or {}
-            rules = flow.cfg["file_rules"]
-            preserve = flow.task.get("kind") == "refactor" and refined.get("verification") == "preserve"
-            if not preserve and not refined.get("test_files") and any(
-                    rules.category(path) == "production" for path in refined.get("implementation_files") or []):
-                return "the task changes production code and names no test file, so no test would show the change"
-        if calls is not None and not self.within(flow, planned=calls):
-            return (f"the task would use {calls_ahead(flow, calls)} model calls, more than the {self.budget(flow)} "
-                    "this command allows (--max-calls)")
-        if label == "final" and not offer:
-            if flow.data.get("patch_delivery"):
-                return None
-            return "no local commit can be made of the candidate, so a person decides what happens to it"
-        return None
+        return approval_rules.refusal(approval_rules.TaskFacts(self, flow, label, calls, offer, asked, lines))
 
     def allows(self, flow, calls):
         """Whether `calls` model calls beyond the approved ones get this run's yes. Nothing is said or changed."""
@@ -356,36 +320,6 @@ def setup_required(reason, then):
 
 SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
                        "overages and additional API spending disabled.")
-
-
-def signed_out(error):
-    """The provider whose sign-in is missing or expired, when that is what stopped the task."""
-    if isinstance(error, SignInRequired) or isinstance(error, ProcessFailure) and error.kind == "authentication":
-        return getattr(error, "provider", None)
-    return None
-
-
-def step_name(flow):
-    stage = views.effective_stage(flow.data)
-    return next((name for name, stages in views.STEPS if stage in stages), stage)
-
-
-def limit_reached(flow, error):
-    """The typed --max-calls is used up: nothing more starts, and only the owner can raise it."""
-    progress.say("\n".join(["", "[VERRUN] Model call limit reached", "", f"  Task         {flow.task['id']}",
-                            f"  Calls used   {error.made}", f"  Limit        {error.limit}",
-                            f"  Next step    {step_name(flow)}",
-                            "", "No additional model call was started.", "Your task and candidate are saved.", "",
-                            f"To continue, run the command above with a higher --max-calls than {error.limit}."]))
-
-
-def sign_in_required(flow, provider):
-    """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
-    progress.say("\n".join(["", "[VERRUN] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
-                            f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
-                            "The task, its approvals, the candidate and earlier build results are saved. Nothing "
-                            "switches to paid usage or to another provider.", "", "Run:", f"  {cli()} setup", "",
-                            "Continue:", f"  {views.command(flow, 'resume', live=True)}"]))
 
 
 def claude_reason(roles):
@@ -817,17 +751,19 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                                                                  lines=lines and label == "baseline")] if reason]
             if scope_warning and summary is not False:
                 summary = f"{summary or ''}\n\n{scope_warning}."
-            if auto and risk and not refused:
+            why = approval_rules.asks_owner(automatic=bool(auto), risk=risk, lines=lines, label=label,
+                                            scope_warning=scope_warning, refused=bool(refused), shown=bool(summary))
+            if why == "risk":
                 progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                              "You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, summary or None, commit=offer)
-            elif auto and lines and label == "baseline" and not refused:
+            elif why == "lines":
                 notice = ("\n\n[VERRUN] Automatic run · the specification changes existing test lines, which a person "
                           "approves. You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, f"{summary or ''}{notice}", commit=offer)
-            elif scope_warning and not refused and summary:
+            elif why == "scope":
                 answer = terminal_confirm(label, binding, summary, commit=offer)
-            elif auto:
+            elif why is None:  # the automatic run answers: yes, unless a rule refused
                 if scope_warning and not summary:
                     refused[:] = ["the scope requiring owner approval could not be displayed"]
                 text = summary or f"Approve {label} for this exact identity?\n{json.dumps(binding, indent=2)}"
@@ -1716,30 +1652,12 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
     try:
         return _execute_locked(flow, screen, args, local, show_stage, invocation)
     except KeyboardInterrupt:
-        flow.providers.cancel.set()
-        if flow.data["stage"] != "COMPLETED":
-            # An approved task stays approved: only the commit or the cleanup after it was interrupted.
-            state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
+        task_stops.record_interrupt(flow)
         describe(flow)
         return 130
     except (Blocked, ProcessFailure) as error:
-        # A refused approval leaves the task where it was; drift found by prepare() is already recorded.
-        stopped = command != "approve" and not isinstance(error, SourceRequired) and flow.data["stage"] not in {
-            "COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
-        if stopped:
-            # A model call the owner has not said yes to is a pause, not a fault: resume asks again.
-            stop_stage = ("PAUSED" if isinstance(error, Unauthorized) else
-                          "FAILED" if isinstance(error, ProcessFailure) and
-                          error.kind in {"process_error", "timeout"} else "BLOCKED")
-            if flow.data["stage"] != stop_stage or not flow.data["events"]:
-                state.move(stop_stage, str(error))
-        else:
-            print(f"{ui.error_tag()} {error}", file=sys.stderr)
-        if isinstance(error, ProcessFailure) and error.kind == "quota":
-            lifts = getattr(error, "resets_at", None)
-            progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
-                         + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
-                         + ". The checkpoint is saved and nothing switches to paid usage.")
+        # Whether this stops the task or only the command, and as which stage, is decided in task_stops.
+        stopped = task_stops.record_failure(flow, command, error)
         if stopped:
             # Why it stopped and the exact command that continues it. Never let this hide the error.
             try:
@@ -1768,9 +1686,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     if command in {"pause", "cancel"}:
         # Before the identity check: stopping a task approves nothing, so it never needs a new
         # baseline first. A change in the source is still found when the task is taken up again.
-        if flow.data["stage"] == "COMPLETED":
-            raise Blocked("Task already completed")
-        state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
+        task_stops.request_stop(flow, command)
         describe(flow)
         return 0
     if command == "approve" and args.baseline:
@@ -1901,12 +1817,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         interactive = True
         if invocation.direct:
             print(automatic_intro(invocation.typed), flush=True)
-        unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
-                   + views.command(flow, "refine", live=True)
-                   or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
-                   and f"the refinement says {flow.data['refinement']['outcome']}, not ready"
-                   or "baseline" in flow.data["approvals"] and flow.data.get("model_calls") is None
-                   and "its scope was approved before model calls were counted, so no limit can be kept")
+        unready = task_stops.unready_for_auto(flow)
         if unready:
             describe(flow, verbose=verbose)
             progress.say_panel(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.", panel="Summary")

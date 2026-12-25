@@ -4,6 +4,7 @@ Read-only. Every view is built from the task state the controller itself uses, a
 is built from the exact binding that is stored when the owner approves. The text and the --json form
 come from the same dictionary. Outside the policy hash: wording never touches an approval.
 """
+from functools import cached_property
 import json
 import re
 import shlex
@@ -20,7 +21,7 @@ from . import scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import blocking_findings, candidate_digest, shown_finding
-from .metrics import benchmark, benchmark_lines, checkout_quota, exhausted, latest_quota, stop_reason
+from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota
 from .timing import read_timing
 from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requires_cross_provider,
                        test_writer_first)
@@ -29,6 +30,9 @@ from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requ
 from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,
                               latest_gates, measured_candidate, note_lines, outcome, returned_text, review_lines,
                               source_changes, source_moved, test_update_lines)
+from .task_views import approvals, stop_decisions
+from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
+                                        asks_again, quota_returned)
 from .status_views import (QUOTA_WINDOWS, baseline_text, duration, epoch, list_text, quota_text, rows, status_text,
                            stop_block_text, tests_first_text, timing_rows, when)
 
@@ -385,117 +389,111 @@ def next_step(flow, attention=None, *, changes=None):
     return step
 
 
-REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
-WRONG_LINES = "The implementation writer says that a change of existing test lines approved with the scope is wrong ("
-WRONG_LINES_END = " to ask the writer again."
-ASKS_ANEW = " Another correction from here would only repeat it. To ask the writer anew: "
-ASKS_ANEW_END = ". To change what is asked for, edit "
+FRESH_ANSWER = {
+    "refinement": ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
+                   "refinement with a new model call."),
+    "writer": "Read the writer's report, then request a fresh answer with a new model call.",
+    "approved_lines": ("Read the writer's report. Only you can correct the specification and approve the baseline "
+                       "again. If the approved lines are right, request a fresh writer answer with a new model call."),
+    "refused_again": ("The writer sent a refused proposal again. Read the reason, then request a fresh answer with a "
+                      "new model call."),
+}
 
 
-def asks_again(note, task_id, before, after):
-    """Whether a command saved in a stop note is `<one launcher> resume <this task> --retry-agent`, nothing more.
+class StopFacts:
+    """stop_decisions.Stop as a saved task has it. A fact is read when a decision first asks for it, so a decision
+    that is not reached reads nothing. flow: for the facts of an interrupted task. approval and following: for
+    stop_code, which is given the approval the task waits for and the step that was advised."""
 
-    The launcher is whatever Verrun was started by when the note was written (./verrun, verrun, a quoted engine
-    path), so it need not be today's. It is only checked to be one shell word; it is never run or shown.
-    """
-    _, opening, remainder = note.rpartition(before)
-    fragment, closing, _ = remainder.partition(after)
-    if not opening or not closing:
-        return False
-    launcher, tail, rest = fragment.rpartition(f" resume {task_id} --retry-agent")
-    if not tail or rest or not launcher.isprintable() or launcher != launcher.strip():
-        return False
-    try:
-        words = shlex.split(launcher)
-    except ValueError:  # an unfinished quote
-        return False
-    return len(words) == 1 and bool(words[0]) and not words[0].startswith("-")
+    def __init__(self, data, attention=None, *, flow=None, approval=None, following=None):
+        self.attention, self.approval = attention, approval
+        self._data, self._flow, self._following = data, flow, following
+
+    @property
+    def stage(self):
+        return self._data["stage"]
+
+    @property
+    def resume_stage(self):
+        return self._data.get("resume_stage")
+
+    @cached_property
+    def reason(self):
+        return stopped_reason(self._data)
+
+    @property
+    def task_id(self):
+        return self._flow.task["id"]
+
+    @property
+    def hand_delivered(self):
+        return isinstance(self._data.get("delivered_by_hand"), dict)
+
+    @property
+    def drift(self):
+        return is_drift(self._data, self.attention)
+
+    @property
+    def pending_scope(self):
+        return bool(self._data.get("pending_scope"))
+
+    @cached_property
+    def limit(self):
+        if not limit_stop(self._data):
+            return None
+        return "plan" if stopped_reason(self._data).startswith("Plan") else "correction"
+
+    @cached_property
+    def budget(self):
+        return budget_stop(self._flow, self.reason or "", self._flow.calls_made())
+
+    @property
+    def requires_limit(self):
+        return bool(self._following.get("requires_limit"))
 
 
-def writer_retry_step(flow):
+def writer_retry_step(flow, stop=None):
     """Only offer a fresh answer when the engine's own stop says a plain resume would repeat the saved one.
 
-    The stop is recognised by its exact wording and stage; the command is built here, never taken from the note.
-    Only the launcher in a saved command may differ from today's. It is advice only: nothing runs and no approval
-    is given.
+    stop_decisions.replayed_answer recognises the stop; the command is built here, never taken from the note. It is
+    advice only: nothing runs and no approval is given.
     """
-    data, stage = flow.data, flow.data.get("resume_stage")
-    if data["stage"] != "BLOCKED" or stage not in {"REFINING", "IMPLEMENTATION", "TEST_IMPLEMENTATION"}:
+    kind = stop_decisions.replayed_answer(stop or StopFacts(flow.data, flow=flow))
+    if kind is None:
         return None
-    reason = stopped_reason(data) or ""
-    name = flow.task["id"]
-    if stage == "REFINING":
-        if not reason.endswith(". " + REPLAYS):
-            return None
-        text = ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
-                "refinement with a new model call.")
-    elif stop_reason({"note": reason}) == "writer_no_changes" and REPLAYS in reason:
-        if stage == "IMPLEMENTATION" and ", or --recheck to build the same candidate" in reason:
-            try:
-                if flow.recheck_refusal() is None:
-                    return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
-                            "commands": [command(flow, "resume", "--recheck", live=True),
-                                         command(flow, "resume", "--retry-agent", live=True)]}
-            except (Blocked, KeyError, OSError):
-                pass  # Without a matching candidate, only offer a fresh answer.
-        text = "Read the writer's report, then request a fresh answer with a new model call."
-    elif (stage == "IMPLEMENTATION" and reason.startswith(WRONG_LINES) and reason.endswith(WRONG_LINES_END)
-          and asks_again(reason, name, " --baseline, or ", WRONG_LINES_END)):
-        text = ("Read the writer's report. Only you can correct the specification and approve the baseline again. "
-                "If the approved lines are right, request a fresh writer answer with a new model call.")
-    elif reason.startswith("No progress: ") and asks_again(reason, name, ASKS_ANEW, ASKS_ANEW_END):
-        text = ("The writer sent a refused proposal again. Read the reason, then request a fresh answer with a new "
-                "model call.")
-    else:
-        return None
-    return {"text": text, "commands": [command(flow, "resume", "--retry-agent", live=True)]}
-
-
-def quota_returned(quota, failed_at, now):
-    """A refusal without a known reset needs newer positive evidence before suggesting another call."""
-    observed = quota.get("observed_at") or ""
-    if quota.get("status") == "allowed":
-        return observed > failed_at
-    reset = quota.get("resets_at")
-    return quota.get("status") == "rejected" and bool(reset) and reset <= now and observed >= failed_at
+    if kind == "writer_or_recheck":
+        try:
+            if flow.recheck_refusal() is None:
+                return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
+                        "commands": [command(flow, "resume", "--recheck", live=True),
+                                     command(flow, "resume", "--retry-agent", live=True)]}
+        except (Blocked, KeyError, OSError):
+            pass  # Without a matching candidate, only offer a fresh answer.
+        kind = "writer"
+    return {"text": FRESH_ANSWER[kind], "commands": [command(flow, "resume", "--retry-agent", live=True)]}
 
 
 def independent_quota_advice(flow, latest, spent, now):
     """Keep the configured roles. A refusal before the call names the provider in the stop event."""
     label = stopped_reason(flow.data).removesuffix(": quota")
-    before_call = label in flow.cfg["providers"]
-    name = label if before_call else spent.get("provider")
-    quota = latest.get(name, {})
-    failed_at = "" if before_call else spent.get("finished_at") or ""
+    choice, reset = stop_decisions.independent_quota(flow.cfg["providers"], latest, spent, now, label)
     reason = "This pipeline requires cross-provider review. Keep the configured providers."
-    if reset := exhausted(quota, now):
-        advice = f"Wait until {epoch(reset)}, then check status again."
-    elif quota_returned(quota, failed_at, now):
+    if choice == "lifted":
         return {"text": f"{reason} The reported limit has lifted. Resume with the current roles.",
                 "commands": [command(flow, "resume", live=True)]}
-    else:
-        advice = "Wait for quota to return. Check the provider before resuming with the current roles."
+    advice = (f"Wait until {epoch(reset)}, then check status again." if choice == "wait_until" else
+              "Wait for quota to return. Check the provider before resuming with the current roles.")
     return {"text": f"{reason} {advice}", "commands": [command(flow, "status")]}
 
 
 def quota_advice(flow):
     """An earlier refusal may be from a different task, even before this task made a call."""
-    runs = flow.data.get("runs", [])
-    spent = max((run for run in runs if run.get("failure_kind") == "quota"),
-                key=lambda run: run.get("finished_at", ""), default={})
+    spent = stop_decisions.last_quota_failure(flow.data.get("runs", []))
     latest = checkout_quota(flow.state.directory.parent)
     now = int(time.time())
     if requires_cross_provider(flow.cfg, flow.pipeline):
         return independent_quota_advice(flow, latest, spent, now)
-    available, resets = [], []
-    for name in sorted(flow.cfg["providers"]):
-        quota = latest.get(name, {})
-        if lifts := exhausted(quota, now):
-            resets.append(lifts)
-            continue
-        if name == spent.get("provider") and not quota_returned(quota, spent.get("finished_at") or "", now):
-            continue
-        available.append(name)
+    available, resets = stop_decisions.other_providers(flow.cfg["providers"], latest, spent, now)
     if available:
         return {"text": "The provider ran out of quota. Continue on a signed-in provider with available quota.",
                 "commands": [command(flow, "resume", "--provider", name, live=True) for name in available]}
@@ -504,49 +502,28 @@ def quota_advice(flow):
             "commands": [command(flow, "status")]}
 
 
-def following(flow, attention, *, changes=None):
+def baseline_step(flow, changes=None):
+    """A changed source, specification or rule set: inspect, refine again, or approve the new baseline."""
+    changes = changes or baseline_changes(flow) or {}
+    if changes.get("action") == "inspect":
+        return {"text": "Resolve the baseline comparison problem and check status again.",
+                "commands": [command(flow, "status")]}
+    if changes.get("action") == "refine":
+        if changes["affected_files"] is None:
+            return {"text": "No refinement is saved. Refine the task against the current source (one model call).",
+                    "commands": [command(flow, "refine", live=True)]}
+        return {"text": "The files of this task, its specification or the rules changed, so the scope must be "
+                        "refined again (one model call). Approving a new baseline with "
+                        f"{command(flow, 'approve', '--baseline')} would only send the task back to refine.",
+                "commands": [command(flow, "refine", live=True)]}
+    return {"text": "See what changed and approve the new baseline. No model is called.",
+            "commands": [command(flow, "approve", "--baseline")]}
+
+
+def stage_step(flow):
+    """Nothing stands in the way: what the stage the task is at asks of the owner."""
     data = flow.data
     stage = data["stage"]
-    if stage == "CANCELLED" and isinstance(data.get("delivered_by_hand"), dict):
-        return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
-    if is_drift(data, attention):
-        changes = changes or baseline_changes(flow) or {}
-        if changes.get("action") == "inspect":
-            return {"text": "Resolve the baseline comparison problem and check status again.",
-                    "commands": [command(flow, "status")]}
-        if changes.get("action") == "refine":
-            if changes["affected_files"] is None:
-                return {"text": "No refinement is saved. Refine the task against the current source (one model call).",
-                        "commands": [command(flow, "refine", live=True)]}
-            return {"text": "The files of this task, its specification or the rules changed, so the scope must be "
-                            "refined again (one model call). Approving a new baseline with "
-                            f"{command(flow, 'approve', '--baseline')} would only send the task back to refine.",
-                    "commands": [command(flow, "refine", live=True)]}
-        return {"text": "See what changed and approve the new baseline. No model is called.",
-                "commands": [command(flow, "approve", "--baseline")]}
-    if data.get("pending_scope"):
-        return {"text": "Review the additional scope, then resume the saved work.",
-                "commands": [command(flow, "approve"), command(flow, "resume", live=True)]}
-    if attention:
-        return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
-    if stage in INTERRUPTED:
-        # Older saved runs may be in directory order. The blocking event identifies the stop.
-        if stage == "BLOCKED" and (stopped_reason(data) or "").endswith(": quota"):
-            return quota_advice(flow)
-        if stage == "BLOCKED" and data.get("resume_stage") == "BACKLOG":
-            # Stopped before the request was refined, so there is no checkpoint for resume to continue from.
-            return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
-                    "commands": [command(flow, "refine", live=True)]}
-        if stage == "PAUSED":
-            if step := budget_action(flow, stopped_reason(data), flow.calls_made()):
-                return step
-        if limit_stop(data):
-            return limit_next(flow)
-        if step := writer_retry_step(flow):
-            return step
-        text = ("Continue from the saved checkpoint." if stage in {"PAUSED", "CANCELLED"}
-                else "Fix what stopped it, then continue from the saved checkpoint.")
-        return {"text": text, "commands": [command(flow, "resume", live=True)]}
     if stage == "BACKLOG":
         return {"text": "Refine the request against the repository (one model call).",
                 "commands": [command(flow, "refine", live=True)]}
@@ -588,6 +565,39 @@ def following(flow, attention, *, changes=None):
                         "Nothing is merged or pushed for you.",
                 "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
     return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
+
+
+
+
+def following(flow, attention, *, changes=None):
+    """The next step as every client shows it. stop_decisions names it; its wording and commands are made here."""
+    stop = StopFacts(flow.data, attention, flow=flow)
+    step = stop_decisions.advised_step(stop)
+    if step == "finished_by_hand":
+        return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
+    if step == "baseline":
+        return baseline_step(flow, changes)
+    if step == "scope_extension":
+        return {"text": "Review the additional scope, then resume the saved work.",
+                "commands": [command(flow, "approve"), command(flow, "resume", live=True)]}
+    if step == "attention":
+        return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
+    if step == "quota":
+        return quota_advice(flow)
+    if step == "refine":
+        return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
+                "commands": [command(flow, "refine", live=True)]}
+    if step == "raise_limit":
+        return raise_limit(flow, stop.budget)
+    if step == "limit":
+        return limit_next(flow)
+    if step == "fresh_answer":
+        return writer_retry_step(flow, stop)
+    if step in {"resume", "fix_and_resume"}:
+        text = ("Continue from the saved checkpoint." if step == "resume"
+                else "Fix what stopped it, then continue from the saved checkpoint.")
+        return {"text": text, "commands": [command(flow, "resume", live=True)]}
+    return stage_step(flow)
 
 
 def pending_approval(data, attention=None):
@@ -642,21 +652,7 @@ def delivery_lookup(flow):
 
 def stop_code(data, attention, approval, following):
     """Stable reason for clients. Keep the explanatory text and alternatives separately."""
-    if is_drift(data, attention):
-        return "baseline_changed"
-    if data.get("pending_scope"):
-        return "scope_extension"
-    if attention:
-        return "attention"
-    if limit_stop(data):
-        return "correction_limit" if not stopped_reason(data).startswith("Plan") else "plan_limit"
-    if following.get("requires_limit"):
-        return "call_limit"
-    if approval:
-        return "approval"
-    if data["stage"] in INTERRUPTED:
-        return data["stage"].lower()
-    return None
+    return stop_decisions.stop_code(StopFacts(data, attention, approval=approval, following=following))
 
 
 def status(flow, attention=None, *, settled=False):
@@ -846,11 +842,16 @@ def over_limit(flow, reason, total):
     return (stop.used, stop.needed) if stop else None
 
 
+def raise_limit(flow, stop):
+    """The step for a used-up call limit. Only the owner raises it, so the command is typed, with a number."""
+    return {"text": stop.explanation(), "requires_limit": True,
+            "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
+
+
 def budget_action(flow, reason, total):
     stop = budget_stop(flow, reason or "", total)
     if stop:
-        return {"text": stop.explanation(), "requires_limit": True,
-                "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
+        return raise_limit(flow, stop)
 
 
 def budget_stop(flow, reason, total):
@@ -954,129 +955,30 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
                  *test_update_lines(flow.root, updates, [item for item in updates if flow.made_before_red(item)])]
                 if updates else [])
     if auto_lines and updates and kind == "baseline" and not verbose:
-        # The owner has already accepted the automatic budget. Highlight the exact exceptions
-        # while keeping the approved files and the size of the planned batch visible.
-        scope = binding["scope"]
-        paths = ", ".join(map(file_name, scope["test_files"] + scope["implementation_files"]))
-        return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
-                          f"Scope · {paths}", *mention_lines(flow), *existing,
-                          f"Approving also says yes to these {len(calls)} model calls within the task limit."])
+        return approvals.automatic_scope(flow, name, binding, calls, existing, file_name=file_name,
+                                         mention_lines=mention_lines)
     if kind == "new source baseline":
         current = identity(flow.root, flow.cfg)
         if current["fingerprint"] != binding["source_fingerprint"] or current["commit"] != binding["baseline_commit"]:
             return None
-        old = data.get("baseline", {})
-        reasons = []
-        if binding["policy_hash"] != data.get("policy_hash"):
-            reasons.append("Verrun rules changed: a controller module that enforces approvals, a policy or "
-                           "instruction file, or the gate and scope configuration.")
-        if binding["task_hash"] != data.get("task_hash"):
-            reasons.append("The specification changed.")
-        if binding["baseline_commit"] != old.get("commit"):
-            reasons.append(f"Git moved from commit {str(old.get('commit'))[:10]} to {binding['baseline_commit'][:10]}.")
-        differing = source_changes(old.get("manifest", {}), current["manifest"])
-        if differing:
-            reasons.append(f"Source files in scope changed ({len(differing)}):")
-            reasons += [f"  {letter} {path}" for letter, path in differing[:20]]
-            if len(differing) > 20:
-                reasons.append(f"  and {len(differing) - 20} more")
-        if not reasons:
-            reasons.append("The saved state no longer matched its recorded evidence.")
-        kept = ["The refined specification and its scope, so no new refine call.",
-                "Saved agent results are reused where their inputs are unchanged."]
-        pairs = [("Why", ["An approval is tied to the exact source, specification and Verrun rules it was given for.",
-                          *reasons]),
-                 ("You approve", [f"The working tree as it is now as the new starting point: commit "
-                                  f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
-                                  f"Specification: {show}", *existing]),
-                 ("Kept", kept),
-                 ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
-                 ("Then", "Planning starts from this baseline.")]
-        heading = "New baseline approval"
+        heading, pairs = approvals.new_baseline(data, binding, current, show, existing)
     elif kind == "baseline":
-        scope = binding.get("scope")
-        pairs = [("Why", "Nothing is planned or written before you accept what the task is and which files it may touch.")]
-        subject = [f"Specification: {flow.spec_path.relative_to(flow.root).as_posix()}  (read it: {show})"]
-        if scope:
-            proof = {"red": "new tests must fail before the fix (RED), then everything passes (GREEN)",
-                     "green": "the full build passes (GREEN)",
-                     "preserve": "preserve the baseline test inventory in GREEN. Any added tests must also pass "
-                                 "on the original source"}
-            subject += [f"Test files: {', '.join(map(file_name, scope['test_files'])) or 'none'}",
-                        f"Implementation files: {', '.join(map(file_name, scope['implementation_files']))}",
-                        "Verification: " + proof[scope["verification"]],
-                        f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
-                        + ("reviews by separate providers" if binding["review_independence"] == "provider"
-                           else "reviews in separate sessions, not separate providers")]
-        subject += mention_lines(flow)
-        title = data.get("refinement", {}).get("title")
-        if title:
-            subject.append(f"Commit title: {title}")
-        subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
-                       f"({len(data['baseline']['manifest'])} files in scope)")
-        subject += existing
-        after = (["The plan is drafted and reviewed independently.",
-                  "You approve the plan before any code is written."] if flow.planned() else
-                 [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
-                  "written from this specification,",
-                  "verified by the same build checks and reviewed independently.",
-                  "This is the only approval before you approve the verified result."])
-        pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."), ("Then", after)]
-        heading = "Scope approval"
+        heading, pairs = approvals.scope(flow, binding, show, existing, file_name=file_name,
+                                         mention_lines=mention_lines)
     elif kind == "plan":
-        plan = flow.read_artifact(data["plan"])
-        reviews = data["reviews"].get(data.get("plan_review_round", "rereview"), {})
-        roles = sorted(binding["re_reviews"])
-        verdicts = [f"{role} {reviews[role]['verdict']}{returned_text(reviews[role])}" for role in roles]
-        notes = [line for role in roles for line in (
-            *([f"Report of the {role}: {flow.shown(reviews[role]['artifact']['path'])}"]
-              if reviews[role].get("returned_verdict") else []),
-            *note_lines(f"Notes from the {role}, which the writers get", reviews[role]))]
-        pairs = [("Why", ["Tests and code are written only from a plan you have accepted.",
-                          "The independent reviews approved exactly this plan."]),
-                 ("You approve", [f"The plan, {len(plan.splitlines())} lines  (read it: {command(flow, 'show', '--plan')})",
-                                  "Reviews: " + " · ".join(verdicts), *notes]),
-                 ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
-                 ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
-                           "You approve the result before the task completes."])]
-        heading = "Plan approval"
+        heading, pairs = approvals.plan(flow, binding, command=command)
     else:
         diff = flow.read_artifact(data["exported_diff"])
         if data["exported_diff"]["sha256"] != binding["exported_diff"]:
             return None
-        checks = gate_lines([gate for gate in latest_gates(data, binding["diff_hash"]).values()
-                             if gate["gate"] != TESTS_FIRST])
-        # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
-        if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
-            checks.insert(0, "new tests failed before the fix (RED)")
-        path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
-        pairs = [("Why", ["The candidate passed the build checks and an independent review.",
-                          "Approving completes the task. It does not apply anything to your working tree."]),
-                 ("You approve", ["The verified candidate: " + candidate_text(data, diff)[0],
-                                  *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),
-                                  *(["Existing test lines changed as approved with the scope: "
-                                     + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
-                                  "Checks:", *("  " + line for line in checks or ["see the report"]),
-                                  *review_lines(data, binding),
-                                  f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
-                 ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
-                 ("Then", f"The task is completed. Apply {file_name(path)} yourself when you want it.")]
+        heading, pairs = approvals.final(flow, binding, diff, updates, command=command, file_name=file_name,
+                                         colour=colour)
         picked = chosen_for_you(flow)
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
-        heading = "Final approval"
     if calls is not None and kind in {"baseline", "new source baseline"}:
-        count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
-        pairs.insert(-1, ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
-                                           if calls else "None are planned.",
-                                           *("  " + line for line in calls_text(calls)),
-                                           "The build checks, Git, reports and cleanup call no model. Any model call beyond "
-                                           "these asks you first."]))
-    tones = {label: (BOLD_YELLOW if label == "You approve" else BOLD) for label, _ in pairs} if colour else None
-    lines = [f"{heading} · {name}", *rows(pairs, tints=tones)]
-    if verbose:
-        lines += ["", "Exact identity stored with the approval:", json.dumps(binding, indent=2)]
-    return "\n".join(lines)
+        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls)))
+    return approvals.render(heading, name, pairs, binding, verbose=verbose, colour=colour)
 
 
 def approved_text(flow, kind):
