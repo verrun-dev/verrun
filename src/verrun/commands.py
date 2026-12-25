@@ -79,9 +79,24 @@ class CommandParser(argparse.ArgumentParser):
         print(ui.help_panel(self.format_help()), file=file)
 
 
+def interactive_help():
+    """Only the controller's static help is structured here. Examples are not runnable commands."""
+    if not ui.enabled():
+        return HELP
+    lines = []
+    for line in HELP.split("\n"):
+        if line.endswith(":"):
+            line = ui.heading(line)
+        elif line.startswith("  "):
+            word, gap, rest = line[2:].partition(" ")
+            line = "  " + ui.heading(word) + gap + rest
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def build_parser():
-    parser = CommandParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
-                           formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = CommandParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=interactive_help(),
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"verrun {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
                                      help=argparse.SUPPRESS)
@@ -92,6 +107,7 @@ def build_parser():
     server.add_argument("--read-only", action="store_true",
                         help="serve only versioned task summaries, events and check counts")
     sub = commands.add_parser("init", help="read the repository you are in and prepare it for Verrun")
+    sub.add_argument("--verbose", action="store_true", help="list files and command references during terminal discovery")
     sub.add_argument("--accept-proposal", action="store_true",
                      help="write a single proposed build configuration without asking. Multiple matches require "
                           "a choice in a terminal. The proposal is printed first and no check runs")
@@ -249,6 +265,10 @@ def build_parser():
             approval.add_argument("--baseline", action="store_true")
             approval.add_argument("--lessons", action="store_true",
                                   help="review and confirm repository lessons from a completed task")
+    # argparse 3.14 assigns its own colours to paths, placeholders and command names.
+    for item in (parser, *commands.choices.values()):
+        if hasattr(item, "color"):
+            item.color = False
     return parser
 
 CHECK_HELP = "run the project's checks before the first model call, and stop without a model call when they fail"

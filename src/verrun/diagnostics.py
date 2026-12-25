@@ -1,7 +1,7 @@
 """Read a task's last saved checkpoint without a task lock, a build or a report file."""
 import re
 
-from . import __version__, metrics
+from . import __version__, metrics, ui
 from .core import Blocked, INTERRUPTED, TRANSITIONS, require
 from .rules import FINDING_PREFIXES, open_findings
 
@@ -71,12 +71,13 @@ def snapshot(directory, task_id):
         raise Blocked("Cannot read the saved task checkpoint for diagnostics") from None
 
 
-def lines(info):
+def lines(info, *, interactive=False):
     def show(value):
         return "unknown" if value is None else str(value)
 
     key = info["task_id"]
-    yield f"{key} · {info['stage']} · saved checkpoint · {show(info['pipeline'])} / {show(info['verification'])}"
+    stage = ui.stage(info["stage"], info["stage"]) if interactive else info["stage"]
+    yield f"{key} · {stage} · saved checkpoint · {show(info['pipeline'])} / {show(info['verification'])}"
     yield f"Verrun {info['version']} · engine {info['current_engine']} · last call {show(info['last_call_engine'])}"
     yield f"Recorded model calls {show(info['model_calls'])} · corrections {show(info['corrections'])}"
     if info["recent_stages"]:
@@ -90,7 +91,10 @@ def lines(info):
         yield "No test counts recorded"
     if info["open_findings"]:
         yield "Open findings · " + ", ".join(info["open_findings"])
-    if info["pending_scope"]:
-        yield f"Review the requested scope · verrun approve {key}"
+    label, action = (("Review the requested scope", "approve") if info["pending_scope"] else ("Inspect task", "status"))
+    command = f"verrun {action} {key}"
+    if interactive:
+        yield ui.heading(label)
+        yield ui.command(command)
     else:
-        yield f"Inspect task · verrun status {key}"
+        yield f"{label} · {command}"

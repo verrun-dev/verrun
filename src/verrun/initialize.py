@@ -276,7 +276,7 @@ def ensure_ignored(root, out):
     if missing:
         text = before + ("" if not before or before.endswith("\n") else "\n") + "\n".join(missing) + "\n"
         atomic_write(path, text.encode(), 0o644)
-        out(f"  {ui.filename(IGNORE_FILE)}  · added {'  '.join(missing)}")
+        out(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}")
     for name in names:
         require(ignored(root, name), f"Git does not ignore {name} even with {IGNORE_FILE}: another rule or a "
                                      "tracked file keeps it in version control. Nothing personal was written.")
@@ -327,7 +327,7 @@ def offer_checks(root, ask, out, accept=False):
         for number, item in enumerate(matches, 1):
             out(f"  {number}. {item['shape']}")
             for line in item["commands"]:
-                out(ui.command(line))
+                out(ui.reference(line) if ui.terminal() else ui.command(line))
         if ask is None:
             message = f"Run {command(root)} init in a terminal to choose a configuration."
             if accept:
@@ -339,7 +339,7 @@ def offer_checks(root, ask, out, accept=False):
         choices.update({name: item for name, item in zip(names, matches)
                         if names.count(name) == 1 and not name.isdigit()})
         for attempt in range(3):
-            answer = ask(ui.heading(f"› Choose a proposal (1-{len(matches)} or name, Enter to skip):") + " ")
+            answer = ask(ui.prompt_text(f"› Choose a proposal (1-{len(matches)} or name, Enter to skip):") + " ")
             answer = answer.strip().casefold()
             if not answer or answer in choices:
                 break
@@ -354,9 +354,10 @@ def offer_checks(root, ask, out, accept=False):
     for line in found["evidence"]:
         reason = "  because: " + line
         out(ui.wrap(reason, "           ") if ui.terminal() else reason)
-    out(f"Proposed {ui.filename(SHARED)} · nothing written yet\n" if ui.terminal()
+    out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
         else f"Proposed {SHARED}, nothing written yet:\n")
-    out("\n".join("    " + line for line in found["text"].splitlines()))
+    out("\n".join("    " + (ui.heading(line) if line.startswith("[") else line)
+                  for line in found["text"].splitlines()))
     quality = tomllib.loads(found["text"])["quality"]
     folders = list(quality.get("build_directories", []))
     folders.extend(path[:-1] for path in quality.get("build_paths", []) if path.endswith("/"))
@@ -378,14 +379,14 @@ def offer_checks(root, ask, out, accept=False):
         out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
-    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out, explain_default=True):
+    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out):
         out("Not accepted. The repository gets settings for reading and drafting only.\n")
         return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)
     if ui.terminal():
-        out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.filename(SHARED) + "  ·  Review and commit this file.")
+        out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.path(SHARED) + "  ·  Review and commit this file.")
     else:
         out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
     return True
@@ -564,6 +565,34 @@ def file_summary(names, modules):
     return "\n".join(rows)
 
 
+def terminal_overview(found, launcher, verbose):
+    """Keep repository examples distinct from the commands the owner can act on."""
+    groups = found["groups"]
+    languages = ", ".join(f"{name} ({count})" for name, count in found["languages"]) or "none recognised"
+    lines = [ui.heading("Repository") + f"  ·  {found['files']} files",
+             f"  Languages  {languages}",
+             f"  Files      {len(groups['sources'])} source  ·  {len(groups['tests'])} test"
+             f"  ·  {len(groups['build'])} build  ·  {len(groups['ci'])} CI",
+             "  Documents  " + "  ·  ".join(f"{ui.path(k)} ({v})" for k, v in found["documents"].items()),
+             f"  Evidence   {len(found['texts'])} files read  ·  {len(found['observed'])} command references  ·  none run"]
+    if found["skipped"]:
+        lines.append("  " + ui.badge("warn", f"{len(found['skipped'])} files skipped during discovery"))
+    if not verbose:
+        lines.append("  Details    " + ui.heading(f"{launcher} init --verbose") + "  ·  file lists and examples")
+        return "\n".join(lines)
+    for title, names in (("Build files", groups["build"]), ("CI", groups["ci"]), ("Tests", groups["tests"]),
+                         ("Source", groups["sources"]), ("Evidence read", found["texts"]), ("Skipped", found["skipped"])):
+        if names:
+            lines += ["", ui.heading(title), *("  " + ui.path(name) for name in names)]
+    for key, title in (("observed", "Examples from files · not run"), ("suggested", "Inferred examples · not verified")):
+        if found[key]:
+            lines += ["", ui.heading(title)]
+            for text, source in found[key]:
+                label = ui.path(source) if key == "observed" else ui.single_line(source)
+                lines.append("  " + label + "  |" + ui.reference(text))
+    return "\n".join(lines)
+
+
 def overview_text(found, *, for_display=True):
     # Draft prompts get plain evidence, independent of the terminal and its layout.
     heading = ui.heading if for_display else str
@@ -592,7 +621,8 @@ def overview_text(found, *, for_display=True):
             lines.append("  none found")
         for line, source in found[key]:
             if for_display:
-                lines += [ui.command(line), "      · " + (ui.path(source) if key == "observed" else source)]
+                lines += [ui.reference(line) if ui.terminal() else ui.command(line),
+                          "      · " + (ui.path(source) if key == "observed" else source)]
             else:
                 lines.append(f"  {line}  · {source}")
     read = file_summary(found["texts"], modules) if for_display else ", ".join(found["texts"])
@@ -699,7 +729,7 @@ def choose(root, cfg, ask, run, out, then, *, offer_to_remember=True):
             + (", such as claude-opus-5-5" if name == "claude" else "") + ".")
     options = {str(i): model for i, model in enumerate(list(listed)[:25], 1)}
     for attempt in range(3):
-        answer = ask("› Model" + (f" (default: {default})" if default else "") + ": ").strip()
+        answer = ask(ui.prompt_text("› Model" + (f" (default: {default})" if default else "") + ": ")).strip()
         model = options.get(answer, answer or default)
         if model and re.fullmatch(r"[A-Za-z0-9._-]+", model) and (not listed or model in listed):
             break
@@ -799,7 +829,7 @@ def ask_owner(found, wanted, ask, out):
                        "press Enter to skip one."))
     answers = []
     for number, (_, question) in enumerate(questions, 1):
-        answer = clean_answer(ask(f"› {number}/{len(questions)} {question} "))
+        answer = clean_answer(ask(ui.prompt_text(f"› {number}/{len(questions)} {question}") + " "))
         if not answer:
             continue
         if redact(answer) != answer:
@@ -928,7 +958,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             "is written\n"
             f"  w  write {'it' if len(wanted) == 1 else 'them'} yourself, then run init again")
         for attempt in (1, 2):
-            answer = ask("? Draft now or write yourself? [d/W]: ").strip().lower()
+            answer = ask(ui.prompt_text("? Draft now or write yourself? [d/W]:") + " ").strip().lower()
             if answer in {"d", "draft"}:
                 break
             if answer in {"w", "write", ""}:
@@ -1071,7 +1101,7 @@ def offer_starter(root, ask, out, written):
             return False
     about = ""
     if not present(root, "AGENTS.md"):
-        about = ask("› What should agents know about this project? (Enter to skip): ")
+        about = ask(ui.prompt_text("› What should agents know about this project? (Enter to skip):") + " ")
     _, files = module.starter(root.name, about)
     kept = [name for name in files if present(root, name)]
     for name in kept:
@@ -1164,7 +1194,8 @@ def summary(root, engine, found, settings, cfg, *, chain=False):
     return lines, complete
 
 
-def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False, chain=False):
+def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen=None, accept=False, chain=False,
+         verbose=False):
     """ask: None where nobody can answer. Then init inspects and reports, and never calls a model.
     screen: where a draft is previewed; by default the display the owner's settings describe."""
     out(ui.header("init", root, "Reads the repository without running its commands. "
@@ -1186,7 +1217,8 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             return 1
     started = bool(created)
     found = discover(root)
-    out(overview_text(found))
+    out(terminal_overview(found, command(root, engine), verbose) if ui.terminal() and not ui.in_ci()
+        else overview_text(found))
     out("")
     proposed = offer_checks(root, ask, out, accept)
     settings = prepare_settings(root, engine, out)
@@ -1212,7 +1244,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
 def continue_to_setup(root, engine, ask, out=print):
     """Offer setup in a terminal even when the owner chose to write documentation later."""
     out("")
-    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out, explain_default=True):
+    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out):
         out("")
         return True
     out(ui.footer("warn", "Setup incomplete", "setup was not started") if setup_needed(root, engine)

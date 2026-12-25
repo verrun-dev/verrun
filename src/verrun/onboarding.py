@@ -319,6 +319,8 @@ def next_steps(found):
     states = {found["providers"][name].get("sign_in", {}).get("state") for name in found.get("used", [])}
     gemini = found["providers"].get("gemini", {}).get("sign_in", {}).get("state")
     if not healthy(found) or any(problem.startswith("java") for problem in setup_problems(found)):
+        if found.get("source_problem"):
+            return [f"Install what is marked MISSING. Move the file or change build_directories, then: {cli()} doctor --auth"]
         return [f"Install what is marked MISSING, then: {cli()} doctor --auth"]
     if found.get("source_problem"):
         return [f"Move the file or change build_directories, then: {cli()} doctor"]
@@ -421,14 +423,15 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
     complete = found.get("ready", healthy(found) and not problems and next_step)
     if found.get("auth_checked"):
         status = "READY" if complete else "SETUP REQUIRED"
-        lines += ["", ui.heading("Status: " + status)]
+        tone = progress.GREEN_BOLD if complete else progress.BOLD_YELLOW
+        lines += ["", ui.style("Status: " + status, tone)]
         lines += [ui.wrap(problem, indent="  ") for problem in problems]
         if found.get("used") != ["local"]:
             lines.append(ui.wrap("A valid sign-in does not show that paid overages, purchased credits and extra usage "
                                  "are off. Check each account.", indent="  "))
     elif not healthy(found):
         lines += ["", ui.wrap("Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + ".")]
-    elif found.get("source_problem"):
+    if found.get("source_problem") and not found.get("auth_checked"):
         lines += ["", "Not ready: a source file is inside a build folder, see Build checks."]
     if ui.terminal() and not ui.in_ci():
         lines[1:] = [ui.panel("\n".join(lines[1:]), "Diagnostics", rules_only=True)]

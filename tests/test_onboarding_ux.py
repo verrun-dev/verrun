@@ -116,12 +116,12 @@ class GradleOverviewTest(unittest.TestCase):
                 self.assertEqual("\x1b" in text, colour)
                 self.assertEqual(initialize.evidence(found), plain)
                 self.assertNotIn("\x1b", self.proposal())
-                command = ui.command("./gradlew clean build")
+                command = ui.reference("./gradlew clean build")
                 self.assertIn(command + "\n      · " + ui.path("README.md"), text)
                 if colour:
-                    self.assertIn("    \x1b[1;36m./gradlew clean build\x1b[0m\n", text)
+                    self.assertNotIn("\x1b[1;36m./gradlew clean build", text)
                     self.assertEqual(ui.path(".verrun/verrun.toml"),
-                                     "\x1b[2m.verrun/\x1b[0m\x1b[1mverrun.toml\x1b[0m")
+                                     "\x1b[35m.verrun/verrun.toml\x1b[0m")
                 else:
                     self.assertEqual(command, "    ./gradlew clean build")
 

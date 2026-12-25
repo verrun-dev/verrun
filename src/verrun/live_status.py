@@ -83,7 +83,8 @@ def reporter(flow, *, quiet=False):
             width = max(24, ui.width(103) - 7)
             lines = [title(flow, width), f"Now    {now}"]
             for prefix, text in (("Next   ", left), ("Usage  ", usage(flow))):
-                lines.append(textwrap.fill(text, width, initial_indent=prefix, subsequent_indent=" " * 7))
+                wrapped = textwrap.fill(text, width, initial_indent=prefix, subsequent_indent=" " * 7)
+                lines.append(wrapped)
             block = "\n".join(lines)
         except (VerrunError, OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
             # A missing title or a partial local record must never change the task's outcome.

@@ -14,13 +14,13 @@ def checks(shared, quality):
         else:
             lines.append(prefix + value)
 
-    row("File", ui.filename(shared))
+    row("File", ui.path(shared))
     if quality.get("modules"):
-        row("Modules", " · ".join(progress.printable(name) for name in quality["modules"]))
+        row("Modules", " · ".join(ui.single_line(name) for name in quality["modules"]))
     for check in quality["checks"]:
-        row("Full check", progress.printable(shlex.join(check["argv"])))
+        row("Full check", ui.single_line(shlex.join(check["argv"])))
     if quality.get("red", {}).get("argv"):
-        row("RED template", progress.printable(shlex.join(quality["red"]["argv"])))
+        row("RED template", ui.single_line(shlex.join(quality["red"]["argv"])))
     lines.append("  Saving these settings does not start a build.")
     return "\n".join(lines)
 
@@ -32,7 +32,7 @@ def files(documents, settings, descriptions):
         label = "kept" if state.startswith("present") else state.split()[0]
         colour = progress.YELLOW if label in {"missing", "empty"} else progress.GREEN_BOLD
         status = label if label == "kept" else ui.style(label, colour)
-        line = "  " + status + " " * max(1, 11 - len(label)) + ui.filename(name)
+        line = "  " + status + " " * max(1, 11 - len(label)) + ui.path(name)
         if name in descriptions:
             detail = descriptions[name]
             line += (" " * (width - len(name)) + "  ·  " if 17 + width + len(detail) <= ui.width(120)

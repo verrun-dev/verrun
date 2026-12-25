@@ -60,7 +60,7 @@ class Blocks(unittest.TestCase):
         self.assertIn("does not start a build", preview)
         self.assertNotIn(progress.BOLD_CYAN, preview)
         self.assertIn(progress.BOLD_CYAN + "verrun setup", ui.next_steps(["verrun setup"]))
-        self.assertIn("\x1b[95m.verrun/verrun.toml", preview)
+        self.assertIn("\x1b[35m.verrun/verrun.toml", preview)
         del quality["modules"]
         self.assertNotIn("Modules", init_display.checks("file", quality))
 
@@ -88,7 +88,7 @@ class Blocks(unittest.TestCase):
     def test_default_is_visible_and_enter_keeps_the_same_decision(self):
         for default, word in ((False, "No"), (True, "Yes")):
             asked = []
-            result = ui.ask_yes_no(lambda p: asked.append(p) or "", "Save?", default=default, explain_default=True)
+            result = ui.ask_yes_no(lambda p: asked.append(p) or "", "Save?", default=default)
             self.assertIs(result, default)
             self.assertIn("Enter = " + word, asked[0])
             self.assertIn(progress.BOLD_YELLOW, asked[0])

@@ -545,6 +545,10 @@ When that check fails, Verrun also says what the configured commands lack, found
 
 ## Starting in a repository: init
 
+On an interactive terminal, yellow marks questions, magenta identifies file paths, and bold cyan marks commands to run. Command examples from project files stay plain. Green marks success and red marks failure. Set `NO_COLOR` to keep the labels and layout without colour.
+
+Use `verrun init --verbose` to see the file lists and where command examples came from. Both views show the complete proposed settings before asking to save them. Enter declines that proposal. At the later setup question, Enter starts setup.
+
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
 
 1. **Run `verrun init`.** Choose a starter if the repository is empty. Review the proposed commands, paths and reports before accepting the shared settings. Continue to setup to select providers and save your personal consents. If you defer setup, run `verrun setup` before asking for a model call.

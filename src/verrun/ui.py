@@ -1,4 +1,4 @@
-"""Presentation for onboarding and workspace checks. Never used for saved files or JSON."""
+"""Interactive presentation for Verrun commands. Never used for saved files or JSON."""
 from pathlib import Path
 import os
 import re
@@ -9,6 +9,7 @@ import textwrap
 from . import progress, terminal_blocks
 
 DIM = "\x1b[2m"
+MAGENTA = "\x1b[35m"
 BADGES = {"ok": ("✓", progress.GREEN_BOLD), "warn": ("⚠", "\x1b[1;33m"),
           "error": ("✗", "\x1b[1;31m"), "muted": ("", DIM)}
 
@@ -49,8 +50,57 @@ def style(text, code):
     return code + text + progress.RESET if enabled() else text
 
 
+def single_line(value):
+    """Keep terminal controls and extra lines from impersonating a prompt or the next action."""
+    text = str(value)
+    return text if text.isprintable() else "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def prompt_text(text, *, default=None):
+    """Show only an actual default. The owner still answers through the original input reader."""
+    if not terminal() or in_ci():
+        return text
+    label = style(text, progress.BOLD_YELLOW)
+    if default is None:
+        return label
+    hint = "(Enter = " + ("Yes" if default else "No") + ")"
+    gap = "\n  " if len(text.split("\n")[-1]) + len(hint) + 7 > width() else "  "
+    return label + gap + heading(hint) + "  >"
+
+
+def terminal_prompt(text):
+    """The last line of a /dev/tty question is the choice. Keep the review or diff above it intact."""
+    if not terminal() or in_ci():
+        return text
+    body, newline, choice = text.rpartition("\n")
+    label = choice.rstrip()
+    default = False if label.endswith("[y/N]") else True if label.endswith("[Y/n]") else None
+    return body + newline + prompt_text(label, default=default) + choice[len(label):]
+
+
+def reference(text):
+    """A command quoted as evidence or as part of a build is never a recommended shell action."""
+    return "    " + single_line(text)
+
+
 def heading(text):
     return style(text, progress.BOLD)
+
+
+def stage(text, state):
+    """An unknown stage is information. Only a known verdict gets a result colour."""
+    if text.startswith(("Needs attention", "Needs a new baseline")) or "waiting for your approval" in text:
+        return style(text, progress.BOLD_YELLOW)
+    if text.startswith("Delivered by hand"):
+        return text
+    state = state.strip().upper()
+    if state in {"BLOCKED", "CANCELLED", "FAILED", "UNVERIFIED"}:
+        return style(text, progress.BOLD_RED)
+    if state in {"COMPLETED", "APPROVED", "PASSED", "DELIVERED"}:
+        return style(text, progress.GREEN_BOLD)
+    if state in {"PAUSED", "CHANGES_REQUIRED"} or state.endswith("APPROVAL_REQUIRED"):
+        return style(text, progress.BOLD_YELLOW)
+    return text
 
 
 def muted(text):
@@ -87,10 +137,6 @@ def help_panel(text):
     return panel("\n".join(lines), "Help", rules_only=True)
 
 
-def filename(name):
-    return style(progress.printable(name), "\x1b[95m") if terminal() else path(name)
-
-
 def header(command, project, subtitle=None):
     project = Path(project)
     name = f"Verrun {command} · {progress.printable(project.name or str(project))}"
@@ -119,7 +165,17 @@ def footer(status, title, detail=None, *, rule=False):
     return text + ("\n" + muted("─" * width(78)) + "\n" if rule else "")
 
 
+def error_tag():
+    """A short marker on stderr. Keep redirected commands and machine output free of decoration."""
+    tag = "[VERRUN]"
+    if enabled(sys.stderr) and enabled() and "--json" not in sys.argv:
+        return progress.BOLD_RED + tag + progress.RESET
+    return tag
+
+
 def command(line):
+    if terminal() and not line.isprintable():
+        return "    " + badge("warn", "Command hidden because it contains control characters.")
     return "    " + style(progress.printable(line), progress.BOLD_CYAN)
 
 
@@ -132,7 +188,7 @@ def cmd_block(items):
         action = command(line)
         if comment:
             note = "# " + progress.printable(comment)
-            if 4 + column + len(note) <= width():
+            if not terminal() and 4 + column + len(note) <= width():
                 action += " " * (column - len(line)) + muted(note)
             else:
                 action += "\n" + muted(wrap(note, indent="    ", subsequent_indent="    # "))
@@ -146,7 +202,7 @@ def next_command(line):
 
 def fmt_path(path, *, home=None, max_dir=36):
     """Shorten binary directories on screen. max_dir=None keeps the full absolute path."""
-    text = progress.printable(str(path))
+    text = single_line(path) if terminal() else progress.printable(str(path))
     if max_dir is not None:
         try:
             prefix = str(Path.home() if home is None else home).rstrip("/") + "/"
@@ -161,7 +217,7 @@ def fmt_path(path, *, home=None, max_dir=36):
             directory = "/".join([*parts[:2], "…", parts[-1]])
         if len(directory + slash) > max_dir:
             directory = "…/" + parts[-1] if len(parts[-1]) + 3 <= max_dir else "…"
-    return (muted(directory + slash) if directory else slash) + heading(filename)
+    return style(directory + slash + filename, MAGENTA)
 
 
 def path(name):
@@ -170,7 +226,7 @@ def path(name):
 
 def file_status(label, name):
     level = "warning" if label in {"missing", "empty"} else "ok"
-    return f"  {status(label, level=level, width=8)}  {filename(name)}"
+    return f"  {status(label, level=level, width=8)}  {path(name)}"
 
 
 def next_steps(lines):
@@ -186,17 +242,13 @@ def next_steps(lines):
     return "\n".join(result)
 
 
-def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, explain_default=False):
+def ask_yes_no(ask, question, *, default=False, out=print, attempts=2):
     """Only an explicit yes or an offered yes default can grant permission. attempts counts retries."""
     if ask is None:
         return False
     prompt = wrap(f"? {question.rstrip('?')}? {'[Y/n]' if default else '[y/N]'}:", "  ")
-    if explain_default and terminal():
-        prompt = style(prompt, progress.BOLD_YELLOW) + heading(f" (Enter = {'Yes' if default else 'No'})  > ")
-    else:
-        prompt = style(prompt, progress.BOLD_YELLOW) + " "
     for attempt in range(attempts + 1):
-        answer = ask(prompt).strip().lower()
+        answer = ask(prompt_text(prompt, default=default) + " ").strip().lower()
         if not answer:
             return default
         if answer in {"y", "yes", "n", "no"}:
@@ -222,10 +274,10 @@ def ask_choice(ask, prompt, options, *, default=0, out=print, attempts=2):
         row = f"  {number}. {name:<{max(map(len, names))}}"
         out(wrap(row + f"  ({detail})", " " * (len(row) + 2)) if detail else row.rstrip())
     hint = f", default: {default + 1} · {names[default]}" if default is not None else ""
-    question = wrap(f"› {prompt} (1-{len(names)} or name{hint}):", "  ")
+    choice = wrap(f"› {prompt} (1-{len(names)} or name{hint}):", "  ")
     aliases = {key: name for i, name in enumerate(names, 1) for key in (name.casefold(), str(i))}
     for attempt in range(attempts + 1):
-        answer = ask(style(question, progress.BOLD_YELLOW) + " ").strip().casefold()
+        answer = ask(prompt_text(choice) + " ").strip().casefold()
         if not answer:
             return names[default] if default is not None else None
         if answer in aliases:
@@ -265,7 +317,7 @@ def ask_providers(ask, working, known, roles, statuses, *, out=print, attempts=3
     reminded = False
     errors = 0
     while errors < attempts:
-        answer = ask(style(prompt, progress.BOLD_YELLOW) + " ").strip().lower()
+        answer = ask(prompt_text(prompt) + " ").strip().lower()
         if answer in {"", "all", "*"}:
             return list(working)
         if answer in {"y", "yes"} and not reminded:

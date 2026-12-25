@@ -224,13 +224,13 @@ def _ask_proposal(matches, ask, out):
     for number, item in enumerate(matches, 1):
         out(f"  {number}. {item['shape']}")
         for line in item["commands"]:
-            out(ui.command(line))
+            out(ui.reference(line) if ui.terminal() else ui.command(line))
     names = [item["shape"].casefold() for item in matches]
     choices = {str(i): item for i, item in enumerate(matches, 1)}
     choices.update({name: item for name, item in zip(names, matches)
                     if names.count(name) == 1 and not name.isdigit()})
     for attempt in range(3):
-        answer = ask(ui.heading(f"› Choose a proposal to compare against (1-{len(matches)} or name, Enter to skip):") + " ")
+        answer = ask(ui.prompt_text(f"› Choose a proposal to compare against (1-{len(matches)} or name, Enter to skip):") + " ")
         answer = answer.strip().casefold()
         if answer in choices:
             return choices[answer]
