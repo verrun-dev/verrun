@@ -55,6 +55,15 @@ class DescriptionTest(unittest.TestCase):
         self.assertEqual(self.describe(use_case.from_request("feature", REQUEST), *[""] * 7, "y"), REQUEST)
         self.assertEqual(self.describe(use_case.from_suggestion(item()), *[""] * 4, "y"), item()["request"])
 
+    def test_the_conditions_of_a_suggestion_are_shown_and_follow_an_edited_request(self):
+        start = use_case.from_suggestion(item(first="A test of double('ab')", stop="Another module passes a text"))
+        text = self.describe(start, "Callers of double", "", "", "", "y")
+        self.assertIn("Conditions the suggestion gave, not confirmed by the owner\n\n"
+                      "- Do first: A test of double('ab')\n- Stop if: Another module passes a text", text)
+        self.assertIn("Stop if: Another module passes a text", "\n".join(self.out))
+        self.assertEqual(self.describe(start, *[""] * 4, "y"), item()["request"])
+        self.assertNotIn("Conditions", self.describe(use_case.from_suggestion(item()), "Callers", "", "", "", "y"))
+
     def test_the_answers_are_confirmed_and_the_rest_stays_open(self):
         text = self.describe(use_case.from_request("feature", REQUEST), *FEATURE, "y")
         self.assertEqual(text.splitlines()[0], REQUEST)

@@ -53,11 +53,13 @@ ANALYSIS = {
 }
 SUGGESTION = {
     "type": "object", "additionalProperties": False,
-    "required": ["kind", "title", "evidence", "benefit", "verification", "files", "request", "analysis"],
+    "required": ["kind", "title", "evidence", "benefit", "verification", "first", "stop", "files", "request",
+                 "analysis"],
     "properties": {"kind": {"type": "string", "enum": sorted(KINDS)}, "title": TEXT,
                    "evidence": {"type": "array", "items": EVIDENCE}, "benefit": TEXT, "verification": TEXT,
-                   "files": {"type": "array", "items": TEXT}, "request": TEXT, "analysis": ANALYSIS},
+                   "first": TEXT, "stop": TEXT, "files": {"type": "array", "items": TEXT}, "request": TEXT, "analysis": ANALYSIS},
 }
+SAFE_STEP = {"first": "Do first", "stop": "Stop if"}  # shown when the model has something to say; older records lack both
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["report", "suggestions"],
     "properties": {"report": TEXT, "suggestions": {"type": "array", "items": SUGGESTION}},
@@ -257,6 +259,10 @@ def examine(root, cfg, names, item, kind, folder):
     for key in ("title", "benefit", "verification", "request"):
         require_dropped(isinstance(item.get(key), str) and item[key].strip(), f"it has no {key}")
         texts[key] = clean_request(item[key]) if key == "request" else clean(item[key], key)
+    for key in SAFE_STEP:
+        value = item.get(key, "")
+        require_dropped(isinstance(value, str), f"its {key} is not text")
+        texts[key] = clean(value, key) if value.strip() else ""
     require_dropped(isinstance(item.get("evidence"), list) and item["evidence"], "it has no evidence")
     checked = [evidence(root, cfg, names, entry, folder) for entry in item["evidence"][:6]]
     require_dropped(any(entry["code"] for entry in checked), "none of its evidence is code, a test or a commit")
@@ -304,7 +310,7 @@ LEADS = 4000  # characters of a checked suggestion that are given to the refiner
 
 
 def checkable_analysis(item):
-    return (matches(item, SUGGESTION) and item["kind"] in {"bug", "improvement"}
+    return (isinstance(item, dict) and matches({**dict.fromkeys(SAFE_STEP, ""), **item}, SUGGESTION) and item["kind"] in {"bug", "improvement"}
             and 1 <= len(item["evidence"]) <= 6
             and all(not entry["quote"] for entry in item["evidence"] if entry["commit"]))
 
@@ -431,7 +437,8 @@ def leads(item):
              "contracts the suggestion missed, and decide the scope and the risk yourself.",
              "Evidence:", *(f"- {entry}" for entry in item["evidence"]),
              "Files the suggestion expected to change (not approved):", *(f"- {name}" for name in item["files"]),
-             "Verification it proposed: " + item["verification"]]
+             "Verification it proposed: " + item["verification"],
+             *(f"{label}: {item[key]}" for key, label in SAFE_STEP.items() if item.get(key))]
     return "\n".join(lines)[:LEADS]
 
 
@@ -598,6 +605,7 @@ def text(found, *, choosing=False, choices=None):
 
         lines += [field("Evidence", entry) for entry in item["evidence"]]
         lines += [field("Benefit", item["benefit"]), field("Verification", item["verification"])]
+        lines += [field(label, item[key]) for key, label in SAFE_STEP.items() if item.get(key)]
         if item.get("test_only"):
             lines.append(field("Test only", TEST_ONLY_LINE))
         if ui.terminal():

@@ -4,7 +4,9 @@ You are in a read-only copy of the project's workspace as it stands now. Read wh
 
 $scope
 
-Suggest at most $limit tasks$kind_rule. A good suggestion is small enough to be specified, tested and reviewed as one change, is clearly useful to the people who use or maintain this project, and rests on something you can point at. Prefer a real gap, defect, inconsistency or missing test you found in the code over a general wish. Suggesting nothing is a valid answer when nothing holds: return an empty list.
+Suggest at most $limit tasks$kind_rule. A good suggestion is small enough to be specified, tested and reviewed as one change, is clearly useful to the people who use or maintain this project, and rests on something you can point at. Prefer a real gap, defect, inconsistency or missing test you found in the code over a general wish. Suggesting nothing is a valid answer when nothing holds: return an empty list, and never fill it up to the limit.
+
+Put the task with the most benefit for the least risk first. In older code, prefer one safe step to a rewrite. Where no test covers the behaviour a step could change, the first step is a test that records that behaviour. Keep a bug fix, which changes behaviour, apart from a refactor, which must preserve it.
 
 Do not suggest a task that is already known. Known tasks:
 $known
@@ -15,6 +17,8 @@ Every suggestion has these fields:
 - evidence: one to four items. Each item is either a file with a quote, or a commit. For a file: "file" is its path in the copy, "quote" is a short passage copied exactly from that file that occurs exactly once in it, and "commit" is the empty string. For a commit: "commit" is its hash from the history below, and "file" and "quote" are empty strings. At least one item must be code, a test or a commit: documentation alone is not enough. The controller checks every item and drops a suggestion whose evidence it cannot find.
 - benefit: what gets better, and for whom, in one or two sentences.
 - verification: how a finished change is shown to work, as a test or a check that can be run. If the suggestion only adds or changes tests, say so here, and say that a new test which passes at once confirms that the behaviour works and that no production change is needed.
+- first: what must be in place before this step, such as a test that records today's behaviour or another suggestion by its title. An empty string when nothing is needed.
+- stop: what someone would see that shows this step is not safe as described, such as a caller outside the named files that depends on the old behaviour. The existing code is then left as it is.
 - files: the files the change is expected to touch, as paths in the copy. A new file is named by the path it would get.
 - request: the complete text a person would give to start the task, written so that it stands on its own: what is wrong or missing, what should be true afterwards, and what is out of scope. Its first line is the title.
 

@@ -60,6 +60,9 @@ def preview(case):
         lines += [ui.wrap(line, GAP + "  ", indent=GAP) for line in use_case.shown_lines(question, answer)]
     if case.evidence:
         lines += ["", "  Found in the source", *(ui.wrap(entry, GAP + "  ", indent=GAP) for entry in case.evidence)]
+    if case.conditions:
+        lines += ["", "  Conditions in the suggestion",
+                  *(ui.wrap(entry, GAP + "  ", indent=GAP) for entry in case.conditions)]
     if any(answer.state == OPEN for answer in case.answers):
         lines += ["", ui.wrap("Open questions are passed on as open. Refinement records its assumptions, and you see "
                               "them before you approve the scope.", indent="  ")]

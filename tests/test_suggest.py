@@ -368,6 +368,29 @@ class OneCallTest(Suggest):
             self.assertNotIn(secret, path.read_text(), path.name)
 
 
+class SafeStepTest(Suggest):
+    def test_what_must_come_first_and_when_to_stop_is_shown_and_given_to_the_refiner_as_a_lead(self):
+        step = suggestion(first="A test that records double('ab').", stop="Another module passes a text on purpose.")
+        code, output = self.suggest(self.answered(step))
+        self.assertEqual(code, 0, output)
+        for part in ("Do first      A test that records double('ab').", "Stop if       Another module passes a text"):
+            self.assertIn(part, output)
+        lead = suggest.leads({**step, "evidence": ["src/calc.py:4"]})
+        self.assertIn("Do first: A test that records double('ab').\nStop if: Another module", lead)
+        self.assertLessEqual({"first", "stop"}, set(suggest.SUGGESTION["required"]))
+        prompt = self.provider.calls[0]["prompt"]
+        for part in ("most benefit for the least risk first", "never fill it up to the limit",
+                     "Keep a bug fix, which changes behaviour, apart from a refactor"):
+            self.assertIn(part, prompt)
+
+    def test_an_answer_without_them_is_shown_as_before_and_an_unusable_one_is_dropped(self):
+        _, output = self.suggest(self.answered(suggestion(), suggestion(title="Broken", stop=3)))
+        self.assertIn("1. Reject a text given to double", output)
+        self.assertNotIn("Do first", output)
+        self.assertNotIn("Stop if", output)
+        self.assertIn("suggestion 2: its stop is not text", output)
+
+
 class CheckedTest(Suggest):
     def dropped(self, item, reason, *argv):
         code, output = self.suggest(self.answered(item, suggestion(title="The one that holds")), *argv)

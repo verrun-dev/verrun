@@ -32,6 +32,7 @@ class UseCase:
     answers: tuple  # one Answer for each of questions(kind), in that order
     evidence: tuple = ()  # what the controller found in the source, never an answer of the owner
     files: tuple = ()
+    conditions: tuple = ()  # what the suggestion says must come first, and when to stop
 
 
 PURPOSE = Question("purpose", "User and purpose", "Who needs this, and why?")
@@ -66,7 +67,9 @@ def from_suggestion(item):
     return UseCase(item["kind"], item["request"].strip(),
                    tuple(Answer((offered[q.key],), SUGGESTED) if offered.get(q.key) else Answer()
                          for q in questions(item["kind"])),
-                   tuple(item["evidence"]), tuple(item["files"]))
+                   tuple(item["evidence"]), tuple(item["files"]),
+                   tuple(f"{label}: {item[key]}" for key, label in (("first", "Do first"), ("stop", "Stop if"))
+                         if item.get(key)))
 
 
 def with_answer(case, index, lines):
@@ -123,6 +126,9 @@ def request_text(case, start):
     if case.evidence:
         result += ["", "### Found in the source when the suggestion was made. Check it again", "",
                    *(f"- {entry}" for entry in case.evidence)]
+    if case.conditions:
+        result += ["", "### Conditions the suggestion gave, not confirmed by the owner", "",
+                   *(f"- {entry}" for entry in case.conditions)]
     if case.files:
         result += ["", "### Files the suggestion expected to change, not approved", "",
                    *(f"- {name}" for name in case.files)]
