@@ -5,6 +5,7 @@ import re
 from typing import NamedTuple
 
 from .core import atomic_write, json_sha, relative_path, require, safe_path, strings
+from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 
 
@@ -70,18 +71,28 @@ def expected(rules, task, manifest, additions=()):
     return result
 
 
+def method_key(group, module, owner, name):
+    return json_sha(["jvm-v1", group, module, owner, name])
+
+
 def confirmed(required, baseline, candidate):
     """A moved report, another parameter or another module cannot supply a new method."""
     original = {method for group in baseline.values() for method in group}
     wanted = {item.identity for item in required}
-    matches = {}
+    jvm = {item.identity for item in required if item.path.endswith((".java", ".kt"))}
+    matches, methods = {}, set()
     for group in sorted({item.group for item in required}):
         for method, count in candidate.get(group, {}).items():
             if count > 0 and method not in original:
                 key = group, method.module, method.owner.split("$", 1)[0]
                 if key in wanted and key not in matches:
                     matches[key] = json_sha([method.module, method.owner, method.method])
-    return {json_sha(item): matches[item.identity] for item in required if item.identity in matches}
+                if key in jvm:
+                    methods.add(method_key(group, method.module, method.owner, method.method))
+    proof = {json_sha(item): matches[item.identity] for item in required if item.identity in matches}
+    if methods:
+        proof["methods-v1"] = sorted(methods)
+    return proof
 
 
 def record(evidence, required, baseline, candidate):
@@ -90,7 +101,7 @@ def record(evidence, required, baseline, candidate):
     atomic_write(safe_path(evidence, PROOF), json.dumps(proof, sort_keys=True).encode())
 
 
-def verify(evidence, required, edits):
+def verify(evidence, required, edits, *, options, sources):
     path = safe_path(evidence, PROOF)
     try:
         proof = json.loads(path.read_bytes()) if path.is_file() else {}
@@ -103,3 +114,22 @@ def verify(evidence, required, edits):
             missing.append(f"{item.path} ({item.group})")
     require(not missing, "MISSING_EVIDENCE: no new test method confirmed for " + ", ".join(missing)
             + ". Check class discovery, package, module and the configured report group.")
+
+    if not sources or options.get("red", {}).get("report_identity", "default") != "default":
+        return
+    from .technologies._jvm_methods import additions as method_additions
+
+    patterns = {report_key(check["name"], label): pattern for check in options["checks"]
+                if check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
+                for label, pattern in check.get("reports", {}).items()}
+    saved = proof.get("methods-v1")
+    valid = isinstance(saved, list) and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in saved)
+    hashes = set(saved) if valid else set()
+    for item in sorted(required):
+        if item.path not in sources or item.group not in patterns:
+            continue
+        before, after = sources[item.path]
+        for owner, label, names in method_additions(before, after, item.owner, patterns[item.group]):
+            require(any(method_key(item.group, item.module, owner, n) in hashes for n in names),
+                    f"MISSING_EVIDENCE: GREEN did not confirm the new test method {owner}.{label} "
+                    f"in module {item.module or '<root>'}, report group {item.group} ({item.path}).")

@@ -54,6 +54,7 @@ class FeatureEvidenceTest(unittest.TestCase):
         self.enterContext(patch.object(Quality, "process", side_effect=AssertionError("unexpected build")))
         self.enterContext(patch.object(Quality, "green", autospec=True, side_effect=self.green))
         self.calls = []
+        self.original = {"second": []}
         self.extra = {"first": [], "second": [(OWNER, "correctPrice")]}
         self.files({FIRST: source("PriceTest")})
         self.flow.state.save()
@@ -181,9 +182,13 @@ class FeatureEvidenceTest(unittest.TestCase):
         for label, pattern in self.options["checks"][0]["reports"].items():
             path = workspace / pattern.replace("*", "example")
             path.parent.mkdir(parents=True, exist_ok=True)
-            methods = [("demo.Smoke", "check")] + (self.extra[label] if edited else [])
+            methods = [("demo.Smoke", "check")] + self.original.get(label, [])
+            if edited:
+                methods += self.extra[label]
             body = "".join(f'<testcase classname="{owner}" name="{method}"/>' for owner, method in methods)
             path.write_text(f'<testsuite name="example" tests="{len(methods)}" errors="0" failures="0">{body}</testsuite>')
+            if edited and label == getattr(self, "duplicate_group", None):
+                path.with_name("TEST-copy.xml").write_bytes(path.read_bytes())
             groups[label], _ = quality.collect(workspace, pattern, evidence, report_key("CHECK", label))
             tests += len(methods)
         return [dict(gate="CHECK", passed=True, exit_code=0, reports=groups, tests=tests, failures=0,
@@ -194,6 +199,169 @@ class FeatureEvidenceTest(unittest.TestCase):
             self.run_green(1)
         self.assertFalse(self.flow.data.get("quality_checkpoints"))
         self.assertNotIn("verified_candidate", self.flow.data)
+
+    def order_methods(self, *, new=False, third=False):
+        old = "package demo;\nclass PriceTest {\n    @Test void existing() { assert true; }\n}\n"
+        if not new:
+            path = self.flow.root / FIRST
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(old)
+            fingerprint, manifest = read_manifest(self.flow.root, [SOURCE, FIRST])
+            self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+            self.original["second"] = [(OWNER, "existing")]
+        else:
+            old = "package demo;\nclass PriceTest {\n}\n"
+        names = ["acceptsValidOrder", "rejectsInvalidOrder"] + (["rejectsEmptyOrder"] if third else [])
+        methods = "".join("    @Test void " + name + "() { assert true; }\n" for name in names)
+        self.files({FIRST: old.replace("\n}\n", "\n" + methods + "}\n")})
+        self.extra["second"] = [(OWNER, names[0])]
+
+    def test_one_of_two_new_methods_in_an_existing_class_cannot_pass_green(self):
+        self.order_methods()
+        self.reject(r"demo\.PriceTest\.rejectsInvalidOrder.*payments.*CHECK-second")
+
+    def test_two_of_three_new_methods_cannot_pass_green(self):
+        self.order_methods(third=True)
+        self.extra["second"].append((OWNER, "rejectsInvalidOrder"))
+        self.reject("rejectsEmptyOrder")
+
+    def test_missing_method_in_new_file_and_complete_retry(self):
+        self.order_methods(new=True)
+        self.reject("rejectsInvalidOrder")
+        self.extra["second"].append((OWNER, "rejectsInvalidOrder"))
+        self.assertEqual(self.run_green(2)["baseline_inventory"]["new_test_methods"], 2)
+
+    def test_other_methods_invocations_and_report_groups_cannot_cover_a_missing_method(self):
+        self.order_methods()
+        self.options["checks"][0]["reports"]["other"] = "payments/target/other/TEST-*.xml"
+        for group, owner, method in [("second", OWNER, "other"), ("first", OWNER, "rejectsInvalidOrder"),
+                                     ("second", "other.PriceTest", "rejectsInvalidOrder"),
+                                     ("second", OWNER + "$Child", "rejectsInvalidOrder"),
+                                     ("other", OWNER, "rejectsInvalidOrder"),
+                                     ("second", OWNER, "acceptsValidOrder(int)[2]"),
+                                     ("second", OWNER, "acceptsValidOrder")]:
+            with self.subTest(group=group, owner=owner, method=method):
+                self.extra = {"second": [(OWNER, "acceptsValidOrder")], "first": [], "other": []}
+                self.extra[group].append((owner, method))
+                self.reject("rejectsInvalidOrder")
+
+    def test_duplicate_report_file_does_not_prove_a_second_method(self):
+        self.order_methods()
+        self.duplicate_group = "second"
+        self.reject("rejectsInvalidOrder")
+
+    def test_gradle_invocation_labels_do_not_exempt_an_ordinary_kotlin_method(self):
+        path = "src/test/kotlin/demo/PriceTest.kt"
+        report = "build/test-results/test/TEST-*.xml"
+        self.options.update(modules=[], red={"reports": report, "selector_kind": "jvm_class"},
+                            checks=[{"name": "CHECK", "reports": {"second": report}}])
+        self.files({path: """package demo
+class PriceTest {
+    @RepeatedTest(2) fun repeated() {}
+    @ParameterizedTest @ValueSource(ints=[1]) fun param(n: Int) {}
+    @DisplayName("friendly") @Test fun displayed() {}
+    @Test fun first() = assert(true)
+    @Test fun absent() = assert(true)
+}
+"""})
+        self.extra["second"] = [(OWNER, name) for name in
+                                ("repetition 1 of 2", "repetition 2 of 2", "[1] 1", "friendly", "first()")]
+        self.reject("absent")
+        self.extra["second"].append((OWNER, "absent()"))
+        self.run_green(2)
+
+    def test_existing_reports_alone_cannot_pass(self):
+        self.order_methods()
+        self.extra["second"] = []
+        self.reject(FIRST)
+
+    def test_complete_methods_replay_but_changed_candidate_requires_fresh_evidence(self):
+        self.order_methods()
+        self.extra["second"].append((OWNER, "rejectsInvalidOrder"))
+        record = self.run_green(1)
+        self.assertEqual(self.run_green(1), record)
+        self.assertEqual(len(self.calls), 2)
+        self.extra["second"].pop()
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*rejectsInvalidOrder"):
+            self.run_green(2)
+
+    def test_class_only_proof_cannot_supply_resume_or_final_approval(self):
+        import json
+        from verrun.checkpoints import evidence_manifest
+        from verrun.core import json_sha
+
+        self.order_methods()
+        self.extra["second"].append((OWNER, "rejectsInvalidOrder"))
+        record = self.run_green(1)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        folder = self.flow.state.directory / record["evidence"]
+        proof = folder / class_evidence.PROOF
+        self.assertNotIn("acceptsValidOrder", proof.read_text())
+        item, = self.flow.required_test_classes()
+        old = {json_sha(item): json_sha([item.module, item.owner, "acceptsValidOrder"])}
+        proof.write_text(json.dumps(old))
+        with self.assertRaisesRegex(Blocked, "evidence differs"):
+            self.run_green(1)
+        checkpoint["evidence"] = evidence_manifest(self.flow.state.directory, folder)
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*acceptsValidOrder"):
+            self.run_green(1)
+        self.flow.data["verified_candidate"] = record["candidate"]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*acceptsValidOrder"):
+            self.flow.approve("final", lambda *args: self.fail("Asked without method evidence"))
+
+    def test_changed_scope_and_parent_invalidate_saved_methods(self):
+        self.order_methods()
+        self.extra["second"].append((OWNER, "rejectsInvalidOrder"))
+        self.run_green(1)
+        self.extra["second"].pop()
+        self.flow.data["baseline"]["commit"] = "b" * 40
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*rejectsInvalidOrder"):
+            self.run_green(1)
+        self.flow.data["baseline"]["commit"] = "a" * 40
+        self.files({FIRST: self.flow.data["edits"][FIRST], SECOND: source("TaxTest")})
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*TaxTest"):
+            self.run_green(1)
+
+    def test_parameterized_repeated_nested_and_qualified_declarations(self):
+        self.files({FIRST: """package demo;
+class PriceTest {
+    @org.junit.jupiter.api.Test @DisplayName("friendly") void display() {}
+    @ParameterizedTest @ValueSource(ints={1,2}) void param(int n) {}
+    @RepeatedTest(2) void repeat() {}
+    @Nested class Child { @Test void nested() {} }
+    // @Test void comment() {}
+    String example = "@Test void fake() {}";
+}
+abstract class Fixture { @Test void inherited() {} }
+"""})
+        self.extra["second"] = [(OWNER, name) for name in
+                                ("display", "param(int)[1]", "param(int)[2]", "repeat()[1]", "repeat()[2]")]
+        self.reject("nested")
+        self.extra["second"].append((OWNER + "$Child", "nested"))
+        self.assertEqual(self.run_green(2)["baseline_inventory"]["new_test_methods"], 4)
+
+    def test_kotlin_method_missing_even_with_a_passing_backtick_test(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test fun `valid order`() {}
+    @Tag("slow") @Test fun missing() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "valid order()")]
+        self.reject("missing")
+        self.extra["second"].append((OWNER, "missing()"))
+        self.run_green(2)
+
+    def test_approved_jvm_update_only_requires_no_new_method(self):
+        self.order_methods()
+        del self.flow.data["edits"][FIRST]
+        self.flow.data["refinement"] = {"test_updates": [
+            dict(path=FIRST, before="    @Test void existing() { assert true; }",
+                 after="    @Test void existing() { assert 1 == 1; }", reason="Updated assertion")]}
+        self.flow.use_test_updates()
+        self.extra["second"] = []
+        self.assertNotIn("new_test_methods", self.run_green(1)["baseline_inventory"])
 
     def test_same_class_and_method_in_a_different_module_are_not_evidence(self):
         self.extra = {"first": [(OWNER, "correctPrice")], "second": []}
@@ -217,7 +385,8 @@ class FeatureEvidenceTest(unittest.TestCase):
         self.reject(FIRST)
 
     def test_both_new_classes_and_a_helper_pass_with_nested_and_parameterized_methods(self):
-        self.files({FIRST: source("PriceTest"), SECOND: source("TaxTest"),
+        nested = "package demo; class TaxTest { @Nested class Nested { @ParameterizedTest void tax(int n) {} } }"
+        self.files({FIRST: source("PriceTest"), SECOND: nested,
                     "payments/src/test/java/demo/Fixtures.java": "package demo;\nclass Fixtures {}\n"})
         self.extra["second"].append(("demo.TaxTest$Nested", "tax[4]"))
         result = self.run_green(1)
@@ -284,6 +453,9 @@ class FeatureEvidenceTest(unittest.TestCase):
                                              suffixes=["Test.java"], check="CHECK", report="second")]
         self.reject(FIRST)
         self.extra["second"] = [(OWNER + "$Nested", "correctPrice[1]")]
+        self.reject("PriceTest.correctPrice")
+        self.flow.data["edits"][FIRST] = old.replace(
+            "@Test void old", "@Nested class Nested { @ParameterizedTest void correctPrice(int n) {} } @Test void old")
         self.run_green(2)
 
     def test_green_requires_the_right_class_across_task_kinds(self):

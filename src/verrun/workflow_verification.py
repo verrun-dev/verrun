@@ -11,7 +11,8 @@ from . import feature_evidence, integration_failure, migration_evidence, module_
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, require_sources_outside_build_folders, writer_edits
-from .quality import Quality, ignore_build_outputs, needs_new_test_method, new_test_methods, red_file, red_file_new, required
+from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_test_method, new_test_methods,
+                      red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
 from .test_selectors import SELECTOR_KINDS
@@ -235,7 +236,11 @@ class Verification:
             return
         module_red.verify_primary(self.cfg["quality"], self.task, self.data.get("red_tests"), records)
         if classes := self.required_test_classes(records=records):
-            class_evidence.verify(evidence, classes, writer_edits(self.data))
+            manifest = self.data["baseline"]["manifest"]
+            paths = {item.path for item in classes if item.path.endswith((".java", ".kt"))}
+            sources = {path: (approved_text(self.root, manifest.get(path), path), text)
+                       for path, text in self.green_test_additions().items() if path in paths}
+            class_evidence.verify(evidence, classes, writer_edits(self.data), options=self.cfg["quality"], sources=sources)
         if self.new_method_scope():
             count = next((r["baseline_inventory"].get("new_test_methods") for r in records
                           if isinstance(r.get("baseline_inventory"), dict)), None)

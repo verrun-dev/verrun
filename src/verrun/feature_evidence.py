@@ -15,12 +15,12 @@ from .test_selectors import selector_kind
 
 
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?[^/]*Tests?\.(?:java|kt)")
-TEST = re.compile(r"@(?:\w+\.)*(?:Test|RepeatedTest|ParameterizedTest)\b")
-NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:[^"\\\n]|\\.)*"', re.S)
 
 
 def test_owner(path, text):
     """Look for concrete test classes. Do not assign a report to a helper or abstract base."""
+    from .technologies._jvm_methods import NON_CODE, TEST
+
     stem = PurePosixPath(path).stem
     code = NON_CODE.sub(" ", text)
     if not TEST.search(code):
@@ -37,6 +37,8 @@ def test_owner(path, text):
 def added_test_classes(root, manifest, edits):
     """Only additional annotations in existing test sources can trigger a new class obligation."""
     def annotations(source):
+        from .technologies._jvm_methods import NON_CODE, TEST
+
         return len(TEST.findall(NON_CODE.sub(" ", source)))
 
     result = set()

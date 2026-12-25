@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- GREEN checks each identifiable new JUnit method in its class, module and report group, including when resuming or approving a candidate.
+
 - `suggest` puts the most benefit for the least risk first, and says for each task what must be in place before it and when to stop.
 
 - `init` in an empty repository offers a Spring Boot service with Maven, named after what it manages, with an optional HTTP lookup tested by WireMock, and lists the files, checks and dependencies of every starter before you say yes.

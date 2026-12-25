@@ -485,6 +485,35 @@ new method in the class. A missing group stops the task with `CONFIGURATION_REQU
 Register other layouts explicitly. GREEN rebuilds an older count-only checkpoint when
 it needs class evidence. Final approval requires that evidence to be present.
 
+### Checking new JUnit methods on GREEN-only tasks
+
+For the Java and Kotlin classes above, GREEN compares the approved source with the test
+writer's text before approved `test_updates`. Each identifiable new method needs a new
+logical report identity in every required default JUnit group for that class and module.
+If a tag filter runs only one of two new methods, a passing build with zero skips can still
+stop with `MISSING_EVIDENCE`. Check the named method, module, group and discovery filters.
+A different class, another group, duplicate reports or more invocations cannot supply it.
+
+The conventional forms are `@Test void name(...)` and `@Test fun name(...)`, including
+qualified annotations and explicit `@Nested` classes reported as `Outer$Child`. Simple
+Kotlin backtick names containing words and spaces match the literal name with or without
+empty parentheses. For standard `surefire-reports/` and `failsafe-reports/` paths Verrun
+also expects method names for `@ParameterizedTest`, `@RepeatedTest` and `@DisplayName`.
+Other paths can carry only invocation labels or display names for those tests, so they
+retain class and inventory checks. This exception does not excuse a missing ordinary method.
+
+This is a source convention, not a compiler. Only the file's matching concrete class and
+its recognised nested classes are scanned. Overloads share one logical name. Other classes
+in the file, generated or dynamic tests, custom annotations, complex syntax and renamed
+methods may have only the earlier discovery checks. A report that substitutes arbitrary
+display names for identifiers can cause a mismatch or a name collision. Use stable method
+names in XML. Evidence cannot prove individual arguments, overloads or assertion coverage.
+
+The checkpoint stores versioned method hashes in `baseline-inventory/class-methods.json`.
+Resume and final approval check the required names again. Class-only evidence cannot
+satisfy them. Installing this change alters the guarded policy. Open tasks need a fresh
+baseline approval and verification under that policy. Leave old evidence intact.
+
 If explicit rules map two new files to the same module and fully qualified class,
 Verrun names both paths before accepting the proposed scope or asking you to expand it.
 Set the correct `module` on each rule for separate modules. Different report groups alone
