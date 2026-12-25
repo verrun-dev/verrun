@@ -5,10 +5,12 @@ from importlib import import_module
 from importlib.util import find_spec
 import inspect
 from pathlib import Path
+import re
 import sys
 
 
 PARAMETERS = ("root", "names", "read", "project", "tracked")
+SUBJECT = re.compile(r"[A-Z][A-Za-z0-9]{1,30}")  # what a starter's example is about, as a type name
 FORBIDDEN = {"builtins", "subprocess", "importlib"}
 DYNAMIC = {"__import__", "__builtins__", "eval", "exec"}
 SIDE_EFFECTS = {"system", "popen", "write_text", "write_bytes", "unlink", "mkdir", "touch", "open"}
@@ -108,7 +110,10 @@ def discover():
             raise ValueError(f"{path.name} must export only recognise in __all__")
         register(proposals, module, "ORDER")
         if any(hasattr(module, key) for key in ("starter", "STARTER", "STARTER_ORDER")):
-            validate_function(module, "starter", ("project", "about"))
+            subject = getattr(module, "STARTER_SUBJECT", None)
+            if subject is not None and not (isinstance(subject, str) and SUBJECT.fullmatch(subject)):
+                raise ValueError(f"{path.name} must define STARTER_SUBJECT as one English word such as Order")
+            validate_function(module, "starter", ("project", "about") + (("subject",) if subject else ()))
             if not isinstance(getattr(module, "STARTER", None), str) or not module.STARTER.strip():
                 raise ValueError(f"{path.name} must define the STARTER label")
             register(starters, module, "STARTER_ORDER")

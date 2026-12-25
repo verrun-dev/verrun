@@ -196,11 +196,13 @@ def worker():
         if operation == "metadata":
             _, starters = technologies.discover()
             result = {"languages": technologies.script_languages(),
-                      "starters": [(module.__name__, module.STARTER) for module in starters]}
+                      "starters": [(module.__name__, module.STARTER, *filter(None, [getattr(module, "STARTER_SUBJECT", None)]))
+                                   for module in starters]}
         elif operation == "starter":
             _, starters = technologies.discover()
             module, = (module for module in starters if module.__name__ == request["module"])
-            result = module.starter(request["project"], request["about"])
+            result = module.starter(request["project"], request["about"],
+                                    *([request["subject"]] if request.get("subject") else []))
         else:
             raise ValueError("unknown proposal operation")
     print(json.dumps(result, ensure_ascii=True))
@@ -233,9 +235,10 @@ def script_language(name):
 class Starter:
     module: str
     STARTER: str
+    subject: str = ""  # the default of a starter that asks what its example is about
 
-    def starter(self, project, about):
-        return request("starter", module=self.module, project=project, about=about)
+    def starter(self, project, about, subject=""):
+        return request("starter", module=self.module, project=project, about=about, subject=subject or self.subject)
 
 
 def starters():

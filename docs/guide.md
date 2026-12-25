@@ -18,7 +18,7 @@ verrun check     # 2. Run the project checks if you didn't already accept the of
 verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
-**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, or Go. Review the generated files and make a first commit between steps 2 and 3.
+**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service. Review the generated files and make a first commit between steps 2 and 3.
 
 **Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.
 
@@ -569,7 +569,7 @@ Use the same three steps in a new Git repository or an existing checkout. Run th
 
 ### Starting from an empty repository
 
-Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The six built-in choices each include a small word counter and a passing test.
+Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The seven built-in choices each include a small word counter and a passing test.
 
 | Starter | What you need for the first check |
 | --- | --- |
@@ -578,7 +578,12 @@ Create a directory, run `git init` there and start `verrun init` in a terminal. 
 | Python with pytest | Python 3.11+ with pytest 7 or later available to `python3 -m pytest`. Activate the intended environment first. |
 | Gradle with Java 17 | An installed `gradle` on PATH and JDK 17. The starter supplies the build scripts and uses the installed command. |
 | Go with go test | Go 1.22 or later. The starter uses the standard library and produces native JSON events. |
+| Spring Boot service with Maven and Java 21 | Maven and JDK 21. The first check downloads Spring Boot 4.1.1 if it is not in your local Maven repository. |
 | TypeScript with Yarn and Vitest | Node.js and Yarn Classic 1.22.22. The check installs the declared dependencies in the copy before running Vitest. |
+
+Before you answer, init lists every file it would write, the checks it would propose and where the dependencies are named. When `README.md` or `AGENTS.md` names a technology, init points to the starter that fits best. Skip stays the default.
+
+The Spring Boot starter asks for the first thing the service manages, for example `Order` or `Delivery note`, and builds one small service around it: a `POST` and a `GET`, a domain type with one rule, a service and a repository. Its integration tests go from HTTP to the table and back. They use H2 in a test profile, while the service itself uses PostgreSQL. H2 does not prove PostgreSQL's locking, concurrency or own SQL.
 
 Press Enter to skip the starter. If `AGENTS.md` is missing, init asks what agents should know about the project. Review the files it displays and answer `y` to create them. Declining stops before settings are written. Existing documents are kept. A conflicting or ignored source, test or build file stops creation. Init checks again before writing and removes files it created if a conflict appears during the write. Creating the starter runs no build, downloads nothing and calls no model.
 

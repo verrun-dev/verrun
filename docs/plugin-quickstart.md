@@ -69,7 +69,7 @@ def recognise(root, names, read, project, tracked):
     }
 ```
 
-To offer an empty-repository starter in `verrun init`, add `STARTER`, `STARTER_ORDER`, and `starter(project, about) -> (owned_files, all_files_map)`.
+To offer an empty-repository starter in `verrun init`, add `STARTER`, `STARTER_ORDER`, and `starter(project, about) -> (owned_files, all_files_map)`. A starter that also declares `STARTER_SUBJECT` takes a third argument, see [the contract](TECHNOLOGIES.md#module-contract).
 
 ---
 

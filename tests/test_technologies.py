@@ -101,17 +101,21 @@ class TechnologyModulesTest(unittest.TestCase):
                           key=lambda module: module.STARTER_ORDER)
         self.assertEqual(list(STARTERS), expected)
         self.assertEqual(len({module.STARTER_ORDER for module in expected}), len(expected))
-        self.assertEqual([(item.module, item.STARTER) for item in proposal_runtime.starters()],
-                         [(module.__name__, module.STARTER) for module in expected])
+        self.assertEqual([(item.module, item.STARTER, item.subject) for item in proposal_runtime.starters()],
+                         [(module.__name__, module.STARTER, getattr(module, "STARTER_SUBJECT", "")) for module in expected])
         for module in STARTERS:
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as folder:
-                own, files = module.starter("example", "")
+                subject = getattr(module, "STARTER_SUBJECT", None)
+                own, files = module.starter("example", "", *([subject] if subject else []))
                 plugin_contract.validate("starter", [list(own), files])
                 root = tree(Path(folder) / "example", files)
                 names = [name for name in files if initialize.readable(name)]
                 found = module.recognise(root, names, files.get, "example", list(files))
+                proposed = propose_all(root, names, files.get, files)
+                if found is None:  # a framework starter: another technology recognises the project, and only one
+                    found, = proposed
                 self.assertIsInstance(found, dict, str(found))
-                self.assertIn(plugin_contract.validate("proposal", found), propose_all(root, names, files.get, files))
+                self.assertIn(plugin_contract.validate("proposal", found), proposed)
 
     def test_every_recognise_has_the_same_five_parameters(self):
         for module in TECHNOLOGY_MODULES.values():

@@ -12,20 +12,25 @@ from verrun.core import build_folder_problem, load_config, selected
 
 class StarterContractTest(unittest.TestCase):
     def test_first_workspace_contains_build_inputs_and_writable_source_and_tests(self):
-        _, starters = technologies.discover()
+        recognisers, starters = technologies.discover()
         self.assertTrue(starters, "No starter modules discovered")
         for module in starters:
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                owned, files = module.starter("example", "")
+                subject = getattr(module, "STARTER_SUBJECT", None)
+                owned, files = module.starter("example", "", *([subject] if subject else []))
                 plugin_contract.starter([list(owned), files])
                 for name, text in files.items():
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(text, encoding="utf-8")
                 names = sorted(name for name in files if initialize.readable(name))
-                proposal = module.recognise(root, names, files.get, "example", sorted(files))
-                self.assertIsInstance(proposal, dict, f"recognise() returned {proposal!r} for its own starter")
+                matches = [found for recognise in recognisers
+                           if isinstance(found := recognise(root, names, files.get, "example", sorted(files)), dict)]
+                self.assertEqual(len(matches), 1, "exactly one technology recognises a starter")
+                proposal, = matches
+                own = module.recognise(root, names, files.get, "example", sorted(files))
+                self.assertEqual(own, None if subject else proposal, "a starter of its own technology recognises it")
                 settings = root / "verrun.toml"
                 settings.write_text(proposal["text"], encoding="utf-8")
                 cfg = load_config(settings, include_local=False)

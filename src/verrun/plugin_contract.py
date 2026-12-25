@@ -90,7 +90,8 @@ def metadata(value):
         seen = set()
         pattern = r"\.[A-Za-z0-9._+-]+" if key == "languages" else r"verrun\.technologies\.[A-Za-z_]\w*"
         for entry in entries:
-            require(isinstance(entry, list) and len(entry) == 2 and all(line(item) for item in entry)
+            require(isinstance(entry, list) and len(entry) in ((2,) if key == "languages" else (2, 3))
+                    and all(line(item) for item in entry)
                     and re.fullmatch(pattern, entry[0]) and entry[0] not in seen,
                     "Invalid or duplicate installed technology metadata")
             seen.add(entry[0])

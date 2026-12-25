@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import init_display, progress, prompts, proposal_runtime, ui
+from . import init_display, progress, project_start, prompts, proposal_runtime, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_runtime import run_proposal, run_proposals
@@ -1074,6 +1074,20 @@ def unwind(root, written, folders, out):
             pass
 
 
+def ask_subject(default, ask, out):
+    """What the starter's example is about, as a type name. Enter or three unusable answers take the default."""
+    for _ in range(3):
+        answer = clean_answer(ask(ui.prompt_text(
+            f"› What is the first thing the service manages? One English word (Enter for {default}):") + " "))
+        if not answer:
+            break
+        if subject := project_start.subject_name(answer):
+            return subject
+        out(ui.badge("warn", "Use one or two English words with letters only, such as Order or Delivery note. "
+                             "Names Java or Spring already uses cannot be chosen."))
+    return default
+
+
 def offer_starter(root, ask, out, written):
     """An empty repository at a terminal: offer a small working project, written only after a yes.
     Every file created is added to `written`, so that a caller that sees Ctrl-C knows what exists.
@@ -1084,11 +1098,16 @@ def offer_starter(root, ask, out, written):
     starters = proposal_runtime.starters()
     choices = {module.STARTER: module for module in starters}
     out("Press Enter to skip the starter and use your own project.\n")
+    named = project_start.named_in_documents({name: text_of(root, name, LIMITS["document"]) or "" for name in DOCUMENTS
+                                              if present(root, name)}, choices)
+    if named:
+        out(f"{named[1]} mentions {named[2]}, so {named[0]} may fit.")
     answer = ui.ask_choice(ask, "Your choice", [*choices, "skip"], default="skip", out=out, attempts=1)
     if answer not in choices:
         return False
     module = choices[answer]
-    own, everything = module.starter(root.name, "")
+    subject = ask_subject(module.subject, ask, out) if module.subject else ""
+    own, everything = module.starter(root.name, "", subject)
     clash = starter_clash(root, own)
     if clash:
         out(f"No starter was written: {clash}\n")
@@ -1102,7 +1121,7 @@ def offer_starter(root, ask, out, written):
     about = ""
     if not present(root, "AGENTS.md"):
         about = ask(ui.prompt_text("› What should agents know about this project? (Enter to skip):") + " ")
-    _, files = module.starter(root.name, about)
+    _, files = module.starter(root.name, about, subject)
     kept = [name for name in files if present(root, name)]
     for name in kept:
         out(f"{name} exists and is kept.")
@@ -1110,6 +1129,8 @@ def offer_starter(root, ask, out, written):
     for name in new:
         safe_path(root, name)  # a refusal comes before anything is shown
     out(f"\nThese files would be written for {module.STARTER}. Nothing is run, downloaded or committed.")
+    for text in project_start.plan(root.name, files, kept, BUILD_FILES):
+        out(text)
     for name, text in new.items():
         out(f"\n----- {name} -----")
         out(text.rstrip("\n"))
@@ -1139,13 +1160,16 @@ def offer_starter(root, ask, out, written):
     return "written"
 
 
-def report_commit(root, started, out):
+def report_commit(root, engine, started, out):
     """After a starter was written into a repository with no commit yet: how to commit it."""
     if started and git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode:
         if not context_only(root):
             out("\nYou can check this starter now.")
         out("Commit the new files before the first task.")
         out(ui.cmd_block([("git add -A", ""), ('git commit -m "Start the project"', "")]))
+        if not context_only(root):
+            out("After setup, describe the first task. Nothing is registered before you have read the result.")
+            out(ui.command(f'{command(root, engine)} new feature "What you want" --describe'))
 
 
 # ---------------------------------------------------------------- the command
@@ -1235,7 +1259,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
             out(ui.footer("error", "Init aborted", "settings kept", rule=True))
             return 130
-    report_commit(root, started, out)
+    report_commit(root, engine, started, out)
     lines, complete = summary(root, engine, found, settings, cfg, chain=chain and ask is not None)
     out("\n".join(lines))
     return 0 if complete else 1
