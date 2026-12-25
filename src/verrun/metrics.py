@@ -179,7 +179,7 @@ def benchmark(data, timing, found, rules, changes=None):
     rules: the project's FileRules, which sort the changed files.
     """
     if changes is None:
-        from .views import changes
+        from .candidate_views import changes
     runs = data.get("runs", [])
     steps = {}
     for record in runs:

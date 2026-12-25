@@ -16,21 +16,22 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import termios
 import tomllib
 from uuid import uuid4
 
-from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
+from . import (check, commit, initialize, precheck, progress, readiness, review_checks, scope_mentions,
                suggest, ui, use_case, use_case_editor, views, worktree, reverify)
-from . import controller, diagnostics, lesson_review, live_status
+from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
 from . import call_budget, delivery, scope_requests
 from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .core import (Blocked, VerrunError, INTERRUPTED, State, atomic_write, identity, load_config, now, profile,
+from .cli_inspect import compare_commit, describe, emit, look, report, show
+from .cli_worktree import current, diff, review, review_copies, worktree_command
+from .core import (Blocked, VerrunError, INTERRUPTED, State, identity, load_config, now, profile,
                    require, safe_path, sha, write_json)
 from .display import Display, VIEWERS
 from .intake import KINDS, duplicate_part, load_tasks, register
@@ -41,11 +42,6 @@ from .workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
 
 
 ROOT = Path(__file__).resolve().parents[2]  # a source checkout's top; of no interest once installed
-
-
-def emit(value):
-    """The --json form of a view: one JSON document on standard output and nothing else."""
-    print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
 def terminal_answer(question, tty="/dev/tty"):
@@ -434,59 +430,10 @@ def authorize_claude(flow, roles):
     return allowed
 
 
-def review_copies(flow):
-    """Before and after copies of the files the candidate changes, for any tool that compares two folders.
-
-    Read-only copies under the task's ignored local directory, rewritten on every call. The candidate is
-    the edit set in the task state and an approval is bound to its hash, so editing a copy changes neither.
-    """
-    review = safe_path(flow.state.directory, "review")
-    shutil.rmtree(review, ignore_errors=True)
-    before, after = review / "before", review / "after"
-    for folder in (before, after):
-        folder.mkdir(parents=True, mode=0o700)
-    for name, content in sorted(flow.data["edits"].items()):
-        source = safe_path(flow.root, name)
-        if source.is_file():
-            atomic_write(safe_path(before, name), source.read_bytes(), mode=0o400)
-        atomic_write(safe_path(after, name), content.encode(), mode=0o400)
-    return before, after
-
-
 def mirror(flow, screen, *, offer=False, always=False, announce=True):
-    """Write the candidate into the task's IDE worktree when the owner has asked for one.
-
-    A view for the owner's editor. It never stops a task: whatever goes wrong here is said once and the
-    run continues, because the candidate, its build checks and its approvals do not depend on it.
-    """
-    wanted = always or (screen is not None and screen.options["worktree"] == "on")
-    if not wanted or "baseline" not in flow.data or not (always or flow.has_approval("baseline")):
-        return None
-
-    def say(message):
-        if getattr(flow, "worktree_said", None) != message:
-            flow.worktree_said = message
-            progress.say(f"[VERRUN] IDE worktree · {message}")
-
-    try:
-        shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
-                              flow.data["edits"], flow.cfg["quality"]["build_directories"])
-    except Exception as error:  # whatever it is, the view is not worth a stopped run
-        detail = getattr(error, "stderr", None)
-        known = isinstance(error, (VerrunError, OSError, subprocess.SubprocessError))
-        say("not updated: " + (detail.decode(errors="replace").strip() if detail else
-                               str(error) if known else f"{type(error).__name__}: {error}"))
-        return None
-    if shown["moved"]:
-        say(f"not updated: {shown['moved']}")
-    elif shown["outdated"]:
-        say(f"still shows the previous baseline, because these files were changed there: "
-            f"{', '.join(shown['foreign'])}. Restore or move them, or delete the folder, and it is written again.")
-    elif shown["foreign"]:
-        say(f"left as they were changed there, and not part of the candidate: {', '.join(shown['foreign'])}")
-    if shown["created"] and announce:
-        say(f"{shown['path']}\n  Open that folder in your IDE. Its local changes are the candidate, "
-            "updated after each stage.")
+    """Refresh the IDE copy and offer to open a newly created one at the terminal."""
+    shown = cli_worktree.sync(flow, screen, always=always, announce=announce)
+    if shown and shown["created"] and announce:
         viewer = screen.options["diff_viewer"] if screen else None
         if offer and viewer in {"intellij", "vscode"}:
             try:
@@ -496,40 +443,6 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
             except Blocked:
                 pass  # No terminal to ask at. The folder is named above.
     return shown
-
-
-def current(shown):
-    """Whether the worktree was written from the candidate just now, so that its local changes can stand for it."""
-    return bool(shown) and not (shown["outdated"] or shown["moved"])
-
-
-def review(flow, screen, found, viewer=None, shown=None):
-    """Show the candidate where the owner prefers to read it. Nothing is applied anywhere.
-
-    shown is the task's IDE worktree as mirror() left it, from a caller that holds the task lock.
-    """
-    project = viewer is None and screen.options["worktree"] == "on"
-    viewer = viewer or screen.options["diff_viewer"]
-    if viewer == "terminal":
-        screen.diff(found["diff"])
-        return
-    if project and viewer in {"intellij", "vscode"} and current(shown):
-        print(f"Opened the task's worktree in {VIEWERS[viewer]}:" if screen.open_project(viewer, shown["path"])
-              else f"Could not start {VIEWERS[viewer]}. Open this folder yourself:")
-        print(f"  {shown['path']}\nIts local changes are the candidate. Editing there changes nothing: the "
-              "candidate, its checks and your working tree stay as they are.", flush=True)
-        return
-    before, after = review_copies(flow)
-    if viewer == "manual":
-        print("Compare these two folders in the tool you prefer:")
-    elif screen.open_viewer(viewer, before, after, sorted(flow.data["edits"])):
-        print(f"Opened the candidate in {VIEWERS[viewer]}:")
-    else:
-        print(f"Could not start {VIEWERS[viewer]}. Compare these two folders yourself, or read the diff here "
-              f"with {views.command(flow, 'diff')}:")
-    print(f"  before  {before.relative_to(flow.root).as_posix()}\n  after   {after.relative_to(flow.root).as_posix()}")
-    print("They are read-only copies of the changed files. Editing them changes nothing: the candidate, its "
-          "checks and your working tree stay as they are.", flush=True)
 
 
 def offer_review(flow, screen):
@@ -1019,23 +932,6 @@ def other_request_lines(flow, task, text, kind, dependencies, auto):
             "  Or type a new request with a different first line."]
 
 
-def look(flow):
-    """Check a task against the current source without changing anything. Returns what needs attention."""
-    try:
-        flow.prepare(write=False)
-    except (Blocked, FileNotFoundError) as error:
-        return str(error)
-    return None
-
-
-def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
-    """Print where the task is, why it stopped if it did, and the exact command that comes next."""
-    info = views.status(flow, attention)
-    text = views.status_text(info, views.technical(flow) if verbose else None, full=full, colour=ui.enabled())
-    print("\n" * gap + ui.panel(text, "Task summary", rules_only=True), flush=True)
-    return info
-
-
 def new_request(words):
     """The kind and the sentence of `new`: `new "sentence"` is a feature, `new bug "sentence"` names the kind."""
     usage = (f'Use: {cli()} new "what you want", or {cli()} new KIND "what you want" with KIND one of '
@@ -1071,80 +967,6 @@ def flow_for(root, cfg, task, state, args):
 def check_cache(root, cfg):
     """Where the dependencies a check downloads stay between runs, in the ignored local area (cache_env)."""
     return root / cfg["verrun"]["local_directory"] / "cache/consumers"
-
-
-def show(flow, screen, args, *, dry=False):
-    """The status block and one document: the specification, or with --plan the current plan."""
-    attention = look(flow)
-    wants_plan = getattr(args, "plan", False)
-    try:
-        plan = flow.read_artifact(flow.data["plan"]) if "plan" in flow.data else None
-    except Blocked:
-        plan = None
-    specification = flow.spec_path.read_text() if flow.spec_path.is_file() else None
-    if getattr(args, "json", False):
-        emit({**views.status(flow, attention), "technical": views.technical(flow),
-              "specification": specification, "plan": plan, "test_updates": flow.test_updates()})
-        return 0
-    describe(flow, attention=attention, verbose=getattr(args, "verbose", False), full=True, gap=False)
-    if dry:
-        print("\nDry run: no model was called and nothing was approved, built or changed.")
-        return 0
-    document = plan if wants_plan else specification
-    if document is None:
-        print("\nNo plan yet." if wants_plan else "\nThe specification file is missing.")
-        return 0
-    print(flush=True)
-    screen.markdown(document)
-    if flow.test_updates() and not wants_plan:
-        print("\nExisting test lines that change with this task:")
-        try:
-            print("\n".join(views.test_update_lines(flow.root, flow.test_updates(), flow.test_updates(before_red=True))))
-        except (VerrunError, OSError) as error:
-            print(f"not shown: {error}")
-    if plan and not wants_plan:
-        print(f"\nThere is a plan: {views.command(flow, 'show', '--plan')}")
-    return 0
-
-
-def report(flow, screen, args):
-    """Report the saved state and keep the report as REPORT.md. The task itself is never changed."""
-    attention = look(flow)
-    flow.collect_runs()
-    info = views.status(flow, attention)
-    text = views.report_markdown(flow, info, verbose=args.verbose)
-    saved = (flow.state.directory / flow.artifact("REPORT.md", text)["path"]).relative_to(flow.root).as_posix()
-    if args.json:
-        emit({**info, "chosen_for_you": views.chosen_for_you(flow), "technical": views.technical(flow),
-              **({"adoption": flow.data["adoption"]} if flow.data.get("adoption") else {}),
-              "benchmark": views.measurements(flow, info),
-              "runs": flow.data["runs"], "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
-    else:
-        screen.markdown(text)
-        print(f"\nSaved as {ui.path(saved)}")
-    return 0
-
-
-def compare_commit(root, directory, task, args):
-    """Read one saved state without constructing, preparing or locking a workflow."""
-    data = State(directory, task, args.pipeline).data
-    result = commit.compare(root, data, args.compare_commit)
-    if args.json:
-        emit(result)
-    else:
-        shown = result["commit"] or "unresolved commit"
-        print(f"{task['id']} · {shown}")
-        print(f"Content compared with saved candidate · {result['content']}")
-        if "reason" in result:
-            print(result["reason"])
-        for difference in result["differences"]:
-            path, reason = difference["path"], difference["reason"]
-            print(f"  {path!r} · {reason}" if path is not None else f"  {reason}")
-        tests = f" ({result['tests']} passing tests recorded)" if result["green"] == "recorded" else ""
-        print(f"Saved candidate GREEN · {result['green'].replace('_', ' ')}{tests}")
-        print(f"Saved candidate final review · {result['final_review'] or 'not recorded'}")
-        print(f"Saved candidate final approval · {result['final_approval'].replace('_', ' ')}")
-    return 0 if result["content"] == "match" and result["tests"] > 0 else 1
 
 
 def reverify_commit(root, cfg, directory, task, args):
@@ -1189,94 +1011,6 @@ def reverify_commit(root, cfg, directory, task, args):
         print(f"{task['id']} · attempt {result['attempt']} · {result['status']} · {result['approval']}")
         print(result["reason"])
     return 0 if result["status"] == "VERIFIED" else 1
-
-
-def diff(flow, screen, args):
-    """Show the candidate's changes. Nothing is applied and the working tree is not touched."""
-    attention = look(flow)
-    found = views.candidate(flow)
-    files = views.changes(found["diff"]) if found else []
-    if args.json:
-        emit({"id": flow.task["id"], "verified": bool(found and found["verified"]), "files": files,
-              "diff": found["diff"] if found else "", "attention": attention})
-        return 0
-    if not found:
-        print(f"{flow.task['id']} has no candidate changes yet.")
-        if not screen.rich():
-            return 0
-        describe(flow, attention=attention)
-        return 0
-    summary = [f"{flow.task['id']} · candidate, " + ("verified by the build checks" if found["verified"]
-                                                    else "in progress and not verified yet"),
-               *("  " + line for line in views.changes_text(files, colour=ui.enabled()))]
-    overview = ui.panel("\n".join(summary), "Changes")
-    if args.stat:
-        print(overview)
-        return 0
-    if args.open or args.viewer:
-        print(overview + "\n", flush=True)
-        shown = None
-        if not args.viewer and screen.options["worktree"] == "on":
-            try:
-                flow.state.command = "diff"
-                with flow.state.lock():
-                    shown = mirror(flow, screen)
-            except Blocked:
-                progress.say("[VERRUN] IDE worktree · left as it is: a run owns this task and keeps it up to date")
-        review(flow, screen, found, args.viewer, shown)
-        return 0
-    if not screen.rich():
-        # Redirected or piped: exactly the patch, so it can go straight into a file or git apply --check.
-        screen.write(found["diff"])
-        return 0
-    print(overview + "\n", flush=True)
-    screen.diff(found["diff"], side_by_side=args.side_by_side)
-    if attention:
-        print(f"\nNote: {views.stopped_reason(flow.data, attention)}.")
-    print("\nNothing was applied. Your working tree is unchanged.")
-    return 0
-
-
-def worktree_command(flow, screen, args):
-    """Show, update, open or remove the task's IDE worktree. The candidate and its approvals are not touched."""
-    key = flow.task["id"]
-    try:
-        if args.remove:
-            kept = worktree.remove(flow.root, flow.state.directory, key, flow.cfg["quality"]["build_directories"])
-            if kept:
-                print("\n".join([f"Kept {worktree.location(flow.root, key)}.",
-                                 "Verrun did not write these, so it does not delete them:",
-                                 *("  " + name for name in kept),
-                                 "Move or restore them, then run the command again."]))
-                return 1
-            print(f"{key} has no IDE worktree now. The candidate and its approvals are unchanged.")
-            return 0
-    except (VerrunError, OSError, subprocess.SubprocessError) as error:
-        print(f"[VERRUN] IDE worktree · not removed: {error}", file=sys.stderr)
-        return 1
-    if "baseline" not in flow.data:
-        print(f"{key} has no approved starting point yet, so there is nothing to show.")
-        return 1
-    shown = mirror(flow, screen, always=True, announce=False)
-    if not shown:
-        print(f"Nothing was created. {views.command(flow, 'status')} shows whether the task needs a new "
-              "baseline first.")
-        return 1
-    files = len(flow.data["edits"]) - len([name for name in shown["foreign"] if name in flow.data["edits"]])
-    print(f"{key} · IDE worktree" + (", created now" if shown["created"] else "") + f"\n  {ui.path(shown['path'])}")
-    if current(shown):
-        print(f"  Its local changes are the candidate: {files} file(s). The candidate itself is in the task "
-              "state; nothing is read back from this folder.")
-    viewer = screen.options["diff_viewer"]
-    if args.open and viewer in {"intellij", "vscode"}:
-        print(f"Opened it in {VIEWERS[viewer]}." if screen.open_project(viewer, shown["path"])
-              else f"Could not start {VIEWERS[viewer]}. Open the folder yourself.")
-    elif args.open:
-        print(f"Open the folder in your editor, or choose one with {cli()} config diff-viewer intellij|vscode.")
-    head = worktree.proposal_head(shown["path"], flow.data["baseline"]["commit"]) if shown["moved"] else None
-    print("\n".join(views.worktree_lines(flow, shown["path"], head)))
-    print(f"Remove it with {views.command(flow, 'worktree', '--remove')}")
-    return 0
 
 
 STOPPED = 2  # the exit code of an automatic run that stopped for a person; 0 is a commit, 1 a failed command
@@ -1498,6 +1232,159 @@ def onboarding_step(label, action):
         return 130
 
 
+@dataclass(frozen=True)
+class _Invocation:
+    """The original terminal command and the calls shared across its chained steps."""
+    typed: str
+    session: list
+    direct: bool
+    chained: bool
+    carried: Auto | None
+
+
+def register_request(root, cfg, local, screen, args, invocation):
+    """Register new and imported requests before deciding whether to start refinement."""
+    command, auto = args.command, args.automatic_run
+    if command == "new" and auto and not auto.person and not unattended_execution_available():
+        progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
+                     "No task registered. Run new --auto in an interactive terminal.")
+        return STOPPED
+    if command == "new" and args.describe:
+        described = describe_request(root, cfg, args, auto, invocation.typed)
+        if isinstance(described, int):
+            return described
+        args.description = described
+    text = args.description if command == "new" else args.file.read_text()
+    priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
+    key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake",
+                            requires_source=args.requires_source)
+    progress.say(f"[VERRUN] {key} · registered" if created else duplicate_text(cfg, local, key, text))
+    cfg["tasks"].clear()
+    load_tasks(root, cfg)
+    task = cfg["tasks"][key]
+    flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
+    differs = (command == "new" and not created and flow.data["stage"] == "BACKLOG"
+               and not same_request(task, text, args.kind, args.depends_on, args.requires_source))
+    if differs:
+        progress.say("\n".join(other_request_lines(flow, task, text, args.kind, args.depends_on, auto)))
+        if auto:
+            return STOPPED
+    if auto and not flow.providers.subscription:
+        setup_required(SUBSCRIPTION_REASON, invocation.typed)
+        return STOPPED
+    if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
+        if flow.data["stage"] in CLOSED:
+            progress.say(f"[VERRUN] Automatic run not started: {key} is {flow.data['stage'].lower()}. "
+                         "A new task needs a different first line.")
+            return STOPPED
+        progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
+                     f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
+        return STOPPED
+    if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
+            auto or (interactive_enabled(cfg, args) and at_terminal())):
+        _subject[:] = [(root, cfg, task, args)]
+        return start(root, cfg, flow, screen, args, invocation.session, invocation.typed, auto)
+    step = views.next_step(flow)
+    print(ui.panel("\n".join([ui.heading("Next:") + " " + step["text"], *(ui.next_command(line) for line in step["commands"])]),
+                   rules_only=True))
+    return 0
+
+
+def suggest_command(root, cfg, local, args, invocation, interactive):
+    scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
+    subscription, claude = permissions(cfg, args)
+    reason = (SUBSCRIPTION_REASON if not subscription and profile(cfg, suggest.ROLE)["provider"] != "local" else
+              claude_reason([suggest.ROLE]) if not claude and profile(cfg, suggest.ROLE)["provider"] == "claude"
+              else None)
+    if not args.json:
+        print(ui.header("suggest", root), flush=True)
+    if reason:
+        if args.json:
+            emit({"type": args.type, "path": scope[0], "failure": reason, "calls": 0,
+                  "suggestions": [], "dropped": [], "next": f"{cli()} setup"})
+        else:
+            with contextlib.redirect_stdout(ui.progress_stream()):
+                setup_required(reason, invocation.typed)
+            print(ui.footer("warn", "Suggest incomplete", "Setup required", rule=True))
+        return STOPPED
+    # With --json standard output is the one document: what a call says while it runs goes to standard error.
+    with contextlib.redirect_stdout(ui.progress_stream(args.json)):
+        found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
+                               args.type, scope)
+    choices = suggest.menu(found, args.limit or suggest.SHOWN)
+    if args.json:
+        emit(found if args.limit is None else {**found, "suggestions": choices.shown})
+        return 1 if found["failure"] else 0
+    choose = interactive and not ui.in_ci() and interactive_enabled(cfg, args)
+    print(ui.panel(suggest.text(found, choosing=choose, choices=choices), "Suggestions", rules_only=True))
+    if found["failure"] or not choose or not choices.shown:
+        return 1 if found["failure"] else 0
+    selected = onboarding_step("Suggest", lambda: suggest.choose(choices.shown, input))
+    if isinstance(selected, int):
+        return selected
+    item, automatic = selected
+    # The checked request is one positional argument. Even a leading option stays task text.
+    flags = [flag for flag, value in (("--subscription-only", args.subscription_only),
+                                      ("--authorize-claude", args.authorize_claude), ("--auto", automatic)) if value]
+    return main(["new", *flags, "--", item["kind"], item["request"]], root,
+                session=invocation.session, chained=True)
+
+
+def run_all(root, cfg, local, args, typed):
+    """Run eligible tasks in priority order, stopping at the first incomplete task."""
+    pending = sorted(((key, task) for key, task in cfg["tasks"].items()
+                      if not args.priority or task.get("priority", "P2") == args.priority),
+                     key=lambda pair: (pair[1].get("priority", "P2"), pair[0]))
+    stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
+              for key, task in cfg["tasks"].items()}
+    completed = {key for key, stage in stages.items() if stage == "COMPLETED"}
+    pending = [(key, task) for key, task in pending if stages[key] not in CLOSED]
+    if args.dry_run:
+        for key, task in pending:
+            stage = State(safe_path(local, task["id"]), task).data["stage"]
+            waiting = set(task.get("dependencies", [])) - completed
+            sources = task.get("requires_source", [])
+            progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
+                         + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else "")
+                         + (f" · requires source from {', '.join(sources)}" if sources else ""))
+        return 0
+    if pending and not unattended_execution_available(args.isolated):
+        progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
+                     "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
+        return STOPPED
+    while pending:
+        eligible = next(((key, task) for key, task in pending
+                         if set(task.get("dependencies", [])) <= completed), None)
+        require(eligible is not None, "Batch has unmet dependencies")
+        key, task = eligible
+        pending.remove(eligible)
+        progress.say(f"[VERRUN] Batch · {key}")
+        flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
+                 if getattr(args, opt.replace("-", "_"), False)]
+        if args.pipeline:
+            flags += ["--pipeline", args.pipeline]
+        if args.isolated:
+            # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
+            stage = State(safe_path(local, task["id"]), task).data["stage"]
+            if stage in INTERRUPTED:
+                progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
+                return STOPPED
+            require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
+            executor = IsolatedExecution()
+            try:
+                auto = Auto(typed, executor=executor)
+                result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
+            finally:
+                executor.cleanup()
+        else:
+            result = main(["run", key, "--non-interactive", *flags], root)
+        if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
+            progress.say(f"[VERRUN] Batch stopped at {key}")
+            return result or 1
+        completed.add(key)
+    return 0
+
+
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
     """Run one command with colour and air on for its duration (they apply on an interactive terminal only).
     The setting of the caller is restored when the command ends, so a chained command nests correctly."""
@@ -1625,54 +1512,13 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False) or "NO_COLOR" in os.environ)
     local = safe_path(root, cfg["verrun"]["local_directory"])
+    invocation = _Invocation(typed=typed, session=session, direct=direct, chained=chained, carried=carried)
     if command == "findings":
         from . import findings
         emit(findings.run(root, cfg, local, args))
         return 0
-    if command == "new" and auto and not auto.person and not unattended_execution_available():
-        progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
-                     "No task registered. Run new --auto in an interactive terminal.")
-        return STOPPED
-    if command == "new" and args.describe:
-        described = describe_request(root, cfg, args, auto, typed)
-        if isinstance(described, int):
-            return described
-        args.description = described
     if command in {"new", "intake"}:
-        text = args.description if command == "new" else args.file.read_text()
-        priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
-        key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake",
-                                requires_source=args.requires_source)
-        progress.say(f"[VERRUN] {key} · registered" if created else duplicate_text(cfg, local, key, text))
-        cfg["tasks"].clear()
-        load_tasks(root, cfg)
-        task = cfg["tasks"][key]
-        flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
-        differs = (command == "new" and not created and flow.data["stage"] == "BACKLOG"
-                   and not same_request(task, text, args.kind, args.depends_on, args.requires_source))
-        if differs:
-            progress.say("\n".join(other_request_lines(flow, task, text, args.kind, args.depends_on, auto)))
-            if auto:
-                return STOPPED
-        if auto and not flow.providers.subscription:
-            setup_required(SUBSCRIPTION_REASON, typed)
-            return STOPPED
-        if auto and not (command == "new" and flow.data["stage"] == "BACKLOG"):
-            if flow.data["stage"] in CLOSED:
-                progress.say(f"[VERRUN] Automatic run not started: {key} is {flow.data['stage'].lower()}. "
-                             "A new task needs a different first line.")
-                return STOPPED
-            progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
-                         f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
-            return STOPPED
-        if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
-                auto or (interactive_enabled(cfg, args) and at_terminal())):
-            _subject[:] = [(root, cfg, task, args)]
-            return start(root, cfg, flow, screen, args, session, typed, auto)
-        step = views.next_step(flow)
-        print(ui.panel("\n".join([ui.heading("Next:") + " " + step["text"], *(ui.next_command(line) for line in step["commands"])]),
-                       rules_only=True))
-        return 0
+        return register_request(root, cfg, local, screen, args, invocation)
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
         verdict = ready(found)
@@ -1686,42 +1532,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(found) if args.json else print(ui.panel(check.text(found), "Check summary", rules_only=True))
         return 0 if found["passed"] else 1
     if command == "suggest":
-        scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
-        subscription, claude = permissions(cfg, args)
-        reason = (SUBSCRIPTION_REASON if not subscription and profile(cfg, suggest.ROLE)["provider"] != "local" else
-                  claude_reason([suggest.ROLE]) if not claude and profile(cfg, suggest.ROLE)["provider"] == "claude"
-                  else None)
-        if not args.json:
-            print(ui.header("suggest", root), flush=True)
-        if reason:
-            if args.json:
-                emit({"type": args.type, "path": scope[0], "failure": reason, "calls": 0,
-                      "suggestions": [], "dropped": [], "next": f"{cli()} setup"})
-            else:
-                with contextlib.redirect_stdout(ui.progress_stream()):
-                    setup_required(reason, typed)
-                print(ui.footer("warn", "Suggest incomplete", "Setup required", rule=True))
-            return STOPPED
-        # With --json standard output is the one document: what a call says while it runs goes to standard error.
-        with contextlib.redirect_stdout(ui.progress_stream(args.json)):
-            found = suggest.search(root, cfg, local, Providers(cfg, subscription=subscription, claude=claude),
-                                   args.type, scope)
-        choices = suggest.menu(found, args.limit or suggest.SHOWN)
-        if args.json:
-            emit(found if args.limit is None else {**found, "suggestions": choices.shown})
-            return 1 if found["failure"] else 0
-        choose = interactive and not ui.in_ci() and interactive_enabled(cfg, args)
-        print(ui.panel(suggest.text(found, choosing=choose, choices=choices), "Suggestions", rules_only=True))
-        if found["failure"] or not choose or not choices.shown:
-            return 1 if found["failure"] else 0
-        selected = onboarding_step("Suggest", lambda: suggest.choose(choices.shown, input))
-        if isinstance(selected, int):
-            return selected
-        item, automatic = selected
-        # The checked request is one positional argument. Even a leading option stays task text.
-        flags = [flag for flag, value in (("--subscription-only", args.subscription_only),
-                                          ("--authorize-claude", args.authorize_claude), ("--auto", automatic)) if value]
-        return main(["new", *flags, "--", item["kind"], item["request"]], root, session=session, chained=True)
+        return suggest_command(root, cfg, local, args, invocation, interactive)
     if command == "setup":
         code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
                                                      provider=getattr(args, "provider", None)))
@@ -1739,112 +1550,31 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "models":
         return show_models(root, cfg, args)
     if command == "list":
-        entries = views.task_list(root, cfg, local)
-        emit({"tasks": entries}) if args.json else print(ui.panel(views.list_text(entries), "Tasks"))
-        return 0
+        return cli_inspect.list_tasks(root, cfg, local, args)
     if command == "report" and args.stats:
-        result = metrics.stats(local, last=args.last)  # local history only, no network, model or Git
-        emit(result) if args.json else print("\n".join(metrics.stats_lines(result)))
-        return 0
+        return cli_inspect.report_stats(local, args)
     if command == "backlog":
-        backlog = root / ".verrun/BACKLOG.md"  # optional: a project's own list of recommendations
-        if backlog.is_file():
-            screen.markdown(backlog.read_text())
-        print("\n" + ui.panel(views.list_text(list(views.task_list(root, cfg, local))), "Tasks"))
-        return 0
+        return cli_inspect.backlog(root, cfg, local, screen)
     if command == "run-all":
-        pending = sorted(((key, task) for key, task in cfg["tasks"].items()
-                          if not args.priority or task.get("priority", "P2") == args.priority),
-                         key=lambda pair: (pair[1].get("priority", "P2"), pair[0]))
-        stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
-                  for key, task in cfg["tasks"].items()}
-        completed = {key for key, stage in stages.items() if stage == "COMPLETED"}
-        pending = [(key, task) for key, task in pending if stages[key] not in CLOSED]
-        if args.dry_run:
-            for key, task in pending:
-                stage = State(safe_path(local, task["id"]), task).data["stage"]
-                waiting = set(task.get("dependencies", [])) - completed
-                sources = task.get("requires_source", [])
-                progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
-                             + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else "")
-                             + (f" · requires source from {', '.join(sources)}" if sources else ""))
-            return 0
-        if pending and not unattended_execution_available(args.isolated):
-            progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
-                         "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
-            return STOPPED
-        while pending:
-            eligible = next(((key, task) for key, task in pending
-                             if set(task.get("dependencies", [])) <= completed), None)
-            require(eligible is not None, "Batch has unmet dependencies")
-            key, task = eligible
-            pending.remove(eligible)
-            progress.say(f"[VERRUN] Batch · {key}")
-            flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
-                     if getattr(args, opt.replace("-", "_"), False)]
-            if args.pipeline:
-                flags += ["--pipeline", args.pipeline]
-            if args.isolated:
-                # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
-                stage = State(safe_path(local, task["id"]), task).data["stage"]
-                if stage in INTERRUPTED:
-                    progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
-                    return STOPPED
-                require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
-                executor = IsolatedExecution()
-                try:
-                    auto = Auto(typed, executor=executor)
-                    result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
-                finally:
-                    executor.cleanup()
-            else:
-                result = main(["run", key, "--non-interactive", *flags], root)
-            if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
-                progress.say(f"[VERRUN] Batch stopped at {key}")
-                return result or 1
-            completed.add(key)
-        return 0
+        return run_all(root, cfg, local, args, typed)
+
+    return _task_command(root, cfg, local, screen, args, invocation, importing=importing)
+
+
+def _task_command(root, cfg, local, screen, args, invocation, *, importing):
+    """Resolve the task and take the appropriate lock. Re-read state under the lock before any change."""
+    command, auto = args.command, args.automatic_run
 
     def find(name):
         return cfg["tasks"].get(name) or next((t for t in cfg["tasks"].values() if t["id"] == name), None)
 
     if command == "status":
-        if args.task and not find(args.task):
+        selected = find(args.task) if args.task else None
+        if args.task and not selected:
             raise Blocked(f"Unknown task: {args.task}. See {cli()} list.")
         if args.task and not args.json:
-            _subject[:] = [(root, cfg, find(args.task), args)]
-        blocks = []
-        kinds = []
-        order = {entry["id"]: index for index, entry in enumerate(views.task_list(root, cfg, local))}
-        for task in ([find(args.task)] if args.task
-                     else sorted(cfg["tasks"].values(), key=lambda item: order[item["id"]])):
-            flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
-            flow.collect_runs()  # count every finished call, also while a live command waits for an answer
-            info = views.status(flow, look(flow), settled=True)
-            detail = views.technical(flow) if args.verbose or args.json else None
-            blocks.append({**info, "technical": detail} if args.json
-                          else ui.panel(views.status_text(info, detail, colour=ui.enabled()), "Task status", rules_only=True))
-            if not args.json and not args.task:
-                kinds.append(views.openness(flow, info))
-        if args.json:
-            emit({"tasks": blocks})
-        else:
-            if args.task:
-                print("\n\n".join(blocks))
-            else:
-                shown = [text for kind in ("waiting", "open") for text, own in zip(blocks, kinds) if own == kind]
-                if shown:
-                    print("\n\n".join(shown))
-                elif blocks:
-                    print("No open tasks.")
-                else:
-                    print(views.list_text([]))
-                if finished := kinds.count("finished"):
-                    print(("\n" if shown else "") + views.finished_line(finished))
-            section = views.quota_section(local) if not args.task else ""
-            if section:
-                print("\n" + section)
-        return 0
+            _subject[:] = [(root, cfg, selected, args)]
+        return cli_inspect.status(root, cfg, local, args, selected, flow_for=flow_for, emit_json=emit)
     task = find(args.task)
     if not task and command == "show" and re.fullmatch(r"R(?:[1-9]|1[0-2])", args.task):
         backlog = root / ".verrun/BACKLOG.md"
@@ -1858,9 +1588,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         raise Blocked(f"Unknown pipeline: {args.pipeline}")
     directory = safe_path(local, task["id"])
     if command == "report" and args.debug:
-        result = diagnostics.snapshot(directory, task["id"])
-        emit(result) if args.json else print("\n".join(diagnostics.lines(result, interactive=ui.terminal() and not ui.in_ci())))
-        return 0
+        return cli_inspect.debug_report(directory, task, args)
     if command == "report" and args.compare_commit is not None:
         return compare_commit(root, directory, task, args)
     if command == "reverify":
@@ -1883,16 +1611,15 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command in {"show", "diff"} or dry:
         flow = flow_for(root, cfg, task, state, args)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
-    verbose = getattr(args, "verbose", False)
     # A nested refine is never an explicit request to resume an interrupted task. Between steps the
     # owner can pause, cancel or advance it from another terminal, including during a delivery question.
-    expected = "BACKLOG" if chained and command == "refine" else None
-    if command == "run" and carried:
+    expected = "BACKLOG" if invocation.chained and command == "refine" else None
+    if command == "run" and invocation.carried:
         expected = "REFINED"
     if automatic_resume and state.data["stage"] == "BACKLOG":
         # A task that is registered but not refined, or returned there by a new baseline: an automatic resume
         # refines it first, as `new --auto` does, and goes on from the specification.
-        code = refine_first(root, cfg, task, state, args, session, typed, auto)
+        code = refine_first(root, cfg, task, state, args, invocation.session, invocation.typed, auto)
         if code is not None:
             return code
         expected = "REFINED"
@@ -1920,306 +1647,326 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         flow = flow_for(root, cfg, task, state, args)
-        earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
-        if earlier:
-            flow.data["delivery_stops"] = earlier
-        chose_patch = auto and auto.patch_delivery and (command == "refine" or automatic_resume)
-        if (command == "refine" and earlier) or chose_patch:
-            if chose_patch:
-                flow.data["patch_delivery"] = True
-            state.save()
-            (directory / EARLY_STOPS).unlink(missing_ok=True)
-        if command == "report":
-            return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
-        if command == "approve" and args.lessons:
-            require(at_terminal(), "Approving repository lessons requires a human terminal")
-            lesson_review.publish(flow, lambda question: affirmative(terminal_answer(question)) and at_terminal())
-            return 0
-        if auto and flow.data["stage"] == "COMPLETED":
-            return auto_result(flow)
-        show_stage = live_status.reporter(flow, quiet=getattr(args, "json", False))
+        return _locked_command(flow, screen, args, local, invocation, importing=importing)
 
-        def on_stage():
-            mirror(flow, screen)
-            show_stage()
 
-        flow.on_stage = on_stage
-        flow.verbose, flow.session = verbose, session
-        if auto:
-            if auto.person:
-                flow.confirm_scope = confirm_scope
-                flow.scope_budget = auto.budget
-            flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
-            flow.call_limit = auto.budget(flow)
-            if auto.limit is not None:
-                flow.note_limit()
-            flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
-        if command == "close":
-            return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
-        if importing:
-            # A refused import, including a stale baseline, must leave the previous attempt untouched.
-            def confirm_import(sha, diff):
-                print(f"Manual proposal {sha} on {flow.data['baseline']['commit']}", flush=True)
-                print("\n".join(progress.printable(line) for line in diff.splitlines()), flush=True)
-                return affirmative(terminal_answer(
-                    "\nArchive this attempt and check the proposed code? This can run project commands, "
-                    "corrections and independent review. Final approval comes later. [y/N] "))
+def _locked_command(flow, screen, args, local, invocation, *, importing):
+    """Handle reports and imports before enabling the failure handler that records a task stop."""
+    state, command, auto = flow.state, args.command, args.automatic_run
+    earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
+    if earlier:
+        flow.data["delivery_stops"] = earlier
+    chose_patch = auto and auto.patch_delivery and command in {"refine", "resume"}
+    if (command == "refine" and earlier) or chose_patch:
+        if chose_patch:
+            flow.data["patch_delivery"] = True
+        state.save()
+        (state.directory / EARLY_STOPS).unlink(missing_ok=True)
+    if command == "report":
+        return report(flow, screen, args)  # before the handlers below: they note an error as a stop of the task
+    if command == "approve" and args.lessons:
+        require(at_terminal(), "Approving repository lessons requires a human terminal")
+        lesson_review.publish(flow, lambda question: affirmative(terminal_answer(question)) and at_terminal())
+        return 0
+    if auto and flow.data["stage"] == "COMPLETED":
+        return auto_result(flow)
+    show_stage = live_status.reporter(flow, quiet=getattr(args, "json", False))
 
-            try:
-                require(interactive_enabled(cfg, args) and at_terminal(),
-                        "resume --from-commit requires an interactive terminal")
-                if not flow.providers.subscription:
-                    setup_required(SUBSCRIPTION_REASON, typed)
-                    return 1
-                flow.choose_provider(args.provider, args.model)
-                if not flow.adopt(args.from_commit, confirm_import):
-                    print("Manual proposal declined. The current attempt is unchanged.")
-                    return 1
-            except KeyboardInterrupt:
-                return 130
-            except (VerrunError, OSError, subprocess.SubprocessError) as error:
-                print(f"{ui.error_tag()} Cannot import this commit. {error}", file=sys.stderr)
-                return 1
+    def on_stage():
+        mirror(flow, screen)
+        show_stage()
+
+    flow.on_stage = on_stage
+    flow.verbose, flow.session = getattr(args, "verbose", False), invocation.session
+    if auto:
+        if auto.person:
+            flow.confirm_scope = confirm_scope
+            flow.scope_budget = auto.budget
+        flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
+        flow.call_limit = auto.budget(flow)
+        if auto.limit is not None:
+            flow.note_limit()
+        flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
+    if command == "close":
+        return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED
+    if importing:
+        # A refused import, including a stale baseline, must leave the previous attempt untouched.
+        def confirm_import(sha, diff):
+            print(f"Manual proposal {sha} on {flow.data['baseline']['commit']}", flush=True)
+            print("\n".join(progress.printable(line) for line in diff.splitlines()), flush=True)
+            return affirmative(terminal_answer(
+                "\nArchive this attempt and check the proposed code? This can run project commands, "
+                "corrections and independent review. Final approval comes later. [y/N] "))
+
         try:
-            if command in {"pause", "cancel"}:
-                # Before the identity check: stopping a task approves nothing, so it never needs a new
-                # baseline first. A change in the source is still found when the task is taken up again.
-                if flow.data["stage"] == "COMPLETED":
-                    raise Blocked("Task already completed")
-                state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
-                describe(flow)
-                return 0
-            if command == "approve" and args.baseline:
-                if not flow.data.get("stale"):
-                    try:
-                        flow.prepare()
-                    except Blocked:
-                        if not flow.data.get("stale"):
-                            raise
-                stale = bool(flow.data.get("stale"))  # read before the approval clears it
-                if stale:
-                    keep_title(flow)  # before the approval can send the task back, so both are saved in one write
-                if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
-                    if stale and flow.data["stage"] == "BACKLOG":
-                        sent_back(flow)
-                    return 1
-                if stale and not auto:
-                    flow.note_intervention("person_correction", "A new baseline was approved for a changed source")
-                describe(flow)
-                return 0
-            if command == "refine" and "baseline" not in flow.data:
-                # Sent back after a checkpoint was saved: it belongs to the baseline that is gone.
-                flow.data.pop("pending_refinement", None)
-            if (command == "refine" and flow.data["approvals"] and flow.data["stage"] != "COMPLETED"
-                    and not flow.data.get("stale") and drifted(flow)):
-                # Drift that nothing has recorded yet, for instance one that only status has seen: the refinement
-                # starts again, as it does for recorded drift below. Any other stop is left to prepare().
-                restart_refinement(flow)
-            if command == "refine" and not flow.data["approvals"]:
-                # Nothing approved yet, so drift only means: start the refinement again.
-                try:
-                    flow.prepare()
-                except Blocked:
-                    if not flow.data.get("stale"):
-                        raise
-                    restart_refinement(flow)
-            flow.prepare()
-            if getattr(args, "recheck", False) and (refusal := flow.recheck_refusal()):
-                # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
-                print(f"[VERRUN] {refusal}", file=sys.stderr)
-                return 1
-            if flow.data.get("pending_scope"):
-                if command == "approve" and not args.baseline:
-                    if not scope_requests.approve(flow, confirm_scope):
-                        return 1
-                    print(f"Scope approved. Continue with {views.command(flow, 'resume', '--auto')}")
-                    return 0
-                print(f"Additional scope requires {views.command(flow, 'approve')} before resuming.")
-                return STOPPED if auto else 1
-            if command == "approve":
-                if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
-                                         screen=screen):
-                    return 1
-                describe(flow)
-                not_committed(flow)
-                return 0
+            require(interactive_enabled(flow.cfg, args) and at_terminal(),
+                    "resume --from-commit requires an interactive terminal")
             if not flow.providers.subscription:
-                setup_required(SUBSCRIPTION_REASON, typed)
-                return STOPPED if auto else 0
-            if command in {"run", "resume"}:
-                try:
-                    choice = flow.choose_provider(args.provider, args.model)
-                except Blocked as error:
-                    # A refused switch changes nothing: the task stays at its checkpoint with its approvals.
-                    print(f"{ui.error_tag()} {error}", file=sys.stderr)
-                    return 1
-                # Naming Claude in this command is the owner's explicit choice of that account for it. A
-                # provider remembered from an earlier command is not: a consent taken back stays taken back.
-                if args.provider == "claude":
-                    flow.providers.claude = True
-            if not auto and flow.data["stage"] == "COMPLETED":
-                describe(flow, verbose=verbose)
-                return 0
-            for dependency in task.get("dependencies", []):
-                prior = cfg["tasks"].get(dependency)
-                require(prior and State(safe_path(local, prior["id"]), prior).data["stage"] == "COMPLETED",
-                        f"Dependency {dependency} is not complete")
-            if auto and isinstance(flow.quality, Quality):
-                if not auto.allow_builds(flow):
-                    return STOPPED
-                flow.build_terminal = at_terminal
-            if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
-                was = flow.data["stage"]
-                extra = None
-                if command == "resume" and not auto and not getattr(args, "recheck", False):
-                    attended = interactive_enabled(cfg, args) and at_terminal()
-                    extra = flow.resume_review(lambda review: attended and confirm_correction(review))
-                    if extra is False:
-                        progress.say("[VERRUN] No extra correction approved. The review checkpoint is saved.")
-                        return 1
-                if extra is None:
-                    state.move(flow.data["resume_stage"], "Explicit resume")
-                # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
-                if not auto:
-                    flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
-            if getattr(args, "recheck", False):
-                flow.recheck()
-                if not auto:  # the engine's own auto_recheck never comes through here
-                    flow.note_intervention("person_correction", "--recheck asked for the build checks again")
-            if command == "refine" and "refinement" not in flow.data and not before_first_call(
-                    flow, root, cfg, local, args):
-                return STOPPED if auto else 1
-            if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
-                show_stage()
-                flow.refine(getattr(args, "provider", None), args.pipeline)
-                if auto:
-                    flow.call_limit = auto.budget(flow)
-                    progress.say(f"[VERRUN] {flow.pipeline} · up to {flow.call_limit} model calls for this task")
-                if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says
-                    if not (chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
-                        describe(flow, verbose=verbose)
-                    return 0
-            if command in {"plan", "review-plan"} and not flow.planned():
-                # A wrong command is not a reason to stop the task: say what to run instead.
-                print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
-                      f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
+                setup_required(SUBSCRIPTION_REASON, invocation.typed)
                 return 1
-            interactive = interactive_enabled(cfg, args)
-            if auto:
-                # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
-                interactive = True
-                if direct:
-                    print(automatic_intro(typed), flush=True)
-                unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
-                           + views.command(flow, "refine", live=True)
-                           or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
-                           and f"the refinement says {flow.data['refinement']['outcome']}, not ready"
-                           or "baseline" in flow.data["approvals"] and flow.data.get("model_calls") is None
-                           and "its scope was approved before model calls were counted, so no limit can be kept")
-                if unready:
-                    describe(flow, verbose=verbose)
-                    progress.say_panel(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.", panel="Summary")
-                    return STOPPED
-                flow.more_calls = auto.more(flow)
-                flow.extra_allowed = lambda calls: auto.allows(flow, calls)
-            elif interactive:
-                flow.more_calls = ask_for_more(flow)
-            if interactive and (not auto or auto.person) and at_terminal():
-                flow.confirm_revision = confirm_revision
-            if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
-                show_stage()
-                if not interactive:
-                    describe(flow, verbose=verbose)
-                    return 0
-                claude = claude_unauthorized(flow, flow.planned_calls())
-                if claude and (auto or not authorize_claude(flow, claude)):
-                    # Said before the scope is approved, not after two model calls have been spent on the way.
-                    setup_required(claude_reason(claude) + " Nothing was approved.",
-                                   views.command(flow, command, live=True))
-                    return STOPPED if auto else 1
-                if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
-                    return STOPPED if auto else 1
-            else:
-                # A task taken up again: the next model call is checked here, before it is counted.
-                claude = claude_unauthorized(flow, views.models(flow, views.roles_for(flow, flow.data["stage"])))
-                if claude and (auto or not interactive or not authorize_claude(flow, claude)):
-                    setup_required(claude_reason(claude), views.command(flow, command, live=True))
-                    return STOPPED if auto else 1
-            if command in {"plan", "review-plan"} and flow.data["stage"] in {
-                    "TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
-                    "FINAL_REVIEW", "FINAL_APPROVAL_REQUIRED", "COMPLETED"}:
-                describe(flow, verbose=verbose)
-                return 0
-            stop = {"plan": "PLAN_READY", "review-plan": "PLAN_APPROVAL_REQUIRED"}.get(command)
-            if command in {"run", "resume"}:
-                mirror(flow, screen, offer=interactive and not auto)
-            if command != "plan" or flow.data["stage"] in {"BACKLOG", "REFINED", "PLANNING"}:
-                flow.advance(stop=stop)
-            while command in {"run", "resume"} and interactive and flow.data["stage"] in {
-                    "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
-                if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
-                    break
-                if flow.data["stage"] == "COMPLETED":
-                    break  # nothing is left to run, and the stage hook would write a worktree the commit just removed
-                flow.advance()
-            # The status view refreshes the run list in memory. Lesson publication checks the exact
-            # task state saved with the commit, including its original run list.
-            saved_runs = flow.data["runs"]
-            flow.collect_runs()
-            describe(flow, verbose=verbose)
-            if flow.data["stage"] == "COMPLETED" and worktree.exists(root, state.directory, task["id"]):
-                print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
-            if auto:
-                flow.data["runs"] = saved_runs
-                code = auto_result(flow, interactive=auto.person)
-                not_committed(flow)
-                return code
-            not_committed(flow)
-            return 0
+            flow.choose_provider(args.provider, args.model)
+            if not flow.adopt(args.from_commit, confirm_import):
+                print("Manual proposal declined. The current attempt is unchanged.")
+                return 1
         except KeyboardInterrupt:
-            flow.providers.cancel.set()
-            if flow.data["stage"] != "COMPLETED":
-                # An approved task stays approved: only the commit or the cleanup after it was interrupted.
-                state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
-            describe(flow)
             return 130
-        except (Blocked, ProcessFailure) as error:
-            # A refused approval leaves the task where it was; drift found by prepare() is already recorded.
-            stopped = command != "approve" and not isinstance(error, SourceRequired) and flow.data["stage"] not in {
-                "COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
-            if stopped:
-                # A model call the owner has not said yes to is a pause, not a fault: resume asks again.
-                stop_stage = ("PAUSED" if isinstance(error, Unauthorized) else
-                              "FAILED" if isinstance(error, ProcessFailure) and
-                              error.kind in {"process_error", "timeout"} else "BLOCKED")
-                if flow.data["stage"] != stop_stage or not flow.data["events"]:
-                    state.move(stop_stage, str(error))
-            else:
-                print(f"{ui.error_tag()} {error}", file=sys.stderr)
-            if isinstance(error, ProcessFailure) and error.kind == "quota":
-                lifts = getattr(error, "resets_at", None)
-                progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
-                             + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
-                             + ". The checkpoint is saved and nothing switches to paid usage.")
-            if stopped:
-                # Why it stopped and the exact command that continues it. Never let this hide the error.
-                try:
-                    flow.collect_runs()
-                    describe(flow)
-                    if signed_out(error):
-                        sign_in_required(flow, signed_out(error))
-                    if isinstance(error, LimitReached):
-                        limit_reached(flow, error)
-                except (VerrunError, KeyError, OSError):
-                    pass
-            if auto and flow.data["stage"] != "FAILED":
-                progress.say_panel(f"\n[VERRUN] Automatic run stopped for you: {error}", panel="Summary")
-                return STOPPED
+        except (VerrunError, OSError, subprocess.SubprocessError) as error:
+            print(f"{ui.error_tag()} Cannot import this commit. {error}", file=sys.stderr)
             return 1
-        finally:
-            if state.file.exists():
+    try:
+        return _execute_locked(flow, screen, args, local, show_stage, invocation)
+    except KeyboardInterrupt:
+        flow.providers.cancel.set()
+        if flow.data["stage"] != "COMPLETED":
+            # An approved task stays approved: only the commit or the cleanup after it was interrupted.
+            state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
+        describe(flow)
+        return 130
+    except (Blocked, ProcessFailure) as error:
+        # A refused approval leaves the task where it was; drift found by prepare() is already recorded.
+        stopped = command != "approve" and not isinstance(error, SourceRequired) and flow.data["stage"] not in {
+            "COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
+        if stopped:
+            # A model call the owner has not said yes to is a pause, not a fault: resume asks again.
+            stop_stage = ("PAUSED" if isinstance(error, Unauthorized) else
+                          "FAILED" if isinstance(error, ProcessFailure) and
+                          error.kind in {"process_error", "timeout"} else "BLOCKED")
+            if flow.data["stage"] != stop_stage or not flow.data["events"]:
+                state.move(stop_stage, str(error))
+        else:
+            print(f"{ui.error_tag()} {error}", file=sys.stderr)
+        if isinstance(error, ProcessFailure) and error.kind == "quota":
+            lifts = getattr(error, "resets_at", None)
+            progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
+                         + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
+                         + ". The checkpoint is saved and nothing switches to paid usage.")
+        if stopped:
+            # Why it stopped and the exact command that continues it. Never let this hide the error.
+            try:
                 flow.collect_runs()
-                state.save()
+                describe(flow)
+                if signed_out(error):
+                    sign_in_required(flow, signed_out(error))
+                if isinstance(error, LimitReached):
+                    limit_reached(flow, error)
+            except (VerrunError, KeyError, OSError):
+                pass
+        if auto and flow.data["stage"] != "FAILED":
+            progress.say_panel(f"\n[VERRUN] Automatic run stopped for you: {error}", panel="Summary")
+            return STOPPED
+        return 1
+    finally:
+        if state.file.exists():
+            flow.collect_runs()
+            state.save()
+
+
+def _execute_locked(flow, screen, args, local, show_stage, invocation):
+    """Handle the command with the fresh, locked state. The caller records failures and saves on exit."""
+    root, cfg, task, state = flow.root, flow.cfg, flow.task, flow.state
+    command, auto, verbose = args.command, args.automatic_run, flow.verbose
+    if command in {"pause", "cancel"}:
+        # Before the identity check: stopping a task approves nothing, so it never needs a new
+        # baseline first. A change in the source is still found when the task is taken up again.
+        if flow.data["stage"] == "COMPLETED":
+            raise Blocked("Task already completed")
+        state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
+        describe(flow)
+        return 0
+    if command == "approve" and args.baseline:
+        if not flow.data.get("stale"):
+            try:
+                flow.prepare()
+            except Blocked:
+                if not flow.data.get("stale"):
+                    raise
+        stale = bool(flow.data.get("stale"))  # read before the approval clears it
+        if stale:
+            keep_title(flow)  # before the approval can send the task back, so both are saved in one write
+        if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
+            if stale and flow.data["stage"] == "BACKLOG":
+                sent_back(flow)
+            return 1
+        if stale and not auto:
+            flow.note_intervention("person_correction", "A new baseline was approved for a changed source")
+        describe(flow)
+        return 0
+    if command == "refine" and "baseline" not in flow.data:
+        # Sent back after a checkpoint was saved: it belongs to the baseline that is gone.
+        flow.data.pop("pending_refinement", None)
+    if (command == "refine" and flow.data["approvals"] and flow.data["stage"] != "COMPLETED"
+            and not flow.data.get("stale") and drifted(flow)):
+        # Drift that nothing has recorded yet, for instance one that only status has seen: the refinement
+        # starts again, as it does for recorded drift below. Any other stop is left to prepare().
+        restart_refinement(flow)
+    if command == "refine" and not flow.data["approvals"]:
+        # Nothing approved yet, so drift only means: start the refinement again.
+        try:
+            flow.prepare()
+        except Blocked:
+            if not flow.data.get("stale"):
+                raise
+            restart_refinement(flow)
+    flow.prepare()
+    if getattr(args, "recheck", False) and (refusal := flow.recheck_refusal()):
+        # A refused flag changes nothing: the task stays where it is, with its budget and approvals.
+        print(f"[VERRUN] {refusal}", file=sys.stderr)
+        return 1
+    if flow.data.get("pending_scope"):
+        if command == "approve" and not args.baseline:
+            if not scope_requests.approve(flow, confirm_scope):
+                return 1
+            print(f"Scope approved. Continue with {views.command(flow, 'resume', '--auto')}")
+            return 0
+        print(f"Additional scope requires {views.command(flow, 'approve')} before resuming.")
+        return STOPPED if auto else 1
+    if command == "approve":
+        if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
+                                 screen=screen):
+            return 1
+        describe(flow)
+        not_committed(flow)
+        return 0
+    if not flow.providers.subscription:
+        setup_required(SUBSCRIPTION_REASON, invocation.typed)
+        return STOPPED if auto else 0
+    if command in {"run", "resume"}:
+        try:
+            choice = flow.choose_provider(args.provider, args.model)
+        except Blocked as error:
+            # A refused switch changes nothing: the task stays at its checkpoint with its approvals.
+            print(f"{ui.error_tag()} {error}", file=sys.stderr)
+            return 1
+        # Naming Claude in this command is the owner's explicit choice of that account for it. A
+        # provider remembered from an earlier command is not: a consent taken back stays taken back.
+        if args.provider == "claude":
+            flow.providers.claude = True
+    if not auto and flow.data["stage"] == "COMPLETED":
+        describe(flow, verbose=verbose)
+        return 0
+    for dependency in task.get("dependencies", []):
+        prior = cfg["tasks"].get(dependency)
+        require(prior and State(safe_path(local, prior["id"]), prior).data["stage"] == "COMPLETED",
+                f"Dependency {dependency} is not complete")
+    if auto and isinstance(flow.quality, Quality):
+        if not auto.allow_builds(flow):
+            return STOPPED
+        flow.build_terminal = at_terminal
+    if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
+        was = flow.data["stage"]
+        extra = None
+        if command == "resume" and not auto and not getattr(args, "recheck", False):
+            attended = interactive_enabled(cfg, args) and at_terminal()
+            extra = flow.resume_review(lambda review: attended and confirm_correction(review))
+            if extra is False:
+                progress.say("[VERRUN] No extra correction approved. The review checkpoint is saved.")
+                return 1
+        if extra is None:
+            state.move(flow.data["resume_stage"], "Explicit resume")
+        # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
+        if not auto:
+            flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
+    if getattr(args, "recheck", False):
+        flow.recheck()
+        if not auto:  # the engine's own auto_recheck never comes through here
+            flow.note_intervention("person_correction", "--recheck asked for the build checks again")
+    if command == "refine" and "refinement" not in flow.data and not before_first_call(
+            flow, root, cfg, local, args):
+        return STOPPED if auto else 1
+    if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
+        show_stage()
+        flow.refine(getattr(args, "provider", None), args.pipeline)
+        if auto:
+            flow.call_limit = auto.budget(flow)
+            progress.say(f"[VERRUN] {flow.pipeline} · up to {flow.call_limit} model calls for this task")
+        if not (command == "resume" and auto):  # an automatic run goes on, and stops where Auto says
+            if not (invocation.chained and flow.data.get("refinement", {}).get("outcome") == "ready"):
+                describe(flow, verbose=verbose)
+            return 0
+    return _advance_task(flow, screen, args, show_stage, invocation)
+
+
+def _advance_task(flow, screen, args, show_stage, invocation):
+    """Resolve approvals, run to the requested stop and show the result."""
+    command, auto, verbose = args.command, args.automatic_run, flow.verbose
+    cfg = flow.cfg
+    if command in {"plan", "review-plan"} and not flow.planned():
+        # A wrong command is not a reason to stop the task: say what to run instead.
+        print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
+              f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
+        return 1
+    interactive = interactive_enabled(cfg, args)
+    if auto:
+        # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
+        interactive = True
+        if invocation.direct:
+            print(automatic_intro(invocation.typed), flush=True)
+        unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
+                   + views.command(flow, "refine", live=True)
+                   or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
+                   and f"the refinement says {flow.data['refinement']['outcome']}, not ready"
+                   or "baseline" in flow.data["approvals"] and flow.data.get("model_calls") is None
+                   and "its scope was approved before model calls were counted, so no limit can be kept")
+        if unready:
+            describe(flow, verbose=verbose)
+            progress.say_panel(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.", panel="Summary")
+            return STOPPED
+        flow.more_calls = auto.more(flow)
+        flow.extra_allowed = lambda calls: auto.allows(flow, calls)
+    elif interactive:
+        flow.more_calls = ask_for_more(flow)
+    if interactive and (not auto or auto.person) and at_terminal():
+        flow.confirm_revision = confirm_revision
+    if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
+        show_stage()
+        if not interactive:
+            describe(flow, verbose=verbose)
+            return 0
+        claude = claude_unauthorized(flow, flow.planned_calls())
+        if claude and (auto or not authorize_claude(flow, claude)):
+            # Said before the scope is approved, not after two model calls have been spent on the way.
+            setup_required(claude_reason(claude) + " Nothing was approved.",
+                           views.command(flow, command, live=True))
+            return STOPPED if auto else 1
+        if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
+            return STOPPED if auto else 1
+    else:
+        # A task taken up again: the next model call is checked here, before it is counted.
+        claude = claude_unauthorized(flow, views.models(flow, views.roles_for(flow, flow.data["stage"])))
+        if claude and (auto or not interactive or not authorize_claude(flow, claude)):
+            setup_required(claude_reason(claude), views.command(flow, command, live=True))
+            return STOPPED if auto else 1
+    if command in {"plan", "review-plan"} and flow.data["stage"] in {
+            "TEST_IMPLEMENTATION", "RED_VERIFICATION", "IMPLEMENTATION", "GREEN_VERIFICATION",
+            "FINAL_REVIEW", "FINAL_APPROVAL_REQUIRED", "COMPLETED"}:
+        describe(flow, verbose=verbose)
+        return 0
+    stop = {"plan": "PLAN_READY", "review-plan": "PLAN_APPROVAL_REQUIRED"}.get(command)
+    if command in {"run", "resume"}:
+        mirror(flow, screen, offer=interactive and not auto)
+    if command != "plan" or flow.data["stage"] in {"BACKLOG", "REFINED", "PLANNING"}:
+        flow.advance(stop=stop)
+    while command in {"run", "resume"} and interactive and flow.data["stage"] in {
+            "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
+        if not approval_boundary(flow, verbose=verbose, screen=screen, auto=auto):
+            break
+        if flow.data["stage"] == "COMPLETED":
+            break  # nothing is left to run, and the stage hook would write a worktree the commit just removed
+        flow.advance()
+    # The status view refreshes the run list in memory. Lesson publication checks the exact
+    # task state saved with the commit, including its original run list.
+    saved_runs = flow.data["runs"]
+    flow.collect_runs()
+    describe(flow, verbose=verbose)
+    if flow.data["stage"] == "COMPLETED" and worktree.exists(flow.root, flow.state.directory, flow.task["id"]):
+        print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
+    if auto:
+        flow.data["runs"] = saved_runs
+        code = auto_result(flow, interactive=auto.person)
+        not_committed(flow)
+        return code
+    not_committed(flow)
+    return 0
 
 
 def run():

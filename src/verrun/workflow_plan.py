@@ -1,10 +1,10 @@
 """PlanRound for the task workflow."""
 from . import openapi
-from .core import Blocked, require
+from .call_budget import Unauthorized
+from .core import Blocked, derived_owner, require
+from .corrections import NO_CORRECTION
 from .intake import unapproved_modified_files, unapproved_new_files, changed_existing_test_lines, plan_file_conflicts
-from .core import derived_owner
-from .rules import shown_finding
-from .rules import blocking_findings
+from .rules import blocking_findings, shown_finding
 from .workflow_context import REREVIEW_EARLIER
 
 TEST_LINES_RULE = ("The test writer only adds lines to existing test files and keeps every existing test line "
@@ -124,3 +124,70 @@ class PlanRound:
         self.data["reviews"].pop("rereview", None)
         self.data.pop("plan_review_round", None)
         self.data.pop(REREVIEW_EARLIER, None)
+
+    def review_plan(self):
+        round_name = self.data["review_round"]
+        reviews = self.reviews(round_name)
+        if all(r["verdict"] == "APPROVED" for r in reviews.values()):
+            if round_name == "review":
+                self.data["plan_review_round"] = round_name
+            count = "Both" if len(reviews) == 2 else f"All {len(reviews)}"
+            self.state.move("PLAN_APPROVAL_REQUIRED", f"{count} independent reviews approve the current plan")
+        else:
+            self.stop_outside_scope([item for review in reviews.values() for item in blocking_findings(review)],
+                                    "plan review")
+            self.stop_for_decisions(reviews)
+            at_limit = self.data["plan_revisions"] >= 1 + self.cfg["verrun"]["max_correction_iterations"]
+            if not at_limit:
+                self.stop_on_contradiction(reviews)
+            self.data["consolidation_from"] = round_name
+            found = [item for review in reviews.values() for item in review.get("findings") or []]
+            if at_limit:
+                self.say_findings(found, NO_CORRECTION)
+            else:
+                self.say_findings(found, "the orchestrator revises the plan", "consolidate", "orchestrator")
+            self.state.move("CHANGES_REQUIRED", "Reconcile independent findings into the revised plan")
+
+    def revise_plan(self):
+        # Before the revision limit: a finding no writer may fix is the owner's to settle, not a limit stop.
+        reviews = self.current_reviews(self.data["consolidation_from"])
+        self.stop_outside_scope([item for review in reviews.values() for item in blocking_findings(review)],
+                                "plan review")
+        # Findings only the owner can settle also come before the limit: no revision can resolve them.
+        self.stop_for_decisions(reviews)
+        require(self.data["plan_revisions"] < 1 + self.cfg["verrun"]["max_correction_iterations"],
+                "Plan revision limit reached")
+        require(set(reviews) == set(self.review_roles()), "Missing independent reports for consolidation")
+        self.stop_on_contradiction(reviews)
+        context = self.consolidation_context({role: self.correction_reason(reviews[role], notes=True)
+                                              for role in self.review_roles()})
+        wanting = [role for role in self.review_roles() if reviews[role]["verdict"] != "APPROVED"]
+        earlier = self.previous_review_inputs(reviews)
+        context = {**context, **self.route_context(), **self.plan_files_context()}
+        saved = False
+        revision = self.data["plan_revisions"] + 1
+        ask = revision >= 2 and self.confirm_revision is not None
+        if self.call_limit is not None or ask:
+            # The consolidation (none when it is saved), then one rereview per plan reviewer: all or nothing.
+            binding = {**self.binding(diff=False), "stage": "consolidate"}
+            saved = self.saved_call("consolidate", "orchestrator", self.model_for("orchestrator"), binding,
+                                    (), context)[3]
+        self.keep_round((0 if saved else 1) + len(self.review_roles()))
+        if ask and not saved:
+            # An ordinary extra-call prompt already asks the owner about the revision and its reviews.
+            # Prepaid calls and automatic approvals need an explicit question of their own.
+            extra = (self.beyond_approved([self.call("consolidate", "orchestrator")])[1]
+                     if self.data.get("model_calls") is not None else [])
+            if not extra or (self.auto and self.extra_allowed and self.extra_allowed(len(extra))):
+                if not self.timer.confirm_extra_calls(
+                        lambda: self.confirm_revision(revision, len(self.review_roles()))):
+                    raise Unauthorized(f"Plan revision {revision} awaits your approval")
+        self.set_plan(self.invoke("consolidate", "orchestrator", context=context, because=(
+            (f"Plan revision {revision} · " if revision >= 2 else "") +
+            f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "
+            "reviewed again")))
+        self.remember_provider("orchestrator")
+        self.data["plan_revisions"] += 1
+        self.data[REREVIEW_EARLIER] = earlier
+        self.data["review_round"] = "rereview"
+        self.state.move("PLAN_READY", "Revised plan requires new independent reviews")

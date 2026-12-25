@@ -1,0 +1,308 @@
+"""Writer and verification stages for an approved task.
+
+Each handler runs one stage. Workflow owns the dispatch and prepares the approved
+test updates before handing over to a writer or a check.
+"""
+import json
+import re
+
+from . import integration_failure, progress, verification_coverage as coverage
+from .call_budget import PENDING_IMPLEMENTATION
+from .cli import cli
+from .core import Blocked, require, sha
+from .quality import red_file_new
+from .workflow_verification import printable
+
+
+class Rejected(Blocked):
+    """The edit contract refused a writer's proposal. Nothing was applied, so the writer can be told why."""
+    proposal = None  # the refused edits, to see whether the writer sends the same again
+
+
+def write_tests(flow):
+    if not flow.task["test_files"]:
+        flow.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
+        return
+    context = {}
+    if flow.planned():
+        strategy = flow.current_reviews(flow.data.get("plan_review_round", "rereview"))["tester"]
+        context["Independent test strategy"] = flow.read_artifact(strategy["artifact"])
+        context.update(flow.plan_notes())
+    correcting = flow.data.get("correction_reason")
+    if correcting:
+        context["What is wrong in your earlier test proposal must be replaced. The specification's acceptance criteria "
+                "decide what the tests must show: correct the defect, and never weaken or drop a check "
+                "of an approved criterion to make the build pass. Correct exactly this"] = correcting
+    if feedback := flow.data.get("red_feedback"):
+        context["Your previous test proposal was rejected. Correct exactly this"] = feedback
+    if dropped := flow.data.get("dropped_tests"):
+        context["Your earlier additions to these existing test files are no longer in the snapshot. Send them "
+                "again, corrected where that is needed"] = "\n".join(dropped.values())
+    if kept := [path for path in flow.task["test_files"] if path in flow.data["edits"] and flow.new_test(path)]:
+        context["Your earlier version of these new test files is in the snapshot. Correct it with small edits "
+                "that name the text to replace, and leave the rest; one edit with an empty before text "
+                "replaces the whole file"] = ", ".join(kept)
+    if flow.data.get(PENDING_IMPLEMENTATION):
+        # Counts only the calls not yet made: this also runs on a retry of the test writer, when the
+        # implementation writer and the reviews are still to come. Nothing starts when they do not all fit.
+        binding = {**flow.binding(diff=bool(correcting or flow.data["edits"])), "stage": "tests"}
+        saved = flow.saved_call("tests", "test_writer", flow.model_for("test_writer"), binding,
+                                flow.task["test_files"], context)[3]
+        flow.keep_limit((0 if saved else 1) + 1 + (2 if flow.security_review() else 1))
+    elif flow.data.get("round_check") == "red" and flow.call_limit is not None:
+        # The round after a refused RED, resumed where its first call is made: a saved test writer answer is
+        # no call. A refusal saves the marker, so a resume with a higher limit checks again.
+        binding = {**flow.binding(diff=bool(correcting or flow.data["edits"])), "stage": "tests"}
+        saved = flow.saved_call("tests", "test_writer", flow.model_for("test_writer"), binding,
+                                flow.task["test_files"], context)[3]
+        flow.keep_round((0 if saved else 1) + (1 if flow.implementation_to_come() else 0)
+                        + flow.final_reviews())
+    flow.data.pop("round_check", None)  # checked once; a later rejected-proposal retry is not a new round
+    try:
+        result = flow.invoke("tests", "test_writer",
+                             flow.task["test_files"], context, edited=bool(correcting or flow.data["edits"]))
+    except Rejected as error:
+        flow.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
+                         proposal=error.proposal)
+        return
+    if previous := flow.progress_tests():
+        proposed = {change["path"]: change["content"] for change in result["changes"]}
+        require(all(path in proposed and sha(proposed[path].encode()) != digest
+                    for path, digest in previous.items()),
+                "Extra review round requires changed regression tests for the new findings")
+    try:
+        if result["changes"] or not flow.updates_may_suffice():
+            flow.apply(result, tests=True)
+            flow.remember_provider("test_writer")
+        flow.require_green_test_syntax()
+        if flow.preserve_route():
+            flow.characterisation_edits()  # an explicitly named suite must be among the edited tests
+    except Blocked as error:
+        flow.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
+                         proposal=result["changes"])
+        return
+    if flow.preserve_route():
+        progress.say("[CHECK] Characterisation tests on the original production code must pass")
+        before = flow.quality_run("green", characterisation=True)
+        require(not any(r.get("missing") or r.get("environment_failure") for r in before),
+                "Characterisation checks need every configured build runtime")
+        if not all(r["passed"] for r in before):
+            flow.stop_when_the_source_fails(before)
+            flow.retry_tests("Characterisation tests must pass on unchanged production code. "
+                             + flow.green_evidence(before), failed=before)
+            return
+        if not flow.preserved_inventory(before):
+            flow.retry_tests("Add a characterisation test that runs in the configured GREEN checks.",
+                             proposal=result["changes"])
+            return
+        flow.data.pop("red_feedback", None)
+        flow.data.pop("dropped_tests", None)
+    flow.remember_writer("tests", result)
+    if correcting and flow.red_route():
+        flow.state.move("RED_VERIFICATION", "Tests corrected by the test writer; they must fail again "
+                                            "without the production changes")
+        return
+    if correcting:
+        flow.data.pop("correction_reason", None)
+        flow.data["tests_first_stale"] = True
+        if pending := flow.data.get(PENDING_IMPLEMENTATION):
+            flow.data["correction_reason"] = pending["reason"]
+            flow.state.move("IMPLEMENTATION", "Tests corrected by the test writer; the implementation "
+                                              "writer corrects the other findings")
+            return
+        flow.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
+        return
+    red = flow.task.get("verification", "red") == "red"
+    if not red and not flow.preserve_route():
+        flow.tests_before_implementation()
+    flow.state.move("RED_VERIFICATION" if red else "IMPLEMENTATION", "Test-only change prepared")
+
+
+def verify_red(flow):
+    records = flow.quality_run("red")
+    require(records, "RED assertion was not demonstrated")
+    require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
+            "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
+    require(not any(r.get("environment_failure") for r in records),
+            "RED could not run: build environment or dependency resolution is blocked; inspect local evidence")
+    if not all(r["passed"] for r in records):
+        record = next(r for r in records if not r["passed"])
+        counted = all(type(record.get(k)) is int for k in ("tests", "failures", "errors"))
+        no_gap = (counted and record.get("exit_code") == 0 and record["tests"] > 0
+                  and record["failures"] == record["errors"] == 0)
+        reason = ("Every test passed before the fix, so the new tests did not reproduce the behavior gap."
+                  if no_gap else
+                  f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'skipped', 'failure_details')})}. "
+                  "Every new test of what the change adds or fixes must fail on an assertion in "
+                  f"{flow.task.get('red_suite')} whose failure message contains {flow.task.get('red_marker')}, "
+                  "and at least one must. A test of behavior that stays may pass. No test may be skipped or end "
+                  "in an error, and every existing test must pass. "
+                  + ("The RED file is new in this task, so every test in it may fail."
+                     if red_file_new(flow.task, flow.data["baseline"]["manifest"]) else
+                     "The RED file exists in the baseline, so at least one of its tests must pass."))
+        # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
+        flow.retry_tests(reason, limit=1 if no_gap else None, failed=records)
+        return
+    flow.data.pop("red_feedback", None)
+    flow.data.pop("dropped_tests", None)
+    flow.lock_red_tests()  # the proof belongs to this exact test text, and GREEN is held to it
+    # What GREEN must show again: each test that failed in the accepted RED.
+    if tests := [item for record in records for item in record.get("red_tests") or []]:
+        flow.data["red_tests"] = tests
+    else:
+        flow.data.pop("red_tests", None)
+    if "set_aside" in flow.data:
+        # Tests corrected after a final review: the implementation is not written again.
+        flow.data["edits"].update(flow.data.pop("set_aside"))
+        flow.data.pop("correction_reason", None)
+        if pending := flow.data.get(PENDING_IMPLEMENTATION):
+            flow.data["correction_reason"] = pending["reason"]
+            flow.state.move("IMPLEMENTATION", "Corrected tests failed before the fix as expected; "
+                                              "the implementation writer corrects the other findings")
+            return
+        flow.state.move("GREEN_VERIFICATION", "Corrected tests failed before the fix as expected; "
+                                              "production changes returned unchanged")
+        return
+    flow.state.move("IMPLEMENTATION", "Expected regression failure verified")
+
+
+def write_implementation(flow):
+    correcting = flow.data.get("correction_reason")
+    role = flow.implementation_role()
+    context = {"Approved test diff and candidate": flow.diff_text(model=True),
+               "Gate or review evidence summary": correcting or json.dumps(flow.data["gates"][-1:]),
+               **flow.plan_notes()}
+    if fact := flow.tests_first_fact():
+        context["New tests on the approved source before implementation (engine fact)"] = fact
+    if correcting and flow.data.get(PENDING_IMPLEMENTATION):
+        context["The test writer has already corrected the tests in this candidate"] = (
+            "The diff above holds the corrected tests: change production or documentation files only. "
+            "If nothing needs to change, return no changes and say why in the report: the checks and the "
+            "final review then decide.")
+    failing = flow.data.get("test_failures") if correcting else None
+    if failing:
+        context["A failing test may itself be wrong"] = (
+            "Never change production to satisfy an incorrect test: behavior the specification does not "
+            "change stays as it is. If a failure above is a defect in the test, return no changes and "
+            "name that test and its failure message in the report. "
+            + ("These tests existed before the task and the owner approved their changed lines, so the task "
+               "then stops for the owner." if flow.in_updated_tests(failing) else
+               "The test then returns to the test writer, your production changes are kept, and the checks "
+               "and the final review run again."))
+    # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
+    # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
+    attempts = 1 if flow.progress_tests() else 1 + flow.cfg["verrun"]["max_correction_iterations"]
+    because, refused = None, []
+    for attempt in range(1, attempts + 1):
+        try:
+            result = flow.invoke("correct" if correcting else "implement", role,
+                                 flow.task["implementation_files"], context, edited=True, because=because)
+            break
+        except Rejected as error:
+            because = f"the controller refused the previous proposal: {str(error)[:160]}"
+            require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "
+                                        f"The last reason: {error}")
+            require((error.proposal, str(error)) not in refused,
+                    flow.no_progress("the implementation writer sent the same refused edits again. "
+                                     f"{error}.", True))
+            refused.append((error.proposal, str(error)))
+            progress.say(f"[VERRUN] IMPLEMENTATION · proposal {attempt}/{attempts} refused, returned to the "
+                         f"writer: {str(error)[:200]}")
+            context = {**context,
+                       "The controller refused your previous proposal and applied none of it. Send the "
+                       "whole proposal again and correct exactly this":
+                           f"Refused proposal {attempt} of {attempts}. {error}"}
+    if not result["changes"] and flow.auto_recheck_due():
+        flow.auto_recheck(result["artifact"]["path"])
+        return
+    if failing and not result["changes"]:
+        report, names = flow.read_artifact(result["artifact"]), ", ".join(printable(test["test"]) for test in failing)
+        # An internal Kotlin method may be reported with its JVM module suffix, such as $shop_dsl.
+        reported_names = (test["test"].split("(", 1)[0] for test in failing)
+        require(any(re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*$", "", name) in report for name in reported_names),
+                f"The implementation writer changed nothing and its report names none of the failing tests "
+                f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
+                "add --retry-agent to ask again.")
+        require(not flow.in_updated_tests(failing),
+                f"The implementation writer says that a change of existing test lines approved with the scope is "
+                f"wrong ({names}). Read {flow.shown(result['artifact']['path'])}. Nobody changes those lines but "
+                f"you: correct them in {flow.spec_path.relative_to(flow.root).as_posix()} and run {cli()} approve {flow.task['id']} "
+                f"--baseline, or {cli()} resume {flow.task['id']} --retry-agent to ask the writer again.")
+        flow.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
+                        f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
+                        f"Correction {flow.data['corrections'] - flow.review_corrections()}/"
+                        f"{flow.cfg['verrun']['max_correction_iterations']}: "
+                        f"the implementation writer points at a test defect ({names}); "
+                        "the tests return to the test writer")
+        return
+    if not result["changes"] and flow.data.get(PENDING_IMPLEMENTATION):
+        # Nothing to apply, and apply would refuse it. The keys are the ones Rules.apply pops: the candidate
+        # is no longer the one that was checked and reviewed. The reviewer decides after one GREEN.
+        for key in ("verified_candidate", "final_review", "security_final_review"):
+            flow.data.pop(key, None)
+        flow.data["approvals"].pop("final", None)
+        progress.say("[VERRUN] correct · proposed no file changes for the other findings; its reasons are in "
+                     f"{flow.shown(result['artifact']['path'])}. The checks and the final review decide")
+    else:
+        flow.apply(result, tests=False)
+        flow.remember_provider(role)
+    flow.remember_writer("implementation", result)
+    for key in ("correction_reason", "test_failures", "green_correction", PENDING_IMPLEMENTATION):
+        flow.data.pop(key, None)
+    flow.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
+
+
+def verify_green(flow):
+    flow.require_approved_test_lines()
+    flow.require_red_tests()
+    before = None
+    if flow.preserve_route() and flow.test_route():
+        # The test-only checkpoint survives production corrections. A replacement test proposal,
+        # adopted patch or changed runtime must earn its own proof on unchanged production code.
+        before = flow.quality_run("green", characterisation=True)
+        require(flow.preserved_inventory(before), "No additional characterisation tests ran on the baseline")
+    records = flow.quality_run("green")
+    if integration := next((record for record in records
+                            if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]
+                            and record["integration_status"] != integration_failure.UNIT_FAILURE), None):
+        raise Blocked(f"{integration['integration_status']}: {integration['reason']}. "
+                      f"Evidence: {flow.shown(integration['evidence'])}")
+    require(not any(r.get("missing") and not r["passed"] for r in records),
+            "A required Java runtime is unavailable")
+    if failure := next((r for r in records if not r["passed"] and r.get("targeted_evidence")), None):
+        flow.handle_focused_failure(records, failure)
+        return
+    require(not any(r.get("environment_failure") for r in records),
+            "Build environment or dependency resolution is blocked; inspect local evidence")
+    if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):
+        names, name = [printable(item) for item in lacking["absent"]], flow.task["id"]
+        more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+        raise Blocked(
+            f"GREEN did not run and pass every test that failed in RED. Missing: {'; '.join(names[:10])}{more}. "
+            "Each must pass in a build check under the same module, suite, class and name. No writer was asked "
+            "for a correction: the owner decides. If the build left the test out, such as for a missing JDK, "
+            f"fix that and run {cli()} resume {name}: the checks run again without a model call. Otherwise "
+            f"{cli()} cancel {name}. Evidence: {flow.shown(lacking['evidence'])}")
+    if records and all(r["passed"] for r in records):
+        if flow.preserve_route():
+            flow.require_preserved_tests(records, before)
+        flow.data["verified_candidate"] = flow.candidate_hash()
+        flow.data["exported_diff"] = flow.artifact("candidate.diff", flow.diff_text())
+        flow.rebuild_passed()
+        flow.state.move("FINAL_REVIEW", "Whitespace and every required check passed")
+    else:
+        flow.stop_when_the_source_fails(records)
+        flow.correction(flow.green_evidence(records), failing=flow.failed_tests(records), failed=records)
+        if flow.data["stage"] == "TEST_IMPLEMENTATION":
+            return  # tests_back kept the new tests, and only implementation corrections use --recheck
+        # Kept so that the same candidate can be built again without a model call, by the owner or, once
+        # in an automatic run, by the engine. The failed check and its first failing test go with it.
+        marker = {"candidate": flow.candidate_hash(), **flow.first_build_failure(records)}
+        flow.data["green_correction"] = marker
+        again = flow.data.get("auto_recheck")
+        if again and again.get("outcome") == "pending" and again["candidate"] == marker["candidate"]:
+            # The automatic rebuild failed too: stop as an empty correction does, with the same message.
+            again["outcome"] = "failed"
+            flow.state.save()
+            raise Blocked(flow.empty_correction_stop(again["artifact"]))
+        flow.state.save()

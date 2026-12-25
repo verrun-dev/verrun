@@ -4,8 +4,6 @@ Read-only. Every view is built from the task state the controller itself uses, a
 is built from the exact binding that is stored when the owner approves. The text and the --json form
 come from the same dictionary. Outside the policy hash: wording never touches an approval.
 """
-from datetime import datetime, timezone
-import difflib
 import json
 import re
 import shlex
@@ -15,18 +13,24 @@ import time
 
 from . import budget_hint, chosen, commit, delivery
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, read_manifest, safe_path, sha, writer_edits
+from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, sha
 from .display import effort_text
-from .intake import with_test_updates
-from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
+from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, cut_command, printable
 from . import scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
-from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
+from .rules import blocking_findings, candidate_digest, shown_finding
 from .metrics import benchmark, benchmark_lines, checkout_quota, exhausted, latest_quota, stop_reason
 from .timing import read_timing
 from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requires_cross_provider,
                        test_writer_first)
+
+# Keep the same view functions available to the CLI, controller and existing callers.
+from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,
+                              latest_gates, measured_candidate, note_lines, outcome, returned_text, review_lines,
+                              source_changes, source_moved, test_update_lines)
+from .status_views import (QUOTA_WINDOWS, baseline_text, duration, epoch, list_text, quota_text, rows, status_text,
+                           stop_block_text, tests_first_text, timing_rows, when)
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -97,33 +101,6 @@ def task_title(root, task, data=None):
             if line.startswith("# "):
                 return line[2:].strip().removeprefix(task["id"]).lstrip(" ·:-")
     return ""
-
-
-def when(stamp):
-    return stamp[:16].replace("T", " ") + " UTC" if stamp else ""
-
-
-def epoch(seconds):
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-
-QUOTA_WINDOWS = {"five_hour": "5 h", "seven_day": "7 days"}
-
-
-def quota_text(provider, quota):
-    """One provider's limits as its last call reported them, and when: an old figure is shown as old."""
-    parts = []
-    for name, window in quota.get("windows", {}).items():
-        used = window.get("used")
-        text = QUOTA_WINDOWS.get(name, name.replace("_", " ")) + (f" {used:.0%} used" if used is not None else " usage unknown")
-        if window.get("resets_at"):
-            text += f", resets {epoch(window['resets_at'])}"
-        parts.append(text)
-    if quota.get("status") not in (None, "allowed"):
-        parts.append(f"status {quota['status']}")
-    if quota.get("overage") == "rejected":
-        parts.append("extra usage off")
-    return f"{provider}: {' · '.join(parts) or 'reported, without figures'} (from its call at {when(quota.get('observed_at'))})"
 
 
 PLAN_STEPS = {"Plan", "Plan review", "Plan approval"}
@@ -384,22 +361,6 @@ def baseline_changes(flow):
     return _baseline_assessment(flow)[0]
 
 
-def baseline_text(changes):
-    if changes["action"] == "inspect":
-        return "Could not compare the saved baseline. Check the checkout and specification."
-    reasons = [label for key, label in (("source_changed", "source"), ("specification_changed", "specification"),
-                                       ("policy_changed", "Verrun rules")) if changes[key]]
-    summary = "Changed: " + ", ".join(reasons) if reasons else "The saved baseline is marked stale"
-    count = changes["affected_files"]
-    if count is None:
-        return summary + ". No saved refinement."
-    if changes["scope_rejected"]:
-        return summary + ". The current rules exclude part of the saved scope."
-    if count:
-        return summary + f". {count} file{'s' if count != 1 else ''} used by the refinement changed."
-    return summary + ". Files used by the refinement are unchanged."
-
-
 def stopped_reason(data, attention=None):
     if attention:
         return DRIFT if is_drift(data, attention) else attention
@@ -654,25 +615,6 @@ def tests_first_status(data):
             "stale": bool(data.get("tests_first_stale"))}
 
 
-def tests_first_text(shown):
-    """The result of the new tests before implementation in one line for status and report."""
-    def plain(text):
-        return "".join(c if c.isprintable() else "?" for c in str(text))
-
-    outcome = shown.get("outcome")
-    if outcome == "passed":
-        text = f"passed ({shown.get('tests')} tests)"
-    elif outcome == "failed":
-        names = [plain(name) for name in shown.get("not_passed") or []]
-        if names:
-            text = "failed: " + ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
-        else:
-            text = "failed: no test report" if shown.get("no_report") else "failed: see evidence"
-    else:
-        text = "not run: " + plain(shown.get("reason") or "no reason recorded")
-    return text + (" (before the test correction)" if shown.get("stale") else "")
-
-
 def commit_lookup(flow):
     """Git's answer for the candidate as (commit, known). status never fails on Git: when Git cannot be read,
     the commit is None and known is False, so it is not known that nothing is committed."""
@@ -821,45 +763,6 @@ def technical(flow):
     }
 
 
-def rows(pairs, minimum=0, tints=None):
-    """Label and value lines with the values aligned; continuation values go under the first.
-    tints: a colour for the labels it names, put round the label before the padding."""
-    width = max(minimum, *(len(label) for label, _ in pairs))
-    lines = []
-    for label, value in pairs:
-        first, *rest = value if isinstance(value, list) else [value]
-        shown = label.ljust(width)
-        if tints and label in tints:
-            shown = tints[label] + label + RESET + " " * (width - len(label))
-        lines.append(f"  {shown}  {first}")
-        lines += [f"  {' ' * width}  {item}" for item in rest]
-    return lines
-
-
-def duration(seconds):
-    hours, rest = divmod(round(seconds), 3600)
-    minutes, seconds = divmod(rest, 60)
-    if hours:
-        return f"{hours}h {minutes:02}m {seconds:02}s"
-    return f"{minutes}m {seconds:02}s" if minutes else f"{seconds}s"
-
-
-def timing_rows(timing):
-    activity = timing["activity"]
-    if activity == "waiting_for_approval":
-        activity = f"Waiting for approval · {timing['approval']}"
-        if timing["approval_wait_seconds"] is not None:
-            activity += f" · {duration(timing['approval_wait_seconds'])} waiting"
-    elif activity == "idle":
-        activity = "Idle at the saved checkpoint"
-    else:
-        activity = activity.capitalize()
-    active = timing["active_seconds"]
-    recorded = "active time not recorded" if active is None else f"{duration(active)} active"
-    models = f"{duration(timing['model_seconds'])} in recorded model calls (sum across roles)"
-    return [("Activity", activity), ("Time", f"{recorded} · {models}")]
-
-
 # The owner may grant one more round only at a verified final-review stop.
 LIMIT_STOPS = ("Correction limit reached", "RED assertion was not demonstrated after", "Plan revision limit reached")
 BY_OWNER = "Interrupted by owner"  # the note of a Ctrl-C (main.py): the block says it in its own words
@@ -999,115 +902,6 @@ def stop_block(flow, info, setup=None):
             ("NEXT", [text], commands, BOLD_CYAN)]
 
 
-def stop_block_text(block, colour=False):
-    """Keep the explanatory text plain and highlight only the labelled actions."""
-    width = len(block[0][0]) + 2
-    lines = []
-    for label, sentences, commands, tone in block:
-        items = [(text, False) for text in sentences] + [(text, True) for text in commands]
-        for index, (text, is_command) in enumerate(items):
-            head = (" " * width if index else (tone + label + RESET if colour else label) + " " * (width - len(label)))
-            lines.append(head + (BOLD_CYAN + ui.single_line(text) + RESET if colour and is_command else text))
-    return "\n".join(lines)
-
-
-def status_text(info, detail=None, *, full=False, colour=False):
-    """The status block. `full` adds the approved scope, `detail` the identities behind --verbose.
-    colour: the labels Stopped and Next in the colour of STOPPED and NEXT of the stop block."""
-    path = ui.path if colour else str
-    pairs = [("Status", ui.stage(info["status"], info["stage"]) if colour else info["status"]),
-             *timing_rows(info["timing"])]
-    facts = [info["pipeline"],
-             *(value for value in (info["kind"], info["priority"]) if value),
-             "reviews by separate providers" if info["review_independence"] == "provider"
-             else "reviews in separate sessions"]
-    pairs.append(("Pipeline", " · ".join(facts)))
-    if full and info["scope"]:
-        scope = info["scope"]
-        pairs.append(("Scope", [f"tests: {', '.join(map(path, scope['test_files'])) or 'none'}",
-                                f"implementation: {', '.join(map(path, scope['implementation_files'])) or 'none'}",
-                                f"risk {scope['risk']} · verification {scope['verification']}"]))
-    if info["models"]:
-        pairs.append(("Next model", [f"{m['role']}: {m['provider']} / {m['model']} · {effort_text(m.get('effort'))}"
-                                     for m in info["models"]]))
-    if info["now"] is None:
-        pairs.append(("Done", f"all {len(info['done'])} steps"))
-    else:
-        if info["done"]:
-            pairs.append(("Done", ", ".join(info["done"])))
-        pairs.append(("Now", info["now"]))
-        if info["left"]:
-            pairs.append(("Left", ", ".join(info["left"])))
-    usage = info["model_calls"]
-    if usage["total"] or usage["reused_results"] or usage["reused_checks"]:
-        split = ", ".join(f"{stage} {count}" for stage, count in sorted(usage["by_stage"].items()))
-        text = f"{usage['total']} call{'s' * (usage['total'] != 1)} so far" + (f" ({split})" if split else "")
-        if usage.get("this_run"):
-            earlier = usage["total"] - usage["this_run"]
-            text += f" · {usage['this_run']} in this run" + (f", {earlier} earlier" if earlier > 0 else "")
-        if (usage.get("approved") or {}).get("extra"):
-            approved = usage["approved"]
-            text += (f" · {approved['extra']} beyond the {sum(approved['planned'].values()) - approved['extra']} "
-                     "approved with the scope")
-            by = usage.get("allowed_by")
-            if isinstance(by, dict):
-                owner, automatic = by.get("owner", 0), by.get("automatic", 0)
-                if owner + automatic == approved["extra"]:
-                    if not automatic:
-                        text += ", each with your yes"
-                    elif not owner:
-                        text += ", taken by the automatic run"
-                    else:
-                        text += f", {owner} with your yes and {automatic} taken by the automatic run"
-        if usage["reused_results"]:
-            text += f" · {usage['reused_results']} avoided by reusing saved results"
-        if usage["reused_checks"]:
-            text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
-        pairs.append(("Model use", text))
-    if info.get("derived_files"):
-        found = info["derived_files"]
-        pairs.append(("Files", [*(printable(path) for path in found["writer"]),
-                              *(line for name, paths in found["derived"].items()
-                                for line in (f"Written by {printable(name)} (derived):",
-                                             *("  " + printable(path) for path in paths)))]))
-    if info.get("recheck"):
-        pairs.append(("Recheck", info["recheck"]))
-    if info.get("tests_before_implementation"):
-        pairs.append(("Tests first", tests_first_text(info["tests_before_implementation"])))
-    if info.get("quota"):
-        pairs.append(("Quota", [quota_text(name, item) for name, item in sorted(info["quota"].items())]))
-    if info["approvals"]:
-        pairs.append(("Approved", ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())))
-    if info["stopped"]:
-        pairs.append(("Stopped", info["stopped"]))
-    changes = info.get("baseline_changes")
-    if changes:
-        pairs.append(("Baseline", baseline_text(changes)))
-    if info["needs_approval"] and (not changes or changes["action"] == "approve_baseline"):
-        pairs.append(("Approve", f"the {info['needs_approval']}"
-                      + ("" if info["needs_approval"] == "new baseline" else " are waiting for you"
-                         if info["needs_approval"] == "extra model calls" else " is waiting for you")))
-    step = info["next"]
-    commands = ["Type " + cmd for cmd in step["commands"]] if step.get("requires_limit") else step["commands"]
-    if colour and not step.get("requires_limit"):
-        commands = [BOLD_CYAN + ui.single_line(cmd) + RESET for cmd in commands]
-    pairs.append(("Next", [step["text"], *commands]))
-    if detail:
-        pairs.append(("Stage", info["stage"] + (f" (resumes {info['resume_stage']})" if info["resume_stage"] else "")))
-        pairs.append(("Source", f"{detail['commit'] or 'pending'} / {detail['source_fingerprint'] or 'pending'}"))
-        pairs.append(("Plan", detail["plan_hash"] or "pending"))
-        pairs.append(("Spec file", path(detail["specification"])))
-        pairs.append(("Evidence", path(detail["evidence_directory"])))
-        if detail["untracked_inputs"]:
-            pairs.append(("Untracked", list(map(path, detail["untracked_inputs"]))))
-        if detail["seconds_by_stage"]:
-            pairs.append(("Seconds", ", ".join(f"{k} {v}" for k, v in detail["seconds_by_stage"].items())))
-    title = f"{info['id']} · {info['title']}" if info["title"] else info["id"]
-    tints = ({"Stopped": BOLD_YELLOW if info["stage"] == "PAUSED" else BOLD_RED, "Next": BOLD_CYAN}
-             if colour else None)
-    return "\n".join([ui.heading(title) if colour else title, *rows(pairs, 10, tints)])  # one width for every task, so a list of them lines up
-
-
 def task_list(root, cfg, local):
     """One entry per known task, from the task registrations and the saved state. No model. Git is only read,
     for completed tasks, to see whether the candidate is already a commit."""
@@ -1128,208 +922,6 @@ def quota_section(local):
     if not latest:
         return ""
     return "\n".join(["Quota", *("  " + quota_text(name, latest[name]) for name in sorted(latest))])
-
-
-def list_text(entries):
-    if not entries:
-        if ui.terminal():
-            return ui.heading("No tasks yet. Add one") + "\n" + ui.command(f'{cli()} new "What you want"')
-        return f'No tasks yet. Add one: {cli()} new "What you want"'
-    table = [("ID", "STATUS", "PRI", "KIND", "TITLE")]
-    table += [(e["id"], e["status"], e["priority"] or "-", e["kind"] or "-", e["title"]) for e in entries]
-    widths = [max(len(row[i]) for row in table) for i in range(4)]
-    lines = []
-    for index, row in enumerate(table):
-        cells = [cell.ljust(widths[i]) for i, cell in enumerate(row[:4])]
-        if index:
-            cells[1] = ui.stage(cells[1], entries[index - 1].get("stage") or "")
-        line = "  ".join([*cells, row[4]]).rstrip()
-        lines.append(line if index else ui.heading(line))
-    return "\n".join(lines)
-
-
-def changes(diff_text):
-    """Files and line counts of a unified diff, read from its hunk headers: language-agnostic and exact."""
-    files, current, old_left, new_left, previous = [], None, 0, 0, ""
-    for line in diff_text.split("\n"):
-        if old_left or new_left:
-            if line.startswith("\\"):
-                continue
-            if line.startswith("+"):
-                current["added"] += 1
-                new_left -= 1
-            elif line.startswith("-"):
-                current["removed"] += 1
-                old_left -= 1
-            else:
-                old_left, new_left = old_left - 1, new_left - 1
-        elif line == "new file mode 100644" and (header := re.fullmatch(r"diff --git a/(.*) b/\1", previous)):
-            current = {"path": header[1], "added": 0, "removed": 0, "new": True}
-            files.append(current)
-        elif line.startswith("+++ ") and previous.startswith("--- "):
-            new = previous[4:] == "/dev/null"
-            name = (line[4:] if line[4:] != "/dev/null" else previous[4:]).split("\t")[0]
-            current = {"path": re.sub(r"^[ab]/", "", name), "added": 0, "removed": 0, "new": new}
-            files.append(current)
-        elif current and (match := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)):
-            old_left = int(match.group(1) or 1)
-            new_left = int(match.group(2) or 1)
-        previous = line
-    return files
-
-
-def changes_text(files, derived=None, *, colour=False):
-    """The files the writers changed, then, per entry, the files a project command wrote under a line that names it."""
-    derived = derived or {}
-    every = [*files, *(item for items in derived.values() for item in items)]
-    if not every:
-        return ["no file changes"]
-    total = (f"{len(every)} file{'s' * (len(every) != 1)}, +{sum(f['added'] for f in every)} "
-             f"-{sum(f['removed'] for f in every)}")
-    width = max(len(printable(f["path"])) for f in every)
-
-    def row(f):
-        name = printable(f["path"])
-        shown = ui.path(name) if colour else name
-        return shown + " " * (width - len(name)) + f"  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
-
-    return [total, *(row(f) for f in files),
-            *(line for name, items in derived.items()
-              for line in (f"Written by {printable(name)} (derived):", *("  " + row(f) for f in items)))]
-
-
-def derived_groups(data):
-    """The derived files of a candidate by the entry that wrote each, in path order."""
-    groups = {}
-    for path, name in sorted((data.get("derived") or {}).items()):
-        groups.setdefault(name, []).append(path)
-    return groups
-
-
-def candidate_text(data, diff, *, colour=False):
-    """changes_text of a candidate diff, with the derived files apart from the files the writers changed."""
-    owners = data.get("derived") or {}
-    files, derived = [], {}
-    for item in changes(diff):
-        if item["path"] in owners:
-            derived.setdefault(owners[item["path"]], []).append(item)
-        else:
-            files.append(item)
-    return changes_text(files, derived, colour=colour)
-
-
-def candidate(flow):
-    """The candidate diff and whether it is the verified one. None when nothing has been proposed yet."""
-    data = flow.data
-    if not writer_edits(data):
-        return None
-    if "exported_diff" in data and data.get("verified_candidate") == flow.candidate_hash():
-        return {"verified": True, "diff": flow.read_artifact(data["exported_diff"])}
-    return {"verified": False, "diff": flow.diff_text()}
-
-
-def source_moved(flow):
-    """Whether a file the candidate changes is no longer as in the approved baseline. The diff of a candidate that
-    is not verified is made against the source of today, so its line counts would then not be the candidate's."""
-    before = flow.data.get("baseline", {}).get("manifest", {})
-    missing = {"kind": "M", "sha256": sha(b"")}
-    return any(entry != before.get(name, missing)
-               for name, entry in read_manifest(flow.root, flow.data.get("edits") or {})[1].items())
-
-
-def measured_candidate(flow):
-    """The candidate for a report, and why there is none to measure."""
-    found = candidate(flow)
-    if found and not found["verified"] and source_moved(flow):
-        return None, "the source of these files changed after the baseline"
-    return found, "no candidate yet"
-
-
-def source_changes(before, after):
-    """What differs between two source manifests, as (letter, path) in path order."""
-    result = []
-    for name in sorted(set(before) | set(after)):
-        if name not in before:
-            result.append(("A", name))
-        elif name not in after or after[name]["kind"] == "M":
-            if before[name]["kind"] != "M":
-                result.append(("D", name))
-        elif before[name] != after[name]:
-            result.append(("M", name))
-    return result
-
-
-def latest_gates(data, candidate_hash):
-    latest = {}
-    for gate in data.get("gates", []):
-        if gate.get("candidate") == candidate_hash:
-            # Only a GREEN that lacks a RED test has this record, so a later run of the checks replaces it.
-            if gate.get("evidence") != latest.get("RED-IN-GREEN", {}).get("evidence"):
-                latest.pop("RED-IN-GREEN", None)
-            latest[gate["gate"]] = gate
-    return latest
-
-
-def outcome(gate):
-    """passed, failed, or not run for a check that never started and says why."""
-    return "passed" if gate["passed"] else "not run" if gate.get("reason") else "failed"
-
-
-def gate_lines(gates):
-    """One line per build check, with the per-file whitespace checks counted as one."""
-    lines, whitespace = [], []
-    for gate in gates:
-        if gate["gate"].startswith("DIFF-"):
-            whitespace.append(gate["passed"])
-            continue
-        tests = f" ({gate['tests']} tests)" if type(gate.get("tests")) is int else ""
-        lines.append(f"{gate['gate']} {outcome(gate)}{tests}")
-    if whitespace:
-        lines.insert(0, f"whitespace {'passed' if all(whitespace) else 'failed'} ({len(whitespace)} files)")
-    return lines
-
-
-def returned_text(review):
-    returned = review.get("returned_verdict")
-    return f" (reviewer returned {returned}; every finding is a note)" if returned else ""
-
-
-def note_lines(title, review):
-    """The kept notes of a review, one indented line each: cleaned first, then redacted."""
-    found = review.get("findings") or []
-    if not found:
-        return []
-    clean = lambda text: redact("".join(c if c.isprintable() else "?" for c in str(text)))
-    whole = [f"  cut texts are whole in {findings_record(review)} of the task's folder"] if any_cut(found) else []
-    return [f"{title} ({len(found)}):", *("  - " + clean(shown_finding(item)) for item in found), *whole]
-
-
-def review_lines(data, binding):
-    """The final-approval lines about the reviews: the verdicts, what a reviewer returned, and the kept notes."""
-    review, security = data["final_review"], data.get("security_final_review") or {}
-    secured = "security_review" in binding
-    line = f"Final review: {review['verdict']}" + returned_text(review)
-    if secured:
-        line += " · security review APPROVED" + returned_text(security)
-    return [line, *note_lines("Notes from the final review", review),
-            *(note_lines("Notes from the security review", security) if secured else [])]
-
-
-def test_update_lines(root, updates, before_red=()):
-    """Each approved change of existing test lines as a diff with its reason, whole: what is read is what is made.
-    before_red: the changes the engine makes before RED, each said to be the test that must fail before the fix."""
-    lines = []
-    for number, item in enumerate(updates, start=1):
-        before = safe_path(root, item["path"]).read_bytes().decode()
-        after = with_test_updates(item["path"], before, [item])
-        diff = list(difflib.unified_diff(before.split("\n"), after.split("\n"), n=3, lineterm=""))[2:]
-        lines += [f"{number}. {item['path']}: {item['reason']}",
-                  *("   " + "".join(c if c.isprintable() or c == "\t" else "?" for c in line) for line in diff)]
-        if item in before_red:
-            lines.append("   Made before RED: this changed test must fail before the fix, then pass with it.")
-        elif item.get("phase") == "before_green":
-            lines.append("   Made before GREEN, after any RED check.")
-    return lines
 
 
 def mention_lines(flow):
