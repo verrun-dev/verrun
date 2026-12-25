@@ -1,9 +1,8 @@
 """Correction rounds and the review evidence retained across them."""
-import re
-
 from .build_profiles import has_test_syntax_error
 from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
+from .green_failures import failure_signature, own_assertions, syntax_failure
 from .quality import BUILD_SAID_CHARACTERS, BUILD_SAID_LINES, own_test
 from .rules import blocking_findings
 
@@ -48,22 +47,8 @@ def review_corrections(flow):
 
 def new_test_syntax(flow, records):
     """A single failed GREEN check, before reports, on a candidate whose baseline built successfully."""
-    failed = [item for item in records if not item["passed"] and not item.get("reason")]
-    if len(failed) != 1 or flow.task.get("verification") != "green":
-        return False
-    record = failed[0]
-    # A capped summary may omit another diagnostic, including a production error.
-    if diagnostics := record.get("syntax_diagnostics"):
-        record = {**record, "build_said": diagnostics}
-    said = record.get("build_said") or []
-    if (record.get("diagnostics_complete") is not True or not said
-            or not record.get("syntax_diagnostics") and (
-                len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS)):
-        return False
-    if (record.get("exit_code") != 1 or record.get("tests") != 0 or record.get("failure_details")
-            or record.get("failures") or record.get("errors") or record.get("environment_failure")
-            or not (record.get("baseline") or {}).get("passed")
-            or record.get("candidate") != flow.candidate_hash()
+    record = syntax_failure(records, flow.task.get("verification"))
+    if (record is None or record.get("candidate") != flow.candidate_hash()
             or (flow.data.get("auto_recheck") or {}).get("outcome") == "pending"):
         return False
     new = {path: flow.data["edits"][path] for path in flow.task.get("test_files", ())
@@ -191,10 +176,7 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
                         + (" (one extra round after verified progress)" if extend else ""))
         return
     # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.
-    if (flow.test_route() and not flow.red_route() and failing
-            and all(own_test(flow.task, test) for test in failing)
-            and all(test.get("type", "").rsplit(".", 1)[-1] in {"AssertionError", "AssertionFailedError"}
-                    for test in failing)):
+    if flow.test_route() and not flow.red_route() and own_assertions(flow.task, failing):
         # Every failure is in the task's own tests: the implementation writer may say the test is wrong.
         flow.data["test_failures"] = failing
     elif flow.in_updated_tests(failing):
@@ -206,14 +188,3 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         role = flow.implementation_role()
         flow.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
     flow.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")
-
-
-def failure_signature(records):
-    """How checks failed, worded the same for the same failure: no times, addresses, paths of one run or counts."""
-    def plain(text):
-        text = re.sub(r"(?<![\w.])/(?:[^\s/:]+/)+", "", str(text or ""))  # the folders of an absolute path
-        return re.sub(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+"
-                      r"|(?<=@)[0-9a-f]+\b|\btmp\w+|\d+", "#", text)  # Java prints an object as Type@1b6d3586
-    return [[record["gate"], record.get("exit_code"),
-             sorted([item.get("suite"), item["test"], item.get("type"), plain(item.get("message"))]
-                    for item in record.get("failure_details") or [])] for record in records if not record["passed"]]

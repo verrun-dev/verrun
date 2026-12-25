@@ -161,40 +161,8 @@ def has_test_syntax_error(record, tests):
     """All visible diagnostics must agree with a parser error in the supplied new test files."""
     if not record.get("command") or build_profile(record["command"]).summary_kind != "maven":
         return False
-    found = False
-    for line in record.get("build_said") or ():
-        if MAVEN_ENVELOPE.fullmatch(line):
-            continue
-        error = MAVEN_LOCATION.fullmatch(line)
-        if not error or error["path"] not in tests:
-            return False
-        text = tests[error["path"]]
-        lines = text.splitlines()
-        row, column = map(int, re.findall(r"\d+", error["place"]))
-        if not 1 <= row <= len(lines) or not 1 <= column <= len(lines[row - 1]) + 1:
-            return False
-        why = error["why"]
-        if why == "';' expected" and error["path"].endswith(".java"):
-            source = lines[row - 1]
-            # A line ending in ')' can continue on the next line. Require a closing brace in code.
-            if any(token in text for token in ('"""', "/*", "\\u")) or "//" in source:
-                return False
-            if not source[:column - 1].rstrip().endswith(")") or source[column - 1:].strip() != "}":
-                return False
-        else:
-            # Do not use delimiters inside comments or strings as corroboration.
-            if error["path"].endswith(".kt"):
-                text = re.sub(r"`[^`\r\n]+`", "identifier", text)
-            if any(token in text for token in ('"""', "/*", "`", "\\u")):
-                return False
-            code = re.sub(r'//[^\n]*|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'', "", text)
-            if '"' in code or "'" in code:
-                return False
-            if not any(why in (f"Expecting '{end}'", f"'{end}' expected") and code.count(start) > code.count(end)
-                       for start, end in ("()", "[]", "{}")):
-                return False
-        found = True
-    return found
+    from .technologies._jvm_diagnostics import matches_test_source
+    return matches_test_source(record.get("build_said") or (), tests, envelope=MAVEN_ENVELOPE, location=MAVEN_LOCATION)
 
 
 def maven_arguments(settings, repo=None):
@@ -342,21 +310,8 @@ class BuildProfile:
         """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
         if self.summary_kind != "maven":
             return []
-        locations = {}
-        for stream in streams:
-            for raw in stream.splitlines():
-                line = " ".join(raw.split())
-                if not line or line.startswith(("[INFO] ", "[WARNING] ", "Picked up JAVA_TOOL_OPTIONS:",
-                                                "OpenJDK 64-Bit Server VM warning: Sharing is only supported")):
-                    continue
-                if MAVEN_ENVELOPE.fullmatch(line):
-                    continue
-                if len(line) > 600 or not MAVEN_LOCATION.fullmatch(line):
-                    return []
-                locations[line] = None
-                if len(locations) > 8:
-                    return []
-        return list(locations)
+        from .technologies._jvm_diagnostics import syntax_diagnostics
+        return syntax_diagnostics(streams, envelope=MAVEN_ENVELOPE, location=MAVEN_LOCATION)
 
     def summary(self, streams, limit):
         def lines(text):
