@@ -22,7 +22,7 @@ REFINEMENT_DATA_KEYS = (
     "pending_scope", "scope_extensions", "role_providers", "finding_registry", "writer_reports",
     "auto_recheck", "test_failures", "pending_implementation", "blocking_review",
     "review_snapshot", "refused_batch", "destructive_migration_approval", "model_calls",
-    "extra_calls_by", "clarified_unfinished",
+    "prior_model_runs", "extra_calls_by", "clarified_unfinished",
 )
 
 # Keys cleared when the owner approves a new source baseline while keeping the current refinement.

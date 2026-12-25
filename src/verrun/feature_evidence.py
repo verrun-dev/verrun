@@ -20,6 +20,7 @@ PYTHON_PROOF = "baseline-inventory/python-methods.json"
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_STEM = re.compile(r"IT.+|.+IT|.+ITCase|.+IntegrationTests?")
+UNIT_STEM = re.compile(r"Test.+|.+Tests?|.+TestCase|.+Specs?")
 TEST_CLASS_NAME = re.compile(r"^(?:Test\w*|\w+Tests?|\w+Specs?)$")
 
 
@@ -233,7 +234,7 @@ def _python_class_metadata(text):
 
 
 def _dotted_owners_for_path(path, class_names=()):
-    """Possible dotted module/class owners for a Python file when JUnit omits .py origin."""
+    """Possible dotted module/class owners for a Python file when XML omits .py origin."""
     without_ext = path[:-3] if path.endswith(".py") else path
     parts = [part for part in without_ext.split("/") if part]
     if parts and parts[-1] == "__init__":
@@ -356,7 +357,7 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                                 f"MISSING_EVIDENCE: GREEN did not confirm any executed new test in {path}. "
                                 "Check test discovery, base classes and runner patterns.")
                 else:
-                    # Dotted classname reports (e.g. pytest xunit2 without origin attribute):
+                    # Dotted classname reports without an explicit file origin attribute:
                     # still require matching module/class evidence per file instead of skipping silently.
                     class_names = {owner for owner, _ in new_decls if owner}
                     possible_owners = _dotted_owners_for_path(path, class_names)
@@ -441,7 +442,11 @@ def verify_python_proof(evidence, root, manifest, edits, updates=()):
 
 
 def unit_owner(path, text):
-    return None if is_integration_path(path) else test_owner(path, text)
+    if is_integration_path(path):
+        return None
+    if not UNIT_STEM.fullmatch(PurePosixPath(path).stem):
+        return None
+    return test_owner(path, text)
 
 
 def integration_owner(path, text):

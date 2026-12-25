@@ -836,6 +836,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             payload = saved["result"]
             artifact = saved["artifact"]
             report = self.read_artifact(artifact)
+            if reserved and self.data.get("model_calls"):
+                call_budget.uncount_stage_start(self, stage)
             return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True, role=role)
         if self.progress_tests() and stage in {"tests", "correct"}:
             # A resume can lower the limit after the batch was reserved.
@@ -845,20 +847,22 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if not reserved:
             self.keep_limit(1)
             if stage != "refine":  # a refinement is asked for by name, before there is a scope to approve calls with
-                self.spend([self.call(stage, role, model)], because, reserve=True)
+                self.spend([self.call(stage, role, model)], because)
         elif stage != "refine":
             call_budget.require_crashes_clarified(self)
         self.session.append(stage)
         run_dir = Path(tempfile.mkdtemp(prefix=f"{stage}-{role}-", dir=self.state.directory))
         label = run_dir.relative_to(self.state.directory).as_posix()
         schema = run_dir / "schema.json"
-        write_json(schema, schema_definition)
         work = run_dir / "snapshot"
         try:
+            write_json(schema, schema_definition)
             self.make_model_snapshot(work, self.data["edits"] if edited else None)
             signature = tree_signature(work)
         except BaseException:  # the model has not started and the snapshot may still contain raw contracts
             shutil.rmtree(run_dir, ignore_errors=True)
+            if stage != "refine":
+                call_budget.uncount_stage_start(self, stage)
             raise
         start, timer = now(), time.monotonic()
         progress.say(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
@@ -871,7 +875,6 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             record["lessons"] = lessons_used
         with recorded_call(run_dir, record, work, model, timer,
                            lambda path: self.shown(path.relative_to(self.state.directory))):
-            call_budget.record_stage_start(self, stage)
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
                                              signature)
             # The engine knows which call this answer came from. A value the model gave itself is kept, so that a

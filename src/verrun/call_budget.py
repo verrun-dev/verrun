@@ -59,7 +59,10 @@ def grant(flow, calls):
     for call in calls:
         planned[call["stage"]] = planned.get(call["stage"], 0) + 1
     prior = sorted(path.parent.name for path in flow.state.directory.glob("*/result.json"))
-    flow.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0, "prior_runs": prior}
+    flow.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
+    flow.data.pop("prior_model_runs", None)
+    if prior:
+        flow.data["prior_model_runs"] = prior
     flow.data.pop("extra_calls_by", None)
     flow.state.save()
 
@@ -78,17 +81,19 @@ def note_limit(flow):
 
 
 def recorded_stage_starts(flow):
-    """Count result.json records belonging to the current grant so a crash after start is never forgotten."""
-    allowance = flow.data.get("model_calls") or {}
-    prior = set(allowance.get("prior_runs", ()))
+    """Count unfinished crash records from the current grant so a crash after start is never forgotten."""
+    prior = set(flow.data.get("prior_model_runs") or ())
     counts = {}
     for path in flow.state.directory.glob("*/result.json"):
         if path.parent.name in prior:
             continue
         try:
-            stage = json.loads(path.read_text()).get("stage")
+            record = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if not record.get("unfinished"):
+            continue
+        stage = record.get("stage")
         if isinstance(stage, str) and stage and stage != "refine":
             counts[stage] = counts.get(stage, 0) + 1
     return counts
@@ -97,7 +102,7 @@ def recorded_stage_starts(flow):
 def unclarified_crashes(flow):
     """Run directory names of interrupted calls with unknown outcome that the owner has not clarified."""
     clarified = set(flow.data.get("clarified_unfinished") or ())
-    prior = set((flow.data.get("model_calls") or {}).get("prior_runs", ()))
+    prior = set(flow.data.get("prior_model_runs") or ())
     found = []
     for path in sorted(flow.state.directory.glob("*/result.json")):
         name = path.parent.name
@@ -133,13 +138,17 @@ def require_crashes_clarified(flow):
     flow.state.save()
 
 
-def record_stage_start(flow, stage):
-    """Record one actual model start right when result.json is created, never before snapshot creation."""
+def uncount_stage_start(flow, stage):
+    """Roll back a pre-authorized start count when snapshot creation fails or a cached result is reused."""
     allowance = flow.data.get("model_calls")
     if allowance is None or stage == "refine":
         return
     with flow.counting:
-        allowance["started"][stage] = allowance["started"].get(stage, 0) + 1
+        current = allowance["started"].get(stage, 0)
+        if current <= 1:
+            allowance["started"].pop(stage, None)
+        else:
+            allowance["started"][stage] = current - 1
         flow.state.save()
 
 
@@ -235,6 +244,7 @@ def spend(flow, calls, because=None, *, reserve=False):
     allowance = flow.data.get("model_calls")
     if allowance is None:  # the scope was approved before model calls were counted
         return
+    require_crashes_clarified(flow)
     planned = allowance["planned"]
     started, extra = flow.beyond_approved(calls, full_round=reserve)
     if extra:
@@ -269,7 +279,6 @@ def spend(flow, calls, because=None, *, reserve=False):
     if not reserve:
         allowance["started"] = started
     flow.state.save()
-    require_crashes_clarified(flow)
 
 
 def calls_made(flow):

@@ -82,7 +82,7 @@ class ReviewRounds:
             for role in calls:
                 self.ready(self.model_for(role))
             self.keep_limit(len(calls))
-            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None, reserve=True)
+            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None)
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
                        for role in pending}
