@@ -10,6 +10,8 @@
 
 - GREEN recognises Maven compiler footers and checks Python test syntax with a confirmed interpreter. Final review retains writer references across generated files and checks plan notes against the specification.
 
+- Production and test prompts draw nearby lessons from the same directory. Reviews filter duplicates and conflicting titles, and `approve ID --lessons` can retire guidance when its files disappear.
+
 - Interactive terminals show framed task progress, approvals and summaries. Init previews modules, full checks and the RED template before saving.
 
 - Clearer prompts for large tasks: a required test per criterion, one answer for missing scope, and a verification order that keeps new declarations off preserve. The plan tester and the documentation writer have role documents of their own.

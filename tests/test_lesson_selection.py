@@ -155,6 +155,27 @@ class RefinerLeads(unittest.TestCase):
         return SimpleNamespace(root=None, task={}, data={"lesson_context": pinned, "approvals": {},
                                                          "baseline": {"manifest": manifest}})
 
+    def test_configured_source_roots_do_not_make_unrelated_folders_relevant(self):
+        rules = FileRules((".py", ".kt"), (("src",), ("*", "src", "main")), (("tests",),), (), (), ())
+        for root in ("src", "tests", "shop/src/main/kotlin/com/acme"):
+            with self.subTest(root=root):
+                target = f"{root}/api/Orders.kt"
+                neighbour = f"{root}/api/Invoices.kt"
+                database = f"{root}/db/Orders.kt"
+                entries = [lesson(1, "Database", [f"{root}/db/"]), lesson(2, "API", [f"{root}/api/"]),
+                           lesson(3, "Neighbour", [neighbour]), lesson(4, "General", []),
+                           lesson(5, "Other role", [target], roles=["tester"])]
+                flow = self.flow(entries, [target, neighbour, database])
+                flow.cfg = {"file_rules": rules}
+                flow.data["refinement"] = {"implementation_files": [target]}
+                used = {}
+                lesson_review.context(flow, "developer", {}, used)
+                self.assertEqual(list(used), ["L002", "L003", "L004"])
+                leads = {"Git co-change hints": database + " changed with " + target}
+                used = {}
+                lesson_review.context(flow, "refiner", leads, used)
+                self.assertEqual(list(used), ["L002", "L001", "L003", "L004"])
+
     def test_a_lesson_about_a_file_that_is_only_a_linked_lead_reaches_the_refiner(self):
         files, paths, text = self.evidence()
         # The audit log is in another module than every suggested path, and discovery names it only as a lead.

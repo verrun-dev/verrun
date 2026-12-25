@@ -298,6 +298,111 @@ class LessonReviewTest(unittest.TestCase):
         first, _ = lessons.load_lessons(self.root)
         self.assertEqual((first["rule"], first["uses"]), ("Replacement text.", 0))
 
+    def review_followup(self, path):
+        from verrun.intake import register
+
+        key, created = register(self.root, load_config(self.config), f"Update {path}", "docs", "P2", [])
+        self.assertTrue(created)
+        cfg = load_config(self.config)
+        load_tasks(self.root, cfg)
+        task = cfg["tasks"][key]
+        state = State(self.directory.parent / key, task, "fast")
+        state.data.update(stage="REFINED", refinement={
+            "outcome": "ready", "risk": "low", "pipeline": "fast", "verification": "green",
+            "title": task["title"], "paths": [], "test_files": [], "findings": [], "implementation_files": [path]})
+        flow = Workflow(self.root, cfg, task, state, self.reviewer, None)
+        flow.prepare()
+        self.assertEqual(flow.data["approvals"], {})
+        flow.approve("baseline", lambda *_: True)
+        resumed = Workflow(self.root, cfg, task, State(state.directory, task), self.reviewer, None)
+        resumed.prepare()
+        resumed.invoke("final-review", "code_reviewer", edited=True)
+        resumed.collect_runs()
+        return resumed.data["runs"][0]
+
+    def test_only_confirmed_guidance_reaches_a_related_followup_after_resume(self):
+        first = self.completed()
+        self.assertEqual(first.data["learning_candidates"][0]["status"], "pending")
+        self.assertFalse(self.file.exists())
+        self.approve("yes")
+        related = self.review_followup("README.md")
+        self.assertIn(CANDIDATE["rule"], self.reviewer.prompts[-1])
+        self.assertEqual(list(related["lessons"]), ["L001"])
+        unrelated = self.review_followup("docs/guide.md")
+        self.assertNotIn(CANDIDATE["rule"], self.reviewer.prompts[-1])
+        self.assertNotIn("lessons", unrelated)
+        self.assertEqual(len(self.reviewer.prompts), 3)
+
+    def test_both_reviews_filter_duplicate_rules_and_conflicting_titles_before_one_diff(self):
+        lessons.record_lesson(self.root, task_id="F030", title="Other wording", roles=["developer"],
+                              rule=CANDIDATE["rule"].upper().replace(" ", "  "))
+        lessons.record_lesson(self.root, task_id="F030", title="Use examples", roles=["developer"],
+                              paths=["README.md"], rule="Show two totals.")
+        flow = self.completed()
+        flow.keep_learning([{"title": "USE   EXAMPLES", "rule": "Avoid showing any totals."}])
+        flow.state.save()
+        before = self.file.read_bytes()
+        self.assertEqual(self.auto_result(flow, "y"), [])
+        self.assertEqual(self.approve("y"), [])
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertTrue(all(item["status"] == "pending" for item in self.flow().data["learning_candidates"]))
+
+    def test_disjoint_advice_is_allowed_and_a_duplicate_cannot_hide_a_new_proposal(self):
+        lessons.record_lesson(self.root, task_id="F030", title="Examples", roles=["developer"],
+                              paths=["samples/"], rule="Use the CLI in shell samples.")
+        flow = self.completed()
+        flow.keep_learning([{"title": "Examples again", "rule": "Use the CLI in shell samples."}])
+        flow.state.save()
+        offer, diff = self.approve("n", "y")
+        self.assertIn("L001", offer)
+        self.assertNotIn("retired", diff)
+        self.assertIn(CANDIDATE["rule"], diff)
+        self.assertNotIn("Examples again", diff)
+        self.assertEqual(len(lessons.load_lessons(self.root)), 2)
+
+    def test_restoring_retired_guidance_requires_an_explicit_review(self):
+        old = self.add("Examples", ["developer"], ["README.md"], rule=CANDIDATE["rule"])
+        lessons.retire_lesson(self.root, old["id"])
+        flow = self.completed()
+        self.assertEqual(self.auto_result(flow), [])
+        (diff,) = self.approve("yes")
+        self.assertIn(CANDIDATE["rule"], diff)
+        retired, current = lessons.load_lessons(self.root)
+        self.assertEqual((retired["status"], current["status"]), ("retired", "active"))
+        self.assertEqual(current["task_id"], KEY)
+
+    def test_missing_paths_can_be_retired_early_only_in_the_confirmed_diff(self):
+        for path in ("old/removed.py", "docs/"):
+            lessons.record_lesson(self.root, task_id="F030", title=path, roles=["developer"],
+                                  paths=[path], rule=f"Use the examples in {path}.")
+        flow = self.completed()
+        before = self.file.read_bytes()
+        (inline,) = self.auto_result(flow, "n")
+        self.assertNotIn("retired", inline)
+        offer, diff = self.approve("y", "n")
+        self.assertIn("L001", offer)
+        self.assertIn("L002", offer)
+        self.assertEqual(diff.count('+status = "retired"'), 2)
+        self.assertIn(CANDIDATE["rule"], diff)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.approve("y", "y")
+        self.assertEqual([item["status"] for item in lessons.load_lessons(self.root)],
+                         ["retired", "retired", "active"])
+        self.assertEqual(self.approve(), [])
+
+    def test_old_review_cannot_retire_new_changed_or_recently_used_rules(self):
+        for name in ("Rewritten", "Reused"):
+            self.add(name, ["developer"], ["old/"])
+        self.completed()
+        entries = lessons.load_lessons(self.root)
+        entries[0]["rule"] = "A different rule."
+        entries[1]["uses"] += 1
+        lessons.save_lessons(self.root, entries)
+        self.add("Later", ["developer"], ["other/"])
+        (diff,) = self.approve("y")
+        self.assertIn(CANDIDATE["rule"], diff)
+        self.assertNotIn("retired", diff)
+
     def test_unsafe_file_and_untrusted_proposals_cannot_publish_or_enter_a_prompt(self):
         unsafe = self.root / "unrelated"
         unsafe.write_text("untouched\n")

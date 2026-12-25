@@ -63,9 +63,9 @@ def context(flow, role, evidence, used):
         for key in ("Existing tests to inspect (unapproved)", "Suggested context paths"):
             paths.extend(evidence.get(key, "").splitlines())
         leads = secondary_leads(evidence, existing(flow))
-    selected, text = lessons.select_lessons([lessons.validate_lesson(item) for item in pinned], role=role,
-                                            paths=paths, leads=leads, existing=existing(flow),
-                                            max_items=5, max_bytes=1024)
+    selected, text = lessons.select_lessons(
+        [lessons.validate_lesson(item) for item in pinned], role=role, paths=paths, leads=leads,
+        existing=existing(flow), file_rules=getattr(flow, "cfg", {}).get("file_rules"), max_items=5, max_bytes=1024)
     if used is not None:
         used.update({item["id"]: fingerprint(item) for item in selected})
     return text
@@ -78,6 +78,22 @@ def usage(data, entries):
             and (entry["id"], fingerprint(entry)) in seen and entry["id"] not in data.get("lessons_counted", [])]
 
 
+def retirement_candidates(flow, entries, used):
+    """Limit both retirement reasons to unused lessons unchanged since the task began."""
+    pinned = {item["id"]: item for item in flow.data.get("lesson_context", [])}
+    unused = [item for item in entries if item == pinned.get(item["id"]) and item["id"] not in used]
+    stale = lessons.stale_lessons(unused, current_task=flow.task["id"])
+    listed = existing(flow)
+    if listed is None:
+        return stale, []
+    # The workspace manifest predates files added by this task.
+    detail = flow.data.get("refinement") or flow.task
+    own = [path for key in ("test_files", "implementation_files") for path in detail.get(key, ())]
+    gone = [item for item in lessons.missing_lessons(unused, listed)
+            if not any(lessons.covers(pattern, path) for pattern in item["paths"] for path in own)]
+    return stale, gone
+
+
 def announce(flow):
     """Completion leaves the repository unchanged. Point the owner at the optional review."""
     data = flow.data
@@ -86,20 +102,13 @@ def announce(flow):
         return
     key = flow.task["id"]
     used = usage(data, pinned)
-    stale = [item["id"] for item in lessons.stale_lessons(pinned, current_task=key) if item["id"] not in used]
+    stale, gone = retirement_candidates(flow, pinned, used)
     if stale:
-        progress.say(f"[VERRUN] No recorded use in {lessons.STALE_TASK_WINDOW} tasks · {', '.join(stale)}")
-    listed, gone = existing(flow), []
-    if listed is not None:
-        # The baseline holds the source files [workspace] selected when the task began: not the files this
-        # task added, and not a file outside [workspace]. A lesson this task used, or one about a file of
-        # the task, is not called gone, and the line says what was compared and no more.
-        detail = data.get("refinement") or flow.task
-        own = [path for key in ("test_files", "implementation_files") for path in detail.get(key, ())]
-        gone = [item["id"] for item in lessons.missing_lessons(pinned, listed) if item["id"] not in used
-                and not any(lessons.covers(pattern, path) for pattern in item["paths"] for path in own)]
-        if gone:
-            progress.say("[VERRUN] Names no file among the source files this task began with · " + ", ".join(gone))
+        progress.say(f"[VERRUN] No recorded use in {lessons.STALE_TASK_WINDOW} tasks · "
+                     + ", ".join(item["id"] for item in stale))
+    if gone:
+        progress.say("[VERRUN] Names no file among the source files this task began with · "
+                     + ", ".join(item["id"] for item in gone))
     if stale or gone or used or data.get("learning_candidates"):
         progress.say(f"[VERRUN] Review repository lessons with {cli()} approve {key} --lessons")
 
@@ -108,6 +117,40 @@ def read_source(root):
     path = safe_path(root, lessons.LESSONS_PATH)
     require(not path.exists() or path.is_file(), f"Expected a file at {lessons.LESSONS_PATH}")
     return path.read_bytes() if path.exists() else None
+
+
+def offer_retirement(flow, draft, used, confirm):
+    """Group both reasons in one offer. Only the final diff can authorise a write."""
+    stale, gone = retirement_candidates(flow, draft, used)
+    if not (stale or gone):
+        return
+    lines = []
+    if stale:
+        lines.append(f"No recorded use in {lessons.STALE_TASK_WINDOW} tasks")
+        lines.extend(f"  {item['id']} · {item['title']} · {item['rule']}" for item in stale)
+    missing = [item for item in gone if item not in stale]
+    if missing:
+        lines.append("No matching file in this task's starting sources")
+        lines.extend(f"  {item['id']} · {item['title']} · {item['rule']}" for item in missing)
+    if confirm("\n" + "\n".join(lines) + "\nInclude retirement of these lessons in the proposed change? [y/N] "):
+        for item in stale + missing:
+            lessons.retire_lesson(flow.root, item["id"], draft=draft)
+
+
+def redundant_or_conflicting(proposal, paths, entries, *, inline):
+    """A rule can have several titles. An active title can cover different, disjoint paths."""
+    def normalized(text):
+        return " ".join(text.casefold().split())
+
+    title, rule = normalized(proposal["title"]), normalized(proposal["rule"])
+    for old in entries:
+        if (inline or old["status"] == "active") and normalized(old["rule"]) == rule:
+            return True
+        if old["status"] == "active" and normalized(old["title"]) == title:
+            if not paths or not old["paths"] or any(lessons.covers(pattern, path)
+                                                    for pattern in old["paths"] for path in paths):
+                return True
+    return False
 
 
 def publish(flow, confirm, *, inline=False):
@@ -126,27 +169,14 @@ def publish(flow, confirm, *, inline=False):
     entries = read(flow.root)
     used = usage(data, entries)
     draft = lessons.mark_lessons_used(entries, used, task_id=key)
-    stale = [] if inline else lessons.stale_lessons(draft, current_task=key)
-    if stale:
-        listed = "\n".join(f"  {item['id']} · {item['title']} · {item['rule']}" for item in stale)
-        if confirm(f"\nNo recorded use in {lessons.STALE_TASK_WINDOW} tasks\n{listed}\n"
-                   "Include retirement of these lessons in the proposed change? [y/N] "):
-            for item in stale:
-                lessons.retire_lesson(flow.root, item["id"], draft=draft)
-
     require(all(item.get("task_id") == key for item in pending), "A learning candidate belongs to another task")
     proposals = validate_learning([{"title": item.get("title"), "rule": item.get("rule")} for item in pending])
+    if not inline:
+        offer_retirement(flow, draft, used, confirm)
     paths = sorted(set(flow.task["test_files"] + flow.task["implementation_files"]))
     accepted = []
-    # Rewording a title or changing whitespace does not warrant another offer after delivery.
-    def rule_text(entry):
-        return " ".join(entry["rule"].casefold().split())
-
     for item, proposal in zip(pending, proposals):
-        if inline and any(rule_text(old) == rule_text(proposal) for old in draft):
-            continue
-        if any(old["status"] == "active" and old["title"].casefold() == proposal["title"].casefold()
-               and old["rule"].casefold() == proposal["rule"].casefold() for old in draft):
+        if redundant_or_conflicting(proposal, paths, draft, inline=inline):
             continue
         lessons.record_lesson(flow.root, task_id=key, **proposal, roles=STAGE_ROLES, paths=paths, draft=draft)
         accepted.append(item)

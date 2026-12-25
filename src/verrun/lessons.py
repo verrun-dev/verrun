@@ -237,8 +237,8 @@ def covers(pattern, target):
 
 
 
-def _path_rank(lesson_paths, target_paths, lead_paths=()):
-    """0 for a lesson about a target, 1 for one about a lead, 2 for the same top folder, 3 for a lesson
+def _path_rank(lesson_paths, target_paths, lead_paths=(), *, file_rules=None):
+    """0 for a lesson about a target, 1 for one about a lead, 2 for a nearby file, 3 for a lesson
     without paths, None for a lesson about another part of the repository."""
     if not target_paths and not lead_paths:
         return 0 if not lesson_paths else 2
@@ -247,9 +247,17 @@ def _path_rank(lesson_paths, target_paths, lead_paths=()):
     for rank, targets in ((0, target_paths), (1, lead_paths)):
         if any(covers(pattern, target) for pattern in lesson_paths for target in targets):
             return rank
-    tops = {target.split("/", 1)[0] for target in (*target_paths, *lead_paths) if "/" in target}
-    if tops and any(pattern.split("/", 1)[0] in tops for pattern in lesson_paths if "/" in pattern):
-        return 2
+    for target in (*target_paths, *lead_paths):
+        if "/" not in target:
+            continue
+        # Sharing a source or test root alone says little about two files. Directory rules
+        # covering the target or a discovery lead have already matched above.
+        if file_rules and file_rules.category(target) in {"production", "test"}:
+            folder = target.rpartition("/")[0]
+            if any(file_rules.is_source(path) and path.rpartition("/")[0] == folder for path in lesson_paths):
+                return 2
+        elif any(path.startswith(target.split("/", 1)[0] + "/") for path in lesson_paths):
+            return 2
     return None
 
 
@@ -274,12 +282,12 @@ def missing_lessons(lessons, existing):
             and not any(path in existing or path.removesuffix("/") + "/" in folders for path in entry["paths"])]
 
 
-def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, max_items=5, max_bytes=1024):
+def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, file_rules=None, max_items=5, max_bytes=1024):
     """Select active lessons for one role and path set within item and UTF-8 byte limits.
 
     `paths` are the files a task is about, `leads` files it may be about: a lesson about a lead comes after
-    every lesson about a path. Among lessons that only share a top folder, the one that shares most folders
-    with a path or lead comes first. With `existing`, the listed source paths, a lesson of which no file is
+    every lesson about a path. Configured production and test paths use files in the same folder as
+    neighbours. Other paths share a top folder, nearest first. With `existing`, a lesson of which no file is
     left is selected only when the task is about one of its paths, as when the task adds the file again.
     Returns (selected_entries, rendered_text).
     """
@@ -292,7 +300,7 @@ def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, max_item
     for entry in lessons:
         if entry["status"] != "active" or role not in entry["roles"]:
             continue
-        rank = _path_rank(entry["paths"], targets, leads)
+        rank = _path_rank(entry["paths"], targets, leads, file_rules=file_rules)
         if rank is None or (rank > 1 and entry["id"] in gone):
             continue
         near = _nearness(entry["paths"], (*targets, *leads)) if rank == 2 else 0

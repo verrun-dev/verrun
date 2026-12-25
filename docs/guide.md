@@ -217,11 +217,17 @@ For a transfer larger than 16,000 characters, the writer can use `op = "move_blo
 
 The refiner, planner, tester, developer and reviewers receive relevant lessons from `.verrun/lessons.toml` by role and file path. Each selection is limited to five lessons and 1,024 bytes.
 
-Lessons about the files of the task come first. For the refiner, which has no approved files yet, the files refinement discovery suggests count as the task, and the files it only names as leads (layer examples, linked files, other matching tests and Git co-change hints) come next. A lesson that only shares the top folder follows, nearest folder first. A lesson of which no named file is left in the source is not shown unless the task is about one of its paths, and completion names it so you can retire it.
+Lessons about the files of the task come first. For the refiner, which has no approved files yet, the files refinement discovery suggests count as the task, and the files it only names as leads (layer examples, linked files, other matching tests and Git co-change hints) come next.
+
+Verrun then looks for nearby lessons. For production and test files it considers other source files in the same directory. This keeps advice about `src/db/` out of a task confined to `src/api/`. For other paths it considers the same top folder, nearest first. A lesson whose files are all missing can still match a task that brings one of them back.
 
 After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
-To review later or manage existing lessons, run `verrun approve ID --lessons` at a terminal. Review the proposed rules and usage updates in the diff. Lessons unused for 30 tasks can be retired with your consent. Only a confirmed change writes the file. Commit it separately to share it with others.
+To review later, run `verrun approve ID --lessons` at a terminal. The review groups proposals and usage updates from that task in one diff. You can include retirement of lessons unused for 30 tasks or lessons whose paths were all absent from the task's starting sources. Verrun checks for files added by the task and excludes lessons used by the task or changed since it began. Confirm the final diff to write the file. Commit it separately to share it with others.
+
+Both reviews skip repeated active rules, even under another title. They also skip a different rule with the same title as an active lesson covering a proposed file. Comparisons ignore case and extra spaces. Check the wording for other conflicts when you review the diff. Only `approve ID --lessons` can offer a previously retired rule again.
+
+Each new task takes its own snapshot of active lessons. A resumed task keeps its original snapshot. For example, an approved lesson about `orders/` can guide the next developer working in `orders/`. A task confined to `billing/` receives no such hint. Each task requires its own approvals.
 
 ### Tools
 
