@@ -6,6 +6,8 @@
 
 - Quota recovery advice keeps writers and reviewers on separate providers when the pipeline requires it. Session-based pipelines can still suggest a provider switch.
 
+- Interactive commands distinguish actions, file paths, questions and outcomes. `init --verbose` shows the files and examples behind the compact overview. `doctor` shows misplaced sources alongside missing tools.
+
 - Task status explains changes to the source, specification and rules and counts affected files before suggesting whether to keep the saved scope.
 
 - Quota recovery advice now checks reports from all tasks and suggestions in this checkout and shows when to check again if no provider is available.

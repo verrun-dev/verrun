@@ -322,8 +322,8 @@ def text(found):
     if found["stopped"]:
         lines.append(f"  stopped: {found['stopped']}")
     lines += ["", ui.heading("Files"),
-              "  Written outside build_directories: " + (listed(found["written_outside_build_directories"]) or "none"),
-              "  Source files changed by a check: " + (listed(found["changed_source_files"]) or "none"),
+              "  Written outside build_directories: " + (listed([ui.path(p) for p in found["written_outside_build_directories"]]) or "none"),
+              "  Source files changed by a check: " + (listed([ui.path(p) for p in found["changed_source_files"]]) or "none"),
               "", ui.heading("RED"), "  not tried (runs per task with [quality.red] and the task's test file)",
               "", f"Logs  {ui.path(found['logs'])} (replaced by the next run)", ""]
     total = sum(group["tests"] for item in found["checks"] for group in item.get("groups", ()))

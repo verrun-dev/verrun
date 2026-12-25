@@ -19,7 +19,7 @@ from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identit
 from .display import effort_text
 from .intake import with_test_updates
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, RESET, cut_command, printable
-from . import scope_mentions
+from . import scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import any_cut, blocking_findings, candidate_digest, findings_record, shown_finding
@@ -300,16 +300,16 @@ def command(flow, verb, *extra, live=False):
 def worktree_lines(flow, path, head=None):
     """Local diagnostic commands. The engine still verifies an imported commit on fresh copies."""
     options, data = flow.cfg["quality"], flow.data
-    lines = ["Local checks run project code in this folder.", f"  cd {shlex.quote(str(path))}"]
+    lines = ["Local checks run project code in this folder.", ui.next_command(f"cd {shlex.quote(str(path))}")]
     if flow.red_route() and flow.task.get("red_suite") and options.get("red"):
         argv, _ = red_command(flow.task, options["red"])
-        lines += ["RED · run with test changes only, before the fix", "  " + shlex.join(engine_argv(argv))]
+        lines += ["RED · run with test changes only, before the fix", ui.next_command(shlex.join(engine_argv(argv)))]
     else:
         lines.append("RED · no RED check for this scope")
     lines.append("GREEN · run with the full change")
     for check in [*options.get("derived", []), *options["checks"]]:
         if required(check, flow.task):
-            lines += [f"  # {printable(check['name'])}", "  " + shlex.join(engine_argv(check["argv"]))]
+            lines += [f"  # {printable(check['name'])}", ui.next_command(shlex.join(engine_argv(check["argv"])))]
     reviews = []
     pending = data.get("blocking_review") or {}
     if pending.get("candidate") == flow.candidate_hash():
@@ -325,7 +325,7 @@ def worktree_lines(flow, path, head=None):
         lines.extend(["Open blocking findings", *(f"  - {item}" for item in findings)])
     if data.get("approvals", {}).get("baseline") and not data.get("engine_commit"):
         lines += [f"To propose a local commit with parent {data['baseline']['commit']}, run in the original checkout",
-                  "  " + command(flow, "resume", "--from-commit", head or "SHA")]
+                  ui.next_command(command(flow, "resume", "--from-commit", head or "SHA"))]
     return lines
 
 
@@ -1000,21 +1000,23 @@ def stop_block(flow, info, setup=None):
 
 
 def stop_block_text(block, colour=False):
-    """The block as lines. With colour the labels have their tone and the commands are bold; nothing else is."""
+    """Keep the explanatory text plain and highlight only the labelled actions."""
     width = len(block[0][0]) + 2
     lines = []
     for label, sentences, commands, tone in block:
         items = [(text, False) for text in sentences] + [(text, True) for text in commands]
         for index, (text, is_command) in enumerate(items):
             head = (" " * width if index else (tone + label + RESET if colour else label) + " " * (width - len(label)))
-            lines.append(head + (BOLD + text + RESET if colour and is_command else text))
+            lines.append(head + (BOLD_CYAN + ui.single_line(text) + RESET if colour and is_command else text))
     return "\n".join(lines)
 
 
 def status_text(info, detail=None, *, full=False, colour=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose.
     colour: the labels Stopped and Next in the colour of STOPPED and NEXT of the stop block."""
-    pairs = [("Status", info["status"]), *timing_rows(info["timing"])]
+    path = ui.path if colour else str
+    pairs = [("Status", ui.stage(info["status"], info["stage"]) if colour else info["status"]),
+             *timing_rows(info["timing"])]
     facts = [info["pipeline"],
              *(value for value in (info["kind"], info["priority"]) if value),
              "reviews by separate providers" if info["review_independence"] == "provider"
@@ -1022,8 +1024,8 @@ def status_text(info, detail=None, *, full=False, colour=False):
     pairs.append(("Pipeline", " · ".join(facts)))
     if full and info["scope"]:
         scope = info["scope"]
-        pairs.append(("Scope", [f"tests: {', '.join(scope['test_files']) or 'none'}",
-                                f"implementation: {', '.join(scope['implementation_files']) or 'none'}",
+        pairs.append(("Scope", [f"tests: {', '.join(map(path, scope['test_files'])) or 'none'}",
+                                f"implementation: {', '.join(map(path, scope['implementation_files'])) or 'none'}",
                                 f"risk {scope['risk']} · verification {scope['verification']}"]))
     if info["models"]:
         pairs.append(("Next model", [f"{m['role']}: {m['provider']} / {m['model']} · {effort_text(m.get('effort'))}"
@@ -1087,21 +1089,23 @@ def status_text(info, detail=None, *, full=False, colour=False):
                          if info["needs_approval"] == "extra model calls" else " is waiting for you")))
     step = info["next"]
     commands = ["Type " + cmd for cmd in step["commands"]] if step.get("requires_limit") else step["commands"]
+    if colour and not step.get("requires_limit"):
+        commands = [BOLD_CYAN + ui.single_line(cmd) + RESET for cmd in commands]
     pairs.append(("Next", [step["text"], *commands]))
     if detail:
         pairs.append(("Stage", info["stage"] + (f" (resumes {info['resume_stage']})" if info["resume_stage"] else "")))
         pairs.append(("Source", f"{detail['commit'] or 'pending'} / {detail['source_fingerprint'] or 'pending'}"))
         pairs.append(("Plan", detail["plan_hash"] or "pending"))
-        pairs.append(("Spec file", detail["specification"]))
-        pairs.append(("Evidence", detail["evidence_directory"]))
+        pairs.append(("Spec file", path(detail["specification"])))
+        pairs.append(("Evidence", path(detail["evidence_directory"])))
         if detail["untracked_inputs"]:
-            pairs.append(("Untracked", detail["untracked_inputs"]))
+            pairs.append(("Untracked", list(map(path, detail["untracked_inputs"]))))
         if detail["seconds_by_stage"]:
             pairs.append(("Seconds", ", ".join(f"{k} {v}" for k, v in detail["seconds_by_stage"].items())))
     title = f"{info['id']} · {info['title']}" if info["title"] else info["id"]
     tints = ({"Stopped": BOLD_YELLOW if info["stage"] == "PAUSED" else BOLD_RED, "Next": BOLD_CYAN}
              if colour else None)
-    return "\n".join([title, *rows(pairs, 10, tints)])  # one width for every task, so a list of them lines up
+    return "\n".join([ui.heading(title) if colour else title, *rows(pairs, 10, tints)])  # one width for every task, so a list of them lines up
 
 
 def task_list(root, cfg, local):
@@ -1128,12 +1132,20 @@ def quota_section(local):
 
 def list_text(entries):
     if not entries:
+        if ui.terminal():
+            return ui.heading("No tasks yet. Add one") + "\n" + ui.command(f'{cli()} new "What you want"')
         return f'No tasks yet. Add one: {cli()} new "What you want"'
     table = [("ID", "STATUS", "PRI", "KIND", "TITLE")]
     table += [(e["id"], e["status"], e["priority"] or "-", e["kind"] or "-", e["title"]) for e in entries]
     widths = [max(len(row[i]) for row in table) for i in range(4)]
-    return "\n".join("  ".join([*(cell.ljust(widths[i]) for i, cell in enumerate(row[:4])), row[4]]).rstrip()
-                     for row in table)
+    lines = []
+    for index, row in enumerate(table):
+        cells = [cell.ljust(widths[i]) for i, cell in enumerate(row[:4])]
+        if index:
+            cells[1] = ui.stage(cells[1], entries[index - 1].get("stage") or "")
+        line = "  ".join([*cells, row[4]]).rstrip()
+        lines.append(line if index else ui.heading(line))
+    return "\n".join(lines)
 
 
 def changes(diff_text):
@@ -1166,7 +1178,7 @@ def changes(diff_text):
     return files
 
 
-def changes_text(files, derived=None):
+def changes_text(files, derived=None, *, colour=False):
     """The files the writers changed, then, per entry, the files a project command wrote under a line that names it."""
     derived = derived or {}
     every = [*files, *(item for items in derived.values() for item in items)]
@@ -1177,7 +1189,9 @@ def changes_text(files, derived=None):
     width = max(len(printable(f["path"])) for f in every)
 
     def row(f):
-        return f"{printable(f['path']).ljust(width)}  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
+        name = printable(f["path"])
+        shown = ui.path(name) if colour else name
+        return shown + " " * (width - len(name)) + f"  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
 
     return [total, *(row(f) for f in files),
             *(line for name, items in derived.items()
@@ -1192,7 +1206,7 @@ def derived_groups(data):
     return groups
 
 
-def candidate_text(data, diff):
+def candidate_text(data, diff, *, colour=False):
     """changes_text of a candidate diff, with the derived files apart from the files the writers changed."""
     owners = data.get("derived") or {}
     files, derived = [], {}
@@ -1201,7 +1215,7 @@ def candidate_text(data, diff):
             derived.setdefault(owners[item["path"]], []).append(item)
         else:
             files.append(item)
-    return changes_text(files, derived)
+    return changes_text(files, derived, colour=colour)
 
 
 def candidate(flow):
@@ -1332,7 +1346,7 @@ def mention_lines(flow):
     return lines
 
 
-def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lines=False):
+def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lines=False, colour=False):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
     calls: the model calls a scope approval also says yes to, as the caller will count them.
@@ -1340,6 +1354,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
     """
     data, task = flow.data, flow.task
     name = f"{task['id']} · {task_title(flow.root, task, data)}".rstrip(" ·")
+    file_name = ui.path if colour else str
     show = command(flow, "show")
     updates = (binding.get("scope") or {}).get("test_updates") or []
     existing = ([f"Existing test lines that change ({len(updates)}). The engine makes exactly these, and no model changes "
@@ -1350,7 +1365,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         # The owner has already accepted the automatic budget. Highlight the exact exceptions
         # while keeping the approved files and the size of the planned batch visible.
         scope = binding["scope"]
-        paths = ", ".join(scope["test_files"] + scope["implementation_files"])
+        paths = ", ".join(map(file_name, scope["test_files"] + scope["implementation_files"]))
         return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
                           f"Scope · {paths}", *mention_lines(flow), *existing,
                           f"Approving also says yes to these {len(calls)} model calls within the task limit."])
@@ -1395,8 +1410,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
                      "green": "the full build passes (GREEN)",
                      "preserve": "preserve the baseline test inventory in GREEN. Any added tests must also pass "
                                  "on the original source"}
-            subject += [f"Test files: {', '.join(scope['test_files']) or 'none'}",
-                        f"Implementation files: {', '.join(scope['implementation_files'])}",
+            subject += [f"Test files: {', '.join(map(file_name, scope['test_files'])) or 'none'}",
+                        f"Implementation files: {', '.join(map(file_name, scope['implementation_files']))}",
                         "Verification: " + proof[scope["verification"]],
                         f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
                         + ("reviews by separate providers" if binding["review_independence"] == "provider"
@@ -1446,14 +1461,14 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         pairs = [("Why", ["The candidate passed the build checks and an independent review.",
                           "Approving completes the task. It does not apply anything to your working tree."]),
                  ("You approve", ["The verified candidate: " + candidate_text(data, diff)[0],
-                                  *("  " + line for line in candidate_text(data, diff)[1:]),
+                                  *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),
                                   *(["Existing test lines changed as approved with the scope: "
                                      + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
                                   "Checks:", *("  " + line for line in checks or ["see the report"]),
                                   *review_lines(data, binding),
                                   f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),
                  ("Kept", "Your scope and plan approvals." if flow.planned() else "Your scope approval."),
-                 ("Then", f"The task is completed. Apply {path} yourself when you want it.")]
+                 ("Then", f"The task is completed. Apply {file_name(path)} yourself when you want it.")]
         picked = chosen_for_you(flow)
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
@@ -1465,7 +1480,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
                                            *("  " + line for line in calls_text(calls)),
                                            "The build checks, Git, reports and cleanup call no model. Any model call beyond "
                                            "these asks you first."]))
-    lines = [f"{heading} · {name}", *rows(pairs)]
+    tones = {label: (BOLD_YELLOW if label == "You approve" else BOLD) for label, _ in pairs} if colour else None
+    lines = [f"{heading} · {name}", *rows(pairs, tints=tones)]
     if verbose:
         lines += ["", "Exact identity stored with the approval:", json.dumps(binding, indent=2)]
     return "\n".join(lines)

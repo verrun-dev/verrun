@@ -37,10 +37,11 @@ class PresentationTest(unittest.TestCase):
                 self.assertIn("✗ Setup aborted", text)
                 self.assertIn("─" * ui.width(78) + ("\x1b[0m" if styled else "") + "\n", text)
                 self.assertEqual("\x1b" in text, styled)
-                plain, count = re.subn(r"\x1b\[(?:0|1|2|31|32|33|36|1;3[1236])m", "", text)
+                plain, count = re.subn(r"\x1b\[(?:0|1|2|31|32|33|35|36|1;3[1236])m", "", text)
                 self.assertEqual(bool(count), styled)
                 self.assertNotIn("\x1b", plain)
-                self.assertIn("\n    verrun check   # test", plain)
+                self.assertIn("\n    verrun check\n    # test" if stream.isatty() and env.get("TERM") != "dumb"
+                              else "\n    verrun check   # test", plain)
                 self.assertEqual(len(plain.splitlines()[0]), ui.width(78))
 
     def test_paths_compact_only_the_directory(self):

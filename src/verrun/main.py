@@ -59,7 +59,7 @@ def terminal_answer(question, tty="/dev/tty"):
             if not tty_input.isatty():
                 raise Blocked("Approval requires a human terminal")
             termios.tcflush(tty_input.fileno(), termios.TCIFLUSH)
-            tty_output.write(question)
+            tty_output.write(ui.terminal_prompt(question))
             tty_output.flush()
             return tty_input.readline()
     except (OSError, termios.error) as error:
@@ -201,7 +201,7 @@ class Auto:
                                                      *quality["checks"]])
         budget = f"limit {self.limit}" if self.limit is not None else DEFAULT_BUDGET
         question = (f"\n{key} · Build checks in {progress.printable(str(flow.root))}\n"
-                    f"  .verrun/verrun.toml · RED, {checks}\n"
+                    f"  {ui.path(initialize.SHARED)} · RED, {checks}\n"
                     f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
                     "  Project commands can run generated code with your account's permissions.\n"
                     "  This covers the source, candidate, derived files and repeat checks.\n"
@@ -715,7 +715,7 @@ def commit_command(flow, first=None, *, approved=False):
         else:
             print("\n".join([f"{key} · the approved candidate as one local commit",
                              f"  Branch    {planned['branch']}, new, from the approved baseline {planned['base'][:10]}",
-                             f"  Files     {', '.join(planned['files'])}",
+                             f"  Files     {', '.join(map(ui.path, planned['files']))}",
                              f"  Message   {planned['message'].splitlines()[0]}"]), flush=True)
             confirmed = approved
             if not approved:
@@ -731,10 +731,10 @@ def commit_command(flow, first=None, *, approved=False):
                 progress.say(nothing_committed(flow))
                 return 1
             made = commit.create(flow.root, planned)
-            print(f"Committed {made[:10]} on {planned['branch']}. Nothing was merged or pushed.")
+            print(ui.stage(f"Committed {made[:10]}", "COMPLETED") + f" on {planned['branch']}. Nothing was merged or pushed.")
         print(planned["position"])
     except (VerrunError, OSError, subprocess.SubprocessError) as error:
-        print(f"[VERRUN] Not committed: {error}", file=sys.stderr)
+        print(f"{ui.error_tag()} Not committed: {error}", file=sys.stderr)
         info = views.delivery_lookup(flow)
         if info and info["state"] == "patch":
             text, cmds = commit.patch_next_step(info)
@@ -879,7 +879,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             calls = None
             try:
                 calls = flow.planned_calls() if label in {"baseline", "new source baseline"} else None
-                summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls,
+                summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls, colour=ui.enabled(),
                                                  auto_lines=lines and not scope_warning)
                 planned[:] = [calls] if calls is not None and summary else []
             except (VerrunError, KeyError, OSError):
@@ -1117,7 +1117,7 @@ def report(flow, screen, args):
               "runs": flow.data["runs"], "gates": flow.data["gates"], "events": flow.data["events"], "report": saved})
     else:
         screen.markdown(text)
-        print(f"\nSaved as {saved}")
+        print(f"\nSaved as {ui.path(saved)}")
     return 0
 
 
@@ -1204,7 +1204,7 @@ def diff(flow, screen, args):
         return 0
     summary = [f"{flow.task['id']} · candidate, " + ("verified by the build checks" if found["verified"]
                                                     else "in progress and not verified yet"),
-               *("  " + line for line in views.changes_text(files))]
+               *("  " + line for line in views.changes_text(files, colour=ui.enabled()))]
     if args.stat:
         print("\n".join(summary))
         return 0
@@ -1258,7 +1258,7 @@ def worktree_command(flow, screen, args):
               "baseline first.")
         return 1
     files = len(flow.data["edits"]) - len([name for name in shown["foreign"] if name in flow.data["edits"]])
-    print(f"{key} · IDE worktree" + (", created now" if shown["created"] else "") + f"\n  {shown['path']}")
+    print(f"{key} · IDE worktree" + (", created now" if shown["created"] else "") + f"\n  {ui.path(shown['path'])}")
     if current(shown):
         print(f"  Its local changes are the candidate: {files} file(s). The candidate itself is in the task "
               "state; nothing is read back from this folder.")
@@ -1332,7 +1332,7 @@ def enter_refinement(flow, args, session, typed, auto, flags, claude):
         try:
             flow.checked_source()
         except SourceRequired as error:
-            print(f"[VERRUN] {error}", file=sys.stderr)
+            print(f"{ui.error_tag()} {error}", file=sys.stderr)
             return STOPPED if auto else 1
     first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
     if auto:
@@ -1548,7 +1548,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         require(not args.json, "--json belongs to --review-checks")
         def start_project():
             code = initialize.init(root, ROOT, ask=input if interactive else None,
-                                   accept=args.accept_proposal, chain=interactive)
+                                   accept=args.accept_proposal, chain=interactive, verbose=args.verbose)
             if code != 0 or not interactive:
                 return code
             if not initialize.continue_to_setup(root, ROOT, input):
@@ -1630,7 +1630,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             _subject[:] = [(root, cfg, task, args)]
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
-        print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
+        print("\n".join([ui.heading("Next:") + " " + step["text"], *(ui.next_command(line) for line in step["commands"])]))
         return 0
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
@@ -1818,7 +1818,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     directory = safe_path(local, task["id"])
     if command == "report" and args.debug:
         result = diagnostics.snapshot(directory, task["id"])
-        emit(result) if args.json else print("\n".join(diagnostics.lines(result)))
+        emit(result) if args.json else print("\n".join(diagnostics.lines(result, interactive=ui.terminal() and not ui.in_ci())))
         return 0
     if command == "report" and args.compare_commit is not None:
         return compare_commit(root, directory, task, args)
@@ -1937,7 +1937,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             except KeyboardInterrupt:
                 return 130
             except (VerrunError, OSError, subprocess.SubprocessError) as error:
-                print(f"[VERRUN] Cannot import this commit. {error}", file=sys.stderr)
+                print(f"{ui.error_tag()} Cannot import this commit. {error}", file=sys.stderr)
                 return 1
         try:
             if command in {"pause", "cancel"}:
@@ -2010,7 +2010,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                     choice = flow.choose_provider(args.provider, args.model)
                 except Blocked as error:
                     # A refused switch changes nothing: the task stays at its checkpoint with its approvals.
-                    print(f"[VERRUN] {error}", file=sys.stderr)
+                    print(f"{ui.error_tag()} {error}", file=sys.stderr)
                     return 1
                 # Naming Claude in this command is the owner's explicit choice of that account for it. A
                 # provider remembered from an earlier command is not: a consent taken back stays taken back.
@@ -2154,7 +2154,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 if flow.data["stage"] != stop_stage or not flow.data["events"]:
                     state.move(stop_stage, str(error))
             else:
-                print(f"[VERRUN] {error}", file=sys.stderr)
+                print(f"{ui.error_tag()} {error}", file=sys.stderr)
             if isinstance(error, ProcessFailure) and error.kind == "quota":
                 lifts = getattr(error, "resets_at", None)
                 progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
@@ -2200,7 +2200,7 @@ def run():
         sys.exit(0)
     except (VerrunError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
             subprocess.SubprocessError) as error:
-        print(f"[VERRUN] {error}", file=sys.stderr)
+        print(f"{ui.error_tag()} {error}", file=sys.stderr)
         sys.exit(1)
 
 

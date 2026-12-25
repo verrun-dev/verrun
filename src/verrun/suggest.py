@@ -600,7 +600,12 @@ def text(found, *, choosing=False, choices=None):
         lines += [field("Benefit", item["benefit"]), field("Verification", item["verification"])]
         if item.get("test_only"):
             lines.append(field("Test only", TEST_ONLY_LINE))
-        lines += [field("Files", ", ".join(item["files"])), "   Start it", ui.cmd_block([(command_line(item), "")])]
+        if ui.terminal():
+            lines += [("   Files         " if i == 0 else " " * 17) + ui.path(name)
+                      for i, name in enumerate(item["files"])]
+        else:
+            lines.append(field("Files", ", ".join(item["files"])))
+        lines += [ui.heading("   Start it"), ui.cmd_block([(command_line(item), "")])]
     if n := choices.repeated:
         lines += ["", f"{n} repeated suggestion{'' if n == 1 else 's'} grouped with earlier choices."]
     more = choices.more
@@ -621,7 +626,7 @@ def choose(shown, ask, out=print):
     """Return the displayed task and the owner's choice of mode, or an exit code without a selection."""
     choices = {str(i): item for i, item in enumerate(shown, 1)}
     for _ in range(3):
-        answer = ask(ui.heading(f"› Start a task (1–{len(shown)}, Enter to finish)? ")).strip()
+        answer = ask(ui.prompt_text(f"› Start a task (1–{len(shown)}, Enter to finish)? ")).strip()
         if not answer:
             out(ui.footer("ok", "Suggest complete", "Nothing was registered or started."))
             return 0

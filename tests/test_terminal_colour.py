@@ -325,8 +325,12 @@ class ColouredRunTest(style.Switch, auto_run.AutoRun):
         self.assertIn(BOLD_GREEN + "Approved:" + RESET + " ", output, f"{MARK} 'Approved:' is bold green")
         self.assertIn(f"[VERRUN] Automatic run · {style.SHORT_COMMAND}", output,
                       f"{MARK} the echo of the typed command stays plain")
+        for name in (auto_run.legacy.PROD_PATH, auto_run.legacy.TEST_PATH):
+            styled = "\x1b[35m" + name + RESET
+            self.assertIn(styled, output, f"{MARK} the file reference is magenta")
+            output = output.replace(styled, name)
         self.assertLessEqual(style.StyleCase.codes(self, output), ALLOWED,
-                             f"{MARK} only SGR 0, 1, 31, 32, 33 and 36 in a run")
+                             f"{MARK} only SGR 0, 1, 31, 32, 33 and 36 outside file references")
         self.assertIsNone(SGR.search(errors), f"{MARK} a line written to stderr has no escape sequence: {errors!r}")
 
     def test_the_no_plan_stage_error_on_stderr_has_no_escape_sequence(self):
