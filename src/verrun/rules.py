@@ -16,7 +16,7 @@ import sys
 import unicodedata
 import warnings
 
-from . import migrations, openapi, source_requirements
+from . import migrations, openapi, source_requirements, state_reset
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
@@ -1031,14 +1031,9 @@ class Rules:
                     and policy == self.policy_hash(), "Baseline changed during confirmation")
             # Preserve old artifacts and state before starting a new plan.
             self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
+            state_reset.reset_for_new_baseline(self.data)
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
-                             agents=self.read_agents(), stale=False, reviews={}, approvals={}, edits={},
-                             gates=[], corrections=0, plan_revisions=0, stage="REFINED")
-            for key in ("plan", "final_review", "verified_candidate", "exported_diff", "resume_stage", "role_providers",
-                        "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
-                        "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
-                        "correction_history", "before_updates", "updates_made", "red_test_text", "derived"):
-                self.data.pop(key, None)
+                             agents=self.read_agents())
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
             self.write_context()
@@ -1104,17 +1099,7 @@ class Rules:
     def require_refinement(self, reason=None):
         # Changed requirements, evidence or rules: the old scope and risk must not be approved again.
         self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
-        for key in ("test_files", "implementation_files", "verification", "production_changed", "consumer_required",
-                    "red_marker", "red_suite", "red_selector_kind", "red", "test_updates"):
-            self.task.pop(key, None)
-        for key in ("baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "final_review",
-                    "verified_candidate", "exported_diff", "resume_stage", "correction_reason", "review_round",
-                    "red_feedback", "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
-                    "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
-                    "red_test_text", "derived", "pending_scope", "scope_extensions", "role_providers"):
-            self.data.pop(key, None)
-        self.data.update(stale=False, reviews={}, approvals={}, edits={}, gates=[], corrections=0,
-                         plan_revisions=0)
+        state_reset.reset_for_refinement(self.task, self.data)
         note = ("The saved refinement no longer matches the project rules; run refine before approving scope"
                 if reason else "Specification, source or Verrun policy changed; run refine before approving scope")
         self.data["events"].append({"from": self.data["stage"], "to": "BACKLOG", "at": now(), "note": note})

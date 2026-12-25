@@ -58,7 +58,8 @@ def grant(flow, calls):
     planned = {}
     for call in calls:
         planned[call["stage"]] = planned.get(call["stage"], 0) + 1
-    flow.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
+    prior = sorted(path.parent.name for path in flow.state.directory.glob("*/result.json"))
+    flow.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0, "prior_runs": prior}
     flow.data.pop("extra_calls_by", None)
     flow.state.save()
 
@@ -76,13 +77,83 @@ def note_limit(flow):
     record["limit"] = limit
 
 
+def recorded_stage_starts(flow):
+    """Count result.json records belonging to the current grant so a crash after start is never forgotten."""
+    allowance = flow.data.get("model_calls") or {}
+    prior = set(allowance.get("prior_runs", ()))
+    counts = {}
+    for path in flow.state.directory.glob("*/result.json"):
+        if path.parent.name in prior:
+            continue
+        try:
+            stage = json.loads(path.read_text()).get("stage")
+        except (OSError, ValueError):
+            continue
+        if isinstance(stage, str) and stage and stage != "refine":
+            counts[stage] = counts.get(stage, 0) + 1
+    return counts
+
+
+def unclarified_crashes(flow):
+    """Run directory names of interrupted calls with unknown outcome that the owner has not clarified."""
+    clarified = set(flow.data.get("clarified_unfinished") or ())
+    prior = set((flow.data.get("model_calls") or {}).get("prior_runs", ()))
+    found = []
+    for path in sorted(flow.state.directory.glob("*/result.json")):
+        name = path.parent.name
+        if name in clarified or name in prior:
+            continue
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            found.append((name, "unknown"))
+            continue
+        if record.get("unfinished"):
+            found.append((name, record.get("stage") or "unknown"))
+    return found
+
+
+def require_crashes_clarified(flow):
+    """Never start a new charged model call after a crash with unknown outcome without explicit owner input."""
+    crashes = unclarified_crashes(flow)
+    if not crashes:
+        return
+    names = ", ".join(f"{stage} ({run})" for run, stage in crashes)
+    confirm = getattr(flow, "confirm_crash", None)
+    if not (confirm and confirm(crashes)):
+        raise Unauthorized(
+            f"An earlier model call was interrupted with unknown outcome: {names}. "
+            "Clarify whether to continue before charging a new call."
+        )
+    recorded = list(flow.data.get("clarified_unfinished") or ())
+    for run, _ in crashes:
+        if run not in recorded:
+            recorded.append(run)
+    flow.data["clarified_unfinished"] = recorded
+    flow.state.save()
+
+
+def record_stage_start(flow, stage):
+    """Record one actual model start right when result.json is created, never before snapshot creation."""
+    allowance = flow.data.get("model_calls")
+    if allowance is None or stage == "refine":
+        return
+    with flow.counting:
+        allowance["started"][stage] = allowance["started"].get(stage, 0) + 1
+        flow.state.save()
+
+
 def beyond_approved(flow, calls, mixed=None, *, full_round=False):
     """The calls among `calls` that the owner has not said yes to, with the calls they bring with them, and the
     count of started calls per stage with `calls` in it. Nothing is changed or asked. mixed: whether the
     implementation writer follows the test writer; None reads it from the task. A full round already
     includes the writers and reviews, so do not append any calls to it."""
     allowance = flow.data["model_calls"]
-    planned, started, extra = allowance["planned"], dict(allowance["started"]), []
+    planned = allowance["planned"]
+    on_disk = recorded_stage_starts(flow)
+    started = {stage: max(allowance["started"].get(stage, 0), on_disk.get(stage, 0))
+               for stage in set(allowance["started"]) | set(on_disk)}
+    extra = []
     for call in calls:
         started[call["stage"]] = started.get(call["stage"], 0) + 1
         if started[call["stage"]] > planned.get(call["stage"], 0):
@@ -198,6 +269,7 @@ def spend(flow, calls, because=None, *, reserve=False):
     if not reserve:
         allowance["started"] = started
     flow.state.save()
+    require_crashes_clarified(flow)
 
 
 def calls_made(flow):

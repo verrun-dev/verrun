@@ -536,12 +536,6 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         approved = super().approve(*args, **kwargs)
         if approved and self.data["stage"] == "COMPLETED":
             lesson_review.announce(self)
-        previous = (PENDING_IMPLEMENTATION, "blocking_review", "review_snapshot", "finding_registry", "writer_reports")
-        if approved and (args[0] if args else kwargs.get("kind")) == "baseline" and any(k in self.data for k in previous):
-            # Rules.approve resets a fixed list. These findings and edits belong to the previous baseline.
-            for key in previous:
-                self.data.pop(key, None)
-            self.state.save()
         return approved
 
     def refine(self, provider=None, pipeline=None):
@@ -842,9 +836,6 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             payload = saved["result"]
             artifact = saved["artifact"]
             report = self.read_artifact(artifact)
-            if reserved and self.data.get("model_calls"):
-                with self.counting:  # counted before the saved result was found: no call starts after all
-                    self.data["model_calls"]["started"][stage] -= 1
             return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True, role=role)
         if self.progress_tests() and stage in {"tests", "correct"}:
             # A resume can lower the limit after the batch was reserved.
@@ -854,7 +845,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if not reserved:
             self.keep_limit(1)
             if stage != "refine":  # a refinement is asked for by name, before there is a scope to approve calls with
-                self.spend([self.call(stage, role, model)], because)
+                self.spend([self.call(stage, role, model)], because, reserve=True)
+        elif stage != "refine":
+            call_budget.require_crashes_clarified(self)
         self.session.append(stage)
         run_dir = Path(tempfile.mkdtemp(prefix=f"{stage}-{role}-", dir=self.state.directory))
         label = run_dir.relative_to(self.state.directory).as_posix()
@@ -878,6 +871,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             record["lessons"] = lessons_used
         with recorded_call(run_dir, record, work, model, timer,
                            lambda path: self.shown(path.relative_to(self.state.directory))):
+            call_budget.record_stage_start(self, stage)
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
                                              signature)
             # The engine knows which call this answer came from. A value the model gave itself is kept, so that a

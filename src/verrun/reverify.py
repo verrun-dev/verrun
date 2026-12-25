@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .openapi import authority
 from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha, now, require, safe_path, selected, sha
-from . import checkpoints, commit
+from . import checkpoints, commit, state_reset
 from .commit import compare
 from .quality import Quality
 from .rules import blocking_findings
@@ -203,10 +203,7 @@ def production_attempt(flow, comparison, state_bytes, make_flow):
     fresh["approval"] = "NOT_APPROVED"
     fresh["source_state_sha256"] = sha(state_bytes)
     fresh["intervention"] = "hand_edit"
-    fresh["approvals"].pop("final", None)
-    for key in ("verified_candidate", "exported_diff", "final_review", "security_final_review", "resume_stage",
-                "correction_reason", "green_correction", "auto_recheck", "correction_history"):
-        fresh.pop(key, None)
+    state_reset.reset_for_reverify(fresh)
     atomic_write(path / "state.json", json.dumps(fresh, indent=2, sort_keys=True).encode())
     new = make_flow(State(path, flow.task))
     status, reason = "PARKED_HUMAN", "New candidate did not pass GREEN and independent review"
