@@ -80,7 +80,7 @@ def reporter(flow, *, quiet=False):
             if not position:
                 return
             now, left = position
-            width = max(24, ui.width(96))
+            width = max(24, ui.width(103) - 7)
             lines = [title(flow, width), f"Now    {now}"]
             for prefix, text in (("Next   ", left), ("Usage  ", usage(flow))):
                 lines.append(textwrap.fill(text, width, initial_indent=prefix, subsequent_indent=" " * 7))
@@ -89,7 +89,7 @@ def reporter(flow, *, quiet=False):
             # A missing title or a partial local record must never change the task's outcome.
             return
         if block != previous:
-            progress.say("\n" + block)
+            progress.say_panel("\n" + block, panel="Task progress", enclosed=True)
             previous = block
 
     return show

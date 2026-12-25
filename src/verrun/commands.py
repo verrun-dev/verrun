@@ -1,7 +1,8 @@
 """Argument definitions shared by the CLI and the controller."""
 import argparse
+import sys
 from pathlib import Path
-from . import __version__
+from . import __version__, ui
 from .cli import cli
 from .display import VIEWERS
 from .intake import KINDS, PRIORITIES
@@ -66,9 +67,21 @@ DEFAULT_BUDGET = (f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} "
 
 MAX_CALLS_HELP = f"with --auto: total model calls including retries and corrections (defaults: {DEFAULT_BUDGET})"
 
+class CommandParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Python 3.14+ would otherwise apply its own palette before the terminal renderer.
+        self.color = False
+
+    def print_help(self, file=None):
+        if (file is not None and file is not sys.stdout) or not ui.terminal() or ui.in_ci():
+            return super().print_help(file)
+        print(ui.help_panel(self.format_help()), file=file)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = CommandParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=HELP,
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"verrun {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
                                      help=argparse.SUPPRESS)

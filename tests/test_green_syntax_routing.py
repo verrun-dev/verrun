@@ -171,6 +171,49 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual(profile.syntax_diagnostics([output, "e: production error"]), [])
         self.assertFalse(has_test_syntax_error(failure(*lines, SIGNATURE)[0], {KOTLIN: test}))
 
+    def test_standard_maven_footer_does_not_hide_a_second_error(self):
+        profile = build_profile(["mvn"])
+        output = f"""[ERROR] COMPILATION ERROR :
+{PARSE}
+[ERROR] 1 error
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal a:b:test-compile (default-testCompile) on project shop: Compilation failure:
+{PARSE}
+[ERROR] -> [Help 1]
+[ERROR]
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR]
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException"""
+        lines = profile.syntax_diagnostics([output])
+        self.assertEqual(lines, [PARSE])
+        self.assertTrue(has_test_syntax_error(failure(*lines)[0], {KOTLIN: BROKEN}))
+        for other in ("[ERROR] another failure", "[ERROR] 1 error: unresolved", "[ERROR] To see the full stack trace X"):
+            self.assertEqual(profile.syntax_diagnostics([output, other]), [])
+        self.assertFalse(has_test_syntax_error(failure(*profile.syntax_diagnostics([output, SIGNATURE]))[0],
+                                               {KOTLIN: BROKEN}))
+
+    def test_only_a_proven_pytest_interpreter_gets_python_preflight(self):
+        flow = self.start([[insert(PYTHON, "return 42\n")]])
+        flow.data["edits"][PYTHON] = "return 42\n"
+        runner = self.root / "pytest"
+        runner.write_text(f"#!{sys.executable}\nraise AssertionError('never execute this launcher')\n")
+        runner.chmod(0o755)
+        flow.quality = SimpleNamespace(execution=SimpleNamespace(isolated=True, commands=[str(self.root)]))
+        check = self.cfg["quality"]["checks"][0]
+        for program in ("pytest", sys.executable):
+            check["argv"][0] = program
+            with self.subTest(program=program), self.assertRaisesRegex(Blocked, "SyntaxError"):
+                flow.require_green_test_syntax()
+        check["argv"][0] = "pytest"
+        self.cfg["quality"]["checks"].append({**check, "argv": ["/missing/python"]})
+        flow.require_green_test_syntax()
+        self.cfg["quality"]["checks"].pop()
+        for unknown in ("#!/usr/bin/env python", "#!/missing/python", "#!/bin/sh"):
+            runner.write_text(unknown + "\n")
+            flow.require_green_test_syntax()
+
     def test_signature_exception_does_not_let_an_empty_fix_rewrite_tests(self):
         error = {"suite": "ApiTest", "test": "ok", "type": "TypeError", "message": "missing argument"}
         flow = self.start([[insert(KOTLIN, FIXED)]], failure(tests=1, errors=1, failure_details=[error]),

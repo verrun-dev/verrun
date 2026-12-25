@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from . import terminal_blocks
+
 CLEAR = "\r\x1b[K"  # return to the start of the line, then erase it: the only escape sequences used
 
 _lock = threading.RLock()
@@ -254,6 +256,16 @@ def shorten(command):
     return cut_command(command)
 
 
+def say_panel(text, *, panel, enclosed=False):
+    """Keep the single-argument output hook and scope decoration to the calling thread."""
+    previous = getattr(_local, "panel", None)
+    _local.panel = (panel, enclosed)
+    try:
+        say(text)
+    finally:
+        _local.panel = previous
+
+
 def say(text):
     """Print a permanent line whole; a live line is cleared first and drawn again if something still runs."""
     global _drawn, _state_last, _mark
@@ -262,7 +274,9 @@ def say(text):
         stream = sys.stdout
         _release(stream)
         colour = interactive(stream)
-        if not colour and not (_active and live(stream)):
+        panel, enclosed = getattr(_local, "panel", None) or (None, False)
+        framed = panel and _styled and live(stream) and not any(os.environ.get(k) for k in CI_VARIABLES)
+        if not colour and not (_active and live(stream)) and not framed:
             _drawn = None
             _mark = 0
             print(text, flush=True)
@@ -273,9 +287,12 @@ def say(text):
             air = "\n" if state and not _state_last else ""
             # The last physical line decides: a state line followed by indented detail brings the air back.
             _state_last = _STATE.match(text.rpartition("\n")[2]) is not None
-            text = paint(text)
+            text = "\n".join(map(paint, text.split("\n"))) if framed else paint(text)
             if coloured(stream):
                 text = _emphasise(text, getattr(_local, "kind", None))
+        if framed:
+            text = "\n" + terminal_blocks.frame(text.lstrip("\n"), _width(), label=panel,
+                                                rules_only=not enclosed)
         _write(stream, _clear() + air + text + "\n")
         _drawn = None
         if _active:

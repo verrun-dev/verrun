@@ -6,7 +6,7 @@ import shutil
 import sys
 import textwrap
 
-from . import progress
+from . import progress, terminal_blocks
 
 DIM = "\x1b[2m"
 BADGES = {"ok": ("✓", progress.GREEN_BOLD), "warn": ("⚠", "\x1b[1;33m"),
@@ -70,9 +70,33 @@ def wrap(text, continuation="", *, indent="", subsequent_indent=None, width=None
                      for line in text.split("\n"))
 
 
+def panel(body, label="", *, rules_only=False):
+    if not terminal() or in_ci():
+        return body
+    return terminal_blocks.frame(body, width(112), label=label, rules_only=rules_only)
+
+
+def help_panel(text):
+    lines = []
+    for line in text.rstrip("\n").split("\n"):
+        if line.startswith("usage: "):
+            line = style(line, progress.BOLD_CYAN)
+        elif line.endswith(":") and not line.startswith(" "):
+            line = heading(line)
+        lines.append(line)
+    return panel("\n".join(lines), "Help", rules_only=True)
+
+
+def filename(name):
+    return style(progress.printable(name), "\x1b[95m") if terminal() else path(name)
+
+
 def header(command, project, subtitle=None):
     project = Path(project)
     name = f"Verrun {command} · {progress.printable(project.name or str(project))}"
+    if terminal() and not in_ci():
+        line = terminal_blocks.frame(heading(name), width(78) + 1)
+        return line + ("\n" + muted(wrap(subtitle, indent="  ")) if subtitle else "")
     line = muted("━━") + " " + heading(name) + " " + muted("━" * max(2, width(78) - len(name) - 4))
     return line + ("\n" + muted(wrap(subtitle, indent="  ")) if subtitle else "")
 
@@ -146,7 +170,7 @@ def path(name):
 
 def file_status(label, name):
     level = "warning" if label in {"missing", "empty"} else "ok"
-    return f"  {status(label, level=level, width=8)}  {path(name)}"
+    return f"  {status(label, level=level, width=8)}  {filename(name)}"
 
 
 def next_steps(lines):
@@ -157,16 +181,22 @@ def next_steps(lines):
             result.append("  " + reason + ", then:")
             line = action
         result.append(command(line))
+    if terminal() and not in_ci():
+        return "\n" + panel("\n".join(result[1:]), rules_only=True)
     return "\n".join(result)
 
 
-def ask_yes_no(ask, question, *, default=False, out=print, attempts=2):
+def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, explain_default=False):
     """Only an explicit yes or an offered yes default can grant permission. attempts counts retries."""
     if ask is None:
         return False
     prompt = wrap(f"? {question.rstrip('?')}? {'[Y/n]' if default else '[y/N]'}:", "  ")
+    if explain_default and terminal():
+        prompt = style(prompt, progress.BOLD_YELLOW) + heading(f" (Enter = {'Yes' if default else 'No'})  > ")
+    else:
+        prompt = style(prompt, progress.BOLD_YELLOW) + " "
     for attempt in range(attempts + 1):
-        answer = ask(heading(prompt) + " ").strip().lower()
+        answer = ask(prompt).strip().lower()
         if not answer:
             return default
         if answer in {"y", "yes", "n", "no"}:
@@ -195,7 +225,7 @@ def ask_choice(ask, prompt, options, *, default=0, out=print, attempts=2):
     question = wrap(f"› {prompt} (1-{len(names)} or name{hint}):", "  ")
     aliases = {key: name for i, name in enumerate(names, 1) for key in (name.casefold(), str(i))}
     for attempt in range(attempts + 1):
-        answer = ask(heading(question) + " ").strip().casefold()
+        answer = ask(style(question, progress.BOLD_YELLOW) + " ").strip().casefold()
         if not answer:
             return names[default] if default is not None else None
         if answer in aliases:
@@ -235,7 +265,7 @@ def ask_providers(ask, working, known, roles, statuses, *, out=print, attempts=3
     reminded = False
     errors = 0
     while errors < attempts:
-        answer = ask(heading(prompt) + " ").strip().lower()
+        answer = ask(style(prompt, progress.BOLD_YELLOW) + " ").strip().lower()
         if answer in {"", "all", "*"}:
             return list(working)
         if answer in {"y", "yes"} and not reminded:

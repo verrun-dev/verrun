@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from verrun.core import Blocked, State, load_config
-from verrun.workflow import Workflow
+from verrun.workflow import NOTES_GIVEN, Workflow
 from verrun.workflow_context import PROMPT_CONTEXT, REREVIEW_EARLIER, SCOPE_USERS
 
 TEST = "tests/test_rate.py"
@@ -121,6 +121,36 @@ class Handoffs(unittest.TestCase):
         (flow.state.directory / strategy["path"]).write_text("replaced")
         with self.assertRaises(Blocked):
             earlier("rereview", "tester")
+
+    def test_final_review_judges_notes_against_the_specification(self):
+        flow = self.flow
+        with patch.object(flow, "current_reviews", return_value={"tester": {"findings": [{"text": "Check zero"}]}}):
+            writer = str(flow.plan_notes())
+            final = str(flow.plan_notes(NOTES_GIVEN))
+            for text in (writer, final):
+                self.assertIn("never override shared interfaces, scope or test rules", text)
+                self.assertIn("Check zero", text)
+            self.assertIn("Apply relevant advice", writer)
+            self.assertNotIn("Apply relevant advice", final)
+            self.assertIn("The specification decides", final)
+            self.assertIn("blocking only if the result is wrong", final)
+            flow.data[PROMPT_CONTEXT] = SCOPE_USERS
+            self.assertIn(NOTES_GIVEN, flow.plan_notes(NOTES_GIVEN))
+
+    def test_derived_files_preserve_refs_in_the_specification_spelling_only(self):
+        flow = self.flow
+        flow.data["edits"][PROD] = "approved"
+        flow.remember_writer("implementation", {
+            "artifact": flow.artifact("writer.md", f"{PROD} AC1 AC-2 AC-33 CR-999"),
+            "changes": [{"path": PROD}]})
+        flow.store_derived({"tests/golden/prompts/example.txt": ("GOLDEN-PROMPTS", "output")})
+        leads = flow.writer_leads("final-review")
+        self.assertIsNotNone(leads)
+        self.assertIn('["AC-1", "AC2"]', leads)
+        self.assertNotIn("CR-999", leads)
+        self.assertNotIn("AC-33", leads)
+        flow.data["edits"][PROD] = "changed"
+        self.assertIsNone(flow.writer_leads("final-review"))
 
     def test_mixed_review_routes_keep_ids_even_when_history_is_trimmed(self):
         flow = self.flow

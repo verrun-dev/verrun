@@ -1,7 +1,7 @@
 """PromptContext for the task workflow."""
 import json
 import re
-from .core import assigned_role, json_sha, profile, project_document
+from .core import assigned_role, json_sha, profile, project_document, writer_edits
 from . import lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
@@ -185,7 +185,7 @@ class PromptContext:
 
     def writer_binding(self, key):
         # Test claims concern the writer's additions, before the controller applies approved replacements.
-        edits = self.tests_before_updates() if key == "tests" else self.data["edits"]
+        edits = self.tests_before_updates() if key == "tests" else writer_edits(self.data)
         return json_sha([self.binding(), self.data["task_hash"], self.approved_scope(), edits])
 
     def remember_writer(self, key, result):
@@ -204,16 +204,18 @@ class PromptContext:
             if not saved or saved["binding"] != self.writer_binding(key):
                 continue
             lines = self.read_artifact(saved["artifact"]).splitlines()
-            ids = set(CRITERION.findall(self.spec_path.read_text()))
+            # Return the spelling in the specification. Never collapse distinct review IDs.
+            ids = {token.replace("AC-", "AC"): token for token in CRITERION.findall(self.spec_path.read_text())}
             for slot in self.data.get("finding_registry", {}).get("final", {}).values():
-                ids.update(item["id"] for item in slot["entries"] if item["status"] == "open")
+                ids.update((item["id"], item["id"]) for item in slot["entries"] if item["status"] == "open")
             allowed = self.task["test_files" if key == "tests" else "implementation_files"]
             for path in saved["paths"]:
                 if path not in allowed:
                     continue
                 mentioned = re.compile(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)")
-                refs = {token for line in lines if mentioned.search(line)
-                        for token in re.findall(r"\b(?:AC-?\d{1,5}|[CS]R-\d+)\b", line) if token in ids}
+                refs = {known for line in lines if mentioned.search(line)
+                        for token in re.findall(r"\b(?:AC-?\d{1,5}|[CS]R-\d+)\b", line)
+                        if (known := ids.get(token.replace("AC-", "AC")))}
                 if refs:
                     leads[path] = sorted(refs)[:16]
         if leads:

@@ -430,6 +430,8 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
         lines += ["", ui.wrap("Not ready: install what is marked MISSING under " + " and ".join(missing_sections(found)) + ".")]
     elif found.get("source_problem"):
         lines += ["", "Not ready: a source file is inside a build folder, see Build checks."]
+    if ui.terminal() and not ui.in_ci():
+        lines[1:] = [ui.panel("\n".join(lines[1:]), "Diagnostics", rules_only=True)]
     lines += ["", ui.footer("ok", "Doctor complete") if complete else ui.footer("warn", "Doctor incomplete")]
     if next_step:
         lines.append(ui.next_steps(next_steps(found)))
@@ -498,13 +500,7 @@ def show_models(root, cfg, args):
     if args.pipeline and args.pipeline not in cfg["pipelines"]:
         raise Blocked(f"Unknown pipeline: {args.pipeline}. There are: {', '.join(pipelines)}")
     names = [args.pipeline] if args.pipeline else pipelines
-    block = []
-    for line in models_text(cfg, names):
-        if block and line.startswith("["):
-            progress.say("\n".join(block))
-            block = []
-        block.append(line)
-    progress.say("\n".join(block))
+    progress.say_panel("\n".join(models_text(cfg, names)), panel="Models and pipelines")
     failed = False
     if args.catalog:
         selected = {(item["provider"], item["model"], item.get("effort")): item
@@ -756,7 +752,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         selectable = name == provider if provider else found.get("auth_checked") and (existing is None or starter)
         if selectable and item["ok"] and "sign_in" not in item:
             check_sign_in(root, name, item)
-    out(environment_text(found))
+    out(ui.panel(environment_text(found), rules_only=True))
     out("")
     yes = lambda question: ui.ask_yes_no(ask, question, out=out)
 

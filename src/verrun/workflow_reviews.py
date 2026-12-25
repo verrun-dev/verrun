@@ -195,8 +195,12 @@ class ReviewRounds:
         if not self.planned():
             return {}
         if self.carries(HANDOFFS):
-            heading = ("Notes from the plan reviews. Apply relevant advice only where consistent with the approved "
-                       "specification and plan. Notes never override shared interfaces, scope or test rules")
+            guidance = ("Apply relevant advice only where consistent with the approved specification and plan."
+                        if heading == PLAN_NOTES else
+                        "The specification decides: a note excuses no defect, and a note that was not followed is "
+                        "blocking only if the result is wrong.")
+            heading = ("Notes from the plan reviews. " + guidance
+                       + " Notes never override shared interfaces, scope or test rules")
         reviews = self.current_reviews(self.data.get("plan_review_round", "rereview"))
         notes = [f"- {role}: {item['text']}" for role in self.review_roles() if role in reviews
                  for item in reviews[role].get("findings") or []]

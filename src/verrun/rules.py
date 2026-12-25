@@ -667,6 +667,25 @@ def replaced_test(path, before, after):
     return None
 
 
+def uses_current_python(name, search):
+    """Check identity only. Never invoke a launcher or follow a shell or env command."""
+    if "/" in name and not Path(name).is_absolute():
+        return False  # A relative workspace command is resolved in the candidate, not here.
+    program = shutil.which(name, path=search)
+    if not program:
+        return False
+    path = Path(program)
+    if path.samefile(sys.executable):
+        return True
+    # A console script can use this exact interpreter regardless of the framework's name.
+    if not path.is_absolute() or not path.is_file():
+        return False
+    with path.open("rb") as launcher:
+        first = launcher.readline(512)
+    match = re.fullmatch(rb"#![ \t]*(/[^\s\0]+)\n", first)
+    return bool(match and Path(os.fsdecode(match[1])).samefile(sys.executable))
+
+
 class Rules:
     def remember_provider(self, role):
         """Keep accepted contributions, including cached results and earlier correction rounds."""
@@ -1125,11 +1144,11 @@ class Rules:
                 if not getattr(execution, "commands", None):
                     return
                 search = os.pathsep.join(execution.commands)
+            # Consider py-prefixed launchers as well as Python itself. The prefix never proves identity.
+            # A mixed project can also have unrelated checks for other languages.
             programs = [check["argv"][0] for check in self.cfg["quality"]["checks"]
-                        if check.get("reports") and Path(check["argv"][0]).name.startswith("python")]
-            if not programs or not all((search is None or "/" not in name)
-                                       and (program := shutil.which(name, path=search))
-                                       and Path(program).samefile(sys.executable) for name in programs):
+                        if check.get("reports") and Path(check["argv"][0]).name.startswith("py")]
+            if not programs or not all(uses_current_python(name, search) for name in programs):
                 return
         except OSError:
             return  # The build owns missing or inaccessible runtimes.

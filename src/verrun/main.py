@@ -79,7 +79,8 @@ def terminal_confirm(kind, binding, summary=None, commit=None):
     """
     text = summary or f"Approve {kind} for this exact identity?\n{json.dumps(binding, indent=2)}"
     offer = f"c approves and commits it locally on {commit}, " if commit else ""
-    answer = terminal_answer(f"\n{text}\n\n? Approve? y or yes approves, {offer}Enter or n declines: ")
+    question = ui.style(f"? Approve? y or yes approves, {offer}Enter or n declines: ", progress.BOLD_YELLOW)
+    answer = terminal_answer(f"\n{ui.panel(text, 'Approval', rules_only=True)}\n\n{question}")
     return "commit" if commit and answer.strip().lower() in {"c", "commit"} else affirmative(answer)
 
 
@@ -119,7 +120,8 @@ def model_confirm(text, kind, count=1):
     Only the terminal answers, and Enter means no."""
     question = ("Use this Claude account for this command?" if kind == "authorize"
                 else f"Run {'this model' if count == 1 else 'these models'}?")
-    return affirmative(terminal_answer(f"\n{text}\n\n{question} [y/N] "))
+    prompt = ui.style(f"{question} [y/N] ", progress.BOLD_YELLOW)
+    return affirmative(terminal_answer(f"\n{ui.panel(text, 'Model calls')}\n\n{prompt}"))
 
 
 AUTO_STOPS = ("Stops for a person at: a specification that is not ready, "
@@ -937,8 +939,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             elif asked and asked[-1] == "final" and offered == [True]:
                 flow.uncommitted = True  # approved without a commit: the command says so as its last line
         elif refused:
-            progress.say(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
-                         f"A person decides from here: {views.command(flow, 'approve')}")
+            progress.say_panel(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
+                         f"A person decides from here: {views.command(flow, 'approve')}", panel="Summary")
         elif asked:
             progress.say("\nNot approved. Nothing was changed.")
             if at_terminal():
@@ -1027,8 +1029,8 @@ def look(flow):
 def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
     """Print where the task is, why it stopped if it did, and the exact command that comes next."""
     info = views.status(flow, attention)
-    print("\n" * gap + views.status_text(info, views.technical(flow) if verbose else None, full=full,
-                                         colour=progress.coloured(sys.stdout)), flush=True)
+    text = views.status_text(info, views.technical(flow) if verbose else None, full=full, colour=ui.enabled())
+    print("\n" * gap + ui.panel(text, "Task summary", rules_only=True), flush=True)
     return info
 
 
@@ -1205,11 +1207,12 @@ def diff(flow, screen, args):
     summary = [f"{flow.task['id']} · candidate, " + ("verified by the build checks" if found["verified"]
                                                     else "in progress and not verified yet"),
                *("  " + line for line in views.changes_text(files))]
+    overview = ui.panel("\n".join(summary), "Changes")
     if args.stat:
-        print("\n".join(summary))
+        print(overview)
         return 0
     if args.open or args.viewer:
-        print("\n".join(summary) + "\n", flush=True)
+        print(overview + "\n", flush=True)
         shown = None
         if not args.viewer and screen.options["worktree"] == "on":
             try:
@@ -1224,7 +1227,7 @@ def diff(flow, screen, args):
         # Redirected or piped: exactly the patch, so it can go straight into a file or git apply --check.
         screen.write(found["diff"])
         return 0
-    print("\n".join(summary) + "\n", flush=True)
+    print(overview + "\n", flush=True)
     screen.diff(found["diff"], side_by_side=args.side_by_side)
     if attention:
         print(f"\nNote: {views.stopped_reason(flow.data, attention)}.")
@@ -1303,8 +1306,8 @@ def auto_result(flow, *, interactive=False):
         info = views.delivery_lookup(flow) if patch else None
         if info and info["state"] == "patch":
             text, cmds = commit.patch_next_step(info)
-            progress.say(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
-                         f"{text}\nNext: {cmds[0]}")
+            progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
+                         f"{text}\nNext: {cmds[0]}", panel="Summary")
             return 0
         elif info and info["state"] == "unverified":
             made = None
@@ -1313,15 +1316,15 @@ def auto_result(flow, *, interactive=False):
     except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         made = None
     if made:
-        progress.say(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
-                     "Nothing was merged or pushed: read it, then merge it yourself.")
+        progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
+                     "Nothing was merged or pushed: read it, then merge it yourself.", panel="Summary")
         if interactive:
             offer_lessons(flow)
         return 0
     target = "patch" if patch else f"commit on {commit.branch(key)}"
     detail = (f"Could not verify the approved {target} under the current policy. Inspect it with {views.command(flow, 'report')}."
               if flow.data["stage"] == "COMPLETED" else "See Next above.")
-    progress.say(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}")
+    progress.say_panel(f"\n[VERRUN] Automatic run stopped for you at {key}. {detail}", panel="Summary")
     return STOPPED
 
 
@@ -1364,8 +1367,8 @@ def enter_refinement(flow, args, session, typed, auto, flags, claude):
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
-            progress.say(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
-                         "not ready. Nothing was approved.")
+            progress.say_panel(f"\n[VERRUN] Automatic run stopped: the refinement says {state.data['refinement']['outcome']}, "
+                         "not ready. Nothing was approved.", panel="Summary")
         return STOPPED if auto and state.data["stage"] != "FAILED" else code
     return None
 
@@ -1449,7 +1452,7 @@ def print_stop_block():
             flow.auto_flags = lambda: ["--auto", *(["--max-calls", str(limit)] if limit is not None else [])]
         block = views.stop_block(flow, views.status(flow, look(flow), settled=True), _setup[0] if _setup else None)
         if block:
-            print("\n" + views.stop_block_text(block, progress.coloured(sys.stdout)), flush=True)
+            print("\n" + ui.panel(views.stop_block_text(block, ui.enabled()), "Action required", rules_only=True), flush=True)
     except (VerrunError, KeyError, OSError, subprocess.SubprocessError):
         pass
 
@@ -1630,7 +1633,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             _subject[:] = [(root, cfg, task, args)]
             return start(root, cfg, flow, screen, args, session, typed, auto)
         step = views.next_step(flow)
-        print("\n".join(["Next: " + step["text"], *("  " + line for line in step["commands"])]))
+        print(ui.panel("\n".join(["Next: " + step["text"], *(ui.next_command(line) for line in step["commands"])]),
+                       rules_only=True))
         return 0
     if command == "doctor":
         found = survey(root, cfg, auth=args.auth)
@@ -1642,7 +1646,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if not args.json:
             print(check.header(root, cfg), flush=True)
         found = check.run(root, cfg, local, check_cache(root, cfg), quiet=args.json)
-        emit(found) if args.json else print(check.text(found))
+        emit(found) if args.json else print(ui.panel(check.text(found), "Check summary", rules_only=True))
         return 0 if found["passed"] else 1
     if command == "suggest":
         scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
@@ -1670,7 +1674,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             emit(found if args.limit is None else {**found, "suggestions": choices.shown})
             return 1 if found["failure"] else 0
         choose = interactive and not ui.in_ci() and interactive_enabled(cfg, args)
-        print(suggest.text(found, choosing=choose, choices=choices))
+        print(ui.panel(suggest.text(found, choosing=choose, choices=choices), "Suggestions", rules_only=True))
         if found["failure"] or not choose or not choices.shown:
             return 1 if found["failure"] else 0
         selected = onboarding_step("Suggest", lambda: suggest.choose(choices.shown, input))
@@ -1699,7 +1703,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return show_models(root, cfg, args)
     if command == "list":
         entries = views.task_list(root, cfg, local)
-        emit({"tasks": entries}) if args.json else print(views.list_text(entries))
+        emit({"tasks": entries}) if args.json else print(ui.panel(views.list_text(entries), "Tasks"))
         return 0
     if command == "report" and args.stats:
         result = metrics.stats(local, last=args.last)  # local history only, no network, model or Git
@@ -1709,7 +1713,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         backlog = root / ".verrun/BACKLOG.md"  # optional: a project's own list of recommendations
         if backlog.is_file():
             screen.markdown(backlog.read_text())
-        print("\n" + views.list_text([e for e in views.task_list(root, cfg, local)]))
+        print("\n" + ui.panel(views.list_text(list(views.task_list(root, cfg, local))), "Tasks"))
         return 0
     if command == "run-all":
         pending = sorted(((key, task) for key, task in cfg["tasks"].items()
@@ -1782,7 +1786,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             info = views.status(flow, look(flow), settled=True)
             detail = views.technical(flow) if args.verbose or args.json else None
             blocks.append({**info, "technical": detail} if args.json
-                          else views.status_text(info, detail, colour=progress.coloured(sys.stdout)))
+                          else ui.panel(views.status_text(info, detail, colour=ui.enabled()), "Task status", rules_only=True))
             if not args.json and not args.task:
                 kinds.append(views.openness(flow, info))
         if args.json:
@@ -2068,7 +2072,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
                 interactive = True
                 if direct:
-                    print(f"[VERRUN] Automatic run · {progress.shorten(typed)}\n  {AUTO_STOPS}", flush=True)
+                    intro = f"[VERRUN] Automatic run · {progress.shorten(typed)}"
+                    stops = ui.wrap(AUTO_STOPS, indent="  ") if ui.terminal() else "  " + AUTO_STOPS
+                    print(ui.panel(intro + "\n" + stops), flush=True)
                 unready = (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
                            + views.command(flow, "refine", live=True)
                            or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
@@ -2077,7 +2083,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                            and "its scope was approved before model calls were counted, so no limit can be kept")
                 if unready:
                     describe(flow, verbose=verbose)
-                    progress.say(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.")
+                    progress.say_panel(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.", panel="Summary")
                     return STOPPED
                 flow.more_calls = auto.more(flow)
                 flow.extra_allowed = lambda calls: auto.allows(flow, calls)
@@ -2172,7 +2178,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                 except (VerrunError, KeyError, OSError):
                     pass
             if auto and flow.data["stage"] != "FAILED":
-                progress.say(f"\n[VERRUN] Automatic run stopped for you: {error}")
+                progress.say_panel(f"\n[VERRUN] Automatic run stopped for you: {error}", panel="Summary")
                 return STOPPED
             return 1
         finally:

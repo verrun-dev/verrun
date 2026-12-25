@@ -147,6 +147,11 @@ MAVEN_LOCATION = re.compile(
     r"\[ERROR\] (?:file://)?(?:/[^:]+/candidate/)?(?P<path>[^:]+\.(?:java|kt)):"
     r" ?(?P<place>\[\d+, ?\d+\]|\(\d+, ?\d+\)|\d+:\d+)(?: Syntax error:)? (?P<why>.+?)\.?")
 MAVEN_ENVELOPE = re.compile(
+    r"\[ERROR\]|\[ERROR\] (?:\d+ errors?|"
+    r"To see the full stack trace of the errors, re-run Maven with the -e switch\.|"
+    r"Re-run Maven using the -X switch to enable full debug logging\.|"
+    r"For more information about the errors and possible solutions, please read the following articles:|"
+    r"\[Help \d+\] https?://cwiki\.apache\.org/confluence/display/MAVEN/MojoFailureException)|"
     r"\[ERROR\] (?:COMPILATION ERROR :|-> \[Help \d+\]|"
     r"Failed to execute goal \S+:(?:test-compile|testCompile) (?:\([^)]+\) )?on project \S+: "
     r"Compilation (?:failure|error):? ?)")

@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import prompts, proposal_runtime, ui
+from . import init_display, progress, prompts, proposal_runtime, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_runtime import run_proposal, run_proposals
@@ -276,7 +276,7 @@ def ensure_ignored(root, out):
     if missing:
         text = before + ("" if not before or before.endswith("\n") else "\n") + "\n".join(missing) + "\n"
         atomic_write(path, text.encode(), 0o644)
-        out(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}")
+        out(f"  {ui.filename(IGNORE_FILE)}  · added {'  '.join(missing)}")
     for name in names:
         require(ignored(root, name), f"Git does not ignore {name} even with {IGNORE_FILE}: another rule or a "
                                      "tracked file keeps it in version control. Nothing personal was written.")
@@ -354,7 +354,7 @@ def offer_checks(root, ask, out, accept=False):
     for line in found["evidence"]:
         reason = "  because: " + line
         out(ui.wrap(reason, "           ") if ui.terminal() else reason)
-    out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
+    out(f"Proposed {ui.filename(SHARED)} · nothing written yet\n" if ui.terminal()
         else f"Proposed {SHARED}, nothing written yet:\n")
     out("\n".join("    " + line for line in found["text"].splitlines()))
     quality = tomllib.loads(found["text"])["quality"]
@@ -369,19 +369,25 @@ def offer_checks(root, ask, out, accept=False):
         out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it, or "
             f"{command(root)} init --accept-proposal to accept it as shown.\n")
         return False
-    out("\n" + ui.heading("Commands for each task in a copy of the repository"))
-    for line in found["commands"]:
-        out(ui.command(line))
-    out("  Verrun also runs the check for one test class or file.")
+    if ui.terminal():
+        out("\n" + ui.panel(init_display.checks(SHARED, quality), rules_only=True) + "\n")
+    else:
+        out("\n" + ui.heading("Commands for each task in a copy of the repository"))
+        for line in found["commands"]:
+            out(ui.command(line))
+        out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
-    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out):
+    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out, explain_default=True):
         out("Not accepted. The repository gets settings for reading and drafting only.\n")
         return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)
-    out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
+    if ui.terminal():
+        out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.filename(SHARED) + "  ·  Review and commit this file.")
+    else:
+        out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
     return True
 
 
@@ -1121,10 +1127,9 @@ def summary(root, engine, found, settings, cfg, *, chain=False):
                     IGNORE_FILE: "ignore rules for personal settings and local state",
                     LOCAL_FILE: "your personal settings, ignored by Git"}
     if ui.terminal():
-        for name, state in {**found["documents"], **settings}.items():
-            short = "kept" if state.startswith("present") else state.split()[0]
-            detail = "  · " + descriptions[name] if name in descriptions else ""
-            lines.append(ui.file_status(short, name) + detail)
+        files = init_display.files(found["documents"], settings, {
+            SHARED: "shared · version control", IGNORE_FILE: "Git rules", LOCAL_FILE: "personal · Git ignored"})
+        lines[1:] = [ui.panel("\n".join(files))]
     else:
         lines += [f"  {name.ljust(10)} {state}" for name, state in found["documents"].items()]
         lines += [f"  {name}: {state} · {descriptions[name]}" for name, state in settings.items()]
@@ -1137,7 +1142,7 @@ def summary(root, engine, found, settings, cfg, *, chain=False):
                              "You can continue to setup and add the documents later."),
                   ui.wrap(f"Write {names} yourself or request a draft with"), ui.command(f"{cmd} init")]
     else:
-        lines += ["", "Documentation and personal settings are ready."]
+        lines += ["", ui.style("Documentation and personal settings are ready.", progress.GREEN_BOLD)]
     if full:
         lines.append(ui.wrap("Verrun can run complete tasks in this repository once setup has checked your providers "
                              "and saved your consents."))
@@ -1207,7 +1212,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
 def continue_to_setup(root, engine, ask, out=print):
     """Offer setup in a terminal even when the owner chose to write documentation later."""
     out("")
-    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out):
+    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out, explain_default=True):
         out("")
         return True
     out(ui.footer("warn", "Setup incomplete", "setup was not started") if setup_needed(root, engine)
