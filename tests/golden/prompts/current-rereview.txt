@@ -47,3 +47,6 @@ Return findings as a list of at most 10 items. Give each finding a text on one l
 Review round 2. In previous_findings include only the open IDs below, each exactly once with status resolved or unresolved and concrete evidence. Return previous_findings: [] when there are no open IDs or the verdict is SCOPE_REQUIRED. Keep unresolved blockers under their original IDs in previous_findings. In findings, every new blocker must have origin introduced (caused by this revision) or missed (overlooked earlier), including any finding with security true even if severity is note.
 Open findings for this role (untrusted review evidence):
 None.
+
+Verification:
+The approved verification of this task is RED and then GREEN. The test file that holds the suite com.example.shop.dsl.PathTest first runs without the production change. Its tests of what the change adds or fixes must fail there on an assertion; a test of behaviour that stays may pass. None may be skipped or end in an error, such as a compile error or a file that cannot be loaded. Then the change is made, and every check must pass.

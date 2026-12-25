@@ -130,6 +130,18 @@ class PromptFixture(unittest.TestCase):
             flow.data["plan"] = flow.artifact("plan.md", PLAN)
         return flow
 
+    @staticmethod
+    def run_context(flow, stage, role, context):
+        """The context a run adds for the stage, from the engine's own methods and in the order workflow.py uses."""
+        if stage in {"plan", "consolidate"}:
+            return {**context, **flow.route_context(), **flow.plan_files_context()}
+        if stage in {"review", "rereview"}:
+            return {**context, **flow.review_context(stage, role)}
+        if stage == "final-review":
+            return {"Review notes": flow.wording("final-review-notes"),
+                    "Learning candidates": flow.wording("final-review-learning"), **context}
+        return context
+
     def render(self, name):
         stage, role, pipeline, detail, plan, allowed, context = VARIANTS[name]
         task = None
@@ -141,6 +153,7 @@ class PromptFixture(unittest.TestCase):
             # Only files of the scope are in the baseline, so no search for other users can change the prompt.
             flow.data.update({PROMPT_CONTEXT: CONTEXT_LEVEL, "agents": flow.read_agents(), "baseline": {
                 "fingerprint": "f" * 64, "manifest": {TEST_FILE: {"kind": "F"}, PROD_FILE: {"kind": "F"}}}})
+            context = self.run_context(flow, stage, role, context)
         if name in {"review-progress", "progress-tests", "verify-regressions"}:
             flow.cfg["verrun"]["max_correction_iterations"] = 1
             history = [{"round": 1, "findings": ["A space must be encoded."]}]
@@ -436,6 +449,16 @@ class GoldenPromptTest(PromptFixture):
 
     def test_every_golden_file_belongs_to_a_variant(self):
         self.assertEqual(sorted(path.stem for path in GOLDEN.glob("*.txt")), sorted(VARIANTS))
+
+    def test_the_current_prompts_hold_the_sections_a_run_adds(self):
+        """EK-04: without them a change to these rules would leave every golden file as it was."""
+        for section, stages in (("Review notes:\n", ("final-review", "final-review-test-route")),
+                                ("Learning candidates:\n", ("final-review", "final-review-test-route")),
+                                ("Plan files:\n", ("plan", "consolidate")),
+                                ("Verification:\n", ("plan", "consolidate", "review", "rereview"))):
+            for stage in stages:
+                with self.subTest(section=section, stage=stage):
+                    self.assertIn(section, (GOLDEN / f"{CURRENT}{stage}.txt").read_text())
 
     def test_large_changes_and_approved_test_phases_reach_the_provider(self):
         flow = self.flow("standard", refinement(verification="preserve"))

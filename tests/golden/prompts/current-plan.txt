@@ -39,3 +39,17 @@ Cover every affected file in a large use case, including callers and regression 
 If independent reports follow, resolve every blocking finding in this plan and include each note that still holds, because the writers do not get the notes of a revised plan.
 
 Use SCOPE_REQUIRED for missing scope before drafting an incomplete plan.
+
+Verification:
+The approved verification of this task is RED and then GREEN. The test file that holds the suite com.example.shop.dsl.PathTest first runs without the production change. Its tests of what the change adds or fixes must fail there on an assertion; a test of behaviour that stays may pass. None may be skipped or end in an error, such as a compile error or a file that cannot be loaded. Then the change is made, and every check must pass.
+
+Plan files:
+Declare the files this plan writes in the answer field plan_files: one entry per file, each with exactly a path and a change. List every file the plan writes and none that it only reads.
+Test scope by operation (none means no files). The test writer may create new files in the create group. In existing test files it may only add lines, never replace them. Only the controller applies the exact approved replacements in change_tests.
+Read only: none
+create: none
+add_tests: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt
+change_tests: none
+The implementation writer may write only these files: shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt.
+The change of an entry is one of: create (a new file), modify (an existing file that is changed), add_tests (an existing test file that gets new lines while all current lines stay), change_tests (an existing test file in which a current line is changed or removed).
+If the plan must write a file, or change an existing test line, that does not fit these groups, scope is missing: answer SCOPE_REQUIRED with plan_files empty instead of declaring it here. The owner can then approve the addition and the work continues.
