@@ -9,6 +9,7 @@ STARTER_ORDER = 80
 
 STARTER = "Spring Boot service with Maven and Java 21"
 STARTER_SUBJECT = "Order"
+STARTER_QUESTIONS = (("http", "Does it look up something in another service over HTTP? Adds an example price lookup"),)
 TEST_COMMAND = "mvn test"
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -55,7 +56,7 @@ POM = '''<?xml version="1.0" encoding="UTF-8"?>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
       <scope>test</scope>
-    </dependency>
+    </dependency>@WIREMOCK@
   </dependencies>
 
   <build>
@@ -342,6 +343,250 @@ class @SUBJECT@ApiTest {
 }
 '''
 
+WIREMOCK = '''
+    <dependency>
+      <groupId>org.wiremock</groupId>
+      <artifactId>wiremock-standalone</artifactId>
+      <version>3.13.2</version>
+      <scope>test</scope>
+    </dependency>'''
+
+PRICE_CLIENT = '''package demo.pricing;
+
+import java.math.BigDecimal;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+/** Reads a price from another service. Every failure there becomes one exception here. */
+@Component
+class PriceLookupClient {
+    record Price(BigDecimal price) {
+    }
+
+    private final RestClient http;
+
+    PriceLookupClient(@Value("${prices.url}") String url, @Value("${prices.timeout}") Duration timeout) {
+        var requests = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(timeout).build());
+        requests.setReadTimeout(timeout);
+        http = RestClient.builder().baseUrl(url).requestFactory(requests).build();
+    }
+
+    Price find(String reference) {
+        Price found;
+        try {
+            found = http.get().uri("/prices/{reference}", reference).retrieve().body(Price.class);
+        } catch (RestClientException failed) {
+            throw new PriceUnavailableException(failed);
+        }
+        if (found == null || found.price() == null || found.price().signum() < 0) {
+            throw new PriceUnavailableException(null);
+        }
+        return found;
+    }
+}
+'''
+
+PRICE_UNAVAILABLE = '''package demo.pricing;
+
+public class PriceUnavailableException extends RuntimeException {
+    PriceUnavailableException(Throwable cause) {
+        super("the price service gave no usable price", cause);
+    }
+}
+'''
+
+PRICE_CONTROLLER = '''package demo.pricing;
+
+import demo.@PACKAGE@.@SUBJECT@Service;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class PriceLookupController {
+    private final @SUBJECT@Service service;
+    private final PriceLookupClient prices;
+
+    PriceLookupController(@SUBJECT@Service service, PriceLookupClient prices) {
+        this.service = service;
+        this.prices = prices;
+    }
+
+    @GetMapping("/@PATH@/{id}/price")
+    ResponseEntity<PriceLookupClient.Price> price(@PathVariable("id") UUID id) {
+        return ResponseEntity.of(service.find(id).map(found -> prices.find(found.reference())));
+    }
+
+    @ExceptionHandler
+    ProblemDetail unavailable(PriceUnavailableException error) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, error.getMessage());
+    }
+}
+'''
+
+PRICE_SETTINGS = '''prices:
+  url: ${PRICES_URL:http://localhost:8081}
+  timeout: 2s
+'''
+
+PRICE_CLIENT_TEST = '''package demo.pricing;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.serverError;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import java.math.BigDecimal;
+import java.time.Duration;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** The other service is a local WireMock server on a free port. No real service is called. */
+class PriceLookupClientTest {
+    private final WireMockServer server = new WireMockServer(options().bindAddress("127.0.0.1").dynamicPort());
+
+    @BeforeEach
+    void start() {
+        server.start();
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop();
+    }
+
+    @Test
+    void readsThePrice() {
+        answer(okJson("{\\"price\\": 12.50}"));
+        assertEquals(new BigDecimal("12.50"), client(Duration.ofSeconds(10)).find("A-1").price());
+    }
+
+    @Test
+    void refusesAnAnswerWithoutAUsablePrice() {
+        for (String body : new String[] {"{}", "{\\"price\\": -1}", "not json"}) {
+            answer(okJson(body));
+            assertThrows(PriceUnavailableException.class, () -> client(Duration.ofSeconds(10)).find("A-1"), body);
+        }
+    }
+
+    @Test
+    void reportsAnErrorFromTheOtherService() {
+        answer(serverError());
+        assertThrows(PriceUnavailableException.class, () -> client(Duration.ofSeconds(10)).find("A-1"));
+    }
+
+    @Test
+    void stopsWaitingAfterTheTimeout() {
+        answer(aResponse().withFixedDelay(5_000));
+        assertThrows(PriceUnavailableException.class, () -> client(Duration.ofMillis(200)).find("A-1"));
+    }
+
+    private void answer(ResponseDefinitionBuilder response) {
+        server.stubFor(get("/prices/A-1").willReturn(response));
+    }
+
+    private PriceLookupClient client(Duration timeout) {
+        return new PriceLookupClient(server.baseUrl(), timeout);
+    }
+}
+'''
+
+PRICE_API_TEST = '''package demo.pricing;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.serverError;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.WireMock;
+import demo.@PACKAGE@.@SUBJECT@Service;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("h2")
+class PriceLookupApiTest {
+    private static final WireMockServer SERVER = new WireMockServer(options().bindAddress("127.0.0.1").dynamicPort());
+
+    @Autowired
+    private MockMvc http;
+
+    @Autowired
+    private @SUBJECT@Service service;
+
+    @DynamicPropertySource
+    static void otherService(DynamicPropertyRegistry registry) {
+        SERVER.start();
+        registry.add("prices.url", SERVER::baseUrl);
+        registry.add("prices.timeout", () -> "10s");
+    }
+
+    @AfterAll
+    static void stop() {
+        SERVER.stop();
+    }
+
+    @BeforeEach
+    void forgetAnswers() {
+        SERVER.resetAll();
+    }
+
+    @Test
+    void returnsThePriceOfTheOtherService() throws Exception {
+        SERVER.stubFor(WireMock.get(urlPathMatching("/prices/.*")).willReturn(okJson("{\\"price\\": 12.50}")));
+        http.perform(get("/@PATH@/" + stored() + "/price")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.price").value(12.5));
+    }
+
+    @Test
+    void aFailureThereIsABadGatewayHere() throws Exception {
+        SERVER.stubFor(WireMock.get(urlPathMatching("/prices/.*")).willReturn(serverError()));
+        http.perform(get("/@PATH@/" + stored() + "/price")).andExpect(status().isBadGateway());
+    }
+
+    private UUID stored() {
+        return service.create("P-" + UUID.randomUUID()).id();
+    }
+}
+'''
+
+PRICE_NOTES = '''
+## Prices from another service
+
+`GET /@PATH@/ID/price` asks the service at `PRICES_URL`. The tests replace it with a WireMock server on a free local
+port and call no real service.
+'''
+
 DATABASE_NOTES = '''
 ## Database
 
@@ -359,14 +604,14 @@ def plural(word):
     return word + ("es" if re.search(r"(s|x|z|ch|sh)$", word) else "s")
 
 
-def starter(project, about, subject):
+def starter(project, about, subject, options):
     """One small service from HTTP to the table: the files it owns, and every file as text. Nothing is written here."""
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", subject).lower()
     path = plural(words)
     package = path.replace("-", "")
     artifact = re.sub(r"[^a-z0-9-]", "-", project.lower()).strip("-") or "project"
     values = {"SUBJECT": subject, "PACKAGE": package, "PATH": path, "TABLE": words.replace("-", "_") + "_record",
-              "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_")}
+              "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"), "WIREMOCK": WIREMOCK if "http" in options else ""}
     main, test = f"src/main/java/demo/{package}/{subject}", f"src/test/java/demo/{package}/{subject}"
     templates = {
         "pom.xml": POM, "src/main/java/demo/Application.java": APPLICATION, main + ".java": DOMAIN,
@@ -375,10 +620,19 @@ def starter(project, about, subject):
         "src/main/resources/application.yml": SETTINGS, "src/main/resources/schema.sql": SCHEMA,
         test + "Test.java": UNIT_TEST, test + "ApiTest.java": API_TEST,
         "src/test/resources/application-h2.yml": H2_SETTINGS}
-    files = {name: re.sub("@(" + "|".join(values) + ")@", lambda found: values[found[1]], text)
-             for name, text in templates.items()}
+    if "http" in options:
+        source, tests = "src/main/java/demo/pricing/Price", "src/test/java/demo/pricing/Price"
+        templates |= {"src/main/resources/application.yml": SETTINGS + PRICE_SETTINGS,
+                      source + "LookupClient.java": PRICE_CLIENT, source + "UnavailableException.java": PRICE_UNAVAILABLE,
+                      source + "LookupController.java": PRICE_CONTROLLER, tests + "LookupClientTest.java": PRICE_CLIENT_TEST,
+                      tests + "LookupApiTest.java": PRICE_API_TEST}
+
+    def filled(text):
+        return re.sub("@(" + "|".join(values) + ")@", lambda found: values[found[1]], text)
+
+    files = {name: filled(text) for name, text in templates.items()}
     documents = starter_documents(project, about, "src/main/java/demo/", "src/test/java/demo/", TEST_COMMAND, "target/")
-    documents["README.md"] += DATABASE_NOTES
+    documents["README.md"] += DATABASE_NOTES + (filled(PRICE_NOTES) if "http" in options else "")
     return tuple(files), {**files, **documents, ".gitignore": "target/\n"}
 
 

@@ -113,7 +113,14 @@ def discover():
             subject = getattr(module, "STARTER_SUBJECT", None)
             if subject is not None and not (isinstance(subject, str) and SUBJECT.fullmatch(subject)):
                 raise ValueError(f"{path.name} must define STARTER_SUBJECT as one English word such as Order")
-            validate_function(module, "starter", ("project", "about") + (("subject",) if subject else ()))
+            questions = getattr(module, "STARTER_QUESTIONS", ())
+            if questions and not (subject and isinstance(questions, tuple) and all(
+                    isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(v, str) and v for v in entry)
+                    for entry in questions)):
+                raise ValueError(f"{path.name} must define STARTER_QUESTIONS as pairs of a key and a yes or no question, "
+                                 "beside STARTER_SUBJECT")
+            validate_function(module, "starter", ("project", "about") + (("subject",) if subject else ())
+                              + (("options",) if questions else ()))
             if not isinstance(getattr(module, "STARTER", None), str) or not module.STARTER.strip():
                 raise ValueError(f"{path.name} must define the STARTER label")
             register(starters, module, "STARTER_ORDER")

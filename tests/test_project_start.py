@@ -24,7 +24,7 @@ class SpringBootStarterTest(fixtures.Starter):
             seen.append(self.outside_verrun(repo))
             return "n"
 
-        code, text, _ = self.run_init(repo, [NUMBER, "delivery note", "", decline])
+        code, text, _ = self.run_init(repo, [NUMBER, "delivery note", "", "", decline])
         self.assertEqual(code, 1, text)
         self.assertEqual((seen, self.outside_verrun(repo)), ([["README.md"]], ["README.md"]))
         plan = text[text.index("These files would be written"):text.index("----- ")]
@@ -34,7 +34,7 @@ class SpringBootStarterTest(fixtures.Starter):
 
     def test_a_yes_writes_a_project_maven_recognises_and_a_repeat_changes_nothing(self):
         repo = self.repository("shop-api")
-        code, text, _ = self.run_init(repo, [NUMBER, "", "Takes orders.", "y"], {fixtures.SETTINGS_QUESTION: "y"})
+        code, text, _ = self.run_init(repo, [NUMBER, "", "", "Takes orders.", "y"], {fixtures.SETTINGS_QUESTION: "y"})
         self.assertEqual(code, 0, text)
         self.assertIn("pom.xml at the top of the repository: a Maven project", self.proposal(repo)["evidence"][0]
                       + str(self.proposal(repo)))
@@ -46,9 +46,15 @@ class SpringBootStarterTest(fixtures.Starter):
 
     def test_an_unusable_subject_is_asked_again_and_enter_takes_the_example(self):
         repo = self.repository("shop-api")
-        _, text, asked = self.run_init(repo, [NUMBER, "string", "../x", "", "", "n"])
+        _, text, asked = self.run_init(repo, [NUMBER, "string", "../x", "", "", "", "n"])
         self.assertEqual(sum("first thing the service manages" in question for question in asked), 3)
         self.assertIn("demo/orders/Order.java", text)
+
+    def test_a_yes_to_http_puts_wiremock_in_the_plan(self):
+        _, text, asked = self.run_init(self.repository("shop-api"), [NUMBER, "", "y", "", "n"])
+        self.assertIn("[y/N]", asked[2])
+        self.assertIn("20 new", text)
+        self.assertIn("src/test/java/demo/pricing/PriceLookupClientTest.java", text)
 
     def test_a_starter_without_a_subject_asks_what_it_asked_before(self):
         _, _, asked = self.run_init(self.repository(), ["1", "", "n"])
@@ -62,8 +68,8 @@ class SpringBootStarterTest(fixtures.Starter):
 
 
 class GeneratedServiceTest(unittest.TestCase):
-    def generated(self, subject):
-        return spring_boot.starter("Shop API", "", subject)[1]
+    def generated(self, subject, options=("http",)):
+        return spring_boot.starter("Shop API", "", subject, options)[1]
 
     def test_every_name_follows_the_subject_and_no_placeholder_is_left(self):
         for subject, package, path, table in (("Order", "orders", "/orders", "order_record"),
@@ -79,6 +85,18 @@ class GeneratedServiceTest(unittest.TestCase):
                         declared = re.search(r"(?:class|record) (\w+)", text)[1]
                         self.assertEqual(name.rsplit("/", 1)[1], declared + ".java")
                         self.assertIn(f"package {name.split('/java/')[1].rsplit('/', 1)[0].replace('/', '.')};", text)
+
+    def test_the_http_example_is_added_only_when_asked_for_and_never_replaces_a_file(self):
+        for subject in ("Order", "Price", "Pricing"):
+            with self.subTest(subject=subject):
+                plain, extended = self.generated(subject, ()), self.generated(subject)
+                self.assertEqual(len(extended) - len(plain), 5)
+                self.assertNotIn("wiremock", "".join(plain.values()).lower())
+                self.assertNotIn("prices:", plain["src/main/resources/application.yml"])
+                changed = {name for name in plain if plain[name] != extended[name]}
+                self.assertEqual(changed, {"pom.xml", "README.md", "src/main/resources/application.yml"})
+        pom = extended["pom.xml"].split("<artifactId>wiremock-standalone</artifactId>")[1].split("</dependency>")[0]
+        self.assertIn("<scope>test</scope>", pom)
 
     def test_h2_is_only_for_tests_and_no_password_is_written(self):
         files = self.generated("Order")
@@ -111,9 +129,11 @@ class RulesTest(unittest.TestCase):
         self.assertIn("pom.xml", found["Maven with Java 21"].starter("x", "")[1])
 
     def test_metadata_with_too_many_parts_is_refused(self):
-        entry = ["verrun.technologies.x", "X", "Order", "more"]
-        with self.assertRaises(Blocked):
-            plugin_contract.validate("metadata", {"languages": [], "starters": [entry]})
+        entry = ["verrun.technologies.x", "X", "Order", [["http", "Over HTTP"]]]
+        plugin_contract.validate("metadata", {"languages": [], "starters": [entry]})
+        for last in ("more", [], [["http"]], [["http", ""]], [["http", "x", "y"]]):
+            with self.subTest(last=last), self.assertRaises(Blocked):
+                plugin_contract.validate("metadata", {"languages": [], "starters": [[*entry[:3], last]]})
         with self.assertRaises(Blocked):
             plugin_contract.validate("metadata", {"languages": [[".kts", "Kotlin", "x"]], "starters": []})
 

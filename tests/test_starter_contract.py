@@ -18,7 +18,8 @@ class StarterContractTest(unittest.TestCase):
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 subject = getattr(module, "STARTER_SUBJECT", None)
-                owned, files = module.starter("example", "", *([subject] if subject else []))
+                owned, files = module.starter("example", "", *([subject] if subject else []),
+                                            *([()] if hasattr(module, "STARTER_QUESTIONS") else []))
                 plugin_contract.starter([list(owned), files])
                 for name, text in files.items():
                     path = root / name

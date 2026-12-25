@@ -29,7 +29,7 @@ def recognise(root, names, read, project, tracked):
   if several match. Only project, quality, workspace and classification settings are allowed, and optionally `[discovery.roles]`: the name endings of the project's layers, such as `Service = ["UseCase"]`, for the examples the refiner is shown.
 - An optional starter supplies `starter(project, about)`, a `STARTER` label and a unique integer `STARTER_ORDER`.
   Return the files it owns and a mapping of all files to their text. Test that discovery recognises the generated files. A framework starter such as `spring_boot.py` leaves that to another technology: its `recognise` returns None.
-  With `STARTER_SUBJECT = "Order"`, init asks what the example is about and calls `starter(project, about, subject)`. The engine rejects overlapping paths or writes to `.verrun`.
+  With `STARTER_SUBJECT = "Order"`, init asks what the example is about and calls `starter(project, about, subject)`. `STARTER_QUESTIONS`, pairs of a key and a yes or no question, adds a fourth argument with the keys answered yes. The engine rejects overlapping paths or writes to `.verrun`.
 
 ## Trusted external packages
 

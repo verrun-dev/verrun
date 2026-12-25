@@ -81,6 +81,11 @@ def proposals(value):
     return [proposal(item) for item in value]
 
 
+def nonempty(value):
+    require(isinstance(value, list) and value, "Invalid installed technology metadata")
+    return value
+
+
 def metadata(value):
     require(isinstance(value, dict) and set(value) == {"languages", "starters"},
             "Invalid installed technology metadata")
@@ -90,8 +95,10 @@ def metadata(value):
         seen = set()
         pattern = r"\.[A-Za-z0-9._+-]+" if key == "languages" else r"verrun\.technologies\.[A-Za-z_]\w*"
         for entry in entries:
-            require(isinstance(entry, list) and len(entry) in ((2,) if key == "languages" else (2, 3))
-                    and all(line(item) for item in entry)
+            require(isinstance(entry, list) and len(entry) in ((2,) if key == "languages" else (2, 3, 4))
+                    and all(line(item) for item in entry[:3])
+                    and all(isinstance(question, list) and len(question) == 2 and all(line(item) for item in question)
+                            for question in (nonempty(entry[3]) if len(entry) == 4 else ()))
                     and re.fullmatch(pattern, entry[0]) and entry[0] not in seen,
                     "Invalid or duplicate installed technology metadata")
             seen.add(entry[0])

@@ -1107,7 +1107,8 @@ def offer_starter(root, ask, out, written):
         return False
     module = choices[answer]
     subject = ask_subject(module.subject, ask, out) if module.subject else ""
-    own, everything = module.starter(root.name, "", subject)
+    options = [key for key, question in module.questions if ui.ask_yes_no(ask, question, out=out)]
+    own, everything = module.starter(root.name, "", subject, options)
     clash = starter_clash(root, own)
     if clash:
         out(f"No starter was written: {clash}\n")
@@ -1121,7 +1122,7 @@ def offer_starter(root, ask, out, written):
     about = ""
     if not present(root, "AGENTS.md"):
         about = ask(ui.prompt_text("› What should agents know about this project? (Enter to skip):") + " ")
-    _, files = module.starter(root.name, about, subject)
+    _, files = module.starter(root.name, about, subject, options)
     kept = [name for name in files if present(root, name)]
     for name in kept:
         out(f"{name} exists and is kept.")

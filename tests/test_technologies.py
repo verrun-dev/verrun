@@ -106,7 +106,8 @@ class TechnologyModulesTest(unittest.TestCase):
         for module in STARTERS:
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as folder:
                 subject = getattr(module, "STARTER_SUBJECT", None)
-                own, files = module.starter("example", "", *([subject] if subject else []))
+                own, files = module.starter("example", "", *([subject] if subject else []),
+                                            *([()] if hasattr(module, "STARTER_QUESTIONS") else []))
                 plugin_contract.validate("starter", [list(own), files])
                 root = tree(Path(folder) / "example", files)
                 names = [name for name in files if initialize.readable(name)]

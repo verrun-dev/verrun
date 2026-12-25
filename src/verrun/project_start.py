@@ -9,7 +9,7 @@ from .proposal_runtime import run_proposals
 # Type names the generated Java code imports, or that Java has in every file.
 TAKEN = {"Application", "Autowired", "Boolean", "Byte", "Character", "Class", "Component", "Configuration", "Controller",
          "Double", "Enum", "Error", "Exception", "Float", "Integer", "Iterable", "Long", "Math", "Module", "Number",
-         "Object", "Optional", "Override", "Package", "Process", "Record", "Reference", "Repository", "Runtime",
+         "Object", "Optional", "Override", "Package", "PriceLookup", "Process", "Record", "Reference", "Repository", "Runtime",
          "Service", "Short", "String", "System", "Test", "Thread", "Throwable", "Void"}
 
 

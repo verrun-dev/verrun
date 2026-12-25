@@ -196,13 +196,16 @@ def worker():
         if operation == "metadata":
             _, starters = technologies.discover()
             result = {"languages": technologies.script_languages(),
-                      "starters": [(module.__name__, module.STARTER, *filter(None, [getattr(module, "STARTER_SUBJECT", None)]))
+                      "starters": [(module.__name__, module.STARTER, *(getattr(module, key) for key in
+                                                                      ("STARTER_SUBJECT", "STARTER_QUESTIONS")
+                                                                      if hasattr(module, key)))
                                    for module in starters]}
         elif operation == "starter":
             _, starters = technologies.discover()
             module, = (module for module in starters if module.__name__ == request["module"])
             result = module.starter(request["project"], request["about"],
-                                    *([request["subject"]] if request.get("subject") else []))
+                                    *([request["subject"]] if request.get("subject") else []),
+                                    *([tuple(request["options"])] if hasattr(module, "STARTER_QUESTIONS") else []))
         else:
             raise ValueError("unknown proposal operation")
     print(json.dumps(result, ensure_ascii=True))
@@ -236,9 +239,11 @@ class Starter:
     module: str
     STARTER: str
     subject: str = ""  # the default of a starter that asks what its example is about
+    questions: tuple = ()  # (key, yes or no question) for the parts it leaves out unless the owner wants them
 
-    def starter(self, project, about, subject=""):
-        return request("starter", module=self.module, project=project, about=about, subject=subject or self.subject)
+    def starter(self, project, about, subject="", options=()):
+        return request("starter", module=self.module, project=project, about=about,
+                       subject=subject or self.subject, options=list(options))
 
 
 def starters():
