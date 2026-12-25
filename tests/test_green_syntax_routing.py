@@ -117,6 +117,8 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual(flow.data["corrections"], 2)
         self.assertEqual(flow.data["edits"], {PROD: "correct\n", KOTLIN: FIXED, JAVA: JAVA_OK})
         self.assertEqual(flow.quality_run.call_count, 3)
+        self.assertEqual([entry["reason_code"] for entry in flow.data["correction_history"]],
+                         ["green_failure", "syntax"])
 
     def test_wrong_production_signature_at_a_test_line_stays_with_the_developer(self):
         flow = self.start([[insert(KOTLIN, FIXED)]], failure(SIGNATURE))

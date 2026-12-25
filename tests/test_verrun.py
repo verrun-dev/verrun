@@ -742,6 +742,54 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(corrections, 2)
         self.assertEqual(self.flow.data["edits"][TEST_PATH], expected_test("F001"))
 
+    def test_each_correction_keeps_its_own_decision_and_counts_through_the_next_review(self):
+        self.reviewed()
+        self.flow.approve("plan", self.confirm)
+        self.quality.green_queue = [False, True, True]
+        green, invoke = self.quality.green, self.providers.invoke
+        failure = {"suite": "pkg.T", "test": "redaction"}
+
+        def fail_once(*args, **kwargs):
+            records = green(*args, **kwargs)
+            if not records[0]["passed"]:
+                records[0].update(failures=1, failure_details=[{**failure, "message": "unexpected value"}])
+            return records
+
+        def review_once_more(role, model, prompt, cwd, schema):
+            result = invoke(role, model, prompt, cwd, schema)
+            stage = result.data["stage"]
+            if stage == "implement":
+                clock.return_value += 11  # work before the first correction does not count
+            elif stage == "correct":
+                number = self.flow.data["corrections"]
+                clock.return_value += 4 if number == 1 else 7
+                result.data["changes"][0]["after"] = f"correct-{number}\n"
+            elif stage == "final-review":
+                clock.return_value += 2
+                if self.flow.data["corrections"] == 1:
+                    finding = {"text": "Path still encoded twice", "severity": "blocking",
+                               "origin": "missed", "edits": [PROD_PATH]}
+                    result.data.update(verdict="CHANGES_REQUIRED", findings=[finding])
+            return result
+
+        self.quality.green = fail_once
+        self.providers.invoke = review_once_more
+        with patch("verrun.timing.monotonic", return_value=100) as clock:
+            self.flow.advance()
+
+        saved = self.load().data
+        self.assertEqual(saved["stage"], "FINAL_APPROVAL_REQUIRED")
+        build, review = saved["correction_history"]
+        self.assertEqual((build["reason_code"], review["reason_code"]), ("green_failure", "review_finding"))
+        self.assertEqual(build["failing_tests"], [failure])
+        self.assertEqual(build["finding_refs"], [])
+        self.assertEqual(review["failing_tests"], [])
+        self.assertEqual(review["finding_refs"], [{"id": "CR-001", "origin": "missed"}])
+        for entry in (build, review):
+            self.assertEqual(entry["changed_files"], {"production": [PROD_PATH], "test": [TEST_PATH], "other": []})
+            self.assertEqual(entry["calls"], 2, "one correction and its final review")
+        self.assertEqual((build["seconds"], review["seconds"]), (6, 9))
+
     def test_final_review_requires_correction_and_retest(self):
         self.reviewed()
         self.flow.approve("plan", self.confirm)

@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 
 from .classification import CATEGORIES
+from .correction_metrics import reason_counts
 from .commit import candidate_evidence
 from .rules import candidate_digest
 
@@ -459,6 +460,7 @@ def saved_task(path):
     corrections = data.get("corrections") if type(data.get("corrections")) is int else None
     # The engine saves this counter from the first test correction on, so beside the other counter none is 0.
     tested = data.get("red_corrections", None if corrections is None else 0)
+    history = data.get("correction_history")
     return {"id": str(data.get("task_id") or path.parent.name), "runs": runs,
             "kind": STAGE_COUNTS.get(str(data.get("stage")), "other"),
             "stopped": any(event.get("to") in STOPS for event in events),
@@ -468,6 +470,7 @@ def saved_task(path):
             "verified": verified_delivery(data), "attempts": path.parent / "attempts",
             "seconds": seconds if type(seconds) in (int, float) and math.isfinite(seconds) else None,
             "corrections": corrections, "test_corrections": tested if type(tested) is int else None,
+            "correction_reasons": reason_counts(history if isinstance(history, list) else []),
             **autonomy_of(data)}
 
 
@@ -583,6 +586,9 @@ def stats(local, last=None):
                   "active_seconds": task["seconds"]} for task in found if task["kind"] == "completed"]
     column = {name: [task[name] for task in found] for name in ("seconds", "corrections", "test_corrections")}
     active = known_sum(column["seconds"])
+    reasons = Counter()
+    for task in found:
+        reasons.update(task["correction_reasons"])
     per_completed = {"calls": round(len(runs) / len(completed), 1),
                      "output_tokens": None if total["output"] is None else round(total["output"] / len(completed)),
                      "output_missing_calls": total["missing"]["output"],
@@ -593,6 +599,7 @@ def stats(local, last=None):
         "calls": {"total": len(runs), "failed": sum("failure" in record for record in runs),
                   "by_stage": dict(sorted(stages.items())),
                   "corrections": known_sum(column["corrections"]),
+                  "by_reason_code": dict(sorted(reasons.items())),
                   "corrections_missing_tasks": column["corrections"].count(None),
                   "test_corrections": known_sum(column["test_corrections"]),
                   "test_corrections_missing_tasks": column["test_corrections"].count(None),
@@ -647,6 +654,9 @@ def stats_lines(result):
              f"{missing_text(calls['test_corrections_missing_tasks'], 'task')}",
              f"Active time: {seconds_text(time['active_seconds'])}{missing_text(time['active_missing_tasks'], 'task')}",
              *share_lines(result), *breakdown_lines(tasks, calls)]
+    if reasons := calls.get("by_reason_code"):
+        lines.append("Corrections by reason_code (recorded rounds): "
+                     + " · ".join(f"{key} {count}" for key, count in reasons.items()))
     for label, groups in (("Provider", found["by_provider"]), ("Role", found["by_role"])):
         lines += ["", f"| {label} | Calls with usage | Input | Output | of which thinking | Cache read | Cache write |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]

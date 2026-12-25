@@ -14,7 +14,7 @@ import time
 
 from .core import (Blocked, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity,
                    json_sha, now, profile, require, safe_path, sha, snapshot, tree_signature, write_json)
-from . import adoption, call_budget, checkpoints, cochange, corrections, lesson_review, openapi
+from . import adoption, call_budget, checkpoints, cochange, correction_metrics, corrections, lesson_review, openapi
 from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
@@ -1675,7 +1675,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             progress.say(f"[VERRUN] {interrupted} earlier model call{' was' if interrupted == 1 else 's were'} "
                          "interrupted before its result was saved. Verrun cannot tell whether the provider "
                          "finished it, so it counts as made.")
-        with self.timer.work():
+        with self.timer.work(), correction_metrics.measure_advance(self):
             while True:
                 try:
                     return self._advance(stop)

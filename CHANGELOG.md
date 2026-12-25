@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Correction history records the reason, finding IDs and origins, changed files, failing tests, calls and active seconds per round. `report --stats` groups recorded corrections by `reason_code`.
+
 - GREEN checks each identifiable new JUnit method in its class, module and report group, including when resuming or approving a candidate.
 
 - `suggest` puts the most benefit for the least risk first, and says for each task what must be in place before it and when to stop.
