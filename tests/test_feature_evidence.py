@@ -567,6 +567,47 @@ class PriceTest {
                 self.options["red"] = {"reports": UNIT, **rule}
                 self.assertFalse(self.flow.required_test_classes())
 
+    def test_spec_and_helper_files_require_only_real_unit_test_classes(self):
+        spec = "payments/src/test/kotlin/demo/SecuritySpec.kt"
+        helper = "payments/src/test/kotlin/demo/PriceTestHelper.kt"
+        self.files({
+            FIRST: source("PriceTest"),
+            spec: "package demo\nclass SecuritySpec { @Test fun checksRole() {} }\n",
+            helper: "package demo\nobject PriceTestHelper { fun make() = 1 }\n",
+        })
+        self.assertEqual({item.path for item in self.flow.required_test_classes()}, {FIRST, spec})
+        # Only PriceTest reported must fail because SecuritySpec did not run.
+        self.reject(spec)
+        self.extra["second"] = [(OWNER, "correctPrice"), ("demo.SecuritySpec", "checksRole")]
+        self.run_green(2)
+
+    def test_integration_test_without_matching_report_group_fails_configuration(self):
+        it_file = "payments/src/test/java/demo/ITSecurity.java"
+        self.files({FIRST: source("PriceTest"), it_file: source("ITSecurity")})
+        with self.assertRaisesRegex(Blocked, r"CONFIGURATION_REQUIRED.*ITSecurity\.java"):
+            self.run_green(1)
+
+    def test_integration_test_in_wrong_group_or_module_fails_green(self):
+        it_file = "payments/src/test/java/demo/ITSecurity.java"
+        self.options["checks"][0]["reports"]["integration"] = "payments/target/failsafe-reports/TEST-*.xml"
+        self.files({FIRST: source("PriceTest"), it_file: source("ITSecurity")})
+        # Report written in surefire instead of failsafe cannot satisfy ITSecurity.
+        self.extra["second"] = [(OWNER, "correctPrice"), ("demo.ITSecurity", "correctPrice")]
+        self.extra["integration"] = []
+        self.reject(it_file)
+        # Running in the right failsafe group passes.
+        self.extra["integration"] = [("demo.ITSecurity", "correctPrice")]
+        self.run_green(2)
+
+    def test_same_class_name_in_two_modules_requires_both_modules(self):
+        orders_test = "orders/src/test/java/demo/PriceTest.java"
+        self.files({FIRST: source("PriceTest"), orders_test: source("PriceTest")})
+        self.extra["first"] = []
+        self.extra["second"] = [(OWNER, "correctPrice")]
+        self.reject(orders_test)
+        self.extra["first"] = [(OWNER, "correctPrice")]
+        self.run_green(2)
+
 
 if __name__ == "__main__":
     unittest.main()

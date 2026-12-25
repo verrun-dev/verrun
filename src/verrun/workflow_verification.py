@@ -200,6 +200,10 @@ class Verification:
                     and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
                     and self.required_test_classes(records=records)):
                 return None
+            if (refresh_legacy and class_evidence.green_test_scope(self.task)
+                    and not (evidence / feature_evidence.PYTHON_PROOF).exists()
+                    and any(path.endswith(".py") for path in self.green_test_additions())):
+                return None
             self.check_feature_tests(records, evidence)
         return records
 
@@ -232,12 +236,19 @@ class Verification:
         if not all(r["passed"] for r in records):
             return
         module_red.verify_primary(self.cfg["quality"], self.task, self.data.get("red_tests"), records)
-        if classes := self.required_test_classes(records=records):
-            manifest = self.data["baseline"]["manifest"]
+        manifest = self.data["baseline"]["manifest"]
+        additions = self.green_test_additions()
+        classes = self.required_test_classes(records=records)
+        if classes:
             paths = {item.path for item in classes if item.path.endswith((".java", ".kt"))}
             sources = {path: (approved_text(self.root, manifest.get(path), path), text)
-                       for path, text in self.green_test_additions().items() if path in paths}
+                       for path, text in additions.items() if path in paths}
             class_evidence.verify(evidence, classes, writer_edits(self.data), options=self.cfg["quality"], sources=sources)
+        green_requirements.require_mapped_jvm_tests(
+            self.cfg["quality"], self.task, manifest, writer_edits(self.data),
+            feature_evidence.added_test_classes(self.root, manifest, additions), classes)
+        if class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality):
+            feature_evidence.verify_python_proof(evidence, self.root, manifest, additions, self.test_updates())
         if self.new_method_scope():
             green_requirements.require_method_count(records)
 
@@ -334,6 +345,7 @@ class Verification:
             if class_evidence.green_test_scope(self.task):
                 feature_evidence.check_python_methods(self.root, base["manifest"], self.green_test_additions(),
                                                       known, self.quality.inventories, self.test_updates())
+                feature_evidence.record_python_proof(evidence, known, self.quality.inventories)
             if scope := self.new_method_scope():
                 records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                     scope, known, self.quality.inventories)

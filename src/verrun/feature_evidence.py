@@ -1,10 +1,11 @@
-"""Bind conventional new unit tests to full-build reports when the project has no matching rule."""
+"""Bind conventional new unit and integration tests to full-build reports."""
 import ast
+import json
 from pathlib import PurePosixPath
 import re
 
 from .class_evidence import RequiredClass, green_test_scope
-from .core import require, safe_path, sha
+from .core import atomic_write, json_sha, require, safe_path, sha
 from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
@@ -12,9 +13,22 @@ from .intake import declared_suite_name
 from .quality import module_of, required
 from .rules import python_scopes
 from .test_selectors import selector_kind
+from .verification_coverage import INTEGRATION_PATTERN
 
 
-UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?[^/]*Tests?\.(?:java|kt)")
+PYTHON_PROOF = "baseline-inventory/python-methods.json"
+UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
+INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
+INTEGRATION_STEM = re.compile(r"IT.+|.+IT|.+ITCase|.+IntegrationTests?")
+TEST_CLASS_NAME = re.compile(r"^(?:Test\w*|\w+Tests?|\w+Specs?)$")
+
+
+def is_integration_path(path):
+    """True for src/it or src/integrationTest sources and conventional IT*/*IT/*IntegrationTest files."""
+    if INTEGRATION_PATH.fullmatch(path):
+        return True
+    match = UNIT.fullmatch(path)
+    return bool(match and INTEGRATION_STEM.fullmatch(match[2]))
 
 
 def test_owner(path, text):
@@ -73,13 +87,211 @@ def direct_cases(text):
     return cases
 
 
-def check_python_methods(root, manifest, edits, baseline, candidate, updates=()):
-    """Bind direct additions and approved replacements to exact Python origins when available."""
+def _read_python_source(root, path, manifest=None, edits=None):
+    if edits is not None and path in edits:
+        return edits[path]
+    if manifest is not None and manifest.get(path, {}).get("kind", "M") == "M":
+        return None
+    if root is None:
+        return None
+    try:
+        target = safe_path(root, path)
+        return target.read_text(encoding="utf-8") if target.is_file() else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _resolve_import_paths(current_path, module, level):
+    """Candidate repository-relative .py paths for a Python ImportFrom without importing code."""
+    parts = PurePosixPath(current_path).parts
+    base_parts = ()
+    if level:
+        if level > len(parts):
+            return ()
+        base_parts = parts[:-level]
+        target_parts = (*base_parts, *(module.split(".") if module else ()))
+        candidates = []
+        if target_parts:
+            candidates.append("/".join(target_parts) + ".py")
+            candidates.append("/".join((*target_parts, "__init__.py")))
+        return tuple(candidates)
+    if not module:
+        return ()
+    mod_parts = tuple(module.split("."))
+    prefixes = [(), ("src",), ("tests",)]
+    if len(parts) > 1:
+        prefixes.append(parts[:-1])
+    seen, out = set(), []
+    for prefix in prefixes:
+        for rel in ("/".join((*prefix, *mod_parts)) + ".py", "/".join((*prefix, *mod_parts, "__init__.py"))):
+            if rel not in seen:
+                seen.add(rel)
+                out.append(rel)
+    return tuple(out)
+
+
+def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None, _seen=None, _depth=0):
+    """Collect module-level direct and indirect unittest.TestCase subclasses without executing project code."""
+    if _depth > 8 or not isinstance(text, str):
+        return {}
+    seen = set() if _seen is None else _seen
+    if path in seen:
+        return {}
+    seen.add(path)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+
+    unittest_modules = set()
+    direct_bases = set()
+    imported_bases = {}  # local_name -> (module_path_candidates, remote_name)
+    class_nodes = {}
+
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "unittest":
+                    unittest_modules.add(item.asname or item.name)
+        elif isinstance(node, ast.ImportFrom):
+            if not node.level and node.module == "unittest":
+                for item in node.names:
+                    if item.name == "TestCase":
+                        direct_bases.add(item.asname or item.name)
+            else:
+                paths = _resolve_import_paths(path, node.module, node.level)
+                if paths:
+                    for item in node.names:
+                        if item.name != "*":
+                            imported_bases[item.asname or item.name] = (paths, item.name)
+        elif isinstance(node, ast.ClassDef):
+            class_nodes[node.name] = node
+
+    known = set()
+    memo = {}
+
+    def is_unittest_base(expr):
+        if isinstance(expr, ast.Name):
+            if expr.id in direct_bases or expr.id in known:
+                return True
+            if expr.id in class_nodes:
+                return resolves_to_testcase(expr.id)
+            if expr.id in imported_bases:
+                return resolves_imported(expr.id)
+        elif isinstance(expr, ast.Attribute) and expr.attr == "TestCase" and isinstance(expr.value, ast.Name):
+            if expr.value.id in unittest_modules:
+                return True
+        return False
+
+    def resolves_imported(local_name):
+        if local_name in memo:
+            return memo[local_name]
+        memo[local_name] = False
+        paths, remote_name = imported_bases[local_name]
+        for candidate_path in paths:
+            src = _read_python_source(root, candidate_path, manifest, edits)
+            if src is None:
+                continue
+            remote_cases = _python_testcase_classes(
+                candidate_path, src, root=root, manifest=manifest, edits=edits, _seen=set(seen), _depth=_depth + 1)
+            if remote_name in remote_cases:
+                memo[local_name] = True
+                return True
+        return False
+
+    def resolves_to_testcase(name):
+        if name in known:
+            return True
+        if name in memo:
+            return memo[name]
+        memo[name] = False
+        node = class_nodes.get(name)
+        if node is None:
+            return False
+        if any(is_unittest_base(base) for base in node.bases):
+            known.add(name)
+            memo[name] = True
+            return True
+        return False
+
+    cases = {}
+    for name, node in class_nodes.items():
+        if resolves_to_testcase(name):
+            cases[name] = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and item.name.startswith("test")]
+    return cases
+
+
+def _python_class_metadata(text):
+    """Map top-level class names to (has_bases, matches_test_name)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+    return {node.name: (bool(node.bases), bool(TEST_CLASS_NAME.fullmatch(node.name)))
+            for node in tree.body if isinstance(node, ast.ClassDef)}
+
+
+def _dotted_owners_for_path(path, class_names=()):
+    """Possible dotted module/class owners for a Python file when JUnit omits .py origin."""
+    without_ext = path[:-3] if path.endswith(".py") else path
+    parts = [part for part in without_ext.split("/") if part]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    if not parts:
+        return set()
+    # Include the full path module and suffixes that strip leading src/ or top folder (never ambiguous bare stem alone).
+    modules = {".".join(parts)}
+    if parts[0] == "src" and len(parts) > 1:
+        modules.add(".".join(parts[1:]))
+    if len(parts) > 1:
+        modules.add(".".join(parts[1:]))
+    owners = set(modules)
+    for mod in modules:
+        for cls in class_names:
+            if cls:
+                owners.add(f"{mod}.{cls}")
+    return owners
+
+
+def _extract_python_proof(baseline, candidate):
+    """Normalize baseline/candidate Python inventories to SHA-256 hashes only (no raw method names)."""
     def origins(groups):
         return {("/".join(filter(None, (method.module, method.owner))), method.method)
                 for group in groups.values() for method, count in group.items()
                 if count > 0 and method.owner.endswith(".py")}
 
+    def dotted(groups):
+        return {(method.module, method.owner, method.method)
+                for group in groups.values() for method, count in group.items()
+                if count > 0 and not method.owner.endswith(".py")}
+
+    old_o, cur_o = origins(baseline), origins(candidate)
+    add_o = cur_o - old_o
+    old_d, cur_d = dotted(baseline), dotted(candidate)
+    add_d = cur_d - old_d
+    owners = {(path, name.rpartition(".")[0]) for path, name in old_o | cur_o}
+    return {
+        "version": 1,
+        "native": any("." in name for _, name in cur_o),
+        "has_origins": bool(cur_o),
+        "owner_hashes": sorted(json_sha(["py-owner", p, o]) for p, o in owners),
+        "added_origin_hashes": sorted(json_sha(["py-method", p, m]) for p, m in add_o),
+        "added_origin_path_hashes": sorted(json_sha(["py-path", p]) for p, _ in add_o),
+        "current_origin_hashes": sorted(json_sha(["py-method", p, m]) for p, m in cur_o),
+        "added_dotted_owner_hashes": sorted(json_sha(["py-dotted-owner", o]) for _, o, _ in add_d),
+        "added_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in add_d),
+        "current_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in cur_d),
+    }
+
+
+def record_python_proof(evidence, baseline, candidate):
+    """Save hashed Python discovery evidence alongside the GREEN checkpoint."""
+    proof = _extract_python_proof(baseline, candidate)
+    atomic_write(safe_path(evidence, PYTHON_PROOF), json.dumps(proof, sort_keys=True).encode())
+
+
+def _check_python_with_proof(root, manifest, edits, proof, updates=()):
     def declarations(text):
         return {(owner, name) for owner, scope in (python_scopes(text) or {}).items()
                 for name, (direct, _) in scope["defined"].items() if direct and name.startswith("test")}
@@ -88,22 +300,80 @@ def check_python_methods(root, manifest, edits, baseline, candidate, updates=())
     paths.update(item["path"] for item in updates if item["path"].endswith(".py"))
     if not paths:
         return
-    old, current = origins(baseline), origins(candidate)
-    if not current:
-        return  # A package or class display name alone does not establish a file origin.
-    native = any("." in name for _, name in current)
-    owners = {(path, name.rpartition(".")[0]) for path, name in old | current}
-    added = current - old
+    has_origins = bool(proof.get("has_origins"))
+    native = bool(proof.get("native"))
+    owner_hashes = set(proof.get("owner_hashes") or ())
+    added_hashes = set(proof.get("added_origin_hashes") or ())
+    added_path_hashes = set(proof.get("added_origin_path_hashes") or ())
+    current_hashes = set(proof.get("current_origin_hashes") or ())
+    added_dotted_owners = set(proof.get("added_dotted_owner_hashes") or ())
+    added_dotted_methods = set(proof.get("added_dotted_method_hashes") or ())
+
+    # Collect imported base class names across edited files so pure local helper mixins are never flagged.
+    imported_locals = set()
+    for text in edits.values():
+        if not isinstance(text, str):
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom):
+                imported_locals.update(item.name for item in node.names if item.name != "*")
+
     for path in sorted(paths):
         before = "" if manifest.get(path, {}).get("kind", "M") == "M" else safe_path(root, path).read_text()
         if path in edits:
             text = edits[path]
-            cases = direct_cases(text) if native else {}
-            for owner, name in sorted(declarations(text) - declarations(before)):
-                if (path, owner) in owners or any(method.name == name for method in cases.get(owner, ())):
-                    method = ".".join(filter(None, (owner, name)))
-                    require((path, method) in added,
-                            f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+            new_decls = sorted(declarations(text) - declarations(before))
+            if new_decls:
+                cases = _python_testcase_classes(path, text, root=root, manifest=manifest, edits=edits)
+                meta = _python_class_metadata(text)
+                if has_origins:
+                    for owner, name in new_decls:
+                        is_standalone = owner == ""
+                        is_tc = owner in cases
+                        is_known_owner = json_sha(["py-owner", path, owner]) in owner_hashes
+                        if is_known_owner or is_standalone or (native and is_tc):
+                            method = ".".join(filter(None, (owner, name)))
+                            require(json_sha(["py-method", path, method]) in added_hashes,
+                                    f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+                    # Prevent sibling-file masking when a new test file declares tests under a base or test class.
+                    if json_sha(["py-path", path]) not in added_path_hashes:
+                        requires_file_run = any(
+                            owner == "" or owner in cases
+                            or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
+                            and owner not in imported_locals
+                            for owner, _ in new_decls
+                        )
+                        require(not requires_file_run,
+                                f"MISSING_EVIDENCE: GREEN did not confirm any executed new test in {path}. "
+                                "Check test discovery, base classes and runner patterns.")
+                else:
+                    # Dotted classname reports (e.g. pytest xunit2 without origin attribute):
+                    # still require matching module/class evidence per file instead of skipping silently.
+                    class_names = {owner for owner, _ in new_decls if owner}
+                    possible_owners = _dotted_owners_for_path(path, class_names)
+                    requires_file_run = any(
+                        owner == "" or owner in cases
+                        or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
+                        and owner not in imported_locals
+                        for owner, _ in new_decls
+                    )
+                    if requires_file_run:
+                        matched_owner = any(json_sha(["py-dotted-owner", o]) in added_dotted_owners
+                                            for o in possible_owners)
+                        require(matched_owner,
+                                f"MISSING_EVIDENCE: GREEN report lacks matching module or class proof for {path}. "
+                                "Check test discovery and runner report identity.")
+                        for owner, name in new_decls:
+                            if owner == "" or owner in cases:
+                                method_owners = _dotted_owners_for_path(path, (owner,) if owner else ())
+                                require(any(json_sha(["py-dotted-method", o, name]) in added_dotted_methods
+                                            for o in method_owners),
+                                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: "
+                                        + ".".join(filter(None, (owner, name))))
         changed = [item for item in updates if item["path"] == path]
         if not native or not changed:
             continue
@@ -122,12 +392,38 @@ def check_python_methods(root, manifest, edits, baseline, candidate, updates=())
                 for method in methods:
                     if method.lineno < first and last <= method.end_lineno:
                         name = f"{owner}.{method.name}"
-                        require((path, name) in current,
+                        require(json_sha(["py-method", path, name]) in current_hashes,
                                 f"MISSING_EVIDENCE: GREEN did not run the updated test in {path}: {name}")
 
 
+def check_python_methods(root, manifest, edits, baseline, candidate, updates=()):
+    """Bind direct, indirect and standalone Python test additions and replacements to exact origins."""
+    proof = _extract_python_proof(baseline, candidate)
+    _check_python_with_proof(root, manifest, edits, proof, updates=updates)
+
+
+def verify_python_proof(evidence, root, manifest, edits, updates=()):
+    """Re-verify saved Python method proof using the exact same rules as a fresh GREEN build."""
+    paths = {path for path in edits if path.endswith(".py")}
+    paths.update(item["path"] for item in updates if item["path"].endswith(".py"))
+    if not paths:
+        return
+    path = safe_path(evidence, PYTHON_PROOF)
+    try:
+        proof = json.loads(path.read_bytes()) if path.is_file() else None
+    except (OSError, ValueError, RecursionError):
+        proof = None
+    require(isinstance(proof, dict) and proof.get("version") == 1,
+            "MISSING_EVIDENCE: saved GREEN checkpoint lacks Python per-file test proof. Rerun GREEN.")
+    _check_python_with_proof(root, manifest, edits, proof, updates=updates)
+
+
 def unit_owner(path, text):
-    return None if PurePosixPath(path).stem.startswith("IT") else test_owner(path, text)
+    return None if is_integration_path(path) else test_owner(path, text)
+
+
+def integration_owner(path, text):
+    return test_owner(path, text) if is_integration_path(path) else None
 
 
 def companion_classes(options, task, manifest, edits):
@@ -172,4 +468,62 @@ def with_unit_reports(options, task, manifest, edits, explicit, records, additio
         other = files.setdefault((module, owner), path)
         require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
         result.update(RequiredClass(path, group, module, owner) for group in groups)
+    return with_integration_reports(options, task, manifest, edits, result, records, additions)
+
+
+def with_integration_reports(options, task, manifest, edits, explicit, records, additions=()):
+    """Bind new or expanded JVM integration test classes to matching failsafe/integrationTest report groups."""
+    red = options.get("red", {})
+    if (not green_test_scope(task) or not selector_kind(red).declared_name
+            or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
+            or red.get("report_identity", "default") != "default"):
+        return explicit
+
+    missing = {r["gate"] for r in records if r.get("passed") and r.get("missing")}
+    checks = [check for check in options["checks"] if required(check, task)
+              and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
+              and not ("java" in check and check["name"] in missing and not options["require_all_java_versions"])]
+    integration_patterns = set(options.get("integration_reports", ()))
+    result = explicit.copy()
+    covered = {item.path for item in explicit}
+    files = {(item.module, item.owner): item.path for item in explicit}
+    for path in task.get("test_files") or ():
+        if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
+            continue
+        match = INTEGRATION_PATH.fullmatch(path) or UNIT.fullmatch(path)
+        if not match or not (owner := integration_owner(path, edits.get(path) or "")):
+            continue
+        module = match[1] or ""
+        groups = {
+            report_key(check["name"], label)
+            for check in checks
+            for label, value in check.get("reports", {}).items()
+            if (value in integration_patterns or INTEGRATION_PATTERN.search(value))
+            and module_of(value, options["build_directories"]) == module
+        }
+        if not groups:
+            continue
+        other = files.setdefault((module, owner), path)
+        require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
+        result.update(RequiredClass(path, group, module, owner) for group in groups)
     return result
+
+
+def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes):
+    """Fail clearly when a new/expanded JVM integration test class has no mapped report group."""
+    red = options.get("red", {})
+    if (not green_test_scope(task) or not selector_kind(red).declared_name
+            or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
+            or red.get("report_identity", "default") != "default"):
+        return
+    covered = {item.path for item in classes}
+    for path in task.get("test_files") or ():
+        if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
+            continue
+        if not is_integration_path(path):
+            continue
+        if integration_owner(path, edits.get(path) or "") is not None:
+            require(False,
+                    f"CONFIGURATION_REQUIRED: No matching integration report for {path}. "
+                    "Configure failsafe/integrationTest reports in [[quality.checks]] "
+                    "or map the class in [[quality.test_classes]].")

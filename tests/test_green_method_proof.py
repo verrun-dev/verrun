@@ -203,6 +203,87 @@ class GreenMethodProofTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
             self.check()
 
+    def test_indirect_inheritance_same_file_and_imported_helper_require_second_file_proof(self):
+        first, second = "tests/test_a.py", "tests/test_b.py"
+        helper = "tests/helpers.py"
+        helper_src = "import unittest\nclass BaseCase(unittest.TestCase):\n    pass\n"
+        (self.flow.root / helper).write_text(helper_src)
+        fingerprint, manifest = read_manifest(self.flow.root, [TEST, SOURCE, helper])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        self.flow.task["test_files"] = [first, second, helper]
+        del self.flow.data["edits"][TEST]
+        a_src = "import unittest\nclass Rate(unittest.TestCase):\n    def test_a(self): self.assertTrue(True)\n"
+        cases = (
+            ("same_file", "import unittest\nclass LocalBase(unittest.TestCase): pass\n"
+                          "class Rate(LocalBase):\n    def test_b(self): assert False\n", "Rate.test_b"),
+            ("imported_helper", "from tests.helpers import BaseCase\n"
+                                "class Rate(BaseCase):\n    def test_b(self): assert False\n", "Rate.test_b"),
+            ("standalone_func", "def test_b():\n    assert False\n", "test_b"),
+        )
+        for label, b_src, b_origin in cases:
+            with self.subTest(case=label):
+                self.flow.data["quality_checkpoints"] = {}
+                self.flow.data["gates"] = []
+                self.flow.data["edits"] = {SOURCE: "value = 2\n", first: a_src, second: b_src}
+                self.extra = [(first, "test_a")]
+                with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*test_b\.py"):
+                    self.check()
+                self.assertFalse(self.flow.data.get("quality_checkpoints"))
+                # Pure helper file without tests stays allowed when both test files report real origins.
+                if b_origin == "test_b":
+                    def green_with_func(task, workspace, evidence, before, edited, derived=None):
+                        items = [(p, f"Rate.{n}") for p, n in self.base_methods]
+                        if edited:
+                            items += [(first, "Rate.test_a"), (second, "test_b")]
+                        body = "".join(f'<testcase name="{o}" origin="{p}::{o}"/>' for p, o in items)
+                        (workspace / "build").mkdir(exist_ok=True)
+                        (workspace / "build/tests.xml").write_text(
+                            f'<testsuite name="tests" tests="{len(items)}" errors="0" failures="0">{body}</testsuite>')
+                        counts, _ = self.flow.quality.collect(workspace, "build/tests.xml", evidence, "UNITTEST-tests")
+                        return [dict(gate="UNITTEST", passed=True, exit_code=0, reports={"tests": counts}, **counts)]
+                    with patch.object(Quality, "green", side_effect=green_with_func):
+                        self.assertEqual(self.check()["new_test_methods"], 2)
+                else:
+                    self.extra = [(first, "test_a"), (second, "test_b")]
+                    self.assertEqual(self.check()["new_test_methods"], 2)
+
+    def test_dotted_report_without_origin_cannot_mask_missing_second_file(self):
+        first, second = "tests/test_a.py", "tests/test_b.py"
+        self.flow.task["test_files"] = [first, second]
+        self.flow.data["edits"] = {
+            SOURCE: "value = 2\n",
+            first: "import unittest\nclass Good(unittest.TestCase):\n    def test_a(self): pass\n",
+            second: "def test_b():\n    assert False\n",
+        }
+        candidate = {"UNITTEST-tests": {MethodId("", "tests.test_a.Good", "test_a"): 1}}
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*test_b\.py"):
+            check_python_methods(self.flow.root, {}, self.flow.data["edits"], {}, candidate)
+        candidate["UNITTEST-tests"][MethodId("", "tests.test_b", "test_b")] = 1
+        check_python_methods(self.flow.root, {}, self.flow.data["edits"], {}, candidate)
+
+    def test_python_replay_and_legacy_checkpoint_refresh_enforce_per_file_proof(self):
+        first, second = "tests/test_a.py", "tests/test_b.py"
+        self.flow.task["test_files"] = [first, second]
+        self.flow.data["edits"] = {
+            SOURCE: "value = 2\n",
+            first: "import unittest\nclass Rate(unittest.TestCase):\n    def test_a(self): pass\n",
+            second: "import unittest\nclass Rate(unittest.TestCase):\n    def test_b(self): pass\n",
+        }
+        self.extra = [(first, "test_a"), (second, "test_b")]
+        self.assertEqual(self.check()["new_test_methods"], 2)
+        # Replaying a valid checkpoint reuses it without rebuilding.
+        self.assertEqual(self.check()["new_test_methods"], 2)
+        # Removing python proof file turns a saved checkpoint into a legacy checkpoint that must refresh/reject.
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        ev_dir = self.flow.state.directory / checkpoint["records"][0]["evidence"]
+        py_proof = ev_dir / "baseline-inventory/python-methods.json"
+        self.assertTrue(py_proof.is_file())
+        py_proof.unlink()
+        checkpoint["evidence"].pop(py_proof.relative_to(self.flow.state.directory).as_posix())
+        self.extra = [(first, "test_a")]
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*test_b\.py"):
+            self.check()
+
 
 if __name__ == "__main__":
     unittest.main()
