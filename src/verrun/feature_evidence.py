@@ -282,6 +282,8 @@ def _extract_python_proof(baseline, candidate):
         "added_dotted_owner_hashes": sorted(json_sha(["py-dotted-owner", o]) for _, o, _ in add_d),
         "added_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in add_d),
         "current_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in cur_d),
+        "has_dotted_owners": any("." in o for _, o, _ in old_d | cur_d),
+        "added_bare_method_hashes": sorted(json_sha(["py-bare-method", m]) for _, _, m in add_d),
     }
 
 
@@ -308,6 +310,9 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
     current_hashes = set(proof.get("current_origin_hashes") or ())
     added_dotted_owners = set(proof.get("added_dotted_owner_hashes") or ())
     added_dotted_methods = set(proof.get("added_dotted_method_hashes") or ())
+    has_dotted_owners = bool(proof.get("has_dotted_owners"))
+    added_bare_methods = set(proof.get("added_bare_method_hashes") or ())
+    seen_bare_methods = {}
 
     # Collect imported base class names across edited files so pure local helper mixins are never flagged.
     imported_locals = set()
@@ -362,18 +367,35 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                         for owner, _ in new_decls
                     )
                     if requires_file_run:
-                        matched_owner = any(json_sha(["py-dotted-owner", o]) in added_dotted_owners
-                                            for o in possible_owners)
-                        require(matched_owner,
-                                f"MISSING_EVIDENCE: GREEN report lacks matching module or class proof for {path}. "
-                                "Check test discovery and runner report identity.")
-                        for owner, name in new_decls:
-                            if owner == "" or owner in cases:
-                                method_owners = _dotted_owners_for_path(path, (owner,) if owner else ())
-                                require(any(json_sha(["py-dotted-method", o, name]) in added_dotted_methods
-                                            for o in method_owners),
-                                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: "
-                                        + ".".join(filter(None, (owner, name))))
+                        if has_dotted_owners:
+                            matched_owner = any(json_sha(["py-dotted-owner", o]) in added_dotted_owners
+                                                for o in possible_owners)
+                            require(matched_owner,
+                                    f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path} "
+                                    "(report lacks matching module or class proof).")
+                            for owner, name in new_decls:
+                                if owner == "" or owner in cases:
+                                    method_owners = _dotted_owners_for_path(path, (owner,) if owner else ())
+                                    require(any(json_sha(["py-dotted-method", o, name]) in added_dotted_methods
+                                                for o in method_owners),
+                                            f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: "
+                                            + ".".join(filter(None, (owner, name))))
+                        else:
+                            for owner, name in new_decls:
+                                needs_method = (
+                                    owner == "" or owner in cases
+                                    or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
+                                    and owner not in imported_locals
+                                )
+                                if not needs_method:
+                                    continue
+                                prior_path = seen_bare_methods.setdefault(name, path)
+                                require(prior_path == path,
+                                        f"MISSING_EVIDENCE: GREEN report lacks file or module origin to disambiguate "
+                                        f"new test method {name} between {prior_path} and {path}")
+                                method = ".".join(filter(None, (owner, name)))
+                                require(json_sha(["py-bare-method", name]) in added_bare_methods,
+                                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
         changed = [item for item in updates if item["path"] == path]
         if not native or not changed:
             continue

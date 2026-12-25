@@ -202,7 +202,8 @@ class Verification:
                 return None
             if (refresh_legacy and class_evidence.green_test_scope(self.task)
                     and not (evidence / feature_evidence.PYTHON_PROOF).exists()
-                    and any(path.endswith(".py") for path in self.green_test_additions())):
+                    and (any(path.endswith(".py") for path in self.green_test_additions())
+                         or any(item["path"].endswith(".py") for item in self.test_updates()))):
                 return None
             self.check_feature_tests(records, evidence)
         return records
