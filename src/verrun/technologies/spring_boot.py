@@ -1,77 +1,13 @@
 """A small Spring Boot service to start from. Maven recognises the written project, so nothing is recognised here."""
-import re
-
-from verrun.proposal_common import starter_documents
+from verrun.technologies._spring_starter import QUESTIONS, SUBJECT, Language, generate
 
 __all__ = ["recognise"]
 ORDER = 15
 STARTER_ORDER = 80
 
 STARTER = "Spring Boot service with Maven and Java 21"
-STARTER_SUBJECT = "Order"
-STARTER_QUESTIONS = (("http", "Does it look up something in another service over HTTP? Adds an example price lookup"),
-                     ("postgres", "Should its tests also use a real PostgreSQL? Adds a test that needs Docker in every full check"))
-TEST_COMMAND = "mvn test"
-FULL_COMMAND = "mvn verify"
-POSTGRES_IMAGE = "postgres:17-alpine"
-
-POM = '''<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion>
-
-  <parent>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.1.1</version>
-    <relativePath/>
-  </parent>
-
-  <groupId>demo</groupId>
-  <artifactId>@ARTIFACT@</artifactId>
-  <version>1.0-SNAPSHOT</version>
-
-  <properties>
-    <java.version>21</java.version>
-  </properties>
-
-  <dependencies>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-webmvc</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-jdbc</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.postgresql</groupId>
-      <artifactId>postgresql</artifactId>
-      <scope>runtime</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-webmvc-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>com.h2database</groupId>
-      <artifactId>h2</artifactId>
-      <scope>test</scope>
-    </dependency>@WIREMOCK@@CONTAINERS@
-  </dependencies>
-
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-maven-plugin</artifactId>
-      </plugin>@FAILSAFE@
-    </plugins>
-  </build>
-</project>
-'''
+STARTER_SUBJECT = SUBJECT
+STARTER_QUESTIONS = QUESTIONS
 
 APPLICATION = '''package demo;
 
@@ -229,29 +165,6 @@ class @SUBJECT@Controller {
 }
 '''
 
-SETTINGS = '''spring:
-  datasource:
-    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/@DATABASE@}
-    username: ${DATABASE_USER:}
-    password: ${DATABASE_PASSWORD:}
-  sql:
-    init:
-      mode: always
-'''
-
-SCHEMA = '''create table if not exists @TABLE@ (
-    id uuid primary key,
-    reference varchar(100) not null unique
-);
-'''
-
-H2_SETTINGS = '''spring:
-  datasource:
-    url: jdbc:h2:mem:@DATABASE@;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
-    username: sa
-    password: ""
-'''
-
 UNIT_TEST = '''package demo.@PACKAGE@;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -345,46 +258,6 @@ class @SUBJECT@ApiTest {
     }
 }
 '''
-
-WIREMOCK = '''
-    <dependency>
-      <groupId>org.wiremock</groupId>
-      <artifactId>wiremock-standalone</artifactId>
-      <version>3.13.2</version>
-      <scope>test</scope>
-    </dependency>'''
-
-CONTAINERS = '''
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-testcontainers</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.testcontainers</groupId>
-      <artifactId>testcontainers-junit-jupiter</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.testcontainers</groupId>
-      <artifactId>testcontainers-postgresql</artifactId>
-      <scope>test</scope>
-    </dependency>'''
-
-# Failsafe runs *IT classes in mvn verify and writes reports of its own. Verrun requires those for Testcontainers.
-FAILSAFE = '''
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-failsafe-plugin</artifactId>
-        <executions>
-          <execution>
-            <goals>
-              <goal>integration-test</goal>
-              <goal>verify</goal>
-            </goals>
-          </execution>
-        </executions>
-      </plugin>'''
 
 POSTGRES_TEST = '''package demo.@PACKAGE@;
 
@@ -545,11 +418,6 @@ class PriceLookupController {
 }
 '''
 
-PRICE_SETTINGS = '''prices:
-  url: ${PRICES_URL:http://localhost:8081}
-  timeout: 2s
-'''
-
 PRICE_CLIENT_TEST = '''package demo.pricing;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -691,74 +559,20 @@ class PriceLookupApiTest {
 }
 '''
 
-PRICE_NOTES = '''
-## Prices from another service
-
-`GET /@PATH@/ID/price` asks the service at `PRICES_URL`. The tests replace it with a WireMock server on a free local
-port and call no real service.
-'''
-
-DATABASE_NOTES = '''
-## Database
-
-The service uses PostgreSQL. Set `DATABASE_URL`, `DATABASE_USER` and `DATABASE_PASSWORD` in your shell before you
-start it with `mvn spring-boot:run`. `src/main/resources/schema.sql` creates the table.
-
-`mvn test` needs no database server: the integration tests use H2 in memory, in the test profile `h2`. H2 does not
-prove PostgreSQL's locking, concurrency or own SQL. Test those against PostgreSQL.
-'''
-
-POSTGRES_NOTES = '''
-### Tests against PostgreSQL
-
-`mvn verify` runs the same tests and then every `*IT` class. `@SUBJECT@PostgresIT` starts `@IMAGE@` in Docker with
-Testcontainers and removes it afterwards. Docker must be running, and the first run downloads the image. Without Docker
-these tests fail. They are never skipped, because a skipped test proves nothing.
-'''
-
-
-def plural(word):
-    if re.search(r"[^aeiou]y$", word):
-        return word[:-1] + "ies"
-    return word + ("es" if re.search(r"(s|x|z|ch|sh)$", word) else "s")
+JAVA = Language(
+    folder="java", suffix=".java",
+    main={"Application": APPLICATION, "@PACKAGE@/@SUBJECT@": DOMAIN, "@PACKAGE@/@SUBJECT@Repository": REPOSITORY,
+          "@PACKAGE@/@SUBJECT@Service": SERVICE, "@PACKAGE@/ReferenceTakenException": TAKEN,
+          "@PACKAGE@/@SUBJECT@Controller": CONTROLLER},
+    tests={"@PACKAGE@/@SUBJECT@Test": UNIT_TEST, "@PACKAGE@/@SUBJECT@ApiTest": API_TEST},
+    http_main={"pricing/PriceLookupClient": PRICE_CLIENT, "pricing/PriceUnavailableException": PRICE_UNAVAILABLE,
+               "pricing/PriceLookupController": PRICE_CONTROLLER},
+    http_tests={"pricing/PriceLookupClientTest": PRICE_CLIENT_TEST, "pricing/PriceLookupApiTest": PRICE_API_TEST},
+    postgres_tests={"@PACKAGE@/@SUBJECT@PostgresIT": POSTGRES_TEST})
 
 
 def starter(project, about, subject, options):
-    """One small service from HTTP to the table: the files it owns, and every file as text. Nothing is written here."""
-    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", subject).lower()
-    path = plural(words)
-    package = path.replace("-", "")
-    artifact = re.sub(r"[^a-z0-9-]", "-", project.lower()).strip("-") or "project"
-    values = {"SUBJECT": subject, "PACKAGE": package, "PATH": path, "TABLE": words.replace("-", "_") + "_record",
-              "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"), "WIREMOCK": WIREMOCK if "http" in options else "",
-              "CONTAINERS": CONTAINERS if "postgres" in options else "",
-              "FAILSAFE": FAILSAFE if "postgres" in options else "", "IMAGE": POSTGRES_IMAGE}
-    main, test = f"src/main/java/demo/{package}/{subject}", f"src/test/java/demo/{package}/{subject}"
-    templates = {
-        "pom.xml": POM, "src/main/java/demo/Application.java": APPLICATION, main + ".java": DOMAIN,
-        main + "Repository.java": REPOSITORY, main + "Service.java": SERVICE,
-        f"src/main/java/demo/{package}/ReferenceTakenException.java": TAKEN, main + "Controller.java": CONTROLLER,
-        "src/main/resources/application.yml": SETTINGS, "src/main/resources/schema.sql": SCHEMA,
-        test + "Test.java": UNIT_TEST, test + "ApiTest.java": API_TEST,
-        "src/test/resources/application-h2.yml": H2_SETTINGS}
-    if "http" in options:
-        source, tests = "src/main/java/demo/pricing/Price", "src/test/java/demo/pricing/Price"
-        templates |= {"src/main/resources/application.yml": SETTINGS + PRICE_SETTINGS,
-                      source + "LookupClient.java": PRICE_CLIENT, source + "UnavailableException.java": PRICE_UNAVAILABLE,
-                      source + "LookupController.java": PRICE_CONTROLLER, tests + "LookupClientTest.java": PRICE_CLIENT_TEST,
-                      tests + "LookupApiTest.java": PRICE_API_TEST}
-    if "postgres" in options:
-        templates[test + "PostgresIT.java"] = POSTGRES_TEST
-
-    def filled(text):
-        return re.sub("@(" + "|".join(values) + ")@", lambda found: values[found[1]], text)
-
-    files = {name: filled(text) for name, text in templates.items()}
-    documents = starter_documents(project, about, "src/main/java/demo/", "src/test/java/demo/",
-                                  FULL_COMMAND if "postgres" in options else TEST_COMMAND, "target/")
-    documents["README.md"] += (DATABASE_NOTES + (filled(POSTGRES_NOTES) if "postgres" in options else "")
-                               + (filled(PRICE_NOTES) if "http" in options else ""))
-    return tuple(files), {**files, **documents, ".gitignore": "target/\n"}
+    return generate(JAVA, project, about, subject, options)
 
 
 def recognise(root, names, read, project, tracked):

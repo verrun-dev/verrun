@@ -26,7 +26,7 @@ These examples use [Verrun 0.3.2](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
-1. **Set up** with `verrun init`. In an empty folder, run `git init` first and choose a starter for Python (`unittest` or `pytest`), Java (`Maven` or `Gradle`), TypeScript (`Yarn` and `Vitest`), Go or a Spring Boot service. In an existing repository, review the proposed build commands and choose explicitly if several technologies match. Continue to provider setup.
+1. **Set up** with `verrun init`. In an empty folder, run `git init` first and choose a starter for Python (`unittest` or `pytest`), Java (`Maven` or `Gradle`), TypeScript (`Yarn` and `Vitest`), Go or a Spring Boot service in Java or Kotlin. In an existing repository, review the proposed build commands and choose explicitly if several technologies match. Continue to provider setup.
    - If you generated a starter, review the files and make the first commit (`git add -A && git commit -m "Start the project"`) before starting a task or saving a baseline check.
    - If `init` reports **Context only** (for example, a missing lockfile or omitted `VERRUN_TECHNOLOGIES`), add the prerequisite or set `VERRUN_TECHNOLOGIES=dist:entry` and run `verrun init` again to upgrade `.verrun/verrun.toml` in place.
 2. **Check** with `verrun check`, or accept the same offer during setup. It runs the project's checks without a model.

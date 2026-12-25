@@ -6,11 +6,15 @@ import re
 from .plugin_contract import temporary_directory
 from .proposal_runtime import run_proposals
 
-# Type names the generated Java code imports, or that Java has in every file.
-TAKEN = {"Application", "Autowired", "Boolean", "Byte", "Character", "Class", "Component", "Configuration", "Controller",
-         "Double", "Enum", "Error", "Exception", "Float", "Integer", "Iterable", "Long", "Math", "Module", "Number",
-         "Object", "Optional", "Override", "Package", "PriceLookup", "Process", "Record", "Reference", "Repository", "Runtime",
-         "Service", "Short", "String", "System", "Test", "Thread", "Throwable", "Void"}
+# Type names the generated Java or Kotlin code uses itself, or that the language has in every file.
+TAKEN = {"Application", "Autowired", "Boolean", "Byte", "Character", "Class", "Component", "Configuration",
+         "Controller", "CreateRequest", "Double", "DuplicateKeyException", "Enum", "Error", "Exception",
+         "ExceptionHandler", "Float", "GetMapping", "HttpStatus", "IllegalArgumentException", "Int", "Integer",
+         "Iterable", "JdbcClient", "JvmStatic", "List", "Long", "Math", "Module", "Number", "Object", "Optional",
+         "Override", "Package", "PathVariable", "PostMapping", "PriceLookup", "ProblemDetail", "Process", "Record",
+         "Reference", "ReferenceTakenException", "Repository", "RequestBody", "RequestMapping", "ResponseEntity",
+         "RestController", "Runtime", "RuntimeException", "Service", "Short", "String", "System", "Test", "Thread",
+         "Throwable", "URI", "UUID", "Void"}
 
 
 def subject_name(answer):
@@ -23,7 +27,7 @@ def subject_name(answer):
 
 
 def named_in_documents(texts, labels):
-    """(starter, document, names) when one starter fits what a document says better than any other. Only a hint."""
+    """(starter, document, names) for the starter that fits a document best, or two that fit it equally. Only a hint."""
     found = []
     for label in labels:
         names = [word for word in label.split() if word[0].isupper() and len(word) > 2]
@@ -33,7 +37,9 @@ def named_in_documents(texts, labels):
                 found.append((len(matched), label, document, " ".join(matched)))
     best = max((entry[0] for entry in found), default=0)
     top = [entry for entry in found if entry[0] == best]
-    return top[0][1:] if len({entry[1] for entry in top}) == 1 else None
+    fitting = list(dict.fromkeys(entry[1] for entry in top))
+    reasons = {frozenset(entry[2:] for entry in top if entry[1] == label) for label in fitting}
+    return (" or ".join(fitting), *top[0][2:]) if len(reasons) == 1 and len(fitting) <= 2 else None
 
 
 def plan(project, files, kept, build_files):

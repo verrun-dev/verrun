@@ -9,10 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import test_starter as fixtures
 from verrun import plugin_contract, project_start, proposal_runtime
 from verrun.core import Blocked
-from verrun.technologies import spring_boot
+from verrun.technologies import spring_boot, spring_boot_kotlin
 
-LABEL = spring_boot.STARTER
-NUMBER = str([item.STARTER for item in proposal_runtime.starters()].index(LABEL) + 1)
+LABEL, KOTLIN = spring_boot.STARTER, spring_boot_kotlin.STARTER
+NUMBER, KOTLIN_NUMBER = (str([item.STARTER for item in proposal_runtime.starters()].index(label) + 1)
+                         for label in (LABEL, KOTLIN))
 
 
 class SpringBootStarterTest(fixtures.Starter):
@@ -74,8 +75,20 @@ class SpringBootStarterTest(fixtures.Starter):
     def test_a_technology_named_in_the_readme_is_only_a_hint(self):
         repo = self.repository(files={"README.md": "An API with Spring Boot and Maven.\n"})
         _, text, _ = self.run_init(repo, [""])
-        self.assertIn(f"README.md mentions Spring Boot Maven, so {LABEL} may fit.", text)
+        self.assertIn(f"README.md mentions Spring Boot Maven, so {LABEL} or {KOTLIN} may fit.", text)
         self.assertEqual(self.outside_verrun(repo), ["README.md"])
+
+    def test_the_kotlin_service_gets_checks_that_leave_no_compiler_daemon_and_a_rule_for_its_test_classes(self):
+        repo = self.repository("shop-api")
+        code, text, _ = self.run_init(repo, [KOTLIN_NUMBER, "delivery note", "", "y", "", "y"],
+                                      {fixtures.SETTINGS_QUESTION: "y"})
+        self.assertEqual(code, 0, text)
+        self.assertIn("src/main/kotlin/demo/deliverynotes/DeliveryNoteController.kt", text)
+        settings = (repo / ".verrun/verrun.toml").read_text()
+        self.assertIn('"-Dkotlin.compiler.daemon=false", "clean", "verify"', settings)
+        self.assertIn('root = "src/test/kotlin"\nsuffixes = ["Test.kt"]\ncheck = "MAVEN"\nreport = "unit"', settings)
+        self.assertIn('reports."integration" = "target/failsafe-reports/TEST-*.xml"', settings)
+        self.assertIn('source_extensions = [".kt", ".yml", ".sql"]', settings)
 
 
 class GeneratedServiceTest(unittest.TestCase):
@@ -144,7 +157,68 @@ class GeneratedServiceTest(unittest.TestCase):
         self.assertIn("H2 does not\nprove PostgreSQL's", files["README.md"])
 
 
+class KotlinServiceTest(unittest.TestCase):
+    OPTIONS = ((), ("http",), ("postgres",), ("http", "postgres"))
+
+    def generated(self, subject="Order", options=()):
+        return spring_boot_kotlin.starter("Shop API", "", subject, options)[1]
+
+    def test_it_is_the_same_service_as_in_java_file_for_file(self):
+        for options in self.OPTIONS:
+            with self.subTest(options=options):
+                java = spring_boot.starter("Shop API", "", "DeliveryCategory", options)[1]
+                kotlin = self.generated("DeliveryCategory", options)
+                self.assertEqual([name.replace("/java/", "/kotlin/").replace(".java", ".kt") for name in java], list(kotlin))
+                shared = {name for name in java if name in kotlin and name not in {"pom.xml", "AGENTS.md"}}
+                self.assertEqual(len(shared), 5)
+                for name in shared:
+                    self.assertEqual(java[name], kotlin[name], name)
+
+    def test_every_source_is_filled_in_and_lies_in_its_own_package(self):
+        for subject in ("Order", "DeliveryCategory"):
+            for name, text in self.generated(subject, ("http", "postgres")).items():
+                with self.subTest(name=name):
+                    self.assertIsNone(re.search(r"@[A-Z_]{3,}@", text))
+                    self.assertFalse(name.endswith(".java"))
+                    if name.endswith(".kt"):
+                        package = name.split("/kotlin/")[1].rpartition("/")[0].replace("/", ".")
+                        self.assertEqual(text.splitlines()[0], f"package {package}")
+                        self.assertRegex(text, rf"\bclass {Path(name).stem}\b")
+
+    def test_the_build_compiles_only_kotlin_with_the_version_spring_boot_manages(self):
+        pom = self.generated()["pom.xml"]
+        self.assertIn("<sourceDirectory>src/main/kotlin</sourceDirectory>", pom)
+        self.assertIn("<testSourceDirectory>src/test/kotlin</testSourceDirectory>", pom)
+        self.assertIn("<plugin>spring</plugin>", pom)
+        self.assertNotRegex(pom, r"kotlin[^\n]*\n\s*<version>\d")
+        test_library = pom.split("<artifactId>kotlin-test-junit5</artifactId>")[1].split("</dependency>")[0]
+        self.assertIn("<scope>test</scope>", test_library)
+        self.assertNotIn("kotlin", spring_boot.starter("Shop API", "", "Order", ("http", "postgres"))[1]["pom.xml"])
+
+    def test_a_dollar_is_escaped_only_where_spring_reads_it(self):
+        files = self.generated("Order", ("http",))
+        self.assertIn(r'@Value("\${prices.url}")', files["src/main/kotlin/demo/pricing/PriceLookupClient.kt"])
+        self.assertIn('"/orders/${created.id}"', files["src/main/kotlin/demo/orders/OrderController.kt"])
+
+
 class RulesTest(unittest.TestCase):
+    def test_a_name_the_generated_code_uses_itself_is_refused_as_subject(self):
+        """UUID and Int were accepted once, and gave a project that did not compile."""
+        for module, suffix in ((spring_boot, ".java"), (spring_boot_kotlin, ".kt")):
+            clashing = set()
+            for name, text in module.starter("x", "", "Zqx", ("http", "postgres"))[1].items():
+                if not name.endswith(suffix) or "/zqxes/" not in name:
+                    continue
+                code = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/', "", text, flags=re.S)
+                imported = set(re.findall(r"^import .*\.(\w+);?$", code, re.M))
+                code = re.sub(r"^(?:package|import) .*$", "", code, flags=re.M)
+                used = set(re.findall(r"(?<![.\w])[A-Z]\w*", code)) - set(re.findall(r"\b([A-Z]+) = ", code))
+                # An import wins over a type in the same package, unless the file needs that type as well.
+                clashing |= {word for word in used if "Zqx" not in word and ("Zqx" in used or word not in imported)}
+            with self.subTest(module=module.__name__):
+                self.assertLessEqual({"UUID", "URI", "String"}, clashing)
+                self.assertEqual({word for word in clashing if project_start.subject_name(word)}, set())
+
     def test_a_subject_becomes_a_type_name_or_is_refused(self):
         for answer, name in (("order", "Order"), ("delivery note", "DeliveryNote"), ("OrderLine", "OrderLine"),
                              ("string", None), ("Service", None), ("a", None), ("one two three", None),
@@ -152,15 +226,24 @@ class RulesTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(project_start.subject_name(answer), name)
 
-    def test_an_equal_match_gives_no_hint(self):
+    def test_two_equal_matches_are_both_named_and_more_give_no_hint(self):
         labels = ("Maven with Java 21", "Gradle with Java 17", "Go with go test")
-        self.assertIsNone(project_start.named_in_documents({"README.md": "Java. Go to the door."}, labels))
+        self.assertEqual(project_start.named_in_documents({"README.md": "Java. Go to the door."}, labels),
+                         ("Maven with Java 21 or Gradle with Java 17", "README.md", "Java"))
+        self.assertIsNone(project_start.named_in_documents({"README.md": "Java or Maven"},
+                                                           ("Gradle with Java 17", "Maven and Scala")))
+        both = {"README.md": "Spring Boot.", "AGENTS.md": "Spring Boot."}
+        self.assertEqual(project_start.named_in_documents(both, (LABEL, KOTLIN)),
+                         (f"{LABEL} or {KOTLIN}", "README.md", "Spring Boot"))
+        self.assertEqual(project_start.named_in_documents({"README.md": "Spring Boot in Kotlin"}, (LABEL, KOTLIN)),
+                         (KOTLIN, "README.md", "Spring Boot Kotlin"))
+        self.assertIsNone(project_start.named_in_documents({"README.md": "Java"}, (*labels, "Ant with Java")))
         self.assertEqual(project_start.named_in_documents({"README.md": "Java and Gradle"}, labels),
                          ("Gradle with Java 17", "README.md", "Gradle Java"))
 
     def test_the_worker_passes_the_subject_only_where_a_starter_asks(self):
         found = {item.STARTER: item for item in proposal_runtime.starters()}
-        self.assertEqual({label for label, item in found.items() if item.subject}, {LABEL})
+        self.assertEqual({label for label, item in found.items() if item.subject}, {LABEL, KOTLIN})
         self.assertIn("src/main/java/demo/invoices/Invoice.java", found[LABEL].starter("x", "", "Invoice")[1])
         self.assertIn("pom.xml", found["Maven with Java 21"].starter("x", "")[1])
 

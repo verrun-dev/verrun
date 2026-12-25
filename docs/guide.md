@@ -18,7 +18,7 @@ verrun check     # 2. Run the project checks if you didn't already accept the of
 verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
-**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service. Review the generated files and make a first commit between steps 2 and 3.
+**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service in Java or Kotlin. Review the generated files and make a first commit between steps 2 and 3.
 
 **Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.
 
@@ -604,7 +604,7 @@ Use the same three steps in a new Git repository or an existing checkout. Run th
 
 ### Starting from an empty repository
 
-Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. The seven built-in choices each include a small word counter and a passing test.
+Create a directory, run `git init` there and start `verrun init` in a terminal. The starter menu also appears if Git only knows about `README.md`, `AGENTS.md`, `LICENSE`, `LICENSE.md`, `.gitignore` and files under `.verrun/`. Each of the eight built-in choices includes a small example and passing tests.
 
 | Starter | What you need for the first check |
 | --- | --- |
@@ -614,13 +614,14 @@ Create a directory, run `git init` there and start `verrun init` in a terminal. 
 | Gradle with Java 17 | An installed `gradle` on PATH and JDK 17. The starter supplies the build scripts and uses the installed command. |
 | Go with go test | Go 1.22 or later. The starter uses the standard library and produces native JSON events. |
 | Spring Boot service with Maven and Java 21 | Maven and JDK 21. The first check downloads Spring Boot 4.1.1 if it is not in your local Maven repository. |
+| Spring Boot service with Maven and Kotlin | The same as the Java service. Maven also downloads the Kotlin version that Spring Boot manages, 2.3.21. |
 | TypeScript with Yarn and Vitest | Node.js and Yarn Classic 1.22.22. The check installs the declared dependencies in the copy before running Vitest. |
 
-Before you answer, init lists every file it would write, the checks it would propose and where the dependencies are named. When `README.md` or `AGENTS.md` names a technology, init points to the starter that fits best. Skip stays the default.
+Before you answer, init lists every file it would write, the checks it would propose and where the dependencies are named. When `README.md` or `AGENTS.md` names a technology, init points to the starter that fits best, or to two that fit equally well. Skip stays the default.
 
-The Spring Boot starter asks for the first thing the service manages, for example `Order` or `Delivery note`, and builds one small service around it: a `POST` and a `GET`, a domain type with one rule, a service and a repository. Its integration tests go from HTTP to the table and back. They use H2 in a test profile, while the service itself uses PostgreSQL. H2 does not prove PostgreSQL's locking, concurrency or own SQL.
+The two Spring Boot starters build the same service, in Java or in Kotlin, and ask the same questions. They ask for the first thing the service manages, for example `Order` or `Delivery note`, and build one small service around it: a `POST` and a `GET`, a domain type with one rule, a service and a repository. The integration tests go from HTTP to the table and back. They use H2 in a test profile, while the service itself uses PostgreSQL. H2 does not prove PostgreSQL's locking, concurrency or own SQL.
 
-It also asks whether the service looks something up in another service over HTTP. A yes adds a price lookup with a timeout, and tests it against a local WireMock server for a normal answer, an unusable answer, an error and a timeout. A no adds no dependency for it.
+They also ask whether the service looks something up in another service over HTTP. A yes adds a price lookup with a timeout, and tests it against a local WireMock server for a normal answer, an unusable answer, an error and a timeout. A no adds no dependency for it.
 
 The last question is whether its tests should also use a real PostgreSQL. A yes adds `*PostgresIT`, which starts a PostgreSQL container with Testcontainers, and binds Maven Failsafe so that it gets its own report. `mvn test` still runs without Docker. The full check, `mvn verify`, needs Docker running and downloads the image the first time. Without Docker the check fails with `ENVIRONMENT_FAILURE` and nothing is skipped. A task run with `--isolated` has no access to Docker, so run tasks in such a project without it. A no adds no dependency for it.
 

@@ -8,6 +8,8 @@
 
 - The Spring Boot starter can add a test against a real PostgreSQL in Docker, run by `mvn verify` with a report of its own. The default is no, and `mvn test` still needs no Docker.
 
+- `init` in an empty repository also offers the Spring Boot service in Kotlin with Maven, with the same HTTP and PostgreSQL choices. Names the generated code uses itself, such as `UUID`, are no longer accepted for what the service manages.
+
 - `init` in an empty repository offers a Spring Boot service with Maven, named after what it manages, with an optional HTTP lookup tested by WireMock, and lists the files, checks and dependencies of every starter before you say yes.
 
 - `verrun new --describe` and `d1` in `suggest` ask a few questions, show what is confirmed, suggested or open, and let you change every answer before anything is registered.
