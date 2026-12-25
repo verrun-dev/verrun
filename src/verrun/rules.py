@@ -492,7 +492,9 @@ OWNER = "terminal owner"  # the actor of an approval a person gave at the termin
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
 GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py",
-           "reverify.py", "checkpoints.py", "scope_requests.py", "review_tracking.py", "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
+           "reverify.py", "checkpoints.py", "scope_requests.py", "review_tracking.py",
+           "green_requirements.py", "feature_evidence.py", "migration_evidence.py", "baseline_cache.py",
+           "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
 CONTROLLER = Path(__file__).resolve().parent
 
 
