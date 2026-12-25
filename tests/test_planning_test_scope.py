@@ -49,7 +49,7 @@ class PlanningTestScope(Fixture):
         for label, path in (("Read only", REFERENCE), ("add_tests", OTHER),
                             ("change_tests", PATH), ("create", NEW)):
             self.assertIn(f"{label}: {path}", plan.splitlines())
-        self.assertIn("two relevant edge cases", plan)
+        self.assertIn("Name a required test for every requirement, acceptance criterion and new branch", plan)
         self.assertEqual(self.flow.data["approvals"]["baseline"]["binding"]["scope"]["test_updates"], [UPDATE])
         self.assertIn(UPDATE["before"], plan)
         self.assertIn(UPDATE["after"], plan)

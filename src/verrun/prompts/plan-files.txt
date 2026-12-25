@@ -6,4 +6,4 @@ add_tests: $add_tests
 change_tests: $change_tests
 The implementation writer may write only these files: $implementation_files.
 The change of an entry is one of: create (a new file), modify (an existing file that is changed), add_tests (an existing test file that gets new lines while all current lines stay), change_tests (an existing test file in which a current line is changed or removed).
-The declaration must say what the plan needs even when it does not fit these files or rules: the controller then stops before review and tells the owner what to approve.
+If the plan must write a file, or change an existing test line, that does not fit these groups, scope is missing: answer SCOPE_REQUIRED with plan_files empty instead of declaring it here. The owner can then approve the addition and the work continues.

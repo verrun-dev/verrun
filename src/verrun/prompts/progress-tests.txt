@@ -1,1 +1,1 @@
-Add a regression test for each new blocking finding within the approved test scope. Keep the earlier coverage and identify each regression in your report.
+Add a regression test for each new blocking finding within the approved test scope. Keep the earlier coverage.

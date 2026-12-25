@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clearer prompts for large tasks: a required test per criterion, one answer for missing scope, and a verification order that keeps new declarations off preserve. The plan tester and the documentation writer have role documents of their own.
+
 - GREEN can return a proven syntax error in a new test to its writer while retaining production changes. Missing symbols and signature mismatches still need implementation evidence.
 
 - GREEN checks discovery of newly proposed tests across task kinds, including additions in existing files. Approved line replacements alone require no extra test method.

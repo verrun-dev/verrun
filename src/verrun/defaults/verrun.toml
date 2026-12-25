@@ -69,7 +69,7 @@ instructions = "agents/tester.md"
 [roles.documentation]
 provider = "gemini"
 model = "gemini-4-hydrogen-medium"
-instructions = "agents/developer.md"
+instructions = "agents/documentation.md"
 
 [roles.orchestrator]
 provider = "codex"
@@ -104,7 +104,7 @@ instructions = "agents/security-reviewer.md"
 [roles.tester]
 provider = "gemini"
 model = "gemini-4-carbon-medium"
-instructions = "agents/tester.md"
+instructions = "agents/plan-tester.md"
 
 [roles.code_reviewer]
 provider = "claude"
