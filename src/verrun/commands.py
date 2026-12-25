@@ -177,6 +177,7 @@ def build_parser():
         sub.add_argument("--requires-source", action="append", default=[], metavar="ID",
                          help="also require the verified changes from this task in the source (repeatable)")
         if name == "new":
+            sub.add_argument("--describe", action="store_true", help=DESCRIBE_HELP)
             sub.add_argument("--subscription-only", action="store_true",
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
             sub.add_argument("--authorize-claude", action="store_true",
@@ -270,6 +271,9 @@ def build_parser():
         if hasattr(item, "color"):
             item.color = False
     return parser
+
+DESCRIBE_HELP = ("answer a few questions first, review and change the answers, and register the result. "
+                 "Needs a terminal. Cancelling registers nothing")
 
 CHECK_HELP = "run the project's checks before the first model call, and stop without a model call when they fail"
 

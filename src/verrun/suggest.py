@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import openapi, progress, prompts, ui, views
+from . import openapi, progress, prompts, ui, use_case, use_case_editor, views
 from .cli import cli
 from .core import (Blocked, VerrunError, enumerate_source, git_read, identity, now, profile, relative_path, require,
                    safe_path, selected, sha, snapshot, tree_signature, write_json)
@@ -626,10 +626,21 @@ def choose(shown, ask, out=print):
     """Return the displayed task and the owner's choice of mode, or an exit code without a selection."""
     choices = {str(i): item for i, item in enumerate(shown, 1)}
     for _ in range(3):
-        answer = ask(ui.prompt_text(f"› Start a task (1–{len(shown)}, Enter to finish)? ")).strip()
+        answer = ask(ui.prompt_text(f"› Start a task (1–{len(shown)}, d1 to describe it first, Enter to finish)? ")).strip()
         if not answer:
             out(ui.footer("ok", "Suggest complete", "Nothing was registered or started."))
             return 0
+        detail = answer[:1].casefold() == "d" and answer[1:].strip() in choices
+        if detail:
+            answer = answer[1:].strip()
+            if known := choices[answer]["known"]:
+                out(ui.badge("warn", f"Already a task: {known['id']}, {known['status']}. Choose another number."))
+                continue
+            request = use_case_editor.describe(use_case.from_suggestion(choices[answer]), ask, out)
+            if request is None:
+                out(ui.footer("ok", "Suggest complete", "Nothing was registered or started."))
+                return 0
+            choices[answer] = {**choices[answer], "request": request}
         if answer in choices:
             automatic = ui.ask_yes_no(ask, "Use --auto to approve steps through a local commit?", out=out)
             out(ui.footer("ok", "Suggest complete", f"Selected task {answer}" + (" · --auto" if automatic else "")))

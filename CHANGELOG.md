@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `verrun new --describe` and `d1` in `suggest` ask a few questions, show what is confirmed, suggested or open, and let you change every answer before anything is registered.
+
 - GREEN recognises Maven compiler footers and checks Python test syntax with a confirmed interpreter. Final review retains writer references across generated files and checks plan notes against the specification.
 
 - Interactive terminals show framed task progress, approvals and summaries. Init previews modules, full checks and the RED template before saving.

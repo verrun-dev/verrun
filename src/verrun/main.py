@@ -23,7 +23,7 @@ import tomllib
 from uuid import uuid4
 
 from . import (check, commit, initialize, metrics, precheck, progress, readiness, review_checks, scope_mentions,
-               suggest, ui, views, worktree, reverify)
+               suggest, ui, use_case, use_case_editor, views, worktree, reverify)
 from . import controller, diagnostics, lesson_review, live_status
 from . import call_budget, delivery, scope_requests
 from .delivery import verified_delivery
@@ -1465,6 +1465,30 @@ def print_stop_block():
         pass
 
 
+def describe_request(root, cfg, args, auto, typed):
+    """The described request, or an exit code. What would refuse the task is checked before the owner answers."""
+    require(interactive_enabled(cfg, args) and at_terminal() and not ui.in_ci(),
+            f'--describe asks questions and needs an interactive terminal. Without one, use {cli()} new "..." or '
+            f"write the whole description in a file and use {cli()} intake FILE.")
+    start = use_case.from_request(args.kind, args.description)
+    if reason := use_case.problem(start.request):
+        raise Blocked(reason)
+    if auto and not permissions(cfg, args)[0]:
+        setup_required(SUBSCRIPTION_REASON, typed)
+        return STOPPED
+    known = suggest.known_match(cfg, (), start.request, start.request)
+    require(not known, f"{known['id'] if known else ''} already has this first line or this text. "
+                       "Use a different first line for a new task.")
+
+    def ask():
+        text = use_case_editor.describe(start, input)
+        if text is None:
+            print(ui.footer("ok", "Description cancelled", "Nothing was registered or started."))
+        return 0 if text is None else text
+
+    return onboarding_step("Description", ask)
+
+
 def onboarding_step(label, action):
     """An unanswered prompt stops the current command, including an init that continued to setup."""
     try:
@@ -1609,6 +1633,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
                      "No task registered. Run new --auto in an interactive terminal.")
         return STOPPED
+    if command == "new" and args.describe:
+        described = describe_request(root, cfg, args, auto, typed)
+        if isinstance(described, int):
+            return described
+        args.description = described
     if command in {"new", "intake"}:
         text = args.description if command == "new" else args.file.read_text()
         priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")

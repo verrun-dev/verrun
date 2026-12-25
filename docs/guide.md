@@ -131,6 +131,18 @@ Before the first model call, a run with `--auto` checks whether a verified local
 
 At a terminal the stop asks one question. Answer `r` to have the check made again after you have committed or restored the files, `p` to continue with a verified patch instead of a local commit, or press Enter to stop and use `resume` later. A patch is offered only when the blocking files are known. Verrun stages, stashes, restores and commits nothing of yours: it shows a commit command for exactly the blocking files, and calls it project setup only when every file is one `verrun init` writes.
 
+### Describe a task before it is registered
+
+`verrun new feature "Confirm an order with the agreed price" --describe` asks four to seven short questions, depending on the kind of task. After `verrun suggest`, type `d1` to describe suggestion 1 in the same way. Both give the same kind of description:
+
+- Press Enter to leave a question open. In a suggestion, the benefit and the verification are filled in as suggested. Type `y` to accept one, your own text to replace it or `-` to remove it.
+- The summary marks each answer as confirmed, suggested or open. Type its number to change it, and Verrun shows the old and the new lines. `t` shows the exact text, `y` uses it and `q` cancels.
+- An answer that looks like a password, key or token is refused and not repeated.
+- Nothing is saved and no model is called before you answer `y`. The text is then the request in the task's `SPEC.md`, which refinement reads with the same three marks. Open questions stay open there, and refinement records its assumptions for you to approve with the scope.
+- If you change nothing, the original request is registered, so a checked suggestion can still be reused without a model call. A changed description is refined by the model.
+
+`--describe` needs an interactive terminal. Without one, write the description in a file and use `verrun intake FILE`.
+
 When a task is started from a `suggest` result, `refine` either reuses the checked analysis without a model call or says why it does not, for example an empty analysis, a title over 60 characters or a source that changed. The reason is stored with the task. A refused reuse costs nothing extra: the refiner is asked as for any other task, and gets the suggestion's checked quotes as untrusted leads.
 
 | Route | Usual limit | At least four distinct writable files or a security review |
