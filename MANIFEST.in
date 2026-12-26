@@ -3,6 +3,7 @@ include packaging/verrun_port.py tools/port.py
 graft .verrun
 prune .verrun/local
 exclude .verrun/verrun.local.toml
+exclude .verrun/verrun.local.toml.*
 graft tests
 graft docs
 global-exclude __pycache__/* *.py[cod] .DS_Store

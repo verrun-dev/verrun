@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0 (preview), 2026-12-26
+
+- Keep personal settings variants such as `.verrun/verrun.local.toml.power` out of distribution archives.
+
 - Advisory stop classification separates confirmed provider timeouts from build, unidentified and unknown-outcome interruptions.
 
 - Maintainer docs describe the external `verrun-tools` helpers (`vr-test`, `vr-test-status`, `vr-sync`, `vr-ci`) for the full suite, JUnit freshness, worktrees and CI without model calls.

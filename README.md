@@ -12,17 +12,13 @@ Verrun (Verified Run) is a command-line tool that coordinates coding models thro
 - **Done means checked.** Your project's own build and tests must pass, and a separate model call reviews the change.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **[Verrun 0.3.2 preview](https://github.com/verrun-dev/verrun/releases/tag/v0.3.2)** shows the current step, remaining work, model calls, active time and reported tokens in the terminal. When you resume, Verrun keeps your choice of a patch and checks the evidence before offering it. See the [changelog](CHANGELOG.md#032-preview-2026-12-23) for the verification and Liquibase fixes.
+> **[Verrun 0.4.0 preview](https://github.com/verrun-dev/verrun/releases/tag/v0.4.0)** checks new Python and JVM tests against build reports, explains the next step when a task stops and records why a correction was needed. For Spring projects, `init` can propose JVM class rules and a Liquibase XML layout. You can also [pin the PostgreSQL version](docs/guide.md#checking-the-postgresql-version) used by integration checks.
 >
-> **Upgrading with open tasks?** The approval policy changed. Review each task with a saved baseline and renew its approval with `verrun approve ID --baseline`. If Verrun reports a conflict between two test report groups, rename one in `.verrun/verrun.toml` before running `verrun check` again.
-
-### On main since 0.3.2
-
-For Spring projects, `init` can propose JVM class rules and a Liquibase XML layout. The full build checks the module and report that ran each recognized new unit test. You can also [pin a PostgreSQL integration check](docs/guide.md#checking-the-postgresql-version) to the exact server version. Review the [unreleased changes](CHANGELOG.md#unreleased) before resuming open tasks.
+> **Upgrading with open tasks?** The [approval policy changed](CHANGELOG.md#040-preview-2026-12-26). Run `verrun status ID` for each open task. Review the changes before renewing a baseline with `verrun approve ID --baseline` or refining again if requested. After an interrupted model call, the call counts against the budget and the owner must confirm in an interactive terminal before another call starts.
 
 ## Quick start
 
-These examples use [Verrun 0.3.2](#get-started).
+These examples use [Verrun 0.4.0](#get-started).
 
 From the root of a Git repository, follow three steps in a terminal.
 
@@ -54,7 +50,7 @@ top-level module folders with readable POMs in the project inventory. Configure
 reports explicitly for nested reactors, profiles that change the module list,
 or integration tests under `src/it/`. Review existing settings with `verrun init --review-checks`.
 
-On main, a [cross-module RED task](docs/guide.md#red-across-modules) can reproduce a bug in
+A [cross-module RED task](docs/guide.md#red-across-modules) can reproduce a bug in
 `payments` and verify it through an integration test in `app`. The full build must report a
 new method in each additional integration class, including classes that already existed.
 
@@ -97,8 +93,8 @@ brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.3.2`.
-Run `verrun --version` to confirm you are using **0.3.2**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.4.0`.
+Run `verrun --version` to confirm you are using **0.4.0**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -139,7 +135,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 
 - **No idea what to start with?** `verrun suggest` shows up to three distinct choices with one model call. Use `verrun suggest --limit 5` for up to five. Type a number to start one or press Enter to finish. You can then choose automatic approvals.
 - **Is one sentence too little?** Add `--describe` to `verrun new`, or type `d1` instead of `1` after `verrun suggest`. Answer the short questions, change what you like and register the result. Nothing is saved and no model is called before you say yes.
-- **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check the [verified files](docs/controller.md#offline-batch-checks) before starting. On main, later release notes can coexist with a changelog Verrun added to scope automatically. Use `--depends-on F001` for ordering alone.
+- **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check the [verified files](docs/controller.md#offline-batch-checks) before starting. Later release notes can coexist with a changelog Verrun added to scope automatically. Use `--depends-on F001` for ordering alone.
 - **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved. In a repository without source code it first asks up to five short questions about what the project is for and what it will be built with.
 - **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine. The [plugin walkthrough](docs/plugin-quickstart.md#6-where-to-start-when-extending-the-engine) says which file to edit for a technology, report format, selector kind or build profile.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.

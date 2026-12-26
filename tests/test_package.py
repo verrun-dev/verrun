@@ -145,6 +145,7 @@ class SelfHostingSettingsTest(unittest.TestCase):
         manifest = (ROOT / "MANIFEST.in").read_text().splitlines()
         self.assertIn("prune .verrun/local", manifest)
         self.assertIn("exclude .verrun/verrun.local.toml", manifest)
+        self.assertIn("exclude .verrun/verrun.local.toml.*", manifest)
 
     def test_no_task_can_be_approved_to_change_the_settings_that_govern_it(self):
         from verrun.core import load_config
