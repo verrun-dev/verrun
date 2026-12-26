@@ -449,7 +449,7 @@ class StopFacts:
 
     @property
     def requires_limit(self):
-        return bool(self._following.get("requires_limit"))
+        return bool(self._following and self._following.get("requires_limit"))
 
 
 def writer_retry_step(flow, stop=None):

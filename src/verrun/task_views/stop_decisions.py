@@ -240,17 +240,39 @@ def continuation_decision(
         return decide("owner_required", None, "limit_never_raised")
     if stop.stage == "PAUSED" and (stop.reason or "").startswith(OWNER_INTERRUPTS):
         return decide("owner_required", None, "owner_interrupted")
-    if auto_continuations_used >= max_auto_continuations:
+    if stop.requires_limit and step != "raise_limit":
+        return decide("owner_required", None, "call_ceiling_exceeded")
+    counters = (auto_continuations_used, stage_retries_used, max_auto_continuations,
+                calls_remaining_in_allowance, preapproved_extra_calls)
+    if calls_needed is not None:
+        counters += (calls_needed,)
+    if any(type(value) is not int or value < 0 for value in counters):
+        return decide("owner_required", None, "invalid_continuation_budget")
+    if auto_continuations_used >= min(max_auto_continuations, MAX_AUTO_CONTINUATIONS):
         return decide("owner_required", None, "continuation_cap_reached")
+
+    needed = 1 if calls_needed is None else calls_needed
+
+    def retry(action, extra_action):
+        if stage_retries_used:
+            return decide("owner_required", None, "retry_already_used_for_stage")
+        if 0 < needed <= calls_remaining_in_allowance:
+            return decide("autonomous", action, "single_retry_within_allowance")
+        if 0 < needed <= calls_remaining_in_allowance + preapproved_extra_calls:
+            return decide("preapproved_budget", extra_action, "within_preapproved_call_ceiling")
+        return decide("owner_required", None, "call_ceiling_exceeded")
 
     # Quota stops use only already-approved calls: either wait/resume when reset is known, or switch
     # to another consented provider when cross-provider independence is not required.
     if step == "quota":
-        if quota_state == "lifted":
-            return decide("autonomous", "resume_after_quota", "quota_lifted")
         if quota_state == "wait_until":
             return decide("autonomous", "wait_for_quota", "quota_reset_known")
-        if not cross_provider_required and consented_other_providers:
+        if not 0 < needed <= calls_remaining_in_allowance:
+            return decide("owner_required", None, "call_ceiling_exceeded")
+        if quota_state == "lifted":
+            return decide("autonomous", "resume_after_quota", "quota_lifted")
+        if (quota_state == "wait" and cross_provider_required is False
+                and consented_other_providers):
             return decide("autonomous", "switch_consented_provider", "consented_provider_available")
         return decide("owner_required", None, "quota_reset_unknown")
 
@@ -261,17 +283,10 @@ def continuation_decision(
             return decide("owner_required", None, "approved_lines_conflict")
         if kind == "writer_or_recheck" and calls_needed == 0 and stage_retries_used == 0:
             return decide("autonomous", "recheck_candidate", "zero_call_recheck")
-        if stage_retries_used >= 1:
-            return decide("owner_required", None, "retry_already_used_for_stage")
-        needed = 1 if calls_needed is None else calls_needed
-        if needed <= calls_remaining_in_allowance:
-            return decide("autonomous", "retry_agent_once", "single_retry_within_allowance")
-        if needed <= calls_remaining_in_allowance + preapproved_extra_calls:
-            return decide("preapproved_budget", "retry_agent_with_preapproved_calls", "within_preapproved_call_ceiling")
-        return decide("owner_required", None, "call_ceiling_exceeded")
+        return retry("retry_agent_once", "retry_agent_with_preapproved_calls")
 
     # Budget/call-limit pauses: only allowed within a pre-approved extra-call ceiling.
-    if step == "raise_limit" or code == "call_limit":
+    if step == "raise_limit" and stop.stage == "PAUSED":
         if calls_needed is not None and 0 < calls_needed <= preapproved_extra_calls:
             return decide("preapproved_budget", "consume_preapproved_calls", "within_preapproved_call_ceiling")
         return decide("owner_required", None, "call_ceiling_exceeded")
@@ -280,14 +295,7 @@ def continuation_decision(
     if stop.stage == "FAILED":
         failure = (stop.reason or "").rsplit(": ", 1)[-1]
         if failure == "timeout":
-            if stage_retries_used >= 1:
-                return decide("owner_required", None, "retry_already_used_for_stage")
-            needed = 1 if calls_needed is None else calls_needed
-            if needed <= calls_remaining_in_allowance:
-                return decide("autonomous", "retry_after_timeout", "single_retry_within_allowance")
-            if needed <= calls_remaining_in_allowance + preapproved_extra_calls:
-                return decide("preapproved_budget", "retry_timeout_with_preapproved_calls", "within_preapproved_call_ceiling")
-            return decide("owner_required", None, "call_ceiling_exceeded")
+            return retry("retry_after_timeout", "retry_timeout_with_preapproved_calls")
         return decide("owner_required", None, "process_error_requires_owner")
 
     return decide("owner_required", None, "unclassified_stop_requires_owner")

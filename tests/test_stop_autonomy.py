@@ -17,6 +17,7 @@ class StopAutonomyDecisionTest(unittest.TestCase):
             (Stop("PLAN_APPROVAL_REQUIRED", approval="plan"), "approval_never_automated"),
             (Stop("REFINED", approval="scope"), "approval_never_automated"),
             (Stop("BLOCKED", drift=True, reason="codex: quota"), "baseline_drift_requires_owner"),
+            (Stop("BLOCKED", requires_limit=True, reason="codex: quota"), "call_ceiling_exceeded"),
             (Stop("BLOCKED", pending_scope=True, reason="codex: quota"), "scope_extension_requires_owner"),
             (Stop("BLOCKED", attention="locked", reason="codex: quota"), "attention_requires_owner"),
             (Stop("BLOCKED", limit="correction", reason="Correction limit reached"), "limit_never_raised"),
@@ -54,17 +55,36 @@ class StopAutonomyDecisionTest(unittest.TestCase):
 
     def test_quota_paths(self):
         quota = Stop("BLOCKED", reason="codex: quota")
-        self.assertEqual(continuation_decision(quota, quota_state="lifted").action, "resume_after_quota")
+        self.assertEqual(continuation_decision(quota, quota_state="lifted",
+                                               calls_remaining_in_allowance=1).action, "resume_after_quota")
         self.assertEqual(continuation_decision(quota, quota_state="wait_until").action, "wait_for_quota")
         sw = continuation_decision(
-            quota, quota_state="wait", consented_other_providers=("claude",), cross_provider_required=False
+            quota, quota_state="wait", consented_other_providers=("claude",), cross_provider_required=False,
+            calls_remaining_in_allowance=1
         )
         self.assertEqual((sw.category, sw.action), ("autonomous", "switch_consented_provider"))
         blocked = continuation_decision(
-            quota, quota_state="wait", consented_other_providers=("claude",), cross_provider_required=True
+            quota, quota_state="wait", consented_other_providers=("claude",), cross_provider_required=True,
+            calls_remaining_in_allowance=1
         )
         self.assertEqual((blocked.category, blocked.condition), ("owner_required", "quota_reset_unknown"))
         self.assertEqual(continuation_decision(quota, quota_state="wait").category, "owner_required")
+
+    def test_no_model_call_on_zero_or_invalid_budget_and_no_override_of_hard_cap(self):
+        quota = Stop("BLOCKED", reason="codex: quota")
+        for state in ("lifted", "wait"):
+            for remaining, needed in ((0, None), (1, 2), (1, 0), (1, -1), (True, 1), (1, "1")):
+                with self.subTest(state=state, remaining=remaining, needed=needed):
+                    d = continuation_decision(quota, quota_state=state, consented_other_providers=("claude",),
+                                              cross_provider_required=False, calls_remaining_in_allowance=remaining,
+                                              calls_needed=needed, preapproved_extra_calls=8)
+                    self.assertIsNone(d.action)
+        timeout = Stop("FAILED", reason="gemini: timeout")
+        for request in (dict(calls_needed=0), dict(calls_needed=False), dict(calls_needed=-1),
+                        dict(stage_retries_used=-1), dict(preapproved_extra_calls=0.25),
+                        dict(auto_continuations_used=MAX_AUTO_CONTINUATIONS, max_auto_continuations=100)):
+            with self.subTest(request=request):
+                self.assertIsNone(continuation_decision(timeout, calls_remaining_in_allowance=1, **request).action)
 
     def test_replayed_answer_variants(self):
         replays = sd.REPLAYS
