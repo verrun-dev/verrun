@@ -10,7 +10,7 @@ from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .intake import declared_suite_name
-from .quality import module_of, required
+from .quality import module_of, python_report_modules, required
 from .rules import python_scopes
 from .test_selectors import selector_kind
 from .verification_coverage import INTEGRATION_PATTERN
@@ -20,7 +20,6 @@ PYTHON_PROOF = "baseline-inventory/python-methods.json"
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 UNIT_STEM = re.compile(r"Test.+|.+Tests?|.+TestCase|.+Specs?")
-TEST_CLASS_NAME = re.compile(r"^(?:Test\w*|\w+Tests?|\w+Specs?)$")
 
 
 def is_integration_path(path):
@@ -143,6 +142,7 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
     unittest_modules = set()
     direct_bases = set()
     imported_bases = {}  # local_name -> (module_path_candidates, remote_name)
+    modules = {}
     class_nodes = {}
 
     for node in tree.body:
@@ -150,6 +150,8 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
             for item in node.names:
                 if item.name == "unittest":
                     unittest_modules.add(item.asname or item.name)
+                else:
+                    modules[item.asname or item.name] = (item.name, 0)
         elif isinstance(node, ast.ImportFrom):
             if not node.level and node.module == "unittest":
                 for item in node.names:
@@ -161,6 +163,8 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
                     for item in node.names:
                         if item.name != "*":
                             imported_bases[item.asname or item.name] = (paths, item.name)
+                            module = ".".join(filter(None, (node.module, item.name)))
+                            modules[item.asname or item.name] = (module, node.level)
         elif isinstance(node, ast.ClassDef):
             class_nodes[node.name] = node
 
@@ -175,9 +179,14 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
                 return resolves_to_testcase(expr.id)
             if expr.id in imported_bases:
                 return resolves_imported(expr.id)
-        elif isinstance(expr, ast.Attribute) and expr.attr == "TestCase" and isinstance(expr.value, ast.Name):
-            if expr.value.id in unittest_modules:
+        elif isinstance(expr, ast.Attribute):
+            module = ast.unparse(expr.value)
+            if expr.attr == "TestCase" and module in unittest_modules:
                 return True
+            if module in modules:
+                name = module + "." + expr.attr
+                imported_bases[name] = (_resolve_import_paths(path, *modules[module]), expr.attr)
+                return resolves_imported(name)
         return False
 
     def resolves_imported(local_name):
@@ -219,29 +228,51 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
     return cases
 
 
-def _python_class_metadata(text):
-    """Map top-level class names to (has_bases, matches_test_name)."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return {}
-    return {node.name: (bool(node.bases), bool(TEST_CLASS_NAME.fullmatch(node.name)))
-            for node in tree.body if isinstance(node, ast.ClassDef)}
+def _fixtures(tree):
+    """Identify pytest fixture declarations by their import, without loading the project."""
+    modules = {item.asname or item.name for node in tree.body if isinstance(node, ast.Import)
+               for item in node.names if item.name == "pytest"}
+    aliases = {item.asname or item.name for node in tree.body if isinstance(node, ast.ImportFrom)
+               and not node.level and node.module == "pytest" for item in node.names if item.name == "fixture"}
+
+    def is_fixture(node):
+        if isinstance(node, ast.Call):
+            node = node.func
+        return ((isinstance(node, ast.Name) and node.id in aliases)
+                or (isinstance(node, ast.Attribute) and node.attr == "fixture"
+                    and isinstance(node.value, ast.Name) and node.value.id in modules))
+
+    scopes = [("", tree)] + [(node.name, node) for node in tree.body if isinstance(node, ast.ClassDef)]
+    return {(owner, fn.name) for owner, scope in scopes for fn in scope.body
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(map(is_fixture, fn.decorator_list))}
 
 
-def _dotted_modules_for_path(path):
-    """Possible dotted module names for a Python file when XML omits .py origin."""
-    without_ext = path[:-3] if path.endswith(".py") else path
-    parts = [part for part in without_ext.split("/") if part]
-    if parts and parts[-1] == "__init__":
-        parts = parts[:-1]
-    if not parts:
-        return set()
-    # A runner started in a source root may omit the leading directory.
-    modules = {".".join(parts)}
-    if len(parts) > 1:
-        modules.add(".".join(parts[1:]))
-    return modules
+def _collected_methods(path, text, declarations, cases, known, native):
+    """Use actual test owners first, then the discovery conventions of unittest and pytest."""
+    tree = ast.parse(text)  # declarations already came from a successful parse
+    fixtures = _fixtures(tree)
+    removed = {target.id for node in tree.body if isinstance(node, ast.Delete)
+               for target in node.targets if isinstance(target, ast.Name)}
+    filename = PurePosixPath(path).name
+    for owner, name in declarations:
+        if owner in cases and owner in removed:
+            # A deleted TestCase base is discovered through its surviving concrete subclasses.
+            children = [node.name for node in tree.body
+                        if isinstance(node, ast.ClassDef) and node.name in cases and node.name not in removed
+                        and any(isinstance(base, ast.Name) and base.id == owner for base in node.bases)]
+            for child in children or [owner]:
+                yield child, name
+        elif owner in cases:
+            yield owner, name
+        elif (owner, name) in fixtures or filename == "conftest.py":
+            continue
+        elif known(owner):
+            yield owner, name
+        elif owner:
+            if owner.startswith("Test") and not (native and cases):
+                yield owner, name
+        elif not native or (not cases and (filename.startswith("test") or filename.endswith("_test.py"))):
+            yield owner, name
 
 
 def _extract_python_proof(baseline, candidate):
@@ -303,18 +334,10 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
     added_bare_methods = set(proof.get("added_bare_method_hashes") or ())
     seen_methods = {}
 
-    # Collect imported base class names across edited files so pure local helper mixins are never flagged.
-    imported_locals = set()
-    for text in edits.values():
-        if not isinstance(text, str):
-            continue
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError, RecursionError, MemoryError):
-            continue
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom):
-                imported_locals.update(item.name for item in node.names if item.name != "*")
+    # Even an owner without dots can identify a flat pytest module. In that case
+    # never let the same bare method name stand in for another file's report.
+    named_modules = any(json_sha(["py-dotted-owner", module]) in added_dotted_owners
+                        for path in paths for module in python_report_modules(path))
 
     for path in sorted(paths):
         before = "" if manifest.get(path, {}).get("kind", "M") == "M" else safe_path(root, path).read_text()
@@ -323,16 +346,14 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
             new_decls = sorted(declarations(text) - declarations(before))
             if new_decls:
                 cases = _python_testcase_classes(path, text, root=root, manifest=manifest, edits=edits)
-                meta = _python_class_metadata(text)
-                required_methods = [(owner, name) for owner, name in new_decls
-                                    if not owner or owner in cases
-                                    or (any(meta.get(owner, ())) and owner not in imported_locals)]
+
+                def known(owner):
+                    return json_sha(["py-owner", path, owner]) in owner_hashes
+
+                required_methods = sorted(set(_collected_methods(path, text, new_decls, cases, known, native)))
                 if has_origins:
-                    for owner, name in new_decls:
-                        is_standalone = owner == ""
-                        is_tc = owner in cases
-                        is_known_owner = json_sha(["py-owner", path, owner]) in owner_hashes
-                        if is_known_owner or is_standalone or (native and is_tc):
+                    for owner, name in required_methods:
+                        if known(owner) or not owner or native:
                             method = ".".join(filter(None, (owner, name)))
                             require(json_sha(["py-method", path, method]) in added_hashes,
                                     f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
@@ -341,10 +362,10 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                             f"MISSING_EVIDENCE: GREEN did not confirm any executed new test in {path}. "
                             "Check test discovery, base classes and runner patterns.")
                 else:
-                    modules = _dotted_modules_for_path(path)
+                    modules = python_report_modules(path)
                     for owner, name in required_methods:
                         method = ".".join(filter(None, (owner, name)))
-                        if has_dotted_owners:
+                        if has_dotted_owners or named_modules:
                             # Some reporters give only the module. Once the class is identified,
                             # a module function with the same name cannot stand in for its method.
                             classes = {f"{module}.{owner}" for module in modules if owner}

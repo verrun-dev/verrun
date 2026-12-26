@@ -259,6 +259,14 @@ def needs_new_test_method(task, manifest, additions=()):
         for path in task["test_files"])
 
 
+def python_report_modules(path):
+    """Runners may start at a nested project root and omit its path from the module name."""
+    parts = path.removesuffix(".py").split("/")
+    if parts[-1] == "__init__":
+        parts.pop()
+    return tuple(".".join(parts[start:]) for start in range(len(parts)))
+
+
 def new_test_methods(task, baseline, candidate):
     """Count distinct logical methods, never extra parameters or a repeat in another report group."""
     def matches(method):
@@ -268,8 +276,10 @@ def new_test_methods(task, baseline, candidate):
             return "/".join(filter(None, (method.module, method.owner))) in paths
         kind = task.get("red_selector_kind")
         if kind == "python_module" or (kind == "file_path" and paths and all(p.endswith(".py") for p in paths)):
-            case = {"module": method.module, "class": method.owner}
-            return any(failure_in_file(case, path, kind) for path in paths)
+            prefix = method.module + "/" if method.module else ""
+            return any(method.owner == module or method.owner.startswith(module + ".")
+                       for path in paths if path.startswith(prefix)
+                       for module in python_report_modules(path[len(prefix):]))
         return method_in_scope(task, method)
 
     original = {method for group in baseline.values() for method in group}

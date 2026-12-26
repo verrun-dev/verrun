@@ -197,6 +197,25 @@ class GreenMethodProofTest(unittest.TestCase):
         self.flow.use_test_updates()
         self.assertNotIn("new_test_methods", self.check())
 
+    def test_check_without_reports_accepts_only_approved_replacement_and_replays_it(self):
+        self.flow.cfg["quality"]["checks"][0].pop("reports")
+        del self.flow.data["edits"][TEST]
+        self.flow.data["refinement"] = {"test_updates": [UPDATE]}
+        self.flow.use_test_updates()
+        self.flow.data["policy_hash"] = self.flow.policy_hash()
+        def reportless(task, workspace, evidence, *args, **kwargs):
+            (evidence / "check.log").write_text("check passed")
+            return [dict(gate="UNITTEST", passed=True, exit_code=0)]
+
+        with patch.object(Quality, "green", side_effect=reportless) as run:
+            for _ in range(2):
+                self.assertTrue(self.flow.quality_run("green")[-1]["passed"])
+            run.assert_called_once()
+            self.flow.data["before_updates"][TEST] = OLD + ADDED
+            self.flow.data["edits"][TEST] += ADDED
+            with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+                self.flow.quality_run("green")
+
     def test_an_approved_replacement_does_not_hide_a_writer_addition_in_the_same_file(self):
         self.flow.data["refinement"] = {"test_updates": [UPDATE]}
         self.flow.use_test_updates()

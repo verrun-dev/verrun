@@ -227,8 +227,12 @@ class Verification:
         return {}
 
     def needs_python_proof(self):
-        """Only Python test edits require a Python inventory at build time or on replay."""
+        """Require the same inventory on build and replay. A reportless check can never write one.
+
+        Writer additions still need a positive method count in check_feature_tests, even there.
+        """
         return (class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality)
+                and any(c.get("reports") and required(c, self.task) for c in self.cfg["quality"]["checks"])
                 and (any(path.endswith(".py") for path in self.green_test_additions())
                      or any(item["path"].endswith(".py") for item in self.test_updates())))
 
@@ -252,7 +256,7 @@ class Verification:
         green_requirements.require_mapped_jvm_tests(
             self.cfg["quality"], self.task, manifest, writer_edits(self.data),
             feature_evidence.added_test_classes(self.root, manifest, additions), classes)
-        if class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality):
+        if self.needs_python_proof():
             feature_evidence.verify_python_proof(evidence, self.root, manifest, additions, self.test_updates())
         if self.new_method_scope():
             green_requirements.require_method_count(records)
