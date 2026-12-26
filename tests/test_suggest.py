@@ -68,6 +68,17 @@ class Suggest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        home = Path(folder.name).resolve() / "home"
+        home.mkdir()
+        env_patch = patch.dict(os.environ, {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ATTR_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        })
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.root = Path(folder.name).resolve() / "calc"
         shutil.copytree(FIXTURE, self.root, ignore=shutil.ignore_patterns("build", "__pycache__", "local"))
         (self.root / "docs").mkdir()
