@@ -11,7 +11,6 @@ from .evidence.groups import report_key
 from .intake import declared_suite_name
 from .quality import module_of, python_report_modules, required
 from .rules import python_scopes
-from .technologies._python_discovery import collected_methods, direct_cases
 from .test_selectors import selector_kind
 from .verification_coverage import INTEGRATION_PATTERN
 
@@ -122,6 +121,8 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
     paths.update(item["path"] for item in updates if item["path"].endswith(".py"))
     if not paths:
         return
+    from .technologies._python_discovery import collected_methods, direct_cases
+
     has_origins = bool(proof.get("has_origins"))
     native = bool(proof.get("native"))
     owner_hashes = set(proof.get("owner_hashes") or ())
