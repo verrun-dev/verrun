@@ -378,12 +378,12 @@ def _crashes_for(flow):
         return ()
 
 
-def StopFacts(data, attention=None, *, flow=None, approval=None, following=None):
+class StopFacts(next_steps.StopFacts):
     """stop_decisions.Stop as a saved task has it, wired to views' budget and crash readers."""
-    return next_steps.StopFacts(
-        data, attention, flow=flow, approval=approval, following=following,
-        budget_reader=budget_stop, crashes_reader=_crashes_for,
-    )
+
+    def __init__(self, data, attention=None, *, flow=None, approval=None, following=None):
+        super().__init__(data, attention, flow=flow, approval=approval, following=following,
+                         budget_reader=budget_stop, crashes_reader=_crashes_for)
 
 
 def writer_retry_step(flow, stop=None):
@@ -696,7 +696,7 @@ def safe_text(flow):
 def stop_block(flow, info, setup=None):
     """The last block of a stop: rows of (label, sentences, commands, tone)."""
     return next_steps.build_stop_block(
-        info, safe=safe_text(flow), launcher=cli(), setup=setup,
+        info, safe_reader=lambda: safe_text(flow), launcher=cli(), setup=setup,
         budget_fallback=lambda reason, total: budget_action(flow, reason, total),
     )
 

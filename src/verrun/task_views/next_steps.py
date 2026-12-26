@@ -346,7 +346,7 @@ def resolve_status_state(data, *, attention=None, settled=False, is_delivered=Fa
     }
 
 
-def build_stop_block(info, *, safe, launcher, setup=None, budget_fallback=None):
+def build_stop_block(info, *, safe_reader, launcher, setup=None, budget_fallback=None):
     """Build the STOPPED/YOUR DECISION + SAFE + NEXT block from the shared status payload."""
     stage, waiting = info["stage"], None if setup else info.get("needs_approval")
     if stage in {"COMPLETED", "CANCELLED"} or not (setup or stage in {"BLOCKED", "FAILED", "PAUSED"} or waiting):
@@ -362,5 +362,5 @@ def build_stop_block(info, *, safe, launcher, setup=None, budget_fallback=None):
     text, commands = following["text"], step_commands(following)
     first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
     return [(first[0], [f"{info['id']} · {shown}"], [], first[1]),
-            ("SAFE", [safe], [], BOLD),
+            ("SAFE", [safe_reader()], [], BOLD),
             ("NEXT", [text], commands, BOLD_CYAN)]

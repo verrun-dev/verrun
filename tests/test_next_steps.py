@@ -7,6 +7,7 @@ import sys
 import tempfile
 from time import monotonic
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -48,6 +49,21 @@ def _aoe_state_from_status(info: dict) -> str:
 
 
 class NextStepsUnitTest(unittest.TestCase):
+    def test_no_delivery_lookup_without_a_visible_stop_block(self):
+        with patch.object(views, "safe_text") as safe:
+            for stage in ("COMPLETED", "CANCELLED", "IMPLEMENTATION"):
+                with self.subTest(stage=stage):
+                    self.assertIsNone(views.stop_block(None, {"stage": stage}))
+            for stage in ("COMPLETED", "CANCELLED"):
+                self.assertIsNone(views.stop_block(None, {"stage": stage}, setup=("Consent", "resume")))
+            safe.assert_not_called()
+
+    def test_stale_task_supersedes_old_failure_even_without_attention(self):
+        data = {"stage": "FAILED", "stale": True,
+                "events": [{"from": "IMPLEMENTATION", "to": "FAILED", "note": "old failure"}]}
+        self.assertEqual(ns.stopped_reason(data), ns.DRIFT)
+        self.assertEqual(ns.stopped_reason({**data, "stale": False}), "old failure")
+
     def make_flow(self, *, subscription=True, data=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -196,6 +212,15 @@ class NextStepsUnitTest(unittest.TestCase):
         settled = ns.resolve_status_state(data, settled=True, **common)
         self.assertEqual(unsettled["waiting"], "new baseline")
         self.assertIsNone(settled["waiting"])
+
+    def test_unsettled_drift_keeps_approval_even_if_settled_status_needs_refine(self):
+        data = {"stage": "BLOCKED", "stale": True, "approvals": {}}
+        common = dict(changes_reader=lambda: {"action": "refine"},
+                      timing_reader=lambda d, approval: {"activity": "idle", "approval": approval},
+                      next_reader=lambda changes: {}, status_cmd=_cmd("status"),
+                      stop_code_reader=lambda *args: "baseline_changed")
+        self.assertEqual(ns.resolve_status_state(data, settled=False, **common)["waiting"], "new baseline")
+        self.assertIsNone(ns.resolve_status_state(data, settled=True, **common)["waiting"])
 
     def test_aoe_mapping_distinguishes_all_states_without_regex(self):
         cases = (
