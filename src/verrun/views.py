@@ -32,7 +32,8 @@ from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requ
 from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,
                               latest_gates, measured_candidate, note_lines, outcome, returned_text, review_lines,
                               source_changes, source_moved, test_update_lines)
-from .task_views import approvals, stop_decisions
+from .task_views import approvals, next_steps, stop_decisions
+from .task_views.next_steps import AUTOMATIC, BY_OWNER, DRIFT, FRESH_ANSWER, LIMIT_STOPS, LIVE, NO_NEW_CORRECTION, is_drift, limit_stop, one_line, pending_approval, stopped_reason
 from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
                                         asks_again, quota_returned)
 from .status_views import (QUOTA_WINDOWS, baseline_text, duration, epoch, list_text, quota_text, rows, status_text,
@@ -79,9 +80,6 @@ def approval_actor(actor):
     if isinstance(actor, str) and actor.startswith(ACTOR_AUTOMATIC):
         return ACTOR_AUTOMATIC + cut_command(actor.removeprefix(ACTOR_AUTOMATIC))
     return actor
-
-
-DRIFT = "The source, the specification or the Verrun rules changed after your approval"
 
 
 def effective_stage(data):
@@ -156,10 +154,6 @@ def headline(data, attention=None, planned=True, root=None, task_id=None):
     if stage == "COMPLETED" and root is not None and task_id:
         return committed_headline(data, root, task_id) or WORKING[stage]
     return WORKING[stage]
-
-
-def is_drift(data, attention):
-    return bool(data.get("stale") or (attention and ("drifted" in attention or "--baseline" in attention)))
 
 
 def steps_for(planned=True, scope=None):
@@ -264,12 +258,6 @@ def live_flags(flow, provider=None):
     return flags
 
 
-LIVE = {"refine", "plan", "review-plan", "run", "resume"}
-
-
-AUTOMATIC = {"run", "resume"}  # the task commands that take --auto and --max-calls
-
-
 def command(flow, verb, *extra, live=False):
     """A command for this task. live: it calls a model, so in an automatic run, run and resume go on automatically.
 
@@ -367,154 +355,58 @@ def baseline_changes(flow):
     return _baseline_assessment(flow)[0]
 
 
-def stopped_reason(data, attention=None):
-    if attention:
-        return DRIFT if is_drift(data, attention) else attention
-    if data.get("stale"):
-        return DRIFT
-    if data["stage"] in INTERRUPTED and data["events"]:
-        note = next((e["note"] for e in reversed(data["events"])
-                     if e["to"] == data["stage"] and e["from"] != e["to"]), data["events"][-1]["note"])
-        return note
-    return None
-
-
 def next_step(flow, attention=None, *, changes=None):
     """What the owner does next: one sentence and the exact commands, most useful first.
 
     A command that calls a model comes after ./verrun setup while this project lacks a consent it needs.
     """
-    step = following(flow, attention, changes=changes)
-    if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
-        step = {**step, "text": step["text"] + f" First give this project your consent: {cli()} setup.",
-                "commands": [f"{cli()} setup", *step["commands"]]}
-    return step
+    return next_steps.with_setup_first(
+        following(flow, attention, changes=changes),
+        needs_setup=bool(live_flags(flow)),
+        launcher=cli(),
+    )
 
 
-FRESH_ANSWER = {
-    "refinement": ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
-                   "refinement with a new model call."),
-    "writer": "Read the writer's report, then request a fresh answer with a new model call.",
-    "approved_lines": ("Read the writer's report. Only you can correct the specification and approve the baseline "
-                       "again. If the approved lines are right, request a fresh writer answer with a new model call."),
-    "refused_again": ("The writer sent a refused proposal again. Read the reason, then request a fresh answer with a "
-                      "new model call."),
-}
+def _crashes_for(flow):
+    state = getattr(flow, "state", None)
+    directory = getattr(state, "directory", None)
+    if not isinstance(directory, Path):
+        return ()
+    try:
+        return call_budget.recorded_starts(flow)[1]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()
 
 
-class StopFacts:
-    """stop_decisions.Stop as a saved task has it. A fact is read when a decision first asks for it, so a decision
-    that is not reached reads nothing. flow: for the facts of an interrupted task. approval and following: for
-    stop_code, which is given the approval the task waits for and the step that was advised."""
-
-    def __init__(self, data, attention=None, *, flow=None, approval=None, following=None):
-        self.attention, self.approval = attention, approval
-        self._data, self._flow, self._following = data, flow, following
-
-    @property
-    def stage(self):
-        return self._data["stage"]
-
-    @property
-    def resume_stage(self):
-        return self._data.get("resume_stage")
-
-    @cached_property
-    def reason(self):
-        return stopped_reason(self._data)
-
-    @property
-    def task_id(self):
-        return self._flow.task["id"]
-
-    @property
-    def hand_delivered(self):
-        return isinstance(self._data.get("delivered_by_hand"), dict)
-
-    @property
-    def drift(self):
-        return is_drift(self._data, self.attention)
-
-    @property
-    def pending_scope(self):
-        return bool(self._data.get("pending_scope"))
-
-    @cached_property
-    def limit(self):
-        if not limit_stop(self._data):
-            return None
-        return "plan" if stopped_reason(self._data).startswith("Plan") else "correction"
-
-    @cached_property
-    def budget(self):
-        return budget_stop(self._flow, self.reason or "", self._flow.calls_made())
-
-    @property
-    def requires_limit(self):
-        return bool(self._following and self._following.get("requires_limit"))
-
-    @cached_property
-    def unknown_outcome(self):
-        crashes = ()
-        state = getattr(self._flow, "state", None)
-        directory = getattr(state, "directory", None)
-        if isinstance(directory, Path):
-            try:
-                crashes = call_budget.recorded_starts(self._flow)[1]
-            except (OSError, ValueError, KeyError, TypeError):
-                crashes = ()
-        return stop_decisions.unclarified_unknown_outcome(self._data, crashes=crashes, reason=self.reason)
-
-    @cached_property
-    def failure_origin(self):
-        cfg = getattr(self._flow, "cfg", None)
-        if not isinstance(cfg, dict):
-            cfg = {}
-        providers = tuple(cfg.get("providers") or ())
-        quality = cfg.get("quality") if isinstance(cfg.get("quality"), dict) else {}
-        check_names = tuple(
-            item["name"] for group in ("checks", "prepare", "derived")
-            for item in (quality.get(group) or ())
-            if isinstance(item, dict) and isinstance(item.get("name"), str)
-        )
-        return stop_decisions.timeout_origin(
-            self._data, stage=self.stage, resume_stage=self.resume_stage, reason=self.reason,
-            providers=providers, check_names=check_names, unknown_outcome=self.unknown_outcome,
-        )
+def StopFacts(data, attention=None, *, flow=None, approval=None, following=None):
+    """stop_decisions.Stop as a saved task has it, wired to views' budget and crash readers."""
+    return next_steps.StopFacts(
+        data, attention, flow=flow, approval=approval, following=following,
+        budget_reader=budget_stop, crashes_reader=_crashes_for,
+    )
 
 
 def writer_retry_step(flow, stop=None):
-    """Only offer a fresh answer when the engine's own stop says a plain resume would repeat the saved one.
-
-    stop_decisions.replayed_answer recognises the stop; the command is built here, never taken from the note. It is
-    advice only: nothing runs and no approval is given.
-    """
-    kind = stop_decisions.replayed_answer(stop or StopFacts(flow.data, flow=flow))
-    if kind is None:
-        return None
-    if kind == "writer_or_recheck":
+    """Only offer a fresh answer when the engine's own stop says a plain resume would repeat the saved one."""
+    stop = stop or StopFacts(flow.data, flow=flow)
+    can_recheck = False
+    if stop_decisions.replayed_answer(stop) == "writer_or_recheck":
         try:
-            if flow.recheck_refusal() is None:
-                return {"text": "Choose one. Recheck the same candidate or request a fresh writer answer.",
-                        "commands": [command(flow, "resume", "--recheck", live=True),
-                                     command(flow, "resume", "--retry-agent", live=True)]}
+            can_recheck = flow.recheck_refusal() is None
         except (Blocked, KeyError, OSError):
-            pass  # Without a matching candidate, only offer a fresh answer.
-        kind = "writer"
-    return {"text": FRESH_ANSWER[kind], "commands": [command(flow, "resume", "--retry-agent", live=True)]}
+            can_recheck = False
+    return next_steps.writer_retry_step(
+        stop, cmd=lambda *args, **kw: command(flow, *args, **kw), can_recheck=can_recheck,
+    )
 
 
 def independent_quota_advice(flow, latest, spent, now):
     """Keep the configured roles. A refusal before the call names the provider in the stop event."""
-    label = stopped_reason(flow.data).removesuffix(": quota")
-    choice, reset = stop_decisions.independent_quota(flow.cfg["providers"], latest, spent, now, label)
-    reason = "This pipeline requires cross-provider review. Keep the configured providers."
-    if choice == "lifted":
-        return {"text": f"{reason} The reported limit has lifted. Resume with the current roles.",
-                "commands": [command(flow, "resume", live=True)]}
-    advice = (f"Wait until {epoch(reset)}, then check status again." if choice == "wait_until" else
-              "Wait for quota to return. Check the provider before resuming with the current roles.")
-    return {"text": f"{reason} {advice}", "commands": [command(flow, "status")]}
+    return next_steps.independent_quota_step(
+        providers=flow.cfg["providers"], latest=latest, spent=spent, now=now,
+        label=stopped_reason(flow.data).removesuffix(": quota"),
+        cmd=lambda *args, **kw: command(flow, *args, **kw), format_epoch=epoch,
+    )
 
 
 def quota_advice(flow):
@@ -524,125 +416,46 @@ def quota_advice(flow):
     now = int(time.time())
     if requires_cross_provider(flow.cfg, flow.pipeline):
         return independent_quota_advice(flow, latest, spent, now)
-    available, resets = stop_decisions.other_providers(flow.cfg["providers"], latest, spent, now)
-    if available:
-        return {"text": "The provider ran out of quota. Continue on a signed-in provider with available quota.",
-                "commands": [command(flow, "resume", "--provider", name, live=True) for name in available]}
-    until = f" until {epoch(min(resets))}" if resets else " for quota to return"
-    return {"text": f"No alternative provider is available. Wait{until}, then check status again.",
-            "commands": [command(flow, "status")]}
+    return next_steps.quota_step(
+        cross_provider=False, providers=flow.cfg["providers"], latest=latest, spent=spent, now=now,
+        label=stopped_reason(flow.data).removesuffix(": quota"),
+        cmd=lambda *args, **kw: command(flow, *args, **kw), format_epoch=epoch,
+    )
 
 
 def baseline_step(flow, changes=None):
     """A changed source, specification or rule set: inspect, refine again, or approve the new baseline."""
-    changes = changes or baseline_changes(flow) or {}
-    if changes.get("action") == "inspect":
-        return {"text": "Resolve the baseline comparison problem and check status again.",
-                "commands": [command(flow, "status")]}
-    if changes.get("action") == "refine":
-        if changes["affected_files"] is None:
-            return {"text": "No refinement is saved. Refine the task against the current source (one model call).",
-                    "commands": [command(flow, "refine", live=True)]}
-        return {"text": "The files of this task, its specification or the rules changed, so the scope must be "
-                        "refined again (one model call). Approving a new baseline with "
-                        f"{command(flow, 'approve', '--baseline')} would only send the task back to refine.",
-                "commands": [command(flow, "refine", live=True)]}
-    return {"text": "See what changed and approve the new baseline. No model is called.",
-            "commands": [command(flow, "approve", "--baseline")]}
+    return next_steps.baseline_step(
+        changes or baseline_changes(flow), cmd=lambda *args, **kw: command(flow, *args, **kw),
+    )
 
 
 def stage_step(flow):
     """Nothing stands in the way: what the stage the task is at asks of the owner."""
-    data = flow.data
-    stage = data["stage"]
-    if stage == "BACKLOG":
-        return {"text": "Refine the request against the repository (one model call).",
-                "commands": [command(flow, "refine", live=True)]}
-    if stage == "REFINED":
-        if data.get("refinement", {}).get("outcome", "ready") != "ready":
-            return {"text": "Read the outcome and its open questions, then decide whether to refine again.",
-                    "commands": [command(flow, "show"), command(flow, "refine", live=True)]}
-        if "baseline" not in data["approvals"]:
-            return {"text": "Read the specification, then approve its scope.",
-                    "commands": [command(flow, "show"), command(flow, "approve")]}
-        return {"text": ("Plan the change and have the plan reviewed." if flow.planned() else
-                         "Write the tests and the change, verify them and have the result reviewed."),
-                "commands": [command(flow, "run", live=True)]}
-    if stage == "PLAN_APPROVAL_REQUIRED":
-        return {"text": "Read the reviewed plan, then approve it.",
-                "commands": [command(flow, "show", "--plan"), command(flow, "approve")]}
-    if stage == "FINAL_APPROVAL_REQUIRED":
-        return {"text": "Look at the verified candidate, then approve it.",
-                "commands": [command(flow, "diff"), command(flow, "approve")]}
-    if stage == "COMPLETED":
-        info = delivery_lookup(flow)
-        if info is None:
-            path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-            return {"text": "Commit the candidate on a branch of its own, or apply it yourself. Nothing is merged "
-                            "or pushed for you.",
-                    "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
-        if info["state"] == "unverified":
-            return {"text": "The archived patch could not be verified under the current policy.",
-                    "commands": [command(flow, "report")]}
-        if info["state"] == "committed":
-            return {"text": f"Committed as {info['sha'][:10]}"
-                            + (f", in {', '.join(info['branches'])}" if info["branches"] else "")
-                            + ". Nothing is merged or pushed for you.", "commands": [command(flow, "diff")]}
-        if info["state"] == "patch":
-            text, cmds = commit.patch_next_step(info)
-            return {"text": text, "commands": cmds}
-        path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-        return {"text": "Not committed yet. Commit the candidate on a branch of its own, or apply it yourself. "
-                        "Nothing is merged or pushed for you.",
-                "commands": [command(flow, "diff"), command(flow, "commit"), f"git apply --check {path}"]}
-    return {"text": "Continue the pipeline from here.", "commands": [command(flow, "resume", live=True)]}
-
-
+    diff_path = None
+    if flow.data["stage"] == "COMPLETED":
+        diff_path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+    return next_steps.stage_step(
+        flow.data, planned=lambda: flow.planned(),
+        cmd=lambda *args, **kw: command(flow, *args, **kw),
+        delivery_reader=lambda: delivery_lookup(flow),
+        diff_path=diff_path, patch_step=commit.patch_next_step,
+    )
 
 
 def following(flow, attention, *, changes=None):
-    """The next step as every client shows it. stop_decisions names it; its wording and commands are made here."""
+    """The next step as every client shows it. stop_decisions names it; next_steps words it."""
     stop = StopFacts(flow.data, attention, flow=flow)
-    step = stop_decisions.advised_step(stop)
-    if step == "finished_by_hand":
-        return {"text": "Finished by hand. Nothing more to run.", "commands": [command(flow, "report")]}
-    if step == "baseline":
-        return baseline_step(flow, changes)
-    if step == "scope_extension":
-        return {"text": "Review the additional scope, then resume the saved work.",
-                "commands": [command(flow, "approve"), command(flow, "resume", live=True)]}
-    if step == "attention":
-        return {"text": "Resolve this, then look at the task again.", "commands": [command(flow, "status")]}
-    if step == "quota":
-        return quota_advice(flow)
-    if step == "refine":
-        return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
-                "commands": [command(flow, "refine", live=True)]}
-    if step == "raise_limit":
-        return raise_limit(flow, stop.budget)
-    if step == "limit":
-        return limit_next(flow)
-    if step == "fresh_answer":
-        return writer_retry_step(flow, stop)
-    if step in {"resume", "fix_and_resume"}:
-        text = ("Continue from the saved checkpoint." if step == "resume"
-                else "Fix what stopped it, then continue from the saved checkpoint.")
-        return {"text": text, "commands": [command(flow, "resume", live=True)]}
-    return stage_step(flow)
-
-
-def pending_approval(data, attention=None):
-    if is_drift(data, attention):
-        return "new baseline"
-    stage = data["stage"]
-    if stage == "PLAN_APPROVAL_REQUIRED":
-        return "plan"
-    if stage == "FINAL_APPROVAL_REQUIRED":
-        return "final"
-    if ("baseline" not in data["approvals"] and stage == "REFINED"
-            and data.get("refinement", {}).get("outcome", "ready") == "ready"):
-        return "scope"
-    return None
+    return next_steps.following_step(
+        stop,
+        cmd=lambda *args, **kw: command(flow, *args, **kw),
+        baseline_fn=lambda: baseline_step(flow, changes),
+        quota_fn=lambda: quota_advice(flow),
+        raise_fn=lambda hint: raise_limit(flow, hint),
+        limit_fn=lambda: limit_next(flow),
+        retry_fn=lambda facts: writer_retry_step(flow, facts),
+        stage_fn=lambda: stage_step(flow),
+    )
 
 
 def tests_first_status(data):
@@ -698,24 +511,20 @@ def status(flow, attention=None, *, settled=False):
     reused = data.get("reused", [])
     pipeline = flow.cfg["pipelines"][flow.pipeline]
     stage = effective_stage(data)
-    cancelled = settled and data["stage"] == "CANCELLED"
-    changes = baseline_changes(flow) if is_drift(data, attention) and not delivered(data) else None
-    # A live, open task cannot ask for approval while it still needs a fresh refinement or inspection.
-    action = changes["action"] if changes and settled and data["stage"] not in {"CANCELLED", "COMPLETED"} else None
-    blocked_approval = action in {"refine", "inspect"}
-    approval = None if cancelled or blocked_approval else pending_approval(data, attention)
-    timing = read_timing(data, approval)
-    following = ({"text": "Verrun is working. Refresh this view to follow the running task.",
-                  "commands": [command(flow, "status")]}
-                 if timing["activity"] == "working" and not attention else next_step(flow, attention, changes=changes))
-    if cancelled and timing["activity"] == "working":
-        timing = {**timing, "activity": "cancelled"}
-    waiting = approval or timing["approval"]
-    label = {"refine": "Needs a new refinement", "inspect": "Needs a baseline check"}.get(action)
+    resolved = next_steps.resolve_status_state(
+        data, attention=attention, settled=settled, is_delivered=bool(delivered(data)),
+        changes_reader=lambda: baseline_changes(flow),
+        timing_reader=read_timing,
+        next_reader=lambda ch: next_step(flow, attention, changes=ch),
+        status_cmd=command(flow, "status"),
+        stop_code_reader=stop_code,
+    )
+    changes, timing, following = resolved["changes"], resolved["timing"], resolved["following"]
+    waiting, label = resolved["waiting"], resolved["label"]
     return {
         "status_version": 1,
         **({"baseline_changes": changes} if changes else {}),
-        "stop_code": stop_code(data, attention, waiting, following),
+        "stop_code": resolved["stop_code"],
         "id": flow.task["id"],
         "title": printable(task_title(flow.root, flow.task, data)),
         "kind": flow.task.get("kind"),
@@ -739,9 +548,7 @@ def status(flow, attention=None, *, settled=False):
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
         "quota": latest_quota(data.get("runs", [])),
-        "stopped": ("The saved baseline needs a new comparison" if action == "inspect" else
-                    "The saved baseline changed" if action and not data.get("approvals") else
-                    printable(stopped_reason(data, attention))),
+        "stopped": printable(resolved["stopped"]),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
         "needs_approval": waiting,
         "next": following,
@@ -790,37 +597,13 @@ def technical(flow):
     }
 
 
-# The owner may grant one more round only at a verified final-review stop.
-LIMIT_STOPS = ("Correction limit reached", "RED assertion was not demonstrated after", "Plan revision limit reached")
-BY_OWNER = "Interrupted by owner"  # the note of a Ctrl-C (main.py): the block says it in its own words
-NO_NEW_CORRECTION = "Going on from the checkpoint or a higher --max-calls gives no new correction."
-
-
-def one_line(text):
-    """Text from a model or a file on one printable line: no newline, no escape sequence."""
-    return " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
-
-
-def limit_stop(data):
-    """A task blocked at a correction or revision limit."""
-    return data.get("stage") == "BLOCKED" and (stopped_reason(data) or "").startswith(LIMIT_STOPS)
-
-
 def limit_next(flow):
     """Offer a single targeted correction only for a review of this verified candidate."""
-    data = flow.data
-    if (review := flow.review_at_limit()) and review["candidate"] == data.get("verified_candidate") == flow.candidate_hash():
-        return {"text": "Inspect the findings. At a terminal you can approve one extra correction and review.",
-                "commands": [command(flow, "diff"), command(flow, "resume"),
-                             command(flow, "close", "--delivered-by-hand"), command(flow, "cancel")]}
-    if data.get("edits") or data.get("exported_diff"):
-        look, what = command(flow, "diff"), "the findings and the candidate"
-    elif data.get("plan"):
-        look, what = command(flow, "show", "--plan"), "the plan"
-    else:
-        look, what = command(flow, "show"), "the task"
-    return {"text": f"Read {what}, then finish it yourself or give it up. {NO_NEW_CORRECTION}",
-            "commands": [look, command(flow, "close", "--delivered-by-hand"), command(flow, "cancel")]}
+    review = flow.review_at_limit()
+    on_verified = bool(review and review["candidate"] == flow.data.get("verified_candidate") == flow.candidate_hash())
+    return next_steps.limit_step(
+        flow.data, review_on_verified=on_verified, cmd=lambda *args, **kw: command(flow, *args, **kw),
+    )
 
 
 def mixed_round(flow, review):
@@ -875,8 +658,7 @@ def over_limit(flow, reason, total):
 
 def raise_limit(flow, stop):
     """The step for a used-up call limit. Only the owner raises it, so the command is typed, with a number."""
-    return {"text": stop.explanation(), "requires_limit": True,
-            "commands": [command(flow, "resume", "--auto", "--max-calls", "N")]}
+    return next_steps.raise_limit_step(stop, cmd=lambda *args, **kw: command(flow, *args, **kw))
 
 
 def budget_action(flow, reason, total):
@@ -912,24 +694,11 @@ def safe_text(flow):
 
 
 def stop_block(flow, info, setup=None):
-    """The last block of a stop: rows of (label, sentences, commands, tone). None unless the task is blocked,
-    failed, paused or waits for the owner. Use the action returned to the other clients."""
-    stage, waiting = info["stage"], None if setup else info.get("needs_approval")
-    if stage in {"COMPLETED", "CANCELLED"} or not (setup or stage in {"BLOCKED", "FAILED", "PAUSED"} or waiting):
-        return None
-    reason = setup[0] if setup else info["stopped"]  # setup: (reason, command) of a run that stopped for a consent
-    shown = one_line(reason) if reason else f"Waiting for your approval of the {waiting}"
-    if shown.startswith(BY_OWNER):
-        shown = "You interrupted the run; the checkpoint is saved"
-    following = ({"text": "Give this project your consent, then continue.",
-                  "commands": [f"{cli()} setup", one_line(setup[1])]} if setup else info["next"])
-    if stage == "PAUSED" and not setup and "status_version" not in info:
-        following = budget_action(flow, reason, info["model_calls"]["total"]) or following
-    text, commands = following["text"], step_commands(following)
-    first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
-    return [(first[0], [f"{info['id']} · {shown}"], [], first[1]),
-            ("SAFE", [safe_text(flow)], [], BOLD),
-            ("NEXT", [text], commands, BOLD_CYAN)]
+    """The last block of a stop: rows of (label, sentences, commands, tone)."""
+    return next_steps.build_stop_block(
+        info, safe=safe_text(flow), launcher=cli(), setup=setup,
+        budget_fallback=lambda reason, total: budget_action(flow, reason, total),
+    )
 
 
 def task_list(root, cfg, local):
