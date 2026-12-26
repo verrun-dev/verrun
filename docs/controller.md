@@ -153,8 +153,11 @@ lessons, a changed baseline or resuming a stopped task.
 Run `verrun run-all --dry-run` to see task order and dependencies. Add `--json` for one versioned,
 read-only document with `first_eligible_id`, each task's blocking dependencies, missing source
 prerequisites, `next_roles` and `role_blockers` (for example the security reviewer of a security task
-without Claude authorization or with an exhausted quota). `execution_ready` is true only when none of
-these or any other blocker applies; it grants no permission. Once model
+without Claude authorization or with an exhausted quota). Before initial scope approval,
+`role_blockers` includes missing Claude consent for later planned roles. `next_roles` still names
+only the next calls. The approval and preview use the same ordered plan from the guarded call
+budget module. A positive `execution_ready` describes the checks the preview can perform at that
+moment. The engine rechecks live permissions and limits before running. Once model
 roles and consent are configured, use `verrun run-all --isolated --priority P1`
 or omit the priority for all open tasks. Each successful task creates a local
 task branch. The source checkout stays in place. A completed dependency does

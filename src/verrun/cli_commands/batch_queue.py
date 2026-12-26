@@ -258,6 +258,23 @@ def _next_roles_for_stage(cfg: dict, pipeline_name: str, data: dict) -> list[str
                                   file_rules=cfg.get("file_rules"))
 
 
+def _consent_roles(cfg, pipeline_name, data, next_roles):
+    """Before initial scope approval the CLI checks Claude consent for the entire proposed plan."""
+    detail = data.get("refinement") or {}
+    if (data.get("stage") != "REFINED" or detail.get("outcome") != "ready"
+            or "baseline" in data.get("approvals", {})):
+        return next_roles
+    security, _, _ = _security_review_state(data)
+    planned = Rules.planned(SimpleNamespace(cfg=cfg, pipeline=pipeline_name))
+    steps = call_budget.planned_steps(
+        reviewers=model_roles.plan_review_roles(security) if planned else None,
+        tests=detail.get("test_files"),
+        implementer=model_roles.implementer(detail.get("implementation_files"), cfg.get("file_rules")),
+        security=security,
+    )
+    return list(dict.fromkeys(role for _, role in steps))
+
+
 def _role_providers(cfg: dict, pipeline_name: str, roles: list[str], data: dict) -> dict[str, str | None]:
     """Each role's provider as `Workflow.model_for` resolves it, or None when it cannot be resolved."""
     override = data.get("provider_override")
@@ -364,16 +381,17 @@ def _task_execution_blockers(
         blockers.append("pipeline_pinned")
 
     roles = _next_roles_for_stage(cfg, effective_pipe, data)
-    assignments = _role_providers(cfg, effective_pipe, roles, data)
+    checked_roles = _consent_roles(cfg, effective_pipe, data, roles)
+    assignments = _role_providers(cfg, effective_pipe, checked_roles, data)
     sub_ok, claude_ok = permissions(cfg, args) if "verrun" in cfg else (True, True)
     role_blockers = []
-    for role in roles:
+    for role in checked_roles:
         provider = assignments.get(role)
         reasons = []
         if provider is None:
             reasons.append("model_assignment_unknown")
         else:
-            if exhausted(quota_snapshot.get(provider), now_epoch):
+            if role in roles and exhausted(quota_snapshot.get(provider), now_epoch):
                 reasons.append("provider_quota_exhausted")
             if provider == "claude" and not claude_ok:
                 reasons.append("claude_authorization_required")

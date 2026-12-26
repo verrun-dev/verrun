@@ -92,3 +92,23 @@ class QueueReadinessTest(unittest.TestCase):
                 self.assertFalse(doc["execution_ready"])
                 self.assertEqual(doc["execution_blockers"], ["task_state_unavailable"])
                 self.assertFalse(doc["tasks"][0]["execution_ready"])
+
+    def test_standard_scope_checks_consent_for_later_roles_before_starting_the_planner(self):
+        from verrun.cli_commands.automatic_run import claude_unauthorized
+
+        self.cfg["pipelines"]["standard"]["assign"] = {}
+        for name, config in self.cfg["roles"].items():
+            if name != "documentation":
+                config.update(provider="codex", model="example")
+        detail = {"risk": "low", "outcome": "ready", "verification": "green",
+                  "test_files": [], "implementation_files": ["README.md"]}
+        doc = self.preview(stage="REFINED", refinement=detail)
+        flow = Workflow(self.root, self.cfg, self.task.copy(), core.State(self.state.directory, self.task),
+                        SimpleNamespace(claude=False), None)
+        self.assertEqual(claude_unauthorized(flow, flow.planned_calls()), ["documentation"])
+        self.assertEqual(doc["tasks"][0]["next_roles"], ["planner"])
+        self.assertFalse(doc["execution_ready"])
+        self.assertEqual(doc["tasks"][0]["role_blockers"],
+                         [{"role": "documentation", "reasons": ["claude_authorization_required"]}])
+        self.cfg["verrun"]["claude_authorized"] = True
+        self.assertTrue(self.preview(stage="REFINED", refinement=detail)["execution_ready"])

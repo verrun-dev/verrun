@@ -38,18 +38,26 @@ def call(flow, stage, role, model=None):
             "model": model["model"], "effort": effort_of(model), "purpose": PURPOSE.get(stage, stage)}
 
 
-def planned_calls(flow):
-    """The model calls from the scope approval to the final approval when nothing has to be done twice."""
+def planned_steps(*, reviewers, tests, implementer, security):
+    """One ordered list for both the approval prompt and its read-only consent check."""
     stages = []
-    if flow.planned():
+    if reviewers is not None:
         stages.append(("plan", "planner"))
-        stages += [("review", role) for role in flow.review_roles()]
-    if flow.task.get("test_files"):
+        stages.extend(("review", role) for role in reviewers)
+    if tests:
         stages.append(("tests", "test_writer"))
-    stages.append(("implement", flow.implementation_role()))
-    if flow.security_review():
+    stages.append(("implement", implementer))
+    if security:
         stages.append(("final-review", "security_reviewer"))
     stages.append(("final-review", "code_reviewer"))
+    return stages
+
+
+def planned_calls(flow):
+    """The model calls from the scope approval to the final approval when nothing has to be done twice."""
+    stages = planned_steps(reviewers=flow.review_roles() if flow.planned() else None,
+                           tests=flow.task.get("test_files"), implementer=flow.implementation_role(),
+                           security=flow.security_review())
     return [flow.call(stage, role) for stage, role in stages]
 
 
