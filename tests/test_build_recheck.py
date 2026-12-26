@@ -713,5 +713,147 @@ class EndToEndAndSimulationStopMatrixTest(unittest.TestCase):
             self.assertFalse(reloaded.auto_recheck_due(), "new baseline/refinement must never buy a second auto_recheck")
 
 
+class _SimulatedExit(BaseException):
+    """The process ends right after a state write: nothing after it in the same command runs."""
+
+
+class InterruptedRebuildTest(unittest.TestCase):
+    """CARBON-FUNN 2: a process exit between the writes of a failed automatic rebuild never loses --recheck.
+
+    Counterexample at 42afbbd: an exit right after the correction moved the task to IMPLEMENTATION left
+    auto_recheck pending without green_correction, and `resume --recheck` was refused with two builds made.
+    """
+
+    run_cli = EndToEndAndSimulationStopMatrixTest._run_cli
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, _, _ = _make_python_repo(Path(tmp.name))
+        self.providers = _SyntheticProviders(self.root, empty_corrections={1, 2})
+        self.quality = _SyntheticQuality([_unrelated_failed_build(), _unrelated_failed_build(), True])
+        self.assertEqual(self.run_cli(self.root, self.providers, self.quality, "refine", "F001")[0], 0)
+
+    def state(self):
+        return json.loads((self.root / ".verrun/local/F001/state.json").read_text(encoding="utf-8"))
+
+    def write_state(self, data):
+        (self.root / ".verrun/local/F001/state.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def cli(self, *argv):
+        return self.run_cli(self.root, self.providers, self.quality, *argv)
+
+    def run_with_exit(self, when):
+        """`run --auto --max-calls 5`, ending the process right after the first state move that matches `when`."""
+        original = State.move
+
+        def move(state, stage, note):
+            original(state, stage, note)
+            if when(state, stage):
+                raise _SimulatedExit()
+
+        with patch.object(State, "move", move):
+            with self.assertRaises(_SimulatedExit):
+                self.cli("run", "F001", "--auto", "--max-calls", "5")
+
+    def models(self):
+        return [stage for stage, _ in self.providers.calls]
+
+    def after_correction_of_failed_rebuild(self, state, stage):
+        return stage == "IMPLEMENTATION" and self.quality.green_runs == 2
+
+    def test_exit_after_the_correction_of_a_failed_rebuild_keeps_the_marker_and_the_explicit_recheck(self):
+        self.run_with_exit(self.after_correction_of_failed_rebuild)
+        saved = self.state()
+        self.assertEqual((saved["stage"], saved["auto_recheck"]["outcome"]), ("IMPLEMENTATION", "failed"),
+                         "the failed rebuild is saved in the same write as the correction")
+        self.assertEqual(saved["green_correction"]["candidate"], saved["auto_recheck"]["candidate"])
+        code, out, err, asked = self.cli("resume", "F001", "--recheck", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, final["stage"], asked), (0, "COMPLETED", []), out + err)
+        self.assertEqual(self.quality.green_runs, 3, "exactly one more build, asked for by the owner")
+        self.assertEqual(self.models(), ["refine", "tests", "implement", "correct", "final-review"])
+        self.assertEqual(final["model_calls"]["extra"], 1, "no call was bought")
+
+    def test_exit_after_the_correction_never_buys_a_second_automatic_rebuild(self):
+        self.run_with_exit(self.after_correction_of_failed_rebuild)
+        code, out, err, asked = self.cli("resume", "F001", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, asked, self.quality.green_runs), (app.STOPPED, [], 2), out + err)
+        self.assertEqual((final["stage"], final["auto_recheck"]["outcome"]), ("BLOCKED", "failed"))
+        self.assertTrue(final.get("green_correction"), "the owner can still ask for the build again")
+        self.assertEqual(final["model_calls"]["extra"], 1, "no call was bought")
+
+    def test_a_pending_rebuild_left_by_an_older_engine_is_settled_once_without_a_build_or_call(self):
+        self.cli("run", "F001", "--auto", "--max-calls", "5")  # ends BLOCKED after the failed rebuild
+        legacy = self.state()
+        corrections_before = legacy["corrections"]
+        legacy.update(stage="IMPLEMENTATION")
+        legacy.pop("resume_stage", None)
+        legacy.pop("green_correction")
+        legacy["auto_recheck"]["outcome"] = "pending"
+        self.write_state(legacy)
+        code, out, err, asked = self.cli("resume", "F001", "--recheck", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, final["stage"], asked), (0, "COMPLETED", []), out + err)
+        self.assertEqual(final["auto_recheck"]["outcome"], "failed")
+        self.assertEqual(self.quality.green_runs, 3)
+        self.assertEqual(self.models(), ["refine", "tests", "implement", "correct", "final-review"])
+        self.assertEqual(final["corrections"], corrections_before - 1, "the recheck gives back one correction")
+
+    def test_exit_before_the_automatic_rebuild_ran_builds_it_once_on_resume(self):
+        self.run_with_exit(lambda state, stage: stage == "GREEN_VERIFICATION" and self.quality.green_runs == 1
+                           and (state.data.get("auto_recheck") or {}).get("outcome") == "pending")
+        self.assertEqual(self.state()["auto_recheck"]["outcome"], "pending")
+        code, out, err, asked = self.cli("resume", "F001", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, asked, self.quality.green_runs), (app.STOPPED, [], 2), out + err)
+        self.assertEqual((final["stage"], final["auto_recheck"]["outcome"]), ("BLOCKED", "failed"))
+        code, out, err, _ = self.cli("resume", "F001", "--auto", "--max-calls", "5")
+        self.assertEqual((code, self.quality.green_runs), (app.STOPPED, 2), "never a second automatic rebuild")
+
+    def test_a_pending_rebuild_with_a_changed_candidate_is_marked_failed_and_refuses_recheck(self):
+        self.cli("run", "F001", "--auto", "--max-calls", "5")
+        legacy = self.state()
+        legacy.update(stage="IMPLEMENTATION")
+        legacy.pop("resume_stage", None)
+        legacy.pop("green_correction")
+        legacy["auto_recheck"]["outcome"] = "pending"
+        legacy["edits"]["src/calc.py"] += "# changed\n"
+        self.write_state(legacy)
+        code, out, err, asked = self.cli("resume", "F001", "--recheck", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, asked, self.quality.green_runs), (1, [], 2), out + err)
+        self.assertEqual(final["auto_recheck"]["outcome"], "failed")
+        self.assertNotIn("green_correction", final)
+
+    def test_exit_after_a_passed_automatic_rebuild_keeps_the_passed_note_and_runs_no_third_build(self):
+        self.quality = _SyntheticQuality([_unrelated_failed_build(), True])
+        self.run_with_exit(lambda state, stage: stage == "FINAL_REVIEW")
+        saved = self.state()
+        self.assertEqual(saved["stage"], "FINAL_REVIEW")
+        self.assertEqual(saved["auto_recheck"]["outcome"], "passed")
+        self.assertTrue(saved["auto_recheck"].get("note"))
+        code, out, err, asked = self.cli("resume", "F001", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, final["stage"], asked, self.quality.green_runs), (0, "COMPLETED", [], 2), out + err)
+        self.assertEqual(self.models(), ["refine", "tests", "implement", "correct", "final-review"])
+
+    def test_settling_rule_keeps_the_marker_only_for_a_pending_rebuild_at_implementation(self):
+        from verrun.workflow_steps import build_recheck as br
+        pending = {"candidate": "h1", "gate": "G", "first_failure": "F", "outcome": "pending", "artifact": "a.md"}
+        self.assertEqual(br.settle_interrupted(stage="IMPLEMENTATION", auto_recheck=pending),
+                         {"candidate": "h1", "gate": "G", "first_failure": "F"})
+        self.assertIsNotNone(br.settle_interrupted(stage="BLOCKED", resume_stage="IMPLEMENTATION",
+                                                   auto_recheck=pending))
+        for stage in ("GREEN_VERIFICATION", "FINAL_REVIEW", "COMPLETED"):
+            self.assertIsNone(br.settle_interrupted(stage=stage, auto_recheck=pending), stage)
+        self.assertIsNone(br.settle_interrupted(stage="IMPLEMENTATION", auto_recheck=pending,
+                                                green_correction={"candidate": "h1"}))
+        for done in ("failed", "passed"):
+            self.assertIsNone(br.settle_interrupted(stage="IMPLEMENTATION",
+                                                    auto_recheck={**pending, "outcome": done}))
+
+
 if __name__ == "__main__":
     unittest.main()

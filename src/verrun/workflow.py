@@ -511,6 +511,24 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         super().prepare(write=write)
         if write and self.data.get("refinement"):
             self.required_test_classes(self.data["refinement"])
+        if write:
+            self.settle_interrupted_rebuild()
+
+    def settle_interrupted_rebuild(self):
+        """An engine that stopped between saving the correction and marking its failed automatic rebuild left the
+        rebuild pending at IMPLEMENTATION without the marker for --recheck. Settle it as the uninterrupted run
+        would have: failed, with the marker when the candidate is still the one that was built. Nothing is built,
+        called or counted, and the one automatic rebuild stays used."""
+        settled = build_recheck.settle_interrupted(
+            stage=self.data.get("stage"), resume_stage=self.data.get("resume_stage"),
+            auto_recheck=self.data.get("auto_recheck"), green_correction=self.data.get("green_correction"))
+        if settled is None:
+            return
+        again = self.data["auto_recheck"]
+        again["outcome"] = "failed"
+        if settled["candidate"] == self.candidate_hash():
+            self.data["green_correction"] = settled
+        self.state.save()
 
     def scope_problem(self):
         if problem := super().scope_problem():
@@ -1618,10 +1636,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return True
 
     def correction(self, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
-                   owner_extra=False):
+                   owner_extra=False, recheck_marker=None):
         return corrections.correction(
             self, reason, tests=tests, failing=failing, source=source, review=review, failed=failed, item=item,
-            owner_extra=owner_extra,
+            owner_extra=owner_extra, recheck_marker=recheck_marker,
             test_writer_first=test_writer_first, implementation_findings=implementation_findings,
             failure_signature=failure_signature, redact_history=redact_history)
 

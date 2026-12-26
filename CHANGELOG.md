@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save the `--recheck` candidate marker and failed automatic rebuild outcome with the correction checkpoint, and settle any earlier interrupted rebuild on load without extra builds or model calls.
+
 - Let plan reviews, final reviews, the status view and `run-all --dry-run --json` use one rule for the reviewers of the next call, so a security reviewer without consent, quota or a known model is reported per role and never shown as ready.
 
 - Share batch queue selection between `verrun run-all` and a new read-only `verrun run-all --dry-run --json` preview that reports priority, blocking dependencies, unintegrated `requires_source` prerequisites, execution blockers and `first_eligible_id`.

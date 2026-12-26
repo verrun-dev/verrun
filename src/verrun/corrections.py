@@ -60,7 +60,7 @@ def new_test_syntax(flow, records):
 
 
 def correction(flow, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
-               owner_extra=False,
+               owner_extra=False, recheck_marker=None,
                test_writer_first, implementation_findings, failure_signature, redact_history):
     updated, flagged = flow.updated_paths(), bool(tests)
     pending_recheck = (
@@ -204,4 +204,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     if found is not None:
         role = flow.implementation_role()
         flow.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
+    if recheck_marker is not None:
+        # Saved with the move below: a process that ends right after it keeps --recheck for this candidate,
+        # and a failed automatic rebuild is recorded as failed, never left pending without its marker.
+        flow.data["green_correction"] = recheck_marker
+        if pending_recheck:
+            flow.data["auto_recheck"]["outcome"] = "failed"
     flow.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")

@@ -143,6 +143,27 @@ def is_pending_for(auto_recheck: object, candidate_hash: object) -> bool:
     return bool(expected is not None and isinstance(candidate_hash, str) and expected == candidate_hash)
 
 
+def settle_interrupted(
+    *,
+    stage: object,
+    resume_stage: object = None,
+    auto_recheck: object = None,
+    green_correction: object = None,
+) -> dict | None:
+    """The marker to restore when an automatic rebuild was left pending at IMPLEMENTATION, else None.
+
+    A pending rebuild belongs at GREEN_VERIFICATION, where a resume builds it again. At IMPLEMENTATION without
+    a marker it can only mean that the process ended after the correction was saved and before the rebuild was
+    marked failed. The caller marks it failed and keeps the returned marker only for the same candidate.
+    """
+    candidate = has_pending_candidate(auto_recheck)
+    if (candidate is None or effective_stage(stage, resume_stage) != "IMPLEMENTATION"
+            or marker_candidate(green_correction) is not None):
+        return None
+    return {"candidate": candidate, "gate": auto_recheck.get("gate"),
+            "first_failure": auto_recheck.get("first_failure")}
+
+
 def passed_note_text(*, gate: object, first_failure: object) -> str:
     """Raw wording for a passed automatic rebuild before credential redaction and length bounding."""
     gate_label = gate if isinstance(gate, str) and gate else "a check"
