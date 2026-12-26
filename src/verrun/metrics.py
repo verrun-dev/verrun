@@ -373,6 +373,8 @@ def chronological_runs(directory, *, read_result=read_state):
         if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
             continue
         record = read_result(path)
+        if isinstance(record, dict) and "artifact_directory" not in record:
+            record = {**record, "artifact_directory": folder.name}
         stat = path.stat()
         runs.append((call_time(record, stat.st_mtime), stat.st_mtime_ns, folder.name, record))
     return [record for _, _, _, record in sorted(runs)]

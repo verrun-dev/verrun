@@ -6,6 +6,7 @@ from .core import require, sha
 from .green_failures import failure_signature, own_assertions, syntax_failure
 from .quality import BUILD_SAID_CHARACTERS, BUILD_SAID_LINES, own_test
 from .rules import blocking_findings
+from .workflow_steps import build_recheck
 
 
 NO_CORRECTION = "no correction is left"
@@ -49,8 +50,9 @@ def review_corrections(flow):
 def new_test_syntax(flow, records):
     """A single failed GREEN check, before reports, on a candidate whose baseline built successfully."""
     record = syntax_failure(records, flow.task.get("verification"))
-    if (record is None or record.get("candidate") != flow.candidate_hash()
-            or (flow.data.get("auto_recheck") or {}).get("outcome") == "pending"):
+    if record is None or build_recheck.has_pending_candidate(flow.data.get("auto_recheck")) is not None:
+        return False
+    if record.get("candidate") != flow.candidate_hash():
         return False
     new = {path: flow.data["edits"][path] for path in flow.task.get("test_files", ())
            if flow.new_test(path) and path in flow.data["edits"]}
@@ -58,10 +60,18 @@ def new_test_syntax(flow, records):
 
 
 def correction(flow, reason, *, tests=False, failing=None, source=None, review=False, failed=None, item=None,
-               owner_extra=False,
+               owner_extra=False, recheck_marker=None,
                test_writer_first, implementation_findings, failure_signature, redact_history):
     updated, flagged = flow.updated_paths(), bool(tests)
-    if failed and not failing and not review and new_test_syntax(flow, failed):
+    pending_recheck = (
+        failed is not None
+        and not review
+        and build_recheck.has_pending_candidate(flow.data.get("auto_recheck")) is not None
+        and build_recheck.is_pending_for(flow.data.get("auto_recheck"), flow.candidate_hash())
+    )
+    if pending_recheck:
+        tests = False
+    elif failed and not failing and not review and new_test_syntax(flow, failed):
         tests = True
     if review and item is not None:
         blocking = blocking_findings(item)
@@ -93,7 +103,7 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         # Both writers and the final review(s) must fit before the task is moved: nothing starts otherwise.
         batch = 2 + (2 if flow.security_review() else 1)
         flow.keep_round(batch, found)
-    elif flow.call_limit is not None:
+    elif flow.call_limit is not None and not pending_recheck:
         # The writer (test writer or implementation writer) and the final review(s) that judge it must all fit.
         # The writer is counted without looking for a saved answer: its prompt is not built yet, as in the
         # mixed round above. A writer beyond the approved calls is checked too, so the stop is the limit and
@@ -194,4 +204,10 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     if found is not None:
         role = flow.implementation_role()
         flow.say_findings(found, f"{WRITERS[role]} corrects {{them}}", "correct", role)
+    if recheck_marker is not None:
+        # Saved with the move below: a process that ends right after it keeps --recheck for this candidate,
+        # and a failed automatic rebuild is recorded as failed, never left pending without its marker.
+        flow.data["green_correction"] = recheck_marker
+        if pending_recheck:
+            flow.data["auto_recheck"]["outcome"] = "failed"
     flow.state.move("IMPLEMENTATION", f"{'Review correction' if review else 'Correction'} {count}/{budget}")

@@ -17,6 +17,7 @@ Clients should check the version, ignore new optional fields and treat all retur
 {"jsonrpc":"2.0","id":2,"method":"status","params":{"task":"F001"}}
 {"jsonrpc":"2.0","id":3,"method":"events","params":{"task":"F001","cursor":0}}
 {"jsonrpc":"2.0","id":4,"method":"report","params":{"task":"F001"}}
+{"jsonrpc":"2.0","id":5,"method":"operator_status","params":{"task":"F001"}}
 ```
 
 - `list` returns `tasks` with id, saved stage, kind and priority.
@@ -32,6 +33,16 @@ Clients should check the version, ignore new optional fields and treat all retur
   minimum total and recommended action. A null count is unknown. A reservation can cover
   part of a round. Use `minimum_total` directly and never add `reserved` to it.
   A recommendation grants no permission to start a call or increase the limit.
+- `operator_status` returns a fixed, closed-vocabulary snapshot shared with the `operator_status`
+  object in `verrun status <ID> --json`: `schema_version` (`1`), `id`, `stage`, `activity`,
+  `reason_code`, `responsible` (`engine`, `owner`, `operator`, `none` or `unknown`),
+  `baseline_action` (`approve_baseline`, `refine`, `inspect` or `null`), and `model_calls`
+  (non-negative integer, or `null` when unknown). If a registered task's saved state is
+  unreadable, `operator_status` returns `stage: "unknown"`, `activity: "unknown"`,
+  `reason_code: "unavailable"`, `responsible: "unknown"`, `baseline_action: null`, and
+  `model_calls: null` without writing or creating files. No commands, project names, file paths,
+  raw notes, model identities or candidate hashes are included; the client pairs its own local
+  project label with `id`.
 - `events` uses the cursor below and returns only from, to and at for each transition.
 - `report` reads saved gate records without creating REPORT.md. It returns task, stage and gates
   with gate, passed, at and any recorded tests, failures, errors and skipped counts.
@@ -40,6 +51,60 @@ Clients should check the version, ignore new optional fields and treat all retur
 No method accepts a decision. Unknown methods return -32601. Invalid requests and unreadable task
 data return generic errors. No titles, commands, event notes, patches or approval details are included.
 This local protocol does not authenticate remote clients. Keep the process private to the checkout.
+
+### Closed-vocabulary operator status across two checkouts
+
+| Situation | Before (`status` alone) | With `operator_status` (CLI & read-only RPC) |
+| --- | --- | --- |
+| Active run (with in-flight unfinished call record) | Read-only `status` omitted `timing`, so a live `IMPLEMENTATION` looked identical to a killed run. | `activity: "working"`, `reason_code: "active_run"`, `responsible: "engine"`. |
+| Interrupted model call with unknown outcome (M6) | Read-only `status` showed `stop_code: "paused"` without `next_round`; CLI required matching English prose or missed non-interrupted `SIGKILL` stages. | `reason_code: "unknown_outcome"`, `responsible: "owner"` (until confirmed at an interactive terminal). |
+| Baseline drift (`approve_baseline`, `refine`, `inspect`) | `needs_approval` was `false` on `refine`/`inspect`, and `COMPLETED`/`CANCELLED` tasks kept old drift codes. | `reason_code: "baseline_changed"` with `baseline_action` in `approve_baseline` (`owner`), `refine` (`operator`) or `inspect` (`operator`); finished tasks report `completed`/`cancelled` (`none`). |
+
+Two separate checkouts (`alpha` and `beta`) can each hold `F001`. A local monitor pairs its own
+project label with `id` and maps closed-list codes to fixed ASCII labels within 38 columns:
+
+```text
+alpha   F001  running              3c
+beta    F001  refine baseline      0c
+```
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"schema_version":1,"id":"F001","stage":"IMPLEMENTATION","activity":"working","reason_code":"active_run","responsible":"engine","baseline_action":null,"model_calls":3}}
+{"jsonrpc":"2.0","id":5,"result":{"schema_version":1,"id":"F001","stage":"BACKLOG","activity":"idle","reason_code":"baseline_changed","responsible":"operator","baseline_action":"refine","model_calls":0}}
+```
+
+The same two tasks after an interruption (an unclarified interrupted model call in `alpha`, and a
+model call limit in `beta`):
+
+```text
+alpha   F001  confirm resume       4c
+beta    F001  owner call limit     8c
+```
+
+```json
+{"jsonrpc":"2.0","id":6,"result":{"schema_version":1,"id":"F001","stage":"PAUSED","activity":"paused","reason_code":"unknown_outcome","responsible":"owner","baseline_action":null,"model_calls":4}}
+{"jsonrpc":"2.0","id":6,"result":{"schema_version":1,"id":"F001","stage":"PAUSED","activity":"paused","reason_code":"call_limit","responsible":"owner","baseline_action":null,"model_calls":8}}
+```
+
+Responsibilities and terminal confirmation semantics:
+
+- `responsible: "engine"` (`active_run`): A live worker owns the task. Wait and start nothing.
+- `responsible: "owner"`: A person must decide. For `unknown_outcome`, the interrupted call counts
+  as used and only a person at an interactive terminal running `verrun resume <ID>` in that
+  checkout can confirm continuing under the existing budget (`--auto`, pipes and controller RPCs
+  cannot). For `approval`, `scope_extension`, `baseline_changed` with `approve_baseline`,
+  `extra_calls` and `call_limit`, the owner reviews the scope/plan/diff or enters a new call limit.
+  Missing or `false` `needs_approval` grants no permission.
+- `responsible: "operator"`: Stopped for reassessment (`baseline_changed` with `refine` or
+  `inspect`, `refinement_incomplete`, `replayed_answer`, `quota`, `correction_limit`, `plan_limit`,
+  `attention`, `blocked`, `failed`) or idle at a clean checkpoint (`ready`, `paused`). Inspect
+  status, events or evidence without starting unapproved model calls.
+- `responsible: "none"` (`completed`, `cancelled`): Terminal state; earlier stop text is inactive.
+- `responsible: "unknown"` (`unavailable`, `model_calls: null`): State could not be read; inspect
+  the checkout and never assume `0` calls.
+- Pressing `Enter` at any real terminal choice (`[y/N]` for approvals, extra calls, interruption
+  confirmation or setup save, or empty input at a call-limit prompt) always declines or pauses:
+  zero model calls start, saved consents and limits stay unchanged, and no retry is consumed.
 
 ## Follow a task
 
@@ -85,7 +150,11 @@ lessons, a changed baseline or resuming a stopped task.
 
 ## Offline batch checks
 
-Run `verrun run-all --dry-run` to see task order and dependencies. Once model
+Run `verrun run-all --dry-run` to see task order and dependencies. Add `--json` for one versioned,
+read-only document with `first_eligible_id`, each task's blocking dependencies, missing source
+prerequisites, `next_roles` and `role_blockers` (for example the security reviewer of a security task
+without Claude authorization or with an exhausted quota). `execution_ready` is true only when none of
+these or any other blocker applies; it grants no permission. Once model
 roles and consent are configured, use `verrun run-all --isolated --priority P1`
 or omit the priority for all open tasks. Each successful task creates a local
 task branch. The source checkout stays in place. A completed dependency does

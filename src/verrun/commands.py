@@ -201,7 +201,7 @@ def build_parser():
         sub.add_argument("--pipeline")
         if name in {"show", "report", "approve", "run", "resume", "refine"}:
             sub.add_argument("--verbose", action="store_true", help=technical)
-        if name in {"show", "diff", "report", "reverify"}:
+        if name in {"show", "diff", "report", "reverify", "run-all"}:
             sub.add_argument("--json", action="store_true", help=machine)
         if name == "reverify":
             sub.add_argument("--from-commit", required=True, metavar="SHA",

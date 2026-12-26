@@ -12,6 +12,7 @@ from . import views
 from .core import Blocked, State, VerrunError, json_sha, load_config, require, safe_path
 from .intake import load_tasks
 from .providers import redact
+from .task_views import operator_status
 
 REQUEST_LIMIT = 64 * 1024
 APPROVALS = {"REFINED": "baseline", "PLAN_APPROVAL_REQUIRED": "plan", "FINAL_APPROVAL_REQUIRED": "final"}
@@ -59,7 +60,13 @@ def selected(record, fields):
 
 class ReadOnlyController(_ProjectReader):
     """A separate protocol with no approval callback or route to a write operation."""
-    fields = {"list": set(), "status": {"task"}, "events": {"task", "cursor"}, "report": {"task"}}
+    fields = {
+        "list": set(),
+        "status": {"task"},
+        "operator_status": {"task"},
+        "events": {"task", "cursor"},
+        "report": {"task"},
+    }
 
     def call(self, method, params):
         require(method in self.fields and isinstance(params, dict) and set(params) <= self.fields[method],
@@ -74,6 +81,28 @@ class ReadOnlyController(_ProjectReader):
                 tasks.append({"id": item["id"], "stage": stage, "kind": item.get("kind"),
                               "priority": item.get("priority")})
             return {**version, "tasks": tasks}
+        if method == "operator_status":
+            key = params.get("task")
+            require(isinstance(key, str) and key, "A task ID is required")
+            cfg, local = self.project()
+            task = next((t for t in cfg["tasks"].values() if t["id"] == key), None)
+            require(task, "Unknown task")
+            task_dir = safe_path(local, key)
+            try:
+                state = State(task_dir, task)
+                info = self.status(self.make_flow(self.root, cfg, task, state))
+                return operator_status.operator_status_from_status(info)
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RecursionError,
+                VerrunError,
+                subprocess.SubprocessError,
+            ):
+                return operator_status.unavailable_operator_status(task["id"])
         cfg, task, state = self.task_state(params)
         if method == "events":
             page = event_page(state, params)
@@ -163,13 +192,16 @@ def serve(controller, source, output):
     """One JSON-RPC 2.0 request per line. Poll events with a cursor while a workflow is running."""
     while line := source.readline(REQUEST_LIMIT + 1):
         key = None
+        parsed = False
         try:
             if len(line) > REQUEST_LIMIT:
                 while line and not line.endswith("\n"):
                     line = source.readline(REQUEST_LIMIT + 1)
                 raise Blocked("Request too long")
             request = json.loads(line)
-            require(isinstance(request, dict) and request.get("jsonrpc") == "2.0"
+            parsed = True
+            require(isinstance(request, dict) and set(request) <= {"jsonrpc", "id", "method", "params"}
+                    and request.get("jsonrpc") == "2.0"
                     and type(request.get("id")) in {str, int} and isinstance(request.get("method"), str),
                     "A JSON-RPC 2.0 request with an ID is required")
             key = request["id"]
@@ -181,8 +213,9 @@ def serve(controller, source, output):
                 reply = {"result": result}
         except subprocess.SubprocessError:
             reply = {"error": {"code": -32603, "message": "Repository command failed"}}
-        except (ValueError, TypeError, KeyError, OSError, RecursionError, VerrunError) as error:
-            reply = {"error": {"code": -32700 if isinstance(error, json.JSONDecodeError) else -32602,
+        except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError, VerrunError) as error:
+            code = -32700 if not parsed and isinstance(error, json.JSONDecodeError) else -32602
+            reply = {"error": {"code": code,
                                "message": ("Invalid request or unreadable task" if isinstance(controller, ReadOnlyController)
                                            else redact(str(error))[:512])}}
         print(json.dumps({"jsonrpc": "2.0", "id": key, **reply}, ensure_ascii=True), file=output, flush=True)

@@ -7,6 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
+from .workflow_steps import build_recheck
 from .call_budget import PENDING_IMPLEMENTATION
 from .cli import cli
 from .core import Blocked, require, sha
@@ -292,17 +293,15 @@ def verify_green(flow):
         flow.state.move("FINAL_REVIEW", "Whitespace and every required check passed")
     else:
         flow.stop_when_the_source_fails(records)
-        flow.correction(flow.green_evidence(records), failing=flow.failed_tests(records), failed=records)
+        # Kept so that the same candidate can be built again without a model call, by the owner or, once
+        # in an automatic run, by the engine. The failed check and its first failing test go with it. The
+        # correction saves the marker, and a failed automatic rebuild, in the same write as its move.
+        marker = {"candidate": flow.candidate_hash(), **flow.first_build_failure(records)}
+        rebuild_failed = build_recheck.is_pending_for(flow.data.get("auto_recheck"), marker["candidate"])
+        flow.correction(flow.green_evidence(records), failing=flow.failed_tests(records), failed=records,
+                        recheck_marker=marker)
         if flow.data["stage"] == "TEST_IMPLEMENTATION":
             return  # tests_back kept the new tests, and only implementation corrections use --recheck
-        # Kept so that the same candidate can be built again without a model call, by the owner or, once
-        # in an automatic run, by the engine. The failed check and its first failing test go with it.
-        marker = {"candidate": flow.candidate_hash(), **flow.first_build_failure(records)}
-        flow.data["green_correction"] = marker
-        again = flow.data.get("auto_recheck")
-        if again and again.get("outcome") == "pending" and again["candidate"] == marker["candidate"]:
+        if rebuild_failed:
             # The automatic rebuild failed too: stop as an empty correction does, with the same message.
-            again["outcome"] = "failed"
-            flow.state.save()
-            raise Blocked(flow.empty_correction_stop(again["artifact"]))
-        flow.state.save()
+            raise Blocked(flow.empty_correction_stop(flow.data["auto_recheck"]["artifact"]))
