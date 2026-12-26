@@ -164,6 +164,7 @@ The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
 | See what is installed and what is missing | `verrun doctor` |
 | Diagnose a stopped task without changing it | `verrun report F001 --debug`, or add `--json` for a script. See [developing Verrun with Verrun](docs/DOGFOODING.md#diagnosing-a-stop). |
 | See what your tasks cost | `verrun report --stats`: calls, tokens and time over all tasks |
+| Run maintainer helpers outside the checkout (suite, JUnit status, worktrees, CI) | [Local developer tools](docs/local-dev-tools.md) (`~/git/verrun-tools`) |
 
 Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 

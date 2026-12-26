@@ -13,6 +13,10 @@ changed would then be the code that approves the change.
 
 ## Before a task
 
+Optional maintainer helpers (full suite, JUnit freshness, worktrees, CI for
+`HEAD`) live outside this checkout in `~/git/verrun-tools/`. See
+[local developer tools](local-dev-tools.md).
+
 ```sh
 command -v verrun                    # /opt/homebrew/bin/verrun, not a path into a checkout
 ls -l "$(command -v verrun)"         # a link into Homebrew's Cellar

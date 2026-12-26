@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Maintainer docs describe the external `verrun-tools` helpers (`vr-test`, `vr-test-status`, `vr-sync`, `vr-ci`) for the full suite, JUnit freshness, worktrees and CI without model calls.
+
+- A read-only `validate_prompt_guide.py` script compares the local prompt guide's documented limits and verification modes with current source, checks links and template syntax, and separates drift from manual review.
+
 - GREEN verifies Python test discovery per file on new and resumed builds and rejects unmapped JVM integration tests.
 
 - Approval checks now cover test evidence, baseline caching and state resets. Open tasks with earlier approvals need fresh approval.

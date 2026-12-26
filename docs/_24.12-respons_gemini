@@ -1,0 +1,182 @@
+Arkitektur- og fagfellevurdering av Verrun (668c847) – Svar 3 av 3
+
+(Merknad om inndeling: Først besvares spørsmålet ditt om verrun-tools.zip. Deretter følger resten av Svar 3 med Punkt F og Punkt I, de fem neste utviklingsoppgavene, gjenstående usikkerheter og de fem sluttsvarene. Punkt G — sammenligningen av de to refine-utkastene og den ferdig sammenslåtte refine.txt — ble levert i sin helhet i Svar 2 §4, og er her koblet direkte inn i arkitekturvalget og Leveranse 4 under Punkt I.)
+
+0. verrun-tools.zip – hva pakken inneholder og hvordan du bruker den
+
+Hva som kan leses direkte vs. utledes
+
+⚬ Bevist fra katalogmetadata (verrun-tools.zip): Fordi pakken ble lastet opp som .zip, eksponerer grensesnittet katalogstrukturen og eksakte filstørrelser (24 952 byte fordelt på 14 oppføringer), men ikke selve skriptteksten inni filene. Pakken består av README.md (2 166 B), fellesbiblioteket lib/common.sh (1 355 B), fire kjørbare CLI-verktøy under bin/ — vr-test (1 037 B), vr-test-status (5 436 B), vr-sync (2 547 B) og vr-ci (4 087 B) — samt en pakket agent-ferdighet skills/verrun-local-dev/SKILL.md (2 056 B).
+⚬ Utledet funksjon mot repoets kjente flaskehalser: Sammenholdt med Warp-fanen din (Develop Local Automation Tools for Verified Run), AGENTS.md, håndløkken (l2–l26) og driftsreglene i overlevering_fra_claude.md, dekker disse fire skriptene sannsynligvis de manuelle operatørstegene rundt selve motorutviklingen:
+  ⚬ vr-test og vr-test-status håndterer trolig oppstart og status-/XML-avlesning av den lokale testsuiten (unittest_junit.py --jobs 0), som tar rundt 10–12 minutter ved full kjøring og må kjøres kontrollert uten å blokkere arbeidsøkten.
+  ⚬ vr-sync håndterer trolig bygging, sjekksumkontroll og lokal aktivering/synkronisering av den installerte verrun-kontrolleren etter en ny commit, slik at DOGFOODING.md-kravet om skille mellom installert kontroller (engine_identity()) og arbeidstre opprettholdes.
+  ⚬ vr-ci leser trolig status fra GitHub Actions (fire matrisejobber på Linux/macOS) uten at du må vente synkront når macOS-runnere står i kø.
+  ⚬ lib/common.sh samler sannsynligvis felles vern som git -c core.fsmonitor=false (siden vanlig git henger i ~/git/verrun) og stioppslag.
+  ⚬ skills/verrun-local-dev/SKILL.md gir toppnivå-agentene dine (Codex og Claude Code) en fast oppskrift for å bruke vr-*-kommandoene fremfor å improvisere rå skjellkommandoer.
+
+Slik tar du dem i bruk i arbeidsflyten din
+
+1. Plasser verktøyene utenfor ~/git/verrun og legg bin/ på PATH: Pakk ut verrun-tools til f.eks. ~/.local/share/verrun-tools (ikke som usporede filer inne i ~/git/verrun, da delivery.readiness i src/verrun/main.py stanser --auto når arbeidstreet har usporede kildefiler). Kjør chmod +x ~/.local/share/verrun-tools/bin/vr-* og legg bin-mappen på PATH i ~/.zshrc.
+2. Koble SKILL.md inn i Codex og Claude Code: Kopier eller lenk mappen skills/verrun-local-dev inn i agentenes ferdighetsmapper (f.eks. ~/.codex/skills/verrun-local-dev for Codex/Astra og tilsvarende lokal ferdighets-/prosjektinstruks for Claude Code/Fable). Da følger Astra og Fable samme deterministiske test-, sync- og CI-rutine når de jobber i håndløkken.
+3. Skill mellom operatørløkken og Verruns interne modellkall: Verruns egne oppgaveroller (refiner, planner, test_writer, developer, code_reviewer) kjører nedlåst uten kommandotilgang (Do not run builds i src/verrun/prompts/rules.txt, og --tools Read,Grep,Glob / deny: ["command(*)"] målt i F001). Du bruker derfor vr-test → vr-test-status → vr-sync → vr-ci i Warp og i Codex/Claude-håndløkken når dere utvikler og oppgraderer selve Verrun-motoren mellom oppgaver — ikke inne i Verruns egne JSON-modellkall. (Hvis du vil at jeg skal finlese selve shell-koden i vr-* og SKILL.md for kanttilfeller, slipp de utpakkede filene rett inn i chatten.)
+
+1. Punkt F – Arkitekturvalg for 20, 50 og 100 produksjonsfiler
+
+De fem alternativene vurdert på like vilkår
+
+Tabellen nedenfor sammenligner de fem arkitekturretningene mot samme kravsett. Estimerte effekter på kallbruk, feilrate og skalering vil naturlig variere med språk, byggetid, filstørrelse og valgt modell.
+
+Kriterium	(1) Dagens flyt med hevede grenser	(2) Interne steg (bølger) med egen verifikasjon	(3) Motoren koordinerer avhengige deloppgaver (F001→F002)	(4) Mer selvstendig utvikleragent med deterministisk kontroll rundt	(5) Anbefalt hybrid: Kontraktslåst bølgemotor + isolert snapshot-diffing for skrivere
+Kjerneidé	Samme 7-kalls flyt, men heve 16→64, 24→120 hunks, 32→128 plan_files.	Én oppgave og én rammeplan delt i topologiske bølger (W1..Wk à 3–5 prod-filer) med lokal test/sjekk per bølge.	En dekomponeringsfase oppretter separate Verrun-oppgaver koblet med --requires-source i run-all.	Utvikleragenten får skrive- og byggetilgang i en sandkasse og itererer selv; motoren kontrollerer slutt-diff og kjører GREEN + review.	Én godkjent ramme + signaturlåst bølgeplan (W1..Wk à 3–5 filer). Skrivere redigerer kun work-kopien direkte (uten skall/nett); motoren trekker ut diff, håndhever scope og kjører kompilator-/bølgesjekk mellom bølgene.
+Pålitelighet ved 20 prod-filer	Lav. Feiler trolig på atomisk ankeravvisning (apply_edit_contract), kaskadefeil i GREEN (5 linjer logg) og tomt skriverforslag.	God, men beholder JSON-ankerfriksjon ({path, before, after}) og krever ny filomfangsflyt hvis refiner bommer før plan.	Middels–lav. run-all fletter ikke grener automatisk, og source_requirements feiler ved senere legitim endring i samme fellesfil.	Middels. Fjerner JSON-ankerfeil, men ett stort 20-fils agentløp går lett i tidsavbrudd (1800 s), mister test-før-kode-disiplin og stopper på JVM-sandkassesperrer.	Høy. Hver skriverøkt håndterer kun 3–5 filer med låste signaturer, uten JSON-escaping/ankerfeil og med tidlig kompilator-/enhetstestsjekk per bølge.
+Skalering til 50 og 100 filer	Bryter sammen på modellens utdata-vindu, ankerpresisjon og uleselig slutt-diff.	Mulig ved ~50 med bølgevis del-review, men tung ved 100 pga. én samlet tilstand og JSON-hunks.	Beste enhet for 50–100 filer hvis den kombineres med automatisk integrasjonsgren og revidert kildekrav.	Svak ved 50–100. Agenten mister kontekstoversikt i én lang sesjon, brenner uforutsigbar kvote og etterlater en uoverkommelig slutt-diff.	Skalerer til ~20–40 i én oppgave; ved 50–100 filer bør 2–4 slike bølgeoppgaver kjedes på én lokal integrasjonsgren så hver commit forblir menneskelig reviderbar.
+Feiloppdagelse og tillit	Svekkes. Én code_reviewer med maks 10 funn på 40–80 KB alfabetisk diff gir høy risiko for oversette krav.	Styrkes. Hver bølge får eget RED/kompilerings- og testbevis før neste lag bygges, pluss integrert GREEN til slutt.	Høy per deloppgave, men mangler en samlet slutt-integrasjonskontroll på tvers av alle deloppgavene.	Risiko for utvanning hvis samme agent både skriver/tilpasser logikk og feilsøker fritt før uavhengig kontroll, selv om etterfølgende GREEN + review fanger mye.	Høyest. Beholder kryss-leverandør-skille mellom test_writer og developer, lukker GREEN-kompileringsfellen per bølge, og krever AC-dekningstabell i slutt-review.
+Kvote- og tidsbruk	Få planlagte kall (7–8), men svært dyre enkeltsvar og kostbare full-svar-retries ved ankerfeil.	Moderat (~12–18 små, raske kall for 4 bølger); feil i bølge 3 krever ikke omskriving av bølge 1–2.	Høyest (4–5 oppgaver × 7+ kall = 28–40+ kall), fordi refine, plan og review gjentas for hver deloppgave.	Få Verrun-kall, men høy og skjult intern tokenbruk inne i CLI-agentens egen verktøyløkke.	Moderat og forutsigbar (~11–16 kall for 20 filer), med langt lavere utdata-tokens og færre Rejected-omkjøringer enn JSON-ankere.
+Eierbelastning	Lav ved start, men høy risiko for manuell overtakelse (41 % historisk) når korreksjonsgrensen nås.	Lav. Én samlet ramme-/bølgeplangodkjenning foran og én sluttgodkjenning til slutt.	Høy i dag (manuell fletting og flere godkjenninger), med mindre en ny kø-integrator bygges.	Lav underveis, men svært tung sluttgodkjenning av en stor monolittisk diff.	Lav. Én samlet godkjenning av spesifikasjon + bølgeplan ved start, og én strukturert sluttgodkjenning sortert per bølge og AC.
+Endrer faste rammer?	Nei.	Nei (beholder stdlib, CLI-agenter, skrivebeskyttet snapshot + JSON og eierporter).	Nei.	Ja: Bryter både skrivebeskyttet snapshot og ett JSON-svar, og flytter byggekjøring inn i agenten.	Fase A (Bølgemotor): Nei. Fase B (Snapshot-diff for skrivere): Ja, én avgrenset rammeendring (se kostnad under).
+
+Mitt valg: Alternativ 5, innført i to kontrollerte trinn (Fase A → Fase B)
+
+Jeg velger Alternativ 5 (Kontraktslåst bølgemotor + valgfri overgang fra JSON-strengankere til kontrollert snapshot-diffing for skrivere).
+
+Slik fungerer arkitekturen konkret:
+
+1. To-trinns omfangs- og kontraktslåsing før skriving: refiner utarbeider nummererte akseptansekriterier (AC1..ACn), risikonivå, verifikasjonsrute og kjerneomfang. planner utformer deretter en topologisk bølgeplan (waves: W1..Wk) (typisk 3–5 produksjonsfiler + tilhørende testfiler per bølge) med eksplisitte kryssfil-signaturer (modul, type/funksjon, parametre, returtype, feilkoder), og kan inkludere nødvendige nye interne hjelpe-/DTO-filer innenfor [classification]. Etter uavhengig planvurdering (architect + plan-tester) godkjenner eieren hele rammen og bølgeplanen samlet.
+2. Intern bølgeløkke med kompilator-/testport i motoren: For hver bølge Wi kjører motoren test_writer(Wi) → deterministisk syntaks-/kompileringssjekk (eller bølgens RED-selektor) → developer(Wi) → målrettet bølgesjekk (kompilering + berørte modulers enhetstester, med lokalt korreksjonsbudsjett på opptil 2 forsøk og direkte retur til test_writer ved test-kompileringsfeil). Bestått bølge lagres som verifisert bølgesjekkpunkt før W(i+1) starter på toppen av edits.
+3. Full integrert sluttport: Når siste bølge er grønn, kjører motoren full GREEN (inkludert derived-generatorer, openapi.verify, migrations.inspect, PostgreSQL-versjonsbevis, compare_baseline_inventory, class_evidence og negativ RED for alle RED-suiter), etterfulgt av uavhengig final-review der diffen presenteres bølge-for-bølge med tester foran produksjonskode og skjemakrav om AC-dekningstabell.
+4. Uttrykkelig anbefalt rammeendring (Fase B) og hva den koster:
+  ⚬ Hvilken ramme jeg anbefaler å endre for test_writer og developer: Rammen «Hver agent arbeider i en skrivebeskyttet kopi av kildekoden og returnerer ett JSON-svar». Behold skrivebeskyttet kopi + rent JSON-svar for alle lesende/dømmende roller (refiner, planner, orchestrator, architect, tester, code_reviewer, security_reviewer). Men la de to skriverrollene redigere filer direkte med sine innebygde filverktøy i den midlertidige work-kopien (work = run_dir / "snapshot" i Workflow.invoke) fortsatt helt uten skall-, bygge- eller nettverkstilgang, hvoretter Verrun leser ut diffen fra work i Python, avviser enhver endring utenfor allowed (tree_changes / manifest-sjekk), kjører eksakt samme only_adds_lines-, replaced_test-, OpenAPI- og hemmelighetskontroller i Rules.apply, og kun ber modellen returnere et minimalt JSON-svar (verdict, report, scope_request).
+  ⚬ Hva denne rammeendringen koster: (a) Du må oppdatere CLI-flaggene i src/verrun/provider_adapters/ (codex.py, claude.py, gemini.py, local.py) og tillatelsessjekken i src/verrun/core.py (CLI_INTERFACES) / Workflow.answer (require(tree_signature(work) == signature, ...)) for skriverkall, (b) providers.py og core.py ligger i GUARDED, så endringen utløser én ny policy_hash for åpne oppgaver, og (c) maskerte OpenAPI-omriss i make_model_snapshot må enten holdes på dagens ankerkontrakt eller kopieres uendret tilbake før diff-uttrekk når kontrakten ikke er i allowed. Derfor bør du bygge Fase A (Bølgemotoren innenfor dagens JSON-ramme) først, måle faktisk Rejected-rate på 10–20 filer, og aktivere Fase B dersom ankerfeil fortsatt koster mer enn ~10–15 % av skriverkallene.
+
+Det sterkeste argumentet mot mitt eget valg
+
+Det sterkeste motargumentet mot en kontraktslåst bølgemotor (Alternativ 5) er feil forplantet fra en tidlig bølge («kryssbølge-tilbakerulling») kombinert med økt kompleksitet i tilstandsmaskinen.
+
+I en 20-fils oppgave er ikke arkitekturforståelsen alltid komplett før koden møter kompilatoren i de øvre lagene: bølge W1 (entiteter og repositories) og W2 (domenetjenester) kan bestå alle sine lokale enhetstester, men når utvikleren i W3 (transaksjonskoordinering og REST-kontroller) eller full GREEN (Failsafe integrasjonstest med ekte database-tilbakerulling) kjører, viser det seg at W1-entiteten mangler en versjonskolonne for optimistisk låsing eller at en signatur i W2 må ta imot en ekstra kontekstparameter. Hvis bølgemotoren låser tidligere bølger skrivebeskyttet, står W3 fast; hvis motoren tillater at W3 åpner og endrer filer fra W1, ugyldiggjøres de lagrede bølgesjekkpunktene for W1 og W2. Du må da vedlikeholde en to-nivås tilstandsmaskin (oppgavenivå + bølgenivå med avhengig invalidering ved resume, SCOPE_REQUIRED og --from-commit) inne i en workflow.py som allerede er på ~151 KB — mens Alternativ 4 (én mer autonom agent i en isolert sandkasse med lokal kompilator) ville kunnet justere W1-filen og W3-filen i samme arbeidsøkt uten noen bølgetilstandsmaskin i Verrun. Grunnen til at Alternativ 5 likevel vinner for Verrun, er at Alternativ 4 ofrer nettopp det skarpeste sikkerhets- og test-før-kode-skillet (test_writer adskilt fra developer på ulike leverandører, og null prosjektkjøring utenfor Quality sin BuildPermit) som gjør Verrun verdt å bruke fremfor rå Claude Code eller Codex alene.
+
+2. Punkt I – Prioritert leveranseplan og repeterbart måleprogram
+
+2.1 Prioritert plan i små, verifiserbare leveranser
+
+Leveransene er ordnet slik at målegrunnlag og feilruting kommer før prompt- og skjemakontrakter, og slik at endringer i voktede filer (GUARDED og src/verrun/prompts/*.txt, som endrer policy_hash) samles bevisst i stedet for å ugyldiggjøre åpne oppgaver i hvert eneste steg. Tids- og effektanslag forutsetter dagens tre leverandør-CLI-er.
+
+Leveranse L1 – Frys referansefasit (Steg 0) og gjør Verruns egen suite grønn i macOS-sandkassen
+
+⚬ Mål: Etablere et uendret før-målepunkt på 1–20 filer og fjerne /tmp- og miljøblokkeringene (F1/F3) som hindrer ubetjent run-all --isolated når Verrun utvikler Verrun.
+⚬ Berørte filer: src/verrun/build_execution.py, src/verrun/check.py, src/verrun/workflow_verification.py, tests/test_git_environment.py, samt de identifiserte testfilene med direkte /tmp- eller rå pty.openpty()-bruk (tests/init_support.py, tests/test_quality_checks.py, tests/test_build_without_failed_test.py, tests/test_unittest_junit.py, tests/test_gradle_environment.py, tests/test_terminal_colour.py, tests/test_local_work.py, tests/test_presentation.py, tests/test_wordmark.py), pluss måleskript/fasit i build/.
+⚬ Risiko: Middels. build_execution.py inngår i guarded_sources() og endrer policy_hash én gang; sandkasseprofilen må ikke åpne /tmp eller PTY bredt, men bruke eksisterende TMPDIR og syntetiske TTY-strømmer.
+⚬ Ferdigkrav: Hele Verrun-suiten består med 0 feil og 0 skip både ordinært og inne i IsolatedExecution på macOS; basis-tabell for referanseoppgavene (1–3, 5, 10 og 20 filer) er lagret i build/ bundet til Git-SHA.
+⚬ Målt resultat som ville vise at den ikke virket: Én eller flere testfiler henger, skipper eller feiler fortsatt under sandbox-exec, eller ubetjent egenkjøring på en triviell 1-filsoppgave stopper på miljøfeil før forretningslogikk.
+⚬ Hvem bør gjøre den: Codex implementerer /tmp-hjelperen og testrettelsene via vr-test; Antigravity (Carbon) skriver referansefasiten før kjøring og kontrollerer at sandkasseprofilen ikke fikk utvidede OS-rettigheter.
+
+Leveranse L2 – Lukk GREEN-kompileringsfellen og skjerp GREEN-metodebeviset
+
+⚬ Mål: Hindre at syntaks- eller kompileringsfeil i nye/utvidede testfiler på GREEN-ruten låser developer i The writer proposed no file changes, og sikre at nye tester på GREEN alltid må registrere kjørt testmetode uavhengig av task["kind"].
+⚬ Berørte filer: src/verrun/workflow.py (Workflow.implement), src/verrun/corrections.py (correction), src/verrun/workflow_verification.py (tests_first_suite / kompileringsattribusjon), src/verrun/quality.py (needs_new_test_method, pluss kompilator-feilutdrag utover 5 linjer ved kompilasjonsstopp), src/verrun/rules.py (ast.parse-sjekk ved apply(tests=True) på .py-filer), samt nye tester i tests/.
+⚬ Risiko: Middels. quality.py og rules.py ligger i GUARDED (policy_hash oppdateres); feilattribusjon må kun rute til test_writer når kompilatorutskrift eller syntakssjekk entydig peker på en sti i test_files (eller developer eksplisitt dokumenterer kompileringsfeil i en navngitt test_files-sti), så reelle produksjonsfeil ikke skyves over på testskriveren.
+⚬ Ferdigkrav: Enhetstester med FakeProviders og et syntetisk flerfils GREEN-prosjekt viser at en ukompilerbar test i fil 2 av 4 rutes tilbake til test_writer uten bortkastet auto_recheck, og at en refactor eller improvement på green med ny testfil stoppes med MISSING_EVIDENCE dersom ingen ny testmetode faktisk kjørte.
+⚬ Målt resultat som ville vise at den ikke virket: writer_no_changes-stopp forekommer fortsatt ved test-kompileringsfeil på Nivå 2–3, eller legitime produksjonskompileringsfeil blir feilaktig sendt til test_writer.
+⚬ Hvem bør gjøre den: Claude Code (Fable) skriver de negative og positive enhetstestene først; Codex implementerer produksjonskoden; Antigravity (Carbon) kontrollerer grensetilfellene mot corrections.py.
+
+Leveranse L3 – Reparer informasjonsoverleveringene og deterministisk plansjekk (uten å røre vaktfiler)
+
+⚬ Mål: Eliminere unødig gjenoppdagelse og tapte føringer mellom refine → plan → review/rereview → tests → implement → final-review i uvoktet kontrollerkode.
+⚬ Berørte filer: src/verrun/workflow_context.py (USER_STAGES, separat visning av read_only, writable_tests, writable_implementation og risk, samt plan_files_context til planvurderere), src/verrun/workflow_plan.py (require_plan_in_scope kjører tekstsjekk også når declared finnes), src/verrun/workflow_reviews.py (PLAN_NOTES nektes å overstyre kryssfil-signaturer; ikke-motstridende runde-1-notater og teststrategi bevares over rereview), src/verrun/workflow.py (kompakt, strukturert oppsummering fra skriver/korreksjon med funn-ID→fil sendes videre; can_extend_review kobles til finding_registry i stedet for 2 048-byte tekstkutt i history_summary), src/verrun/writer_locations.py (skaler kartgrense med filantall), og tests/write_golden_prompts.py + nye enhetstester.
+⚬ Risiko: Lav–middels. Ingen filer i GUARDED endres (hvis nye overskrifter holdes som kontekstnøkler i workflow_context.py inntil L4), men golden-prompt-testene må oppdateres og kontrolleres nøye.
+⚬ Ferdigkrav: Hel suite grønn; enhetstester beviser at (a) runde-1-notater og tester-strategi overlever en runde-2 rereview, (b) developer og test_writer mottar scope_users, (c) vurderere ser skillet mellom lesestier og skrivbare stier, og (d) en plantekst som nevner en ugodkjent ny fil stanses lokalt selv når plan_files utelater den.
+⚬ Målt resultat som ville vise at den ikke virket: Økt planrevisjonsrate, flere stop_outside_scope-stopp fra vurderere som legger lesestier i edits, eller høyere tenketoken-/tidsbruk hos test_writer og developer på samme oppgave.
+⚬ Hvem bør gjøre den: Codex implementerer i workflow_*.py; Antigravity (Carbon) reviderer diffen mot overleveringstabellen fra Svar 2 Punkt D.
+
+Leveranse L4 – Samlet prompt- og rollekontraktpakke (inkl. sammenslått refine.txt fra Punkt G)
+
+⚬ Mål: Fjerne alle dokumenterte selvmotsigelser mellom rolledokumenter, rutemaler og policyer i én samlet policy_hash-oppdatering.
+⚬ Berørte filer: src/verrun/prompts/refine.txt (den sammenslåtte versjonen fra Svar 2 §4.3), src/verrun/prompts/planning.txt (krav om eksplisitte kryssfil-signaturer og topologisk rekkefølge, fjern taket på 2 kanttilfeller), src/verrun/prompts/plan-files.txt (bruk SCOPE_REQUIRED ved manglende scope fremfor ulovlig plan_files), src/verrun/prompts/plan-review-notes.txt (4 tydelige avsnitt; kun fillokale notater, kryssfil-kontraktsendring er blocking), src/verrun/defaults/agents/plan-tester.md (ny, for [roles.tester]), src/verrun/defaults/agents/documentation.md (ny, for [roles.documentation]), oppdatert refiner.md, orchestrator.md, tester.md, developer.md, reviewer.md, rute-tilpasset src/verrun/defaults/policies/quality.md injisert i relevante steg, samt src/verrun/defaults/verrun.toml og tests/golden/prompts/*.txt.
+⚬ Risiko: Middels. Alle prompts/*.txt, defaults/agents/*.md, defaults/policies/*.md og defaults/verrun.toml inngår i policy_hash, så eksisterende åpne oppgaver må godkjennes på nytt med --baseline. Merk at defaults/ ikke kan endres av en Verrun-skriver (AGENTS.md), så leveransen gjøres i håndløkken.
+⚬ Ferdigkrav: Hel suite og tests/test_prompts.py grønn; ny kjøring av Steg 0-fasiten (fra L1) viser 0 formatstopp i refine, korrekt rutevalg (green → preserve → red), og låste metodesignaturer i genererte planer på Nivå 2–3.
+⚬ Målt resultat som ville vise at den ikke virket: Flere refine-avvisninger, dårligere fildekning mot den håndskrevne fasiten fra L1, eller signatursprik mellom test_writer og developer på GREEN-oppgaver.
+⚬ Hvem bør gjøre den: Claude Code (Fable) skriver prompt- og rolledokumentene; Codex oppdaterer verrun.toml, kjører tests/write_golden_prompts.py og testsuiten; Antigravity (Carbon) kontrollerer golden-diffene regel for regel.
+
+Leveranse L5 – Bølgesortert slutt-diff og maskinelt håndhevet AC-dekningstabell i final-review
+
+⚬ Mål: Forhindre at sluttvurdereren godkjenner en stor endring på 10–20+ filer der deler av bestillingen mangler.
+⚬ Berørte filer: src/verrun/workflow.py (diff_text, quality_summary, schema_for, check_delivery), src/verrun/rules.py (validering av criteria_coverage mot AC1..ACn parset fra SPEC.md), src/verrun/prompts/final-review-notes.txt, og tests/ (inkl. syntetisk 20-fils kandidat og mutasjonstest med manglende AC).
+⚬ Risiko: Lav–middels. Hvis en eldre eller importert SPEC.md ikke har nummererte AC1..ACn, må parseren falle rent tilbake til ordinær review uten å krasje.
+⚬ Ferdigkrav: Candidate diff innledes av en kompakt filtabell (sti, kategori, +linjer/-linjer, bølge/modul) og grupperer testfiler rett foran tilhørende produksjonsfiler, etterfulgt av en avsluttende oppdragspåminnelse nederst; når SPEC.md har AC1..ACn, nekter motoren APPROVED dersom criteria_coverage mangler et AC eller markerer et AC som unverified uten blokkerende funn.
+⚬ Målt resultat som ville vise at den ikke virket: Innsådd mutasjon der ett av åtte akseptansekriterier fjernes fra en 10–20-fils kandidat, slipper fortsatt gjennom final-review med APPROVED.
+⚬ Hvem bør gjøre den: Codex implementerer diff-gruppering og criteria_coverage-validering; Claude Code (Fable) skriver promptteksten og mutasjonstestene; Antigravity (Carbon) verifiserer mot 20-fils syntetisk kandidat.
+
+Leveranse L6 – Kontraktslåst Bølgemotor (del 1: rammeheving + validert waves-skjema i planen)
+
+⚬ Mål: Heve oppgaverammens tak til å romme 20–40 produksjonsfiler med tester, samtidig som enhver oppgave over 6 skrivbare filer må deles i verifiserbare bølger (W1..Wk) med låst per-bølge-budsjett.
+⚬ Berørte filer: src/verrun/intake.py (validate_refinement, validate_plan_files, ny validate_waves, utskilt auto-CHANGELOG.md, MAX_TEST_UPDATES = 16, oppgaveramme MAX_SCOPE_FILES = 40, MAX_PLAN_FILES = 96, per-bølge-tak MAX_WAVE_IMPL_FILES = 6 og MAX_EDIT_HUNKS = 24), src/verrun/rules.py (EDITS_MAX = 32), src/verrun/scope_requests.py, src/verrun/workflow_plan.py, src/verrun/prompts/refine.txt (oppdater At most 16 entries-testen i tests/test_intake.py bevisst når taket parametriseres), src/verrun/prompts/planning.txt og tests/.
+⚬ Risiko: Middels–høy (voktede kjernefiler). Må sikre 100 % bakoverkompatibilitet for små oppgaver (≤6 filer kjører som én implisitt bølge W1 uten ekstra seremoni).
+⚬ Ferdigkrav: validate_waves avviser deterministisk enhver plan der (a) unionen av bølger ikke dekker plan_files, (b) en bølge overskrider 6 produksjonsfiler, (c) et AC ikke er tildelt minst én bølge, eller (d) en fil opprettes etter bølgen som importerer den.
+⚬ Målt resultat som ville vise at den ikke virket: planner bruker >2 revisjoner på å produsere en gyldig waves-struktur på Nivå 3–4, eller små oppgaver på 1–3 filer bruker flere modellkall enn før.
+⚬ Hvem bør gjøre den: Claude Code (Fable) skriver designspesifikasjonen og kontrakttestene for validate_waves; Codex implementerer; Antigravity (Carbon) kontrollerer invariantsjekkene.
+
+Leveranse L7 – Kontraktslåst Bølgemotor (del 2: stegvis kjøring, bølge-verifikasjon og sjekkpunkt-gjenopptak)
+
+⚬ Mål: Kjøre test_writer(Wi) → RED / compile-check(Wi) → developer(Wi) → wave-check(Wi) per bølge med lagrede sjekkpunkter, fler-suite RED på tvers av moduler, og full integrert GREEN + final-review til slutt.
+⚬ Berørte filer: src/verrun/workflow.py (uttrekk til ny src/verrun/workflow_waves.py så workflow.py krymper fremfor å vokse!), src/verrun/workflow_verification.py, src/verrun/quality.py (støtte for én RED-selektor per bølge/modul og samlet negativ RED ved slutt-GREEN), src/verrun/call_budget.py, src/verrun/main.py (Auto.budget skalert med antall bølger) og src/verrun/views.py (fremdriftsvisning Wave k/N).
+⚬ Risiko: Høyest i planen. Krever vanntett håndtering av resume midt i bølge k og kryssbølge-korreksjon (dersom bølge k må korrigere en fil fra bølge j < k, re-verifiseres fra j uten å miste arbeidet i 1..j-1).
+⚬ Ferdigkrav: Full ende-til-ende-test med FakeProviders for 4 bølger (22 produksjonsfiler + 10 testfiler), inkludert simulert avbrudd/gjenopptak i bølge 3 og kryssbølge-retting, samt bestått ekte kjøring på Nivå 3 (10 filer) og Nivå 4 (20 filer).
+⚬ Målt resultat som ville vise at den ikke virket: Nivå 3 (10 filer) og Nivå 4 (20 filer) ligger under måleterskelen (se §2.2), eller kryssbølge-feil fører til korrupte edits ved resume.
+⚬ Hvem bør gjøre den: Codex bygger workflow_waves.py og budsjettskaleringen; Claude Code (Fable) skriver avbrudds-, gjenopptaks- og tilbakerullingstestene; Antigravity (Carbon) reviderer tilstandsovergangene og policy_hash-bindingen.
+
+Leveranse L8 (Betinget Fase B) – Skrivbar work-kopi med diff-uttrekk for skrivere + skrivebeskyttet JDK i IsolatedExecution
+
+⚬ Mål: Fjerne restfriksjon fra JSON-strengankere (apply_edit_contract) for skrivere og fjerne java_versions-sperren for ubetjent JVM-batchkjøring.
+⚬ Berørte filer: src/verrun/provider_adapters/{codex,claude,gemini,local}.py, src/verrun/core.py, src/verrun/providers.py, src/verrun/workflow.py (answer / diff-uttrekk fra work), src/verrun/build_execution.py og src/verrun/quality.py (hvitelistet, skrivebeskyttet host-JDK og forhåndsfylt offline Maven/Gradle-cache i IsolatedExecution).
+⚬ Risiko: Middels–høy (sikkerhetsgrense i providers.py og build_execution.py). Agenten må fortsatt nektes skallkjøring og nettverk mot prosjektet, og enhver filendring i work utenfor allowed må avvises hardt før noe lagres.
+⚬ Ferdigkrav: Skriver-retries (Rejected) faller til nær null på 20-filsoppgaver, og en Spring Boot/Maven-oppgave med java = 21 og offline cache kan fullføre i run-all --isolated.
+⚬ Målt resultat som ville vise at den ikke virket: Ingen målbar nedgang i skriver-feilforsøk/tokenbruk sammenlignet med L7, eller et sikkerhetstest-forsøk på å skrive utenfor allowed / følge symlink i work fanges ikke opp.
+⚬ Hvem bør gjøre den: Claude Code (Opus/Fable) gjør sikkerhetsdesign og angrepstester på sandkassen; Codex implementerer adapterne; Antigravity (Carbon) ettergår prosess- og filisolasjon.
+
+2.2 Repeterbart måleprogram (1–3, 5, 10 og 20+ filer) og terskel for måloppnåelse
+
+For å unngå at tall fra ulike motorversjoner, tilfeldig cache og håndhjelp blandes slik det skjedde i de 96/111 historiske oppgavene, bør måleprogrammet kjøres fra faste, frosne start-commits i to kodebaser (Verrun selv i Python og Spring Boot-piloten i Kotlin/Maven med Liquibase og PostgreSQL/Testcontainers) med fast modellprofil og report ID --json arkivert etter hver kjøring.
+
+Nivå	Produksjonsfiler (+ tester)	Oppgavesett (4 faste bestillinger × 2 repetisjoner = 8 kjøringer per nivå)	Hva nivået tester spesifikt
+Nivå 1	1–3 filer (+ 1–2 testfiler)	2 i Verrun (bug på RED, refactor på preserve), 2 i Spring Boot (bug på RED, liten feature på Fast).	At bølge- og promptendringene ikke gjør små hverdagssaker tregere, dyrere eller vanskeligere å få gjennom enn dagens ~67 % baseline.
+Nivå 2	5 filer (+ 2–4 testfiler)	2 i Verrun (uttrekk av hjelpemodul med nytt API som i F001, + CLI-forbedring), 2 i Spring Boot (nytt endepunkt gjennom eksisterende lag).	Overgangen mellom 1 bølge og 2 bølger, låste signaturkontrakter på GREEN, og bevaring av runde-1-notater.
+Nivå 3	10 filer (+ 5–7 testfiler)	2 i Verrun (uttrekk på tvers av workflow*.py + views.py), 2 i Spring Boot (1 ny domeneenhet med Liquibase, repository, service, kontroller, DTO-er og Failsafe-IT).	Dagens «dødssone» (0/8 historisk på 6–10 filer): 2–3 bølger, tidlig test-kompileringssjekk og Liquibase-/integrasjonsbevis.
+Nivå 4	20–24 filer (+ 10–14 testfiler)	2 i Spring Boot Kotlin: (a) Flermodul ordre/reservasjon/fakturautkast med OpenAPI, Liquibase i 2 moduler og rollback-IT; (b) tverrgående regelendring med >5 test_updates. 2 i Verrun: (c) preserve-uttrekk av beslutningsfunksjoner fra workflow.py/main.py til 6 nye + 15 eksisterende filer; (d) funksjonsutvidelse over kjerne + visning + docs.	Full 4–5-bølgers gjennomføring over dagens 16-fils-, 24-hunk-, 32-plan_files- og 5-test_updates-grenser, flermodul-RED og bølgesortert slutt-review.
+Kontrollsett (Feilfangst)	20–24 filer (4 mutasjonsprøver)	På ferdige Nivå 4-kandidater injiseres 4 kjente feil én om gangen: (1) ett utelatt akseptansekriterium (AC), (2) fjernet @Transactional så rollback glipper ved sen feil, (3) en svekket/alltid-sann assertion i ny test, (4) en uregistrert SQL-fil.	At motoren ikke har blitt bedre til å fullføre ved å bli dårligere til å oppdage feil.
+
+Konkret terskel for når 20-filsmålet er nådd
+
+20-filsmålet regnes som nådd først når alle fem krav holder samtidig på samme motor-SHA:
+
+1. Autonom fullføring på Nivå 4 (20–24 prod-filer): Minst 6 av 8 kjøringer (75 %) fullfører til verifisert lokal commit på verrun/ID med takeover = 0 og delivered_by_hand = null (kun ordinær startgodkjenning av ramme/bølgeplan og sluttgodkjenning).
+2. Progresjon på mellomtrinnene: Minst 7 av 8 på Nivå 1 (1–3 filer), minst 7 av 8 på Nivå 2 (5 filer) og minst 6 av 8 på Nivå 3 (10 filer) fullfører uten manuell koding.
+3. Uendret eller sterkere feilfangst: 4 av 4 mutasjonsprøver i kontrollsettet blir avvist av RED, GREEN eller final-review, med 0 skippede tester, 0 tapte baseline-testidentiteter og 0 falske grønne leveranser.
+4. Kvote- og tidsdisiplin: Median modellbruk på Nivå 4 er ≤ 24 modellkall (p90 ≤ 32 kall), og snittet av kontroller-avviste skriverforslag (Rejected) er ≤ 2 per kjøring.
+5. Reproduserbarhet på tvers av domener: Minst 3 av de fullførte Nivå 4-kjøringene er i Spring Boot/Kotlin og minst 3 i Verrun selv.
+
+3. De fem neste utviklingsoppgavene i rekkefølge
+
+1. Pakk ut verrun-tools, aktiver SKILL.md og bygg referansefasiten for Steg 0 (L1a): Sett opp vr-test, vr-test-status, vr-sync og vr-ci utenfor arbeidstreet, og la Carbon + Codex låse de faste testbestillingene (fra 2 til 22 produksjonsfiler) med håndskrevet fasit for forventet filomfang, verifikasjonsrute og akseptansekriterier før koden endres.
+2. Gjør Verruns egen suite grønn i macOS-sandkassen (L1b): Bytt ut hardkodet /tmp på de gjenstående stedene i build_execution.py, check.py og workflow_verification.py, rens test_git_environment.py og /tmp-/PTY-testene uten bruk av skip, og verifiser hele suiten i IsolatedExecution.
+3. Lukk GREEN-kompileringsfellen og testmetode-hullet (L2): Sørg for at syntaks- og kompileringsfeil i test_files på GREEN-ruten rutes direkte tilbake til test_writer fremfor å låse developer i tomt endringsforslag, og krev ny kjørt testmetode i needs_new_test_method også for ikke-feature-oppgaver på green som legger til nye tester.
+4. Lever overleveringsrettelsene og den samlede prompt-/rollekontraktpakken i én eneste policy_hash-oppdatering (L3 + L4): Skill lese- og skrivescope i workflow_context.py, gi scope_users og risk til skrivere/planlegger, bevar runde-1-notater, legg inn deterministisk plan_files-tekstsjekk i workflow_plan.py, bytt inn den sammenslåtte refine.txt fra Svar 2 §4.3, splitt plan-tester.md fra tester.md, rett plan-files.txt-motsigelsen, og krev eksplisitte kryssfil-signaturer i planning.txt.
+5. Bygg criteria_coverage-porten i final-review og første versjon av workflow_waves.py (L5 + L6/L7): Krev maskinell AC-kvittering og bølgesortert diff i sluttvurderingen først (slik at feilfangsten skjerpes før du åpner kranen), og bygg deretter waves-skjemaet i planen og den interne bølgeløkken for oppgaver over 6 filer.
+
+4. Hva jeg fortsatt er usikker på
+
+⚬ Eksakt stoppfordeling i råloggene for de 11–12 historiske oppgavene på ≥6 filer (Mistenkt vs. Målt): Eksportene dokumenterer at 0 av 11 oppgaver på 6–16 filer ble fullført, at bare 6 av 12 på ≥7 filer nådde en skriver, og at 3 av disse 6 stoppet med tomt skriverforslag, men rå state.json og */result.json for hver av de 11 oppgavene lå ikke i teksteksportene. Jeg kan derfor ikke tallfeste nøyaktig hvor mange av dem som traff GREEN-kompileringsfellen mot utdata-/ankeravvisning.
+⚬ Detaljene i modulene som kun var synlige som filnavn og størrelser i .zip-katalogen (Bevist katalog, Ulest kildetekst): Kjernefilene (workflow*.py, main.py, core.py, corrections.py, quality.py, rules.py, intake.py, scope_requests.py, prompts.py, writer_locations.py, scope_users.py, views.py, initialize.py, plugin_contract.py, proposal_runtime.py, technologies/*) er lest i fulltekst, men støttemoduler som provider_adapters/*.py, build_execution.py, migrations.py, openapi.py og targeted_green.py forelå kun i 481-filers ZIP-oversikten (og via funksjonskall/Fable-sitater). Spesielt bør flaggene i provider_adapters/claude.py og gemini.py sjekkes direkte for om --permission-mode plan-forvirringen vi så i F001 og F002 kan dempes uten å åpne skriveverktøy for leseroller.
+⚬ Empirisk smertegrense for final-review ved 40–80 KB diff: Selv med bølgesortert diff og obligatorisk criteria_coverage-tabell i JSON-skjemaet vet vi ikke før mutasjonsprøvene på Nivå 4 er kjørt om én code_reviewer-økt holder høy nok presisjon ved 20+ filer, eller om oppgaver over ~15–20 filer også bør ha en kort del-review per bølge pluss en tverrgående slutt-review.
+⚬ Frekvensen av kryssbølge-endringer i ekte Spring Boot- og Python-arbeid: Hvor ofte bølge W3 faktisk tvinger frem en signatur- eller skjemajustering i en allerede verifisert bølge W1 når planner først har låst signaturkontrakter, avgjør hvor mye tilbakestillingslogikk workflow_waves.py trenger i første versjon.
+
+5. Korte svar på de fem avsluttende spørsmålene
+
+⚬ Ville du fortsatt å investere i dagens Verrun?
+  Ja — forutsatt at du videreutvikler Verrun som en deterministisk verifikasjons-, kontrakts- og bølgeorkestrator rundt kodeagentene, og ikke bruker mer tid på å presse store flerfilsoppgaver gjennom ett enkelt monolittisk JSON-skriverkall.
+⚬ Er fundamentet godt nok?
+  Ja for kontroll- og beviskjernen, nei for utførelsesløkken på store oppgaver: Hash-bundne godkjenninger, rapportbasert RED/GREEN-bevis, baseline-inventarsjekk, beskyttelse av eksisterende testlinjer og isolerte teknologiforslag holder uvanlig høy kvalitet, mens én-skudds skriving i Workflow.implement og tapt kontekst mellom stegene er underdimensjonert for >5 filer.
+⚬ Hva er den største enkelthindringen?
+  At hele oppgavens kodeendring må produseres i ett enkelt, blindt skriverkall med eksakte JSON-tekstankere uten kompilator-/testtilbakemelding underveis og uten intern oppdeling i verifiserte bølger.
+⚬ Hva ville du gjort først i morgen?
+  Pakk ut og koble opp verrun-tools, frys de 8 referanseoppgavene med fasit (Steg 0), og lukk GREEN-kompileringsfellen + macOS-sandkassens /tmp-feil før du endrer en eneste filgrense.
+⚬ Hva ville du absolutt unngått?
+  Å bare skru opp tallkonstantene (16 → 50, 24 → 120, 32 → 128) i intake.py for å tvinge 20 filer gjennom dagens ett-kalls flyt — eller å slappe av på testinventar-, skip- og AC-kontrollene for å få gjennomføringsstatistikken til å se penere ut.

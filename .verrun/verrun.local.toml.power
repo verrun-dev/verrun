@@ -1,0 +1,69 @@
+# Personal Verrun settings for this machine. Gitignored.
+# Never store tokens, keys or account identifiers here.
+
+# Three providers, set 2026-12-19. Codex writes the specification, the plan, the production code and the
+# documents, Gemini writes the tests and reviews the plan, Claude reviews the plan and the result.
+# A Gemini model name carries its own level, so those roles name no effort.
+
+[roles.refiner]
+provider = "codex"
+model = "gpt-6.2-astra"
+effort = "high"
+
+[roles.planner]
+provider = "codex"
+model = "gpt-6.2-astra"
+effort = "xhigh"
+
+[roles.orchestrator]
+provider = "codex"
+model = "gpt-6.2-astra"
+effort = "high"
+
+[roles.developer]
+provider = "codex"
+model = "gpt-6.2-astra"
+effort = "high"
+
+[roles.documentation]
+provider = "codex"
+model = "gpt-6.2-astra"
+effort = "medium"
+
+[roles.test_writer]
+provider = "gemini"
+model = "gemini-4-carbon-high"
+
+[roles.tester]
+provider = "gemini"
+model = "gemini-4-carbon-high"
+
+[roles.architect]
+provider = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+
+[roles.security_reviewer]
+provider = "claude"
+model = "claude-opus-5-5"
+effort = "xhigh"
+
+[roles.code_reviewer]
+provider = "claude"
+model = "claude-opus-5-5"
+effort = "xhigh"
+
+# Writers and reviewers must come from different providers, and so must tests and production code.
+# This is part of what an approval is bound to: tasks approved under "session" are approved again.
+[pipelines.standard]
+independence = "provider"
+
+[pipelines.fast]
+independence = "provider"
+
+[verrun]
+claude_authorized = true
+subscription_confirmed = true
+
+[display]
+diff_viewer = "vscode"
