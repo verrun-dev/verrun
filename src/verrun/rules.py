@@ -1070,6 +1070,10 @@ class Rules:
         given_by_a_person()
         self.prepare()
         require(binding == self.approval_value(kind), "Approval subject changed during confirmation")
+        if kind == "baseline" and stage in {"BACKLOG", "REFINED"}:
+            # A task returned to BACKLOG by an older engine can still carry the previous plan's findings.
+            for key in state_reset.PRIOR_REVIEW_KEYS:
+                self.data.pop(key, None)
         self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
         if kind == "plan":
             self.state.move("TEST_IMPLEMENTATION", f"{by} approved the source and exact reviewed plan")

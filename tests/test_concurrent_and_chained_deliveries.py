@@ -38,10 +38,6 @@ def _isolated_env(home_dir):
     env["XDG_CONFIG_HOME"] = str(home_dir / ".config")
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_AUTHOR_NAME"] = "Owner"
-    env["GIT_AUTHOR_EMAIL"] = "owner@example.invalid"
-    env["GIT_COMMITTER_NAME"] = "Owner"
-    env["GIT_COMMITTER_EMAIL"] = "owner@example.invalid"
     return env
 
 
@@ -188,6 +184,9 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content)
         _git(root, self.env, "init", "-q", "-b", "main")
+        # Both fixture commands and the engine's own commit-tree run in this repository.
+        _git(root, self.env, "config", "--local", "user.name", "Owner")
+        _git(root, self.env, "config", "--local", "user.email", "owner@example.invalid")
         _git(root, self.env, "add", "-A")
         _git(root, self.env, "commit", "-qm", "baseline")
         return root

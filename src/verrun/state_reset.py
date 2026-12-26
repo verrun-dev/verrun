@@ -10,8 +10,11 @@ REFINEMENT_TASK_KEYS = (
     "red_marker", "red_suite", "red_selector_kind", "red", "test_updates",
 )
 
+# Older engines left these behind in BACKLOG until the next scope approval.
+PRIOR_REVIEW_KEYS = ("pending_implementation", "blocking_review", "review_snapshot", "finding_registry", "writer_reports")
+
 # Active planning, review, candidate and budget keys cleared on return to BACKLOG.
-# History keys (events, runs, interventions, autonomy, reused) stay intact.
+# auto_recheck records the task's one automatic rebuild across both refinement and baseline changes.
 REFINEMENT_DATA_KEYS = (
     "baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "plan_files",
     "plan_review_round", "rereview_earlier", "consolidation_from", "final_review",
@@ -19,9 +22,8 @@ REFINEMENT_DATA_KEYS = (
     "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
     "dropped_tests", "failures_seen", "red_tests", "set_aside", "learning_candidates",
     "correction_history", "before_updates", "updates_made", "red_test_text", "derived",
-    "pending_scope", "scope_extensions", "role_providers", "finding_registry", "writer_reports",
-    "auto_recheck", "test_failures", "pending_implementation", "blocking_review",
-    "review_snapshot", "refused_batch", "destructive_migration_approval", "model_calls",
+    "pending_scope", "scope_extensions", "role_providers", *PRIOR_REVIEW_KEYS,
+    "test_failures", "refused_batch", "destructive_migration_approval", "model_calls",
     "prior_model_runs", "extra_calls_by", "clarified_unfinished",
 )
 
@@ -32,9 +34,8 @@ NEW_BASELINE_DATA_KEYS = (
     "resume_stage", "role_providers", "correction_reason", "review_round", "red_feedback",
     "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
     "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
-    "red_test_text", "derived", "finding_registry", "writer_reports", "auto_recheck",
-    "test_failures", "pending_implementation", "blocking_review", "review_snapshot",
-    "refused_batch", "destructive_migration_approval",
+    "red_test_text", "derived", *PRIOR_REVIEW_KEYS, "test_failures", "refused_batch",
+    "destructive_migration_approval",
 )
 
 # Keys cleared when reverify builds a fresh GREEN + final-review attempt for a supplied commit.

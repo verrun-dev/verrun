@@ -33,7 +33,7 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
                 "verification": "green", "pipeline": "standard"}
         spec_dir = root / task["directory"]
         spec_dir.mkdir(parents=True, exist_ok=True)
-        (spec_dir / "spec.md").write_text("# F001\n\n## Problem\nTest\n")
+        (spec_dir / "SPEC.md").write_text("# F001\n\n## Problem\nTest\n")
         state = State(root / ".verrun/local/F001", task)
         state.save()
         flow = Workflow(root, cfg, task, state, None, None)
@@ -63,10 +63,11 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
         flow.require_refinement("spec changed")
         reloaded = State(root / ".verrun/local/F001", task)
         for key in ("finding_registry", "writer_reports", "plan_files", "plan_review_round",
-                    "security_final_review", "auto_recheck", "test_failures", "model_calls",
+                    "security_final_review", "test_failures", "model_calls",
                     "clarified_unfinished"):
             self.assertNotIn(key, reloaded.data, key)
         # History stays preserved.
+        self.assertEqual(reloaded.data["auto_recheck"], {"candidate": "old", "outcome": "pending"})
         self.assertTrue(len(reloaded.data["events"]) >= 2)
         self.assertEqual(reloaded.data["runs"], [{"stage": "plan", "verdict": "DELIVERED"}])
         # A new review round starts cleanly at round 1 with no stale blockers.
@@ -98,8 +99,9 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
         self.assertIn("refinement", base_copy)
         self.assertIn("events", base_copy)
         self.assertIn("scope_extensions", base_copy)
-        for key in ("plan", "plan_files", "finding_registry", "writer_reports", "security_final_review", "auto_recheck"):
+        for key in ("plan", "plan_files", "finding_registry", "writer_reports", "security_final_review"):
             self.assertNotIn(key, base_copy)
+        self.assertEqual(base_copy["auto_recheck"], data["auto_recheck"])
 
         rev_copy = deepcopy(data)
         state_reset.reset_for_reverify(rev_copy)
@@ -109,6 +111,88 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
         self.assertNotIn("final", rev_copy["approvals"])
         self.assertNotIn("security_final_review", rev_copy)
         self.assertNotIn("auto_recheck", rev_copy)
+
+    def ready_scope(self, flow):
+        fingerprint, manifest = read_manifest(flow.root, ["src/calc.py", "tests/test_calc.py"])
+        source = {"commit": "a" * 40, "fingerprint": fingerprint, "manifest": manifest, "untracked": []}
+        self.enterContext(patch.object(flow, "checked_source", return_value=source))
+        flow.prepare()
+        flow.state.move("REFINING", "Refine the new scope")
+        detail = {"outcome": "ready", "risk": "normal", "pipeline": "standard", "verification": "green",
+                  "test_files": ["tests/test_calc.py"], "implementation_files": ["src/calc.py"],
+                  "paths": [], "findings": []}
+        artifact = flow.artifact("refined.md", flow.spec_path.read_text())
+        flow.data["pending_refinement"] = {"artifact": artifact, "detail": detail}
+        flow.finish_refinement(flow.data["pending_refinement"])
+        return source
+
+    def test_legacy_backlog_discards_old_findings_only_when_new_scope_is_approved(self):
+        root, cfg, task, old = self.make_flow()
+        leftovers = {
+            call_budget.PENDING_IMPLEMENTATION: True, "blocking_review": {"at_limit": True},
+            "review_snapshot": {"candidate": "old"}, "writer_reports": {"implement": {"summary": "old"}},
+            "finding_registry": {"plan": {"architect": {
+                "round": 1, "candidate": "old", "extensions": 0, "before": [],
+                "entries": [{"id": "AR-001", "role": "architect", "text": "Old blocker",
+                             "severity": "blocking", "first_round": 1, "last_round": 1, "status": "open"}],
+            }}},
+        }
+        old.data.update(leftovers)
+        old.data["events"].append({"from": "BLOCKED", "to": "BACKLOG", "note": "Specification changed"})
+        old.state.save()
+        flow = Workflow(root, cfg, task, State(old.state.directory, task), None, None)
+        self.ready_scope(flow)
+        self.assertFalse(flow.approve("baseline", lambda *_: False))
+        self.assertEqual(flow.review_round("review", "architect").open_ids, ["AR-001"])
+        self.assertTrue(flow.approve("baseline", lambda *_: True))
+        resumed = Workflow(root, cfg, task, State(old.state.directory, task), None, None)
+        self.assertTrue(resumed.has_approval("baseline"))
+        resumed.set_plan({"artifact": resumed.artifact("new-plan.md", "Plan")})
+        review = resumed.review_round("review", "architect")
+        self.assertEqual((review.number, review.open_ids), (1, []))
+        self.assertFalse(leftovers.keys() & resumed.data.keys())
+
+    def test_repeat_baseline_approval_during_review_keeps_the_current_plans_findings(self):
+        _, _, task, flow = self.make_flow()
+        self.ready_scope(flow)
+        self.assertTrue(flow.approve("baseline", lambda *_: True))
+        flow.set_plan({"artifact": flow.artifact("plan.md", "Active plan")})
+        flow.data["stage"] = "PLAN_REVIEW"
+        flow.review_round("review", "architect").accept({
+            "verdict": "CHANGES_REQUIRED", "findings": [{"severity": "blocking", "text": "Missing input check"}]})
+        self.assertTrue(flow.approve("baseline", lambda *_: True))
+        saved = State(flow.state.directory, task)
+        review = ReviewRound(saved.data, "plan", "architect", 2, "revised plan")
+        self.assertEqual(review.open_ids, ["AR-001"])
+
+    def test_automatic_recheck_is_used_once_across_baseline_and_refinement_changes(self):
+        for refine_again in (False, True):
+            with self.subTest(refine_again=refine_again):
+                root, cfg, task, flow = self.make_flow()
+                source = self.ready_scope(flow)
+                self.assertTrue(flow.approve("baseline", lambda *_: True))
+                edits = {"src/calc.py": "value = 42\n"}
+                flow.auto = True
+                flow.data.update(stage="IMPLEMENTATION", corrections=1, edits=edits)
+                flow.data["green_correction"] = {"candidate": flow.candidate_hash()}
+                self.assertTrue(flow.auto_recheck_due())
+                flow.auto_recheck("correct/report.md")
+                used = deepcopy(flow.data["auto_recheck"])
+                if refine_again:
+                    flow.require_refinement()
+                    self.ready_scope(flow)
+                else:
+                    flow.checked_source.return_value = {**source, "commit": "b" * 40}
+                    with self.assertRaisesRegex(Blocked, "drifted"):
+                        flow.prepare()
+                self.assertTrue(flow.approve("baseline", lambda *_: True))
+                resumed = Workflow(root, cfg, task, State(flow.state.directory, task), None, None)
+                resumed.auto = True
+                resumed.data.update(stage="IMPLEMENTATION", corrections=1, edits=edits)
+                resumed.data["green_correction"] = {"candidate": resumed.candidate_hash()}
+                self.assertIsNone(resumed.recheck_refusal(), "an explicit owner recheck remains possible")
+                self.assertFalse(resumed.auto_recheck_due(), "an automatic run has already used its one rebuild")
+                self.assertEqual(resumed.data["auto_recheck"], used)
 
     def test_legacy_state_json_without_new_keys_loads_cleanly(self):
         root, cfg, task, flow = self.make_flow()
@@ -138,7 +222,7 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
              patch.object(flow, "ready"), \
              patch.object(flow, "require_independent_provider"), \
              patch.object(flow, "binding", return_value={"baseline": "a" * 40}):
-            with self.assertRaises(OSError):
+            with self.assertRaisesRegex(OSError, "disk full"):
                 flow.invoke("plan", "planner")
             with patch("verrun.workflow.tempfile.mkdtemp", side_effect=OSError("no directory")):
                 with self.assertRaisesRegex(OSError, "no directory"):
