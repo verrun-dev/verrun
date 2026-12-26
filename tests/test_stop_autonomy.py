@@ -24,6 +24,60 @@ FIXED_NOW = 1_798_286_400  # 2026-12-26T12:00:00Z
 
 
 class StopAutonomyDecisionTest(unittest.TestCase):
+    def test_replay_cannot_discard_crashes_when_other_task_data_is_missing(self):
+        scenario = {
+            "name": "reset", "stop": Stop("BLOCKED", reason="codex: quota"),
+            "options": {"quota_state": "lifted", "calls_remaining_in_allowance": 1},
+        }
+        self.assertEqual(replay_scenarios([scenario])[0]["action"], "resume_after_quota")
+        for evidence in ({"crashes": [("implement-1", "implement")]},
+                         {"task_data": {"runs": [{"unfinished": True}]}}):
+            with self.subTest(evidence=evidence):
+                result, = replay_scenarios([{**scenario, **evidence}])
+                self.assertTrue(result["unknown_outcome"])
+                self.assertEqual(result["condition"], "unknown_outcome_requires_owner")
+                self.assertIsNone(result["action"])
+
+    def test_provider_timeout_requires_matching_provider_slot_and_failure(self):
+        reason = "CODEX/developer: timeout"
+        run = {"stage": "implement", "provider": "codex", "slot": "developer",
+               "failure_kind": "timeout", "failure": reason}
+
+        def origin(note, **changes):
+            return timeout_origin({"runs": [{**run, **changes}]}, stage="FAILED",
+                                  resume_stage="IMPLEMENTATION", reason=note,
+                                  providers=("codex", "gemini", "local"))
+
+        self.assertEqual(origin(reason), "provider")
+        self.assertEqual(origin("local: timeout", provider="local", failure="local: timeout"), "provider")
+        self.assertEqual(origin(reason, provider="gemini"), "unknown")
+        self.assertEqual(origin(reason, slot="architect"), "unknown")
+        self.assertEqual(origin(reason, failure="GEMINI/developer: timeout"), "unknown")
+        self.assertEqual(origin("Unrelated: " + reason), "unknown")
+        self.assertEqual(origin("Independent reviews failed: developer, tester: " + reason), "unknown")
+        self.assertEqual(timeout_origin({"runs": [run]}, stage="FAILED", resume_stage="IMPLEMENTATION",
+                                        reason=reason, unknown_outcome=True), "unknown")
+
+    def test_replay_rechecks_supplied_provider_hint_against_task_evidence(self):
+        scenario = {
+            "name": "conflicting", "stop": Stop("FAILED", "IMPLEMENTATION", "CODEX/developer: timeout",
+                                                failure_origin="provider"),
+            "task_data": {"runs": []}, "options": {"calls_remaining_in_allowance": 1},
+        }
+        result, = replay_scenarios([scenario])
+        self.assertEqual((result["failure_origin"], result["category"]), ("unknown", "owner_required"))
+
+    def test_parallel_review_timeout_needs_allowance_for_all_failed_reviewers(self):
+        stop = Stop("FAILED", "PLAN_REVIEW",
+                    "Independent reviews failed: architect, tester: CLAUDE/architect: timeout",
+                    failure_origin="provider")
+        for estimate in (None, 1, 2):
+            decision = continuation_decision(stop, calls_remaining_in_allowance=1, calls_needed=estimate)
+            self.assertEqual((decision.category, decision.action), ("owner_required", None))
+        self.assertEqual(continuation_decision(stop, calls_remaining_in_allowance=2).action,
+                         "retry_after_timeout")
+        self.assertIsNone(continuation_decision(stop, calls_remaining_in_allowance=2, calls_needed=3).action)
+
     def test_approvals_drift_scope_attention_limits_and_cancellations_always_require_owner(self):
         cases = (
             (Stop("FINAL_APPROVAL_REQUIRED", approval="final"), "approval_never_automated"),

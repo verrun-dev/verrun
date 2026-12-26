@@ -10,7 +10,7 @@ plain values for a test, and `views.StopFacts` reads the same ones from a saved 
 advice. A new stop reason is one branch in `after_stop`, its code in `stop_code` when clients should tell
 it apart, and its wording in `views.following`.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import shlex
 
 from ..core import INTERRUPTED
@@ -23,6 +23,7 @@ WRONG_LINES_END = " to ask the writer again."
 ASKS_ANEW = " Another correction from here would only repeat it. To ask the writer anew: "
 ASKS_ANEW_END = ". To change what is asked for, edit "
 UNKNOWN_OUTCOME_PREFIX = "An earlier model call was interrupted with unknown outcome:"
+REVIEW_FAILURE = "Independent reviews failed: "
 STAGE_CALLS = {
     "REFINING": ("refine",),
     "PLANNING": ("plan",),
@@ -208,6 +209,17 @@ def unclarified_unknown_outcome(data, *, crashes=(), reason=None):
     return False
 
 
+def _review_failures(reason):
+    """Read the failed slots and first error from workflow_reviews' shared-cause message."""
+    if not reason.startswith(REVIEW_FAILURE):
+        return (), reason
+    names, _, failure = reason[len(REVIEW_FAILURE):].partition(": ")
+    roles = names.split(", ")
+    if len(roles) < 2 or not all(role.isidentifier() for role in roles):
+        return (), ""
+    return roles, failure
+
+
 def timeout_origin(data, *, stage, resume_stage, reason, providers=(), check_names=(), unknown_outcome=False):
     """Classify a FAILED timeout stop as 'provider', 'build', or 'unknown' from structured facts only.
 
@@ -238,9 +250,18 @@ def timeout_origin(data, *, stage, resume_stage, reason, providers=(), check_nam
     provider = last.get("provider")
     if not isinstance(provider, str) or not provider or (providers and provider not in providers):
         return "unknown"
-    failure = last.get("failure")
-    if (not isinstance(failure, str) or not failure.endswith(": timeout")
-            or not (text == failure or text.endswith(": " + failure))):
+    roles, failure = _review_failures(text)
+    if not failure or failure != last.get("failure"):
+        return "unknown"
+    if roles and last["stage"] not in {"review", "rereview", "final-review"}:
+        return "unknown"
+    # The local adapter reports its own label. Other providers include the requested slot.
+    if provider == "local":
+        return "provider" if failure == "local: timeout" else "unknown"
+    source, _, slot = failure.removesuffix(": timeout").partition("/")
+    if source != provider.upper() or not slot.isidentifier() or last.get("slot", slot) != slot:
+        return "unknown"
+    if roles and roles[0] != slot:
         return "unknown"
     return "provider"
 
@@ -368,6 +389,11 @@ def continuation_decision(
             if stop.resume_stage in BUILD_STAGES or stop.failure_origin == "build":
                 return decide("owner_required", None, "build_timeout_requires_owner")
             if stop.failure_origin == "provider" and stop.resume_stage in MODEL_STAGES:
+                roles, message = _review_failures(stop.reason)
+                if not message:
+                    return decide("owner_required", None, "unidentified_timeout_requires_owner")
+                if roles and needed > 0:
+                    needed = max(needed, len(roles))
                 return retry("retry_after_timeout", "retry_timeout_with_preapproved_calls")
             return decide("owner_required", None, "unidentified_timeout_requires_owner")
         return decide("owner_required", None, "process_error_requires_owner")
@@ -387,22 +413,19 @@ def replay_scenarios(scenarios):
         stop = entry["stop"]
         options = dict(entry.get("options") or {})
         task_data = entry.get("task_data")
-        if task_data is not None:
+        if task_data is not None or entry.get("crashes"):
+            task_data = task_data or {}
             unknown = unclarified_unknown_outcome(
                 task_data, crashes=entry.get("crashes") or (), reason=stop.reason,
             ) or stop.unknown_outcome
-            origin = stop.failure_origin or timeout_origin(
+            origin = timeout_origin(
                 task_data, stage=stop.stage, resume_stage=stop.resume_stage, reason=stop.reason,
                 providers=entry.get("providers") or (), check_names=entry.get("check_names") or (),
                 unknown_outcome=unknown,
             )
-            stop = Stop(
-                stage=stop.stage, resume_stage=stop.resume_stage, reason=stop.reason,
-                task_id=stop.task_id, hand_delivered=stop.hand_delivered, drift=stop.drift,
-                pending_scope=stop.pending_scope, attention=stop.attention, limit=stop.limit,
-                budget=stop.budget, requires_limit=stop.requires_limit, approval=stop.approval,
-                failure_origin=origin, unknown_outcome=unknown,
-            )
+            if stop.failure_origin and stop.failure_origin != origin and origin != "build":
+                origin = "unknown"
+            stop = replace(stop, failure_origin=origin, unknown_outcome=unknown)
         quota_ctx = entry.get("quota_context")
         if quota_ctx is not None:
             label = (stop.reason or "").removesuffix(": quota")
