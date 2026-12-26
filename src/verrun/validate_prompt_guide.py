@@ -11,6 +11,8 @@ Exit 1 means drift, invalid input, or an automated check that could not complete
 Source is parsed with AST, never imported or executed. No commands, model calls,
 network requests, edits, or golden regeneration are performed.
 """
+from __future__ import annotations
+
 import argparse
 import ast
 from dataclasses import asdict, dataclass
@@ -18,7 +20,20 @@ import json
 from pathlib import Path
 import re
 from string import Template
+import sys
 from urllib.parse import unquote, urlsplit
+
+MINIMUM_PYTHON = (3, 11)
+
+
+def check_python_version(version_info=None):
+    """Return an error message when running on an unsupported Python version, else None."""
+    current = sys.version_info if version_info is None else version_info
+    if tuple(current[:2]) < MINIMUM_PYTHON:
+        return (f"validate_prompt_guide requires Python {MINIMUM_PYTHON[0]}.{MINIMUM_PYTHON[1]}+; "
+                f"found {current[0]}.{current[1]}.{current[2]}. "
+                "Use Homebrew Python (/opt/homebrew/bin/python3) or activate a Python 3.11+ environment.")
+    return None
 
 
 DEFAULT_GUIDE = ".verrun/local/PROMPT-ENGINEERING-GUIDE-RELIABLE-CODING-WORKFLOWS.md"
@@ -282,6 +297,9 @@ def validate(root, guide):
 
 
 def main(argv=None):
+    if message := check_python_version():
+        print(message, file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2],
                         help="Checkout to inspect; source files are never imported or executed.")
