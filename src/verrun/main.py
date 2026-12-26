@@ -29,7 +29,7 @@ from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .cli_commands import approval_rules, automatic_run, task_stops
+from .cli_commands import approval_rules, automatic_run, batch_queue, task_stops
 from .cli_commands.approval_rules import PERSON_RISKS, calls_ahead
 from .cli_commands.automatic_run import (AUTO_STOPS, AutomaticRun, SUBSCRIPTION_REASON, affirmative,
                                          can_confirm_interruption, claude_note, claude_reason,
@@ -1093,38 +1093,55 @@ def suggest_command(root, cfg, local, args, invocation, interactive):
 
 def run_all(root, cfg, local, args, typed):
     """Run eligible tasks in priority order, stopping at the first incomplete task."""
-    pending = sorted(((key, task) for key, task in cfg["tasks"].items()
-                      if not args.priority or task.get("priority", "P2") == args.priority),
-                     key=lambda pair: (pair[1].get("priority", "P2"), pair[0]))
-    stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
-              for key, task in cfg["tasks"].items()}
-    completed = {key for key, stage in stages.items() if stage == "COMPLETED"}
-    pending = [(key, task) for key, task in pending if stages[key] not in CLOSED]
-    if args.dry_run:
-        for key, task in pending:
-            stage = State(safe_path(local, task["id"]), task).data["stage"]
-            waiting = set(task.get("dependencies", [])) - completed
-            sources = task.get("requires_source", [])
-            progress.say(f"[VERRUN] Batch preview · {key} · {stage}"
-                         + (f" · waiting for {', '.join(sorted(waiting))}" if waiting else "")
-                         + (f" · requires source from {', '.join(sources)}" if sources else ""))
+    json_mode = bool(getattr(args, "json", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    require(not json_mode or dry_run, "run-all --json requires --dry-run")
+    pipeline = getattr(args, "pipeline", None)
+    if pipeline and "pipelines" in cfg and pipeline not in cfg["pipelines"]:
+        raise Blocked(f"Unknown pipeline: {pipeline}")
+    priority = getattr(args, "priority", None)
+    isolated = bool(getattr(args, "isolated", False))
+    tasks = cfg["tasks"]
+    if dry_run and json_mode:
+        emit(
+            batch_queue.inspect_queue(
+                root,
+                cfg,
+                local,
+                tasks=tasks,
+                priority=priority,
+                pipeline=pipeline,
+                isolated=isolated,
+                args=args,
+                state_reader=lambda item: State(safe_path(local, item["id"]), item),
+                unattended_available=bool(unattended_execution_available(isolated)),
+            )
+        )
         return 0
-    if pending and not unattended_execution_available(args.isolated):
-        progress.say(f"[VERRUN] Batch stopped at {pending[0][0]}. Unattended candidate checks require enforced "
+    stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
+              for key, task in tasks.items()}
+    pending, completed = batch_queue.select_pending(tasks, stages, priority=priority)
+    if dry_run:
+        for line in batch_queue.preview_lines(pending, stages, completed):
+            progress.say(line)
+        return 0
+    if pending and not unattended_execution_available(isolated):
+        first = batch_queue.first_eligible(pending, completed)
+        stop_key = first[0] if first is not None else pending[0][0]
+        progress.say(f"[VERRUN] Batch stopped at {stop_key}. Unattended candidate checks require enforced "
                      "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
         return STOPPED
     while pending:
-        eligible = next(((key, task) for key, task in pending
-                         if set(task.get("dependencies", [])) <= completed), None)
+        eligible = batch_queue.first_eligible(pending, completed)
         require(eligible is not None, "Batch has unmet dependencies")
         key, task = eligible
         pending.remove(eligible)
         progress.say(f"[VERRUN] Batch · {key}")
         flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
                  if getattr(args, opt.replace("-", "_"), False)]
-        if args.pipeline:
-            flags += ["--pipeline", args.pipeline]
-        if args.isolated:
+        if pipeline:
+            flags += ["--pipeline", pipeline]
+        if isolated:
             # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
             stage = State(safe_path(local, task["id"]), task).data["stage"]
             if stage in INTERRUPTED:
@@ -1188,6 +1205,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         parser.error("report takes a task ID, or --stats for the totals of all tasks, but not both")
     if args.command == "report" and args.last is not None and (not args.stats or args.last < 1):
         parser.error("--last N requires report --stats and a positive integer")
+    if args.command == "run-all" and args.json and not args.dry_run:
+        parser.error("run-all --json requires --dry-run")
     if getattr(args, "json", False):
         progress.style(False)
     direct = typed is None

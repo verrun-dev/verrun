@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share batch queue selection between `verrun run-all` and a new read-only `verrun run-all --dry-run --json` preview that reports priority, blocking dependencies, unintegrated `requires_source` prerequisites, execution blockers and `first_eligible_id`.
+
 - Add a closed-vocabulary `operator_status` view shared by `verrun status --json` and `verrun serve --stdio --read-only` to separate active runs, unknown-outcome interruptions, owner choices, baseline drift and unreadable state without prose parsing.
 
 - Extract pure build-recheck rules into `workflow_steps/build_recheck.py`, prevent stale candidate note attribution, and finish failed automatic rebuilds at the call limit without an extra budget prompt.
