@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a closed-vocabulary `operator_status` view shared by `verrun status --json` and `verrun serve --stdio --read-only` to separate active runs, unknown-outcome interruptions, owner choices, baseline drift and unreadable state without prose parsing.
+
 - Extract pure build-recheck rules into `workflow_steps/build_recheck.py`, prevent stale candidate note attribution, and finish failed automatic rebuilds at the call limit without an extra budget prompt.
 
 - Check both project settings files before saving consent or accepting more calls, and keep reviewer reservations intact when calls are instrumented.

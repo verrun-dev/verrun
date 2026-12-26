@@ -32,7 +32,8 @@ from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requ
 from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,
                               latest_gates, measured_candidate, note_lines, outcome, returned_text, review_lines,
                               source_changes, source_moved, test_update_lines)
-from .task_views import approvals, next_steps, stop_decisions
+from .stop_notes import stop_reason
+from .task_views import approvals, next_steps, operator_status, stop_decisions
 from .task_views.next_steps import AUTOMATIC, BY_OWNER, DRIFT, FRESH_ANSWER, LIMIT_STOPS, LIVE, NO_NEW_CORRECTION, is_drift, limit_stop, one_line, pending_approval, stopped_reason
 from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
                                         asks_again, quota_returned)
@@ -531,15 +532,46 @@ def status(flow, attention=None, *, settled=False):
             return flow.calls_made()
         return len(flow.data.get("runs", []))
 
+    active = timing["activity"] == "working" and data["stage"] not in {"COMPLETED", "CANCELLED"}
     next_round = next_round_budget(
         flow,
         stop_code=resolved["stop_code"],
         stopped=resolved["stopped"],
         used=_used_calls(flow),
-        active=timing["activity"] == "working",
+        active=active,
+    )
+    stopped_text = resolved["stopped"] or ""
+    replayed = (
+        bool(stop_decisions.replayed_answer(StopFacts(data, attention, flow=flow, approval=waiting, following=following)))
+        if data["stage"] == "BLOCKED"
+        else False
+    )
+    op_status = operator_status.derive_operator_status(
+        operator_status.OperatorFacts(
+            task_id=flow.task["id"],
+            stage=data["stage"],
+            activity=timing["activity"],
+            stop_code=resolved["stop_code"],
+            next_round_reason=next_round.reason,
+            needs_approval=waiting,
+            has_baseline_approval="baseline" in (data.get("approvals") or {}),
+            refinement_outcome=(data.get("refinement") or {}).get("outcome"),
+            baseline_action=(changes or {}).get("action") if isinstance(changes, dict) else None,
+            model_calls=len(data.get("runs", [])),
+            unknown_outcome=next_round.reason == "unknown_outcome",
+            quota_stop=data["stage"] == "BLOCKED" and stop_reason({"note": stopped_text}) == "quota",
+            replayed_answer=replayed,
+            extra_calls_waiting=(
+                next_round.reason == "extra_calls"
+                or waiting == "extra model calls"
+                or bool(budget_hint.EXTRA_CALLS.match(stopped_text))
+            ),
+            available=True,
+        )
     )
     return {
         "status_version": 1,
+        "operator_status": op_status,
         **({"baseline_changes": changes} if changes else {}),
         "stop_code": resolved["stop_code"],
         "next_round": next_round.to_dict(),
@@ -673,7 +705,7 @@ def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=F
         [{"stage": stage_name} for stage_name in _round_stages(flow, stage)]
     )
     unknown_outcome = False
-    if data.get("stage") in INTERRUPTED:
+    if not active and data.get("stage") not in {"COMPLETED", "CANCELLED"}:
         unknown_outcome = stop_decisions.unclarified_unknown_outcome(
             data, crashes=_crashes_for(flow), reason=stopped,
         )
