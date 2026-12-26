@@ -19,17 +19,13 @@ from .verification_coverage import INTEGRATION_PATTERN
 PYTHON_PROOF = "baseline-inventory/python-methods.json"
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
-INTEGRATION_STEM = re.compile(r"IT.+|.+IT|.+ITCase|.+IntegrationTests?")
 UNIT_STEM = re.compile(r"Test.+|.+Tests?|.+TestCase|.+Specs?")
 TEST_CLASS_NAME = re.compile(r"^(?:Test\w*|\w+Tests?|\w+Specs?)$")
 
 
 def is_integration_path(path):
-    """True for src/it or src/integrationTest sources and conventional IT*/*IT/*IntegrationTest files."""
-    if INTEGRATION_PATH.fullmatch(path):
-        return True
-    match = UNIT.fullmatch(path)
-    return bool(match and INTEGRATION_STEM.fullmatch(match[2]))
+    """Use the same source roots and IT naming rules as RED and coverage discovery."""
+    return bool((INTEGRATION_PATH.fullmatch(path) or UNIT.fullmatch(path)) and module_red.integration_test(path))
 
 
 def test_owner(path, text):
@@ -233,26 +229,19 @@ def _python_class_metadata(text):
             for node in tree.body if isinstance(node, ast.ClassDef)}
 
 
-def _dotted_owners_for_path(path, class_names=()):
-    """Possible dotted module/class owners for a Python file when XML omits .py origin."""
+def _dotted_modules_for_path(path):
+    """Possible dotted module names for a Python file when XML omits .py origin."""
     without_ext = path[:-3] if path.endswith(".py") else path
     parts = [part for part in without_ext.split("/") if part]
     if parts and parts[-1] == "__init__":
         parts = parts[:-1]
     if not parts:
         return set()
-    # Include the full path module and suffixes that strip leading src/ or top folder (never ambiguous bare stem alone).
+    # A runner started in a source root may omit the leading directory.
     modules = {".".join(parts)}
-    if parts[0] == "src" and len(parts) > 1:
-        modules.add(".".join(parts[1:]))
     if len(parts) > 1:
         modules.add(".".join(parts[1:]))
-    owners = set(modules)
-    for mod in modules:
-        for cls in class_names:
-            if cls:
-                owners.add(f"{mod}.{cls}")
-    return owners
+    return modules
 
 
 def _extract_python_proof(baseline, candidate):
@@ -263,7 +252,8 @@ def _extract_python_proof(baseline, candidate):
                 if count > 0 and method.owner.endswith(".py")}
 
     def dotted(groups):
-        return {(method.module, method.owner, method.method)
+        # Reports written in a module use names relative to that module's root.
+        return {(".".join(filter(None, (method.module.replace("/", "."), method.owner))), method.method)
                 for group in groups.values() for method, count in group.items()
                 if count > 0 and not method.owner.endswith(".py")}
 
@@ -280,17 +270,15 @@ def _extract_python_proof(baseline, candidate):
         "added_origin_hashes": sorted(json_sha(["py-method", p, m]) for p, m in add_o),
         "added_origin_path_hashes": sorted(json_sha(["py-path", p]) for p, _ in add_o),
         "current_origin_hashes": sorted(json_sha(["py-method", p, m]) for p, m in cur_o),
-        "added_dotted_owner_hashes": sorted(json_sha(["py-dotted-owner", o]) for _, o, _ in add_d),
-        "added_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in add_d),
-        "current_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for _, o, m in cur_d),
-        "has_dotted_owners": any("." in o for _, o, _ in old_d | cur_d),
-        "added_bare_method_hashes": sorted(json_sha(["py-bare-method", m]) for _, _, m in add_d),
+        "added_dotted_owner_hashes": sorted(json_sha(["py-dotted-owner", o]) for o in {o for o, _ in add_d}),
+        "added_dotted_method_hashes": sorted(json_sha(["py-dotted-method", o, m]) for o, m in add_d),
+        "has_dotted_owners": any("." in o for o, _ in old_d | cur_d),
+        "added_bare_method_hashes": sorted(json_sha(["py-bare-method", m]) for _, m in add_d),
     }
 
 
-def record_python_proof(evidence, baseline, candidate):
+def record_python_proof(evidence, proof):
     """Save hashed Python discovery evidence alongside the GREEN checkpoint."""
-    proof = _extract_python_proof(baseline, candidate)
     atomic_write(safe_path(evidence, PYTHON_PROOF), json.dumps(proof, sort_keys=True).encode())
 
 
@@ -313,7 +301,7 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
     added_dotted_methods = set(proof.get("added_dotted_method_hashes") or ())
     has_dotted_owners = bool(proof.get("has_dotted_owners"))
     added_bare_methods = set(proof.get("added_bare_method_hashes") or ())
-    seen_bare_methods = {}
+    seen_methods = {}
 
     # Collect imported base class names across edited files so pure local helper mixins are never flagged.
     imported_locals = set()
@@ -336,6 +324,9 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
             if new_decls:
                 cases = _python_testcase_classes(path, text, root=root, manifest=manifest, edits=edits)
                 meta = _python_class_metadata(text)
+                required_methods = [(owner, name) for owner, name in new_decls
+                                    if not owner or owner in cases
+                                    or (any(meta.get(owner, ())) and owner not in imported_locals)]
                 if has_origins:
                     for owner, name in new_decls:
                         is_standalone = owner == ""
@@ -346,57 +337,29 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                             require(json_sha(["py-method", path, method]) in added_hashes,
                                     f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
                     # Prevent sibling-file masking when a new test file declares tests under a base or test class.
-                    if json_sha(["py-path", path]) not in added_path_hashes:
-                        requires_file_run = any(
-                            owner == "" or owner in cases
-                            or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
-                            and owner not in imported_locals
-                            for owner, _ in new_decls
-                        )
-                        require(not requires_file_run,
-                                f"MISSING_EVIDENCE: GREEN did not confirm any executed new test in {path}. "
-                                "Check test discovery, base classes and runner patterns.")
+                    require(not required_methods or json_sha(["py-path", path]) in added_path_hashes,
+                            f"MISSING_EVIDENCE: GREEN did not confirm any executed new test in {path}. "
+                            "Check test discovery, base classes and runner patterns.")
                 else:
-                    # Dotted classname reports without an explicit file origin attribute:
-                    # still require matching module/class evidence per file instead of skipping silently.
-                    class_names = {owner for owner, _ in new_decls if owner}
-                    possible_owners = _dotted_owners_for_path(path, class_names)
-                    requires_file_run = any(
-                        owner == "" or owner in cases
-                        or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
-                        and owner not in imported_locals
-                        for owner, _ in new_decls
-                    )
-                    if requires_file_run:
+                    modules = _dotted_modules_for_path(path)
+                    for owner, name in required_methods:
+                        method = ".".join(filter(None, (owner, name)))
                         if has_dotted_owners:
-                            matched_owner = any(json_sha(["py-dotted-owner", o]) in added_dotted_owners
-                                                for o in possible_owners)
-                            require(matched_owner,
-                                    f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path} "
-                                    "(report lacks matching module or class proof).")
-                            for owner, name in new_decls:
-                                if owner == "" or owner in cases:
-                                    method_owners = _dotted_owners_for_path(path, (owner,) if owner else ())
-                                    require(any(json_sha(["py-dotted-method", o, name]) in added_dotted_methods
-                                                for o in method_owners),
-                                            f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: "
-                                            + ".".join(filter(None, (owner, name))))
+                            # Some reporters give only the module. Once the class is identified,
+                            # a module function with the same name cannot stand in for its method.
+                            classes = {f"{module}.{owner}" for module in modules if owner}
+                            owners = {o for o in classes if json_sha(["py-dotted-owner", o]) in added_dotted_owners}
+                            matches = {json_sha(["py-dotted-method", o, name])
+                                       for o in owners or modules} & added_dotted_methods
                         else:
-                            for owner, name in new_decls:
-                                needs_method = (
-                                    owner == "" or owner in cases
-                                    or (meta.get(owner, (False, False))[0] or meta.get(owner, (False, False))[1])
-                                    and owner not in imported_locals
-                                )
-                                if not needs_method:
-                                    continue
-                                prior_path = seen_bare_methods.setdefault(name, path)
-                                require(prior_path == path,
-                                        f"MISSING_EVIDENCE: GREEN report lacks file or module origin to disambiguate "
-                                        f"new test method {name} between {prior_path} and {path}")
-                                method = ".".join(filter(None, (owner, name)))
-                                require(json_sha(["py-bare-method", name]) in added_bare_methods,
-                                        f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+                            matches = {json_sha(["py-bare-method", name])} & added_bare_methods
+                        require(matches,
+                                f"MISSING_EVIDENCE: GREEN did not confirm a new test method in {path}: {method}")
+                        for key in matches:
+                            prior = seen_methods.setdefault(key, (path, method))
+                            require(prior == (path, method),
+                                    f"MISSING_EVIDENCE: GREEN report cannot distinguish {prior[0]}:{prior[1]} "
+                                    f"from {path}:{method}")
         changed = [item for item in updates if item["path"] == path]
         if not native or not changed:
             continue
@@ -419,10 +382,12 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                                 f"MISSING_EVIDENCE: GREEN did not run the updated test in {path}: {name}")
 
 
-def check_python_methods(root, manifest, edits, baseline, candidate, updates=()):
+def check_python_methods(root, manifest, edits, baseline, candidate, updates=(), *, evidence=None):
     """Bind direct, indirect and standalone Python test additions and replacements to exact origins."""
     proof = _extract_python_proof(baseline, candidate)
     _check_python_with_proof(root, manifest, edits, proof, updates=updates)
+    if evidence is not None:
+        record_python_proof(evidence, proof)
 
 
 def verify_python_proof(evidence, root, manifest, edits, updates=()):

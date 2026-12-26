@@ -200,10 +200,8 @@ class Verification:
                     and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
                     and self.required_test_classes(records=records)):
                 return None
-            if (refresh_legacy and class_evidence.green_test_scope(self.task)
-                    and not (evidence / feature_evidence.PYTHON_PROOF).exists()
-                    and (any(path.endswith(".py") for path in self.green_test_additions())
-                         or any(item["path"].endswith(".py") for item in self.test_updates()))):
+            if (refresh_legacy and self.needs_python_proof()
+                    and not (evidence / feature_evidence.PYTHON_PROOF).exists()):
                 return None
             self.check_feature_tests(records, evidence)
         return records
@@ -227,6 +225,12 @@ class Verification:
         if class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality):
             return self.tests_before_updates()
         return {}
+
+    def needs_python_proof(self):
+        """Only Python test edits require a Python inventory at build time or on replay."""
+        return (class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality)
+                and (any(path.endswith(".py") for path in self.green_test_additions())
+                     or any(item["path"].endswith(".py") for item in self.test_updates())))
 
     def new_method_scope(self):
         manifest = self.data["baseline"]["manifest"]
@@ -343,10 +347,10 @@ class Verification:
         if all(record["passed"] for record in records):
             module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                       records[-1]["baseline_inventory"])
-            if class_evidence.green_test_scope(self.task):
+            if self.needs_python_proof():
                 feature_evidence.check_python_methods(self.root, base["manifest"], self.green_test_additions(),
-                                                      known, self.quality.inventories, self.test_updates())
-                feature_evidence.record_python_proof(evidence, known, self.quality.inventories)
+                                                      known, self.quality.inventories, self.test_updates(),
+                                                      evidence=evidence)
             if scope := self.new_method_scope():
                 records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                     scope, known, self.quality.inventories)

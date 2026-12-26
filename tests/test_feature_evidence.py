@@ -581,6 +581,15 @@ class PriceTest {
         self.extra["second"] = [(OWNER, "correctPrice"), ("demo.SecuritySpec", "checksRole")]
         self.run_green(2)
 
+    def test_integration_test_suffix_in_src_test_still_uses_the_surefire_report(self):
+        path = "payments/src/test/java/demo/CustomerIntegrationTest.java"
+        self.files({path: source("CustomerIntegrationTest")})
+        self.reject(path)
+        self.extra["second"] = [("demo.CustomerIntegrationTest", "correctPrice")]
+        result = self.run_green(2)
+        self.assertEqual(result["baseline_inventory"]["required_classes"], 1)
+        self.assertEqual(self.run_green(2), result)
+
     def test_integration_test_without_matching_report_group_fails_configuration(self):
         it_file = "payments/src/test/java/demo/ITSecurity.java"
         self.files({FIRST: source("PriceTest"), it_file: source("ITSecurity")})

@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.evidence.inventory import MethodId
-from verrun.feature_evidence import check_python_methods
+from verrun.feature_evidence import PYTHON_PROOF, check_python_methods, verify_python_proof
 from verrun.quality import Quality, needs_new_test_method, new_test_methods
 from verrun.workflow import Workflow
 
@@ -260,6 +260,54 @@ class GreenMethodProofTest(unittest.TestCase):
             check_python_methods(self.flow.root, {}, self.flow.data["edits"], {}, candidate)
         candidate["UNITTEST-tests"][MethodId("", "tests.test_b", "test_b")] = 1
         check_python_methods(self.flow.root, {}, self.flow.data["edits"], {}, candidate)
+
+    def test_dotted_pytest_report_needs_each_method_on_the_right_class_even_on_replay(self):
+        original = {TEST: "class TestRate:\n" + ADDED}
+        edits = {TEST: original[TEST] + ADDED.replace("test_new", "test_hidden")}
+        cases = {MethodId("", "tests.test_rate.TestRate", "test_new"): 1}
+        evidence = self.flow.state.directory
+        for wrong_owner in (None, "tests.test_rate", "tests.test_rate.TestOther", "tests.test_other.TestRate"):
+            with self.subTest(wrong_owner=wrong_owner):
+                candidate = {"tests": cases.copy()}
+                if wrong_owner:
+                    candidate["tests"][MethodId("", wrong_owner, "test_hidden")] = 1
+                with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*TestRate\.test_hidden"):
+                    check_python_methods(self.flow.root, {}, edits, {}, candidate)
+                check_python_methods(self.flow.root, {}, original, {}, candidate, evidence=evidence)
+                with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*TestRate\.test_hidden"):
+                    verify_python_proof(evidence, self.flow.root, {}, edits)
+        cases[MethodId("", "tests.test_rate.TestRate", "test_hidden")] = 1
+        check_python_methods(self.flow.root, {}, edits, {}, {"tests": cases}, evidence=evidence)
+        verify_python_proof(evidence, self.flow.root, {}, edits)
+
+    def test_dotted_report_from_a_different_module_cannot_satisfy_the_same_file(self):
+        edits = {"payments/" + TEST: "class TestRate:\n" + ADDED}
+        cases = {MethodId("orders", "tests.test_rate.TestRate", "test_new"): 1}
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*payments/tests/test_rate\.py"):
+            check_python_methods(self.flow.root, {}, edits, {}, {"tests": cases})
+        cases[MethodId("payments", "tests.test_rate.TestRate", "test_new")] = 1
+        check_python_methods(self.flow.root, {}, edits, {}, {"tests": cases})
+
+    def test_one_unqualified_method_cannot_cover_two_classes_in_the_same_file(self):
+        edits = {TEST: "class TestRate:\n" + ADDED + "class TestTax:\n" + ADDED}
+        for owner in ("tests.test_rate", "test_rate"):
+            candidate = {"tests": {MethodId("", owner, "test_new"): 1}}
+            with self.subTest(owner=owner), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*TestTax"):
+                check_python_methods(self.flow.root, {}, edits, {}, candidate)
+
+    def test_replay_rejects_missing_or_altered_python_proof_in_manifest(self):
+        self.extra = [(TEST, "test_new")]
+        self.assertEqual(self.check()["new_test_methods"], 1)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        evidence = self.flow.state.directory / checkpoint["records"][0]["evidence"]
+        changed = {TEST: "class Rate:\n" + ADDED.replace("test_new", "test_changed")}
+        candidate = {"group": {MethodId("", TEST, "Rate.test_changed"): 1}}
+        check_python_methods(self.flow.root, {}, changed, {}, candidate, evidence=evidence)
+        with self.assertRaisesRegex(Blocked, "Cached verification evidence differs"):
+            self.check()
+        (evidence / PYTHON_PROOF).unlink()
+        with self.assertRaisesRegex(Blocked, "Verification evidence manifest is incomplete"):
+            self.check()
 
     def test_python_replay_and_legacy_checkpoint_refresh_enforce_per_file_proof(self):
         first, second = "tests/test_a.py", "tests/test_b.py"
