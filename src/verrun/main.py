@@ -21,8 +21,8 @@ import termios
 import tomllib
 from uuid import uuid4
 
-from . import (budget_hint, check, commit, initialize, precheck, progress, readiness, review_checks, suggest, ui, use_case,
-               use_case_editor, views, worktree, reverify)
+from . import (budget_hint, check, commit, initialize, precheck, progress, readiness, review_checks, ui, use_case,
+               use_case_editor, worktree, reverify)
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
 from . import delivery, scope_requests
 from .delivery import verified_delivery
@@ -45,10 +45,33 @@ from .intake import KINDS, duplicate_part, load_tasks, register
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
 from .providers import NAMES, ProcessFailure, Providers, SignInRequired
 from .quality import Quality
-from .workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
+from .call_budget import LimitReached, Unauthorized
 
 
 ROOT = Path(__file__).resolve().parents[2]  # a source checkout's top; of no interest once installed
+
+
+def __getattr__(name):
+    """Keep the public CLI aliases available without loading the write path for local reports."""
+    if name == "Workflow":
+        from .workflow import Workflow
+        return Workflow
+    if name == "views":
+        from . import views
+        return views
+    if name == "suggest":
+        from . import suggest
+        return suggest
+    if name == "SCOPE_REVIEW_FILES":
+        from .workflow import SCOPE_REVIEW_FILES
+        return SCOPE_REVIEW_FILES
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _new_workflow(root, cfg, task, state, providers, quality):
+    # Resolve the public constructor at first use, respecting an injected main.Workflow.
+    factory = sys.modules[__name__].Workflow
+    return factory(root, cfg, task, state, providers, quality)
 
 
 def terminal_answer(question, tty="/dev/tty"):
@@ -109,6 +132,7 @@ def both_streams_terminal():
 
 
 def model_block(heading, calls):
+    from . import views
     return automatic_run.model_block(heading, views.calls_text(calls))
 
 
@@ -125,6 +149,7 @@ class Auto(AutomaticRun):
     """CLI boundary binding terminal I/O and patch points onto AutomaticRun."""
 
     def allow_builds(self, flow):
+        from . import views
         return super().allow_builds(
             flow, ask=terminal_answer, at_terminal=at_terminal, say=progress.say,
             shared_path=ui.path(initialize.SHARED), run_id_factory=lambda: uuid4().hex,
@@ -204,6 +229,7 @@ def mirror(flow, screen, *, offer=False, always=False, announce=True):
 
 def offer_review(flow, screen):
     """Before the final approval: offer the verified candidate in the owner's preferred viewer."""
+    from . import views
     found = views.candidate(flow)
     if not (screen and found and found["verified"]):
         return
@@ -256,6 +282,7 @@ def commit_offer(flow):
 
 def not_committed(flow):
     """The last line of a command in which the final approval was given without a commit."""
+    from . import views
     if getattr(flow, "uncommitted", False):
         info = views.delivery_lookup(flow)
         if info and info["state"] == "patch":
@@ -267,6 +294,7 @@ def not_committed(flow):
 
 
 def nothing_committed(flow):
+    from . import views
     return f"[VERRUN] Nothing was committed. Commit it with: {views.command(flow, 'commit')}"
 
 
@@ -313,7 +341,7 @@ def record_delivery_stop(flow, stop):
             if current.data["stage"] != "REFINED":
                 progress.say(f"[VERRUN] {flow.task['id']} changed during startup. Review it before continuing.")
                 return False
-            fresh = Workflow(flow.root, flow.cfg, flow.task, current, flow.providers, flow.quality)
+            fresh = _new_workflow(flow.root, flow.cfg, flow.task, current, flow.providers, flow.quality)
             try:
                 fresh.prepare()
             except (Blocked, FileNotFoundError) as error:
@@ -334,6 +362,7 @@ def check_commit_at_startup(flow, root, cfg, auto):
     have the check made again after fixing a file, or choose a verified patch, without a new command. A state
     that could not be read never continues to a commit.
     """
+    from . import views
     if not auto or flow.data.get("patch_delivery"):
         return True
     stops = 0
@@ -378,6 +407,7 @@ def commit_command(flow, first=None, *, approved=False):
     approved: the owner asked for the commit in the answer that approved the candidate, so that was the
     confirmation. A commit that cannot be made then leaves the approval as it is.
     """
+    from . import views
     key = flow.task["id"]
     try:
         planned = commit.plan(flow, first)
@@ -430,6 +460,7 @@ REFUSED_WHEN_DELIVERED = {"approve", "refine", "plan", "review-plan", "run", "re
 
 def refuse_delivered(state, task):
     """Exit code 1, after saying so, when the task was delivered by hand; otherwise None. Reads only."""
+    from . import views
     hand = views.delivered(state.data)
     if hand is None:
         return None
@@ -462,6 +493,7 @@ def drifted(flow):
 def sent_back(flow):
     """A new baseline approval ended in BACKLOG: say what to run. Rules.approve already prints that when it sent the
     task back for a reason (its note says so), so it is not said twice."""
+    from . import views
     note = (flow.data.get("events") or [{}])[-1].get("note") or ""
     if "no longer matches the project rules" not in note:
         print(f"A new refinement is required.\n\nNext:\n  {views.command(flow, 'refine', live=True)}")
@@ -504,6 +536,7 @@ def retire_worktree(flow):
 
     The same check as ./verrun worktree ID --remove. Whatever happens here, the commit stands.
     """
+    from . import views
     key, place = flow.task["id"], worktree.location(flow.root, flow.task["id"])
     if not place.exists():
         return
@@ -535,6 +568,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     auto: the command was typed with --auto. The same explanation is printed and the same binding is
     stored; the answer comes from Auto.refusal instead of the terminal.
     """
+    from . import views
+
     def approve(name):
         asked, wanted, planned, refused, offered = [], [], [], [], []
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
@@ -678,6 +713,7 @@ def first_line(text):
 
 def other_request_lines(flow, task, text, kind, dependencies, auto):
     """What to say when a typed request has the first line of a saved task but is not that task's request."""
+    from . import views
     key = task["id"]
     detail = []
     if task.get("intake_hash") == sha(text.strip().encode()):
@@ -710,7 +746,7 @@ def flow_for(root, cfg, task, state, args):
                       **({"execution": executor} if executor else {}),
                       permit=automatic.permit if automatic else None,
                       require_permit=bool(automatic or getattr(args, "auto", False)))
-    flow = Workflow(root, cfg, task, state, providers, quality)
+    flow = _new_workflow(root, cfg, task, state, providers, quality)
     flow.quality.attended = interactive_enabled(cfg, args) and at_terminal() and not quality.require_permit
     if interactive_enabled(cfg, args) and (automatic is None or automatic.person):
         def confirm_destructive_migration(binding, diff):
@@ -795,6 +831,7 @@ def offer_lessons(flow):
 
 def auto_result(flow, *, interactive=False):
     """Only report success for a verified branch commit or the approved patch the owner requested."""
+    from . import views
     key = flow.task["id"]
     patch = flow.data.get("stage") == "COMPLETED" and flow.data.get("patch_delivery")
     try:
@@ -824,6 +861,7 @@ def auto_result(flow, *, interactive=False):
 
 
 def automatic_intro(typed, first=None):
+    from .workflow import SCOPE_REVIEW_FILES
     intro, stops, detail = automatic_run.automatic_intro_text(
         typed, first=first, scope_review_files=SCOPE_REVIEW_FILES,
     )
@@ -833,6 +871,7 @@ def automatic_intro(typed, first=None):
 
 def enter_refinement(flow, args, session, typed, auto, flags, claude):
     """Enter refinement from new or an automatic resume. Only a ready specification can continue."""
+    from . import views
     # Avoid a consent question for a call that cannot run. prepare() checks again under the task lock.
     if flow.task.get("requires_source"):
         try:
@@ -945,6 +984,7 @@ def print_stop_block():
     """The last block of a stopped task, from the state as it is saved now. Never hides or changes what the command did."""
     if not _subject:
         return
+    from . import views
     root, cfg, task, args = _subject[0]
     try:
         local = safe_path(root, cfg["verrun"]["local_directory"])
@@ -962,6 +1002,7 @@ def print_stop_block():
 
 def describe_request(root, cfg, args, auto, typed):
     """The described request, or an exit code. What would refuse the task is checked before the owner answers."""
+    from . import suggest
     require(interactive_enabled(cfg, args) and at_terminal() and not ui.in_ci(),
             f'--describe asks questions and needs an interactive terminal. Without one, use {cli()} new "..." or '
             f"write the whole description in a file and use {cli()} intake FILE.")
@@ -1005,6 +1046,7 @@ class _Invocation:
 
 def register_request(root, cfg, local, screen, args, invocation):
     """Register new and imported requests before deciding whether to start refinement."""
+    from . import views
     command, auto = args.command, args.automatic_run
     if command == "new" and auto and not auto.person and not unattended_execution_available():
         progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
@@ -1052,6 +1094,7 @@ def register_request(root, cfg, local, screen, args, invocation):
 
 
 def suggest_command(root, cfg, local, args, invocation, interactive):
+    from . import suggest
     scope = suggest.arguments(root, cfg, args.type, args.path)  # refused before consent is looked at
     subscription, claude = permissions(cfg, args)
     reason = (SUBSCRIPTION_REASON if not subscription and profile(cfg, suggest.ROLE)["provider"] != "local" else
@@ -1343,6 +1386,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
 
 def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     """Resolve the task and take the appropriate lock. Re-read state under the lock before any change."""
+    from . import views
     command, auto = args.command, args.automatic_run
 
     def find(name):
@@ -1537,6 +1581,7 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
 
 def _execute_locked(flow, screen, args, local, show_stage, invocation):
     """Handle the command with the fresh, locked state. The caller records failures and saves on exit."""
+    from . import views
     root, cfg, task, state = flow.root, flow.cfg, flow.task, flow.state
     command, auto, verbose = args.command, args.automatic_run, flow.verbose
     if command in {"pause", "cancel"}:
@@ -1660,6 +1705,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
 
 def _advance_task(flow, screen, args, show_stage, invocation):
     """Resolve approvals, run to the requested stop and show the result."""
+    from . import views
     command, auto, verbose = args.command, args.automatic_run, flow.verbose
     cfg = flow.cfg
     if command in {"plan", "review-plan"} and not flow.planned():

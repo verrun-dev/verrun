@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import progress, ui, views, worktree
+from . import progress, ui, worktree
 from .cli import cli
 from .cli_inspect import describe, emit, look
 from .core import Blocked, VerrunError, atomic_write, safe_path
@@ -96,6 +96,7 @@ def review(flow, screen, found, viewer=None, shown=None):
     elif screen.open_viewer(viewer, before, after, sorted(flow.data["edits"])):
         print(f"Opened the candidate in {VIEWERS[viewer]}:")
     else:
+        from . import views
         print(f"Could not start {VIEWERS[viewer]}. Compare these two folders yourself, or read the diff here "
               f"with {views.command(flow, 'diff')}:")
     print(f"  before  {before.relative_to(flow.root).as_posix()}\n  after   {after.relative_to(flow.root).as_posix()}")
@@ -105,6 +106,8 @@ def review(flow, screen, found, viewer=None, shown=None):
 
 def diff(flow, screen, args):
     """Show the candidate's changes. Nothing is applied and the working tree is not touched."""
+    from . import views
+
     attention = look(flow)
     found = views.candidate(flow)
     files = views.changes(found["diff"]) if found else []
@@ -151,6 +154,8 @@ def diff(flow, screen, args):
 
 def worktree_command(flow, screen, args):
     """Show, update, open or remove the task's IDE worktree. The candidate and its approvals are not touched."""
+    from . import views
+
     key = flow.task["id"]
     try:
         if args.remove:

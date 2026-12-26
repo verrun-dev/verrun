@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep the last consistent checkpoint if an automatic local rebuild is interrupted, including while announcing the rebuild. Interrupted model calls still require human confirmation.
+
+- Keep queue ordering and readiness separate from disk reads. A saved baseline that cannot be checked now blocks the preview with `source_prerequisite_unverified`.
+
+- Start `report --stats`, `run-all --dry-run --json`, `--version` and saved-record requests in the read-only controller without loading task execution or suggestion search.
+
 - Keep the extracted kernel, candidate rules, isolated build profiles and shared test evidence under approval checks. Open tasks approved with the previous engine need fresh approval.
 
 - Allow acyclic imports between private technology helpers and unambiguous data fields named `open` or `system` while rejecting unsafe operations before import.

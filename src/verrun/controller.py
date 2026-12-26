@@ -8,7 +8,6 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import views
 from .core import Blocked, State, VerrunError, json_sha, load_config, require, safe_path
 from .intake import load_tasks
 from .providers import redact
@@ -40,6 +39,8 @@ class _ProjectReader:
         return cfg, task, State(safe_path(local, key), task)
 
     def status(self, flow):
+        from . import views
+
         flow.collect_runs()
         return views.status(flow, self.inspect(flow), settled=True)
 
@@ -172,6 +173,8 @@ class Controller(_ProjectReader):
             return {"task": key, "approved": approved, "digest": shown["digest"], "stage": flow.data["stage"]}
 
     def subject(self, flow):
+        from . import views
+
         kind = APPROVALS.get(flow.data["stage"])
         require(kind and not flow.data.get("stale"), "No current approval at this stage")
         # Baseline approval leaves the stage at REFINED. Replaying it would reset the call budget.

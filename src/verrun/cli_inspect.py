@@ -5,7 +5,7 @@ when saving REPORT.md.
 """
 import json
 
-from . import commit, diagnostics, metrics, ui, views
+from . import commit, diagnostics, metrics, ui
 from .core import Blocked, State, VerrunError, safe_path
 
 
@@ -25,6 +25,8 @@ def look(flow):
 
 def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
     """Print where the task is, why it stopped if it did, and the exact command that comes next."""
+    from . import views
+
     info = views.status(flow, attention)
     text = views.status_text(info, views.technical(flow) if verbose else None, full=full, colour=ui.enabled())
     print("\n" * gap + ui.panel(text, "Task summary", rules_only=True), flush=True)
@@ -33,6 +35,8 @@ def describe(flow, *, attention=None, verbose=False, full=False, gap=True):
 
 def show(flow, screen, args, *, dry=False):
     """The status block and one document: the specification, or with --plan the current plan."""
+    from . import views
+
     attention = look(flow)
     wants_plan = getattr(args, "plan", False)
     try:
@@ -67,6 +71,8 @@ def show(flow, screen, args, *, dry=False):
 
 def report(flow, screen, args):
     """Report the saved state and keep the report as REPORT.md. The task itself is never changed."""
+    from . import views
+
     attention = look(flow)
     flow.collect_runs()
     info = views.status(flow, attention)
@@ -112,6 +118,8 @@ def debug_report(directory, task, args):
 
 
 def list_tasks(root, cfg, local, args):
+    from . import views
+
     entries = views.task_list(root, cfg, local)
     emit({"tasks": entries}) if args.json else print(ui.panel(views.list_text(entries), "Tasks"))
     return 0
@@ -124,6 +132,8 @@ def report_stats(local, args):
 
 
 def backlog(root, cfg, local, screen):
+    from . import views
+
     backlog = root / ".verrun/BACKLOG.md"  # optional: a project's own list of recommendations
     if backlog.is_file():
         screen.markdown(backlog.read_text())
@@ -133,6 +143,8 @@ def backlog(root, cfg, local, screen):
 
 def status(root, cfg, local, args, selected, *, flow_for, emit_json):
     """Inspect one task or show waiting tasks before open ones. JSON includes every selected task."""
+    from . import views
+
     blocks = []
     kinds = []
     order = {entry["id"]: index for index, entry in enumerate(views.task_list(root, cfg, local))}

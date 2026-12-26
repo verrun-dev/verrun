@@ -8,7 +8,7 @@ Nothing here asks a question, starts a model call or reads the terminal.
 """
 import sys
 
-from .. import progress, ui, views
+from .. import progress, ui
 from ..call_budget import Unauthorized
 from ..cli import cli
 from ..core import Blocked
@@ -65,6 +65,7 @@ def record_failure(flow, command, error):
     else:
         print(f"{ui.error_tag()} {error}", file=sys.stderr)
     if isinstance(error, ProcessFailure) and error.kind == "quota":
+        from .. import views
         lifts = getattr(error, "resets_at", None)
         progress.say(f"[VERRUN] {getattr(error, 'provider', None) or 'The provider'} is out of quota"
                      + (f" until {views.epoch(lifts)}, as it reported" if lifts else "")
@@ -74,6 +75,8 @@ def record_failure(flow, command, error):
 
 def unready_for_auto(flow):
     """Why an automatic run cannot start on the task as it is, or a false value when it can."""
+    from .. import views
+
     return (flow.data["stage"] == "BACKLOG" and "it is not refined yet: "
             + views.command(flow, "refine", live=True)
             or flow.data["stage"] == "REFINED" and flow.data["refinement"]["outcome"] != "ready"
@@ -90,6 +93,8 @@ def signed_out(error):
 
 
 def step_name(flow):
+    from .. import views
+
     stage = views.effective_stage(flow.data)
     return next((name for name, stages in views.STEPS if stage in stages), stage)
 
@@ -105,6 +110,8 @@ def limit_reached(flow, error):
 
 def sign_in_required(flow, provider):
     """A sign-in ended or was never made: what is kept, and the two commands that go on. Nothing signs in here."""
+    from .. import views
+
     progress.say("\n".join(["", "[VERRUN] Authentication required", "", f"  Provider   {NAMES.get(provider, provider)}",
                             f"  Task       {flow.task['id']}", f"  Stage      {step_name(flow)}", "",
                             "The task, its approvals, the candidate and earlier build results are saved. Nothing "

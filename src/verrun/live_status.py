@@ -2,13 +2,15 @@
 import textwrap
 import unicodedata
 
-from . import metrics, progress, ui, views
+from . import metrics, progress, ui
 from .core import VerrunError
 from .providers import redact
 from .timing import read_timing
 
 
 def title(flow, width):
+    from . import views
+
     text = views.task_title(flow.root, flow.task, flow.data)
     text = " ".join(redact(progress.printable(text)).split())
     label = f"[{flow.task['id']}] {text}".rstrip()
@@ -31,6 +33,7 @@ def route(flow):
     if stage == "REFINED" and ("baseline" in data["approvals"]
                                or data["refinement"].get("outcome") != "ready"):
         return None
+    from . import views
     steps = views.steps_for(flow.planned(), flow.task)
     current = next((label for label, stages in views.STEPS if stage in stages), None)
     if current not in steps:

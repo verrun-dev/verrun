@@ -106,6 +106,12 @@ Responsibilities and terminal confirmation semantics:
   confirmation or setup save, or empty input at a call-limit prompt) always declines or pauses:
   zero model calls start, saved consents and limits stay unchanged, and no retry is consumed.
 
+For a dashboard that only needs saved records, start with `list`, then poll `events`
+from the last cursor and request `report` for recorded checks. These three methods do
+not construct a task workflow. Use `operator_status` or `status` when the current
+source, remaining work or permission to proceed needs assessment. A saved stage
+alone cannot establish that a task is ready.
+
 ## Follow a task
 
 Replace `F001` with the ID from `verrun list`.
