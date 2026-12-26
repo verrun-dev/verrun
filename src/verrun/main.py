@@ -1620,8 +1620,14 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
 
     flow.on_stage = on_stage
     flow.verbose, flow.session = getattr(args, "verbose", False), invocation.session
-    if (auto.person if auto else interactive_enabled(flow.cfg, args)) and at_terminal():
-        flow.confirm_crash = confirm_crash
+
+    def confirm_interruption(crashes):
+        # Only consult interactive settings when a new call would follow an unknown outcome.
+        if not at_terminal() or not (auto.person if auto else interactive_enabled(flow.cfg, args)):
+            return False
+        return confirm_crash(crashes)
+
+    flow.confirm_crash = confirm_interruption
     if auto:
         if auto.person:
             flow.confirm_scope = confirm_scope

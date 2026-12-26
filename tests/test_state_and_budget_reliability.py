@@ -222,6 +222,28 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
         self.assertEqual(call_budget.recorded_starts(flow), ({"plan": 3}, []))
         self.assertEqual(flow.session, [])
 
+    def test_noninteractive_commands_cannot_authorize_an_unknown_outcome(self):
+        _, _, _, flow = self.make_flow()
+        flow.data["delivery_stops"] = []
+        run = flow.state.directory / "plan-planner-lost"
+        run.mkdir()
+        (run / "result.json").write_text('{"stage":"plan", "unfinished":true}')
+
+        def execute(*args):
+            with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+                flow.spend([flow.call("plan", "planner")])
+
+        for terminal, enabled, auto in ((False, True, None), (True, False, None),
+                                        (True, True, main.Auto("resume F001 --auto", person=False))):
+            args = SimpleNamespace(command="resume", automatic_run=auto, interactive=enabled)
+            with self.subTest(terminal=terminal, interactive=enabled, auto=bool(auto)), \
+                    patch.object(main, "_execute_locked", side_effect=execute), \
+                    patch.object(main, "at_terminal", return_value=terminal), \
+                    patch.object(main, "terminal_answer", side_effect=AssertionError("unexpected prompt")):
+                main._locked_command(flow, None, args, None, SimpleNamespace(session=[]), importing=False)
+                self.assertNotIn("clarified_unfinished", flow.data)
+                self.assertEqual(flow.calls_made(), 1)
+
     def test_refinement_and_legacy_grants_do_not_bypass_unknown_outcome(self):
         _, _, _, flow = self.make_flow()
         run = flow.state.directory / "refine-refiner-crash"
