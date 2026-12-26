@@ -643,13 +643,28 @@ def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=F
     stage = effective_stage(data)
     if used is None:
         used = flow.calls_made()
-    needed, _ = call_estimate(flow)
-    if needed is None and not roles_for(flow, stage):
-        needed = 0
+    needed, refused = call_estimate(flow)
+    if needed is None:
+        try:
+            if not roles_for(flow, stage):
+                needed = 0
+        except (Blocked, KeyError, AttributeError, TypeError):
+            pass
     batch = data.get(REFUSED_BATCH)
     limit = (data.get("autonomy") or {}).get("limit")
     if limit is None and isinstance(batch, dict):
         limit = batch.get("limit")
+    # spend saves only *extra* calls, while keep_limit saves a whole round.
+    # Reuse the terminal's binding checks before counting the reserved tail.
+    extra = None
+    if isinstance(batch, dict) and budget_hint.EXTRA_CALLS.match(stopped or ""):
+        allowance = data.get("model_calls")
+        hint = budget_hint.stop(stopped, used, limit, lambda: (needed, refused), batch)
+        if (refused and hint and hint.cap is not None and "reserved" in batch
+                and isinstance(allowance, dict) and call_budget.unstarted(allowance) == hint.reserved):
+            needed, extra = hint.needed, hint.needed - hint.reserved
+        else:
+            needed = None
     purpose = budget_hint.round_purpose(
         [{"stage": stage_name} for stage_name in _round_stages(flow, stage)]
     )
@@ -669,6 +684,7 @@ def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=F
         purpose=purpose,
         active=active,
         unknown_outcome=unknown_outcome,
+        extra_override=extra,
     )
 
 
@@ -680,7 +696,7 @@ def _round_stages(flow, stage):
         "PLAN_REVIEW": ("rereview" if flow.data.get("review_round") == "rereview" else "review",),
         "CHANGES_REQUIRED": ("consolidate", "rereview"),
         "TEST_IMPLEMENTATION": ("tests", "correct", "final-review") if flow.data.get("pending_implementation") else ("tests",),
-        "IMPLEMENTATION": ("correct", "final-review") if (flow.data.get("corrections", 0) > 0 or flow.review_corrections()) else ("implement",),
+        "IMPLEMENTATION": ("correct", "final-review") if (flow.data.get("corrections", 0) > 0 or bool(getattr(flow, "review_corrections", lambda: 0)())) else ("implement",),
         "FINAL_REVIEW": ("final-review",),
     }
     return mapping.get(stage, ())

@@ -119,6 +119,127 @@ class CharacterizationTest(unittest.TestCase):
 class RoundBudgetCalculationTest(unittest.TestCase):
     """Pure typed RoundBudget calculation and client consistency."""
 
+    def test_refused_extras_and_whole_round_have_different_meanings(self):
+        started = {"plan": 1, "review": 3, "tests": 1, "implement": 1, "final-review": 1}
+        grant = {"planned": {**started, "final-review": 2}, "started": started, "extra": 0}
+        data = {"stage": "IMPLEMENTATION", "corrections": 1, "model_calls": grant}
+        group = [{"stage": stage, "role": role, "provider": "fake", "model": "fake"} for stage, role in
+                 (("correct", "developer"), ("final-review", "security_reviewer"), ("final-review", "code_reviewer"))]
+        flow = SimpleNamespace(data=data, call_limit=9, auto=True, more_calls=None, calls_made=lambda: 7,
+                               state=SimpleNamespace(save=lambda: None, directory=SimpleNamespace(glob=lambda _: [])),
+                               timer=SimpleNamespace(confirm_extra_calls=lambda callback: callback()),
+                               candidate_hash=lambda: "same", planned_calls=lambda: group[1:],
+                               security_review=lambda: True)
+        with self.assertRaises(Unauthorized) as refusal:
+            call_budget.spend(flow, group[:1], because="correction", defer_start=True)
+        note = str(refusal.exception)
+        batch = data[REFUSED_BATCH]
+        self.assertEqual((batch["calls"], batch["reserved"]), (2, 1))
+        terminal = views.budget_stop(flow, note, 7)
+
+        def summary():
+            return views.next_round_budget(flow, used=7, stop_code="call_limit", stopped=note)
+
+        result = summary()
+        self.assertEqual((result.needed, result.extra, result.minimum_total), (3, 2, 10))
+        self.assertEqual(terminal.used + terminal.needed, result.minimum_total)
+        for key, value in (("used", 6), ("reserved", 0), ("candidate", "changed"), ("stage", "FINAL_REVIEW")):
+            with self.subTest(key=key), patch.dict(batch, {key: value}):
+                self.assertIsNone(summary().minimum_total)
+        with patch.dict(grant["started"], {"final-review": 2}):
+            self.assertIsNone(summary().minimum_total)
+        with self.assertRaises(LimitReached) as limit:
+            call_budget.keep_limit(flow, 3)
+        whole = views.next_round_budget(flow, used=7, stop_code="call_limit", stopped=str(limit.exception))
+        self.assertEqual((whole.needed, whole.extra, whole.minimum_total), (3, 2, 10))
+
+    def test_partial_reservation_spend_refusal_matches_across_terminal_json_and_readonly_controller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(Path(__file__).parent / "fixtures/python-project", root, dirs_exist_ok=True)
+            (root / ".verrun/verrun.local.toml").write_text(
+                "[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+            )
+            cfg = load_config(root / ".verrun/verrun.toml")
+            task = {"id": "F001", "directory": ".verrun/local/tasks/F001", "kind": "feature",
+                    "priority": "P2", "title": "Calc", "imported": False, "dependencies": []}
+            tdir = root / task["directory"]
+            tdir.mkdir(parents=True, exist_ok=True)
+            (tdir / "SPEC.md").write_text("# F001\n")
+            (tdir / "intake.json").write_text(json.dumps(task))
+            state = State(root / ".verrun/local/F001", task)
+            started = {"plan": 1, "review": 3, "tests": 1, "implement": 1, "final-review": 1}
+            grant = {"planned": {**started, "final-review": 2}, "started": dict(started), "extra": 0}
+            state.data.update(
+                stage="IMPLEMENTATION", pipeline="standard", corrections=1,
+                refinement={"outcome": "ready", "risk": "security", "verification": "green",
+                            "test_files": ["tests/test_calc.py"], "implementation_files": ["src/calc.py"]},
+                model_calls=grant,
+                autonomy={"limit": 9},
+                runs=[{"stage": "plan"}, {"stage": "review"}, {"stage": "review"}, {"stage": "review"},
+                      {"stage": "tests"}, {"stage": "implement"}, {"stage": "final-review"}],
+                edits={"src/calc.py": "x = 1\n"},
+            )
+            state.save()
+            for stage, count in started.items():
+                for idx in range(count):
+                    run_dir = state.directory / f"{stage}-role-{idx}"
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    (run_dir / "result.json").write_text(json.dumps({
+                        "stage": stage, "verdict": "DELIVERED", "finished_at": "2026-12-26T09:00:00+00:00",
+                    }))
+            flow = Workflow(root, cfg, task, state, None, None)
+            flow.auto = True
+            flow.call_limit = 9
+            flow.more_calls = None
+            group = [
+                flow.call("correct", "developer"),
+                flow.call("final-review", "security_reviewer"),
+                flow.call("final-review", "code_reviewer"),
+            ]
+            with patch.object(Workflow, "candidate_hash", return_value="cand-1"):
+                with patch.object(flow, "planned_calls", return_value=group[1:]):
+                    with self.assertRaises(Unauthorized) as refusal:
+                        call_budget.spend(flow, group[:1], because="correction", defer_start=True)
+                note = str(refusal.exception)
+                state.data.update(
+                    stage="PAUSED", resume_stage="IMPLEMENTATION",
+                    events=[{"from": "IMPLEMENTATION", "to": "PAUSED", "at": "2026-12-26T10:00:00+00:00",
+                             "note": note}],
+                )
+                state.save()
+                approvals_before = dict(state.data["approvals"])
+                extra_before = state.data["model_calls"]["extra"]
+
+                info = views.status(flow, settled=True)
+                ro = ReadOnlyController(root, lambda r, c, t, s: Workflow(r, c, t, s, None, None), lambda f: None)
+                ro_info = ro.call("status", {"task": "F001"})
+                terminal = views.budget_stop(flow, note, 7)
+
+                self.assertEqual(terminal.used + terminal.needed, 10)
+                self.assertIn("at least 10 calls", terminal.explanation())
+                self.assertIn("at least 10 calls", info["next"]["text"])
+                self.assertNotIn("at least 9", info["next"]["text"])
+                cmds = " ".join(info["next"]["commands"])
+                self.assertIn("--max-calls N", cmds)
+                self.assertNotIn("--max-calls 9", cmds)
+                expected = {
+                    "stage": "IMPLEMENTATION",
+                    "reason": "call_limit",
+                    "used": 7,
+                    "reserved": 1,
+                    "needed": 3,
+                    "extra": 2,
+                    "limit": 9,
+                    "minimum_total": 10,
+                    "recommended_action": "resume_with_limit",
+                }
+                for key, val in expected.items():
+                    self.assertEqual(info["next_round"][key], val, f"views.status {key}")
+                    self.assertEqual(ro_info["next_round"][key], val, f"ReadOnlyController {key}")
+                self.assertEqual(state.data["approvals"], approvals_before)
+                self.assertEqual(state.data["model_calls"]["extra"], extra_before)
+
     def test_round_budget_distinguishes_zero_from_unknown_and_avoids_double_counting(self):
         # 1. Exact case from task order: 8 used or reserved, 2 new needed, current limit 9 -> minimum total 10.
         rb = budget_hint.compute_round_budget(
