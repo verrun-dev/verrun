@@ -60,9 +60,7 @@ def grant(flow, calls):
         planned[call["stage"]] = planned.get(call["stage"], 0) + 1
     prior = sorted(path.parent.name for path in flow.state.directory.glob("*/result.json"))
     flow.data["model_calls"] = {"planned": planned, "started": {}, "extra": 0}
-    flow.data.pop("prior_model_runs", None)
-    if prior:
-        flow.data["prior_model_runs"] = prior
+    flow.data["prior_model_runs"] = prior
     flow.data.pop("extra_calls_by", None)
     flow.state.save()
 
@@ -80,55 +78,59 @@ def note_limit(flow):
     record["limit"] = limit
 
 
-def recorded_stage_starts(flow):
-    """Count unfinished crash records from the current grant so a crash after start is never forgotten."""
-    prior = set(flow.data.get("prior_model_runs") or ())
-    counts = {}
-    for path in flow.state.directory.glob("*/result.json"):
-        if path.parent.name in prior:
-            continue
-        try:
+def read_call(path):
+    """An unreadable record still represents a call. Never replay it as if nothing had started."""
+    try:
+        if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
             record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not record.get("unfinished"):
-            continue
-        stage = record.get("stage")
-        if isinstance(stage, str) and stage and stage != "refine":
-            counts[stage] = counts.get(stage, 0) + 1
-    return counts
+            if (isinstance(record, dict) and isinstance(record.get("stage"), str)
+                    and record["stage"] in PURPOSE):
+                return record
+    except (OSError, ValueError, RecursionError):
+        pass
+    # The directory is named by invoke, including when its first record is damaged.
+    stage = next((name for name in PURPOSE if path.parent.name.startswith(name + "-")), "unknown")
+    return {"stage": stage, "unfinished": True, "failure_kind": "interrupted",
+            "failure": "The saved model call record could not be read"}
 
 
-def unclarified_crashes(flow):
-    """Run directory names of interrupted calls with unknown outcome that the owner has not clarified."""
+def recorded_starts(flow):
+    """Reconcile the current grant and find calls that still need a person's acknowledgement in one pass."""
+    prior = set(flow.data.get("prior_model_runs") or ())
     clarified = set(flow.data.get("clarified_unfinished") or ())
-    prior = set(flow.data.get("prior_model_runs") or ())
-    found = []
-    for path in sorted(flow.state.directory.glob("*/result.json")):
+    started = dict((flow.data.get("model_calls") or {}).get("started", {}))
+    counts = {}
+    interrupted = set()
+    crashes = []
+    for path in flow.state.directory.glob("*/result.json"):
         name = path.parent.name
-        if name in clarified or name in prior:
-            continue
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            found.append((name, "unknown"))
-            continue
+        record = read_call(path)
+        stage = record["stage"]
+        if record.get("unfinished") and name not in clarified:
+            crashes.append((name, stage))
+        if name in prior or stage == "refine":
+            continue  # A new grant resets the budget, but does not acknowledge an earlier interruption.
         if record.get("unfinished"):
-            found.append((name, record.get("stage") or "unknown"))
-    return found
+            interrupted.add(stage)
+        elif "prior_model_runs" not in flow.data:
+            continue  # Older grants have no boundary for earlier completed calls.
+        counts[stage] = counts.get(stage, 0) + 1
+    for stage in interrupted:
+        started[stage] = max(started.get(stage, 0), counts[stage])
+    return started, sorted(crashes)
 
 
 def require_crashes_clarified(flow):
     """Never start a new charged model call after a crash with unknown outcome without explicit owner input."""
-    crashes = unclarified_crashes(flow)
+    started, crashes = recorded_starts(flow)
     if not crashes:
-        return
+        return started
     names = ", ".join(f"{stage} ({run})" for run, stage in crashes)
     confirm = getattr(flow, "confirm_crash", None)
-    if not (confirm and confirm(crashes)):
+    if not (confirm and flow.timer.confirm_extra_calls(lambda: confirm(crashes))):
         raise Unauthorized(
             f"An earlier model call was interrupted with unknown outcome: {names}. "
-            "Clarify whether to continue before charging a new call."
+            "Resume at an interactive terminal to confirm before starting another call."
         )
     recorded = list(flow.data.get("clarified_unfinished") or ())
     for run, _ in crashes:
@@ -136,32 +138,32 @@ def require_crashes_clarified(flow):
             recorded.append(run)
     flow.data["clarified_unfinished"] = recorded
     flow.state.save()
+    return started
 
 
-def uncount_stage_start(flow, stage):
-    """Roll back a pre-authorized start count when snapshot creation fails or a cached result is reused."""
+def record_start(flow, stage):
+    """Charge an authorized call only once its durable result marker exists, including parallel reviews."""
     allowance = flow.data.get("model_calls")
     if allowance is None or stage == "refine":
         return
     with flow.counting:
-        current = allowance["started"].get(stage, 0)
-        if current <= 1:
-            allowance["started"].pop(stage, None)
-        else:
-            allowance["started"][stage] = current - 1
-        flow.state.save()
+        previous = allowance["started"]
+        allowance["started"] = {**previous, stage: previous.get(stage, 0) + 1}
+        try:
+            flow.state.save()
+        except BaseException:
+            allowance["started"] = previous
+            raise
 
 
-def beyond_approved(flow, calls, mixed=None, *, full_round=False):
+def beyond_approved(flow, calls, mixed=None, *, full_round=False, current=None):
     """The calls among `calls` that the owner has not said yes to, with the calls they bring with them, and the
     count of started calls per stage with `calls` in it. Nothing is changed or asked. mixed: whether the
     implementation writer follows the test writer; None reads it from the task. A full round already
     includes the writers and reviews, so do not append any calls to it."""
     allowance = flow.data["model_calls"]
     planned = allowance["planned"]
-    on_disk = recorded_stage_starts(flow)
-    started = {stage: max(allowance["started"].get(stage, 0), on_disk.get(stage, 0))
-               for stage in set(allowance["started"]) | set(on_disk)}
+    started = recorded_starts(flow)[0] if current is None else dict(current)
     extra = []
     for call in calls:
         started[call["stage"]] = started.get(call["stage"], 0) + 1
@@ -191,9 +193,12 @@ def next_call(flow, stage, role, mixed=False):
     and None when it starts by itself."""
     if flow.call_limit is not None and flow.calls_made() + 1 > flow.call_limit:
         return "limit"
+    current, crashes = recorded_starts(flow)
+    if crashes:
+        return "owner"
     if flow.data.get("model_calls") is None:
         return None
-    extra = flow.beyond_approved([flow.call(stage, role)], mixed)[1]
+    extra = beyond_approved(flow, [flow.call(stage, role)], mixed, current=current)[1]
     if not extra:
         return None
     if flow.auto and flow.extra_allowed:
@@ -233,7 +238,7 @@ def save_refusal(flow, calls, used, reserved=0):
     flow.state.save()
 
 
-def spend(flow, calls, because=None, *, reserve=False):
+def spend(flow, calls, because=None, *, reserve=False, defer_start=False):
     """Count model calls about to start against the ones the owner said yes to, stage by stage.
 
     A call that was not among them is put to the owner first, with the reason, and without a yes it
@@ -241,12 +246,16 @@ def spend(flow, calls, because=None, *, reserve=False):
     model call by itself. A correction changes the candidate, so the final review it will need again
     is asked about in the same question; a consolidation changes the plan, so its new reviews are too.
     """
+    if not calls:
+        return
+    current = require_crashes_clarified(flow)
     allowance = flow.data.get("model_calls")
     if allowance is None:  # the scope was approved before model calls were counted
         return
-    require_crashes_clarified(flow)
+    # Reconcile before asking for more so a call recovered from disk is not also reserved as unstarted.
+    allowance["started"] = current
     planned = allowance["planned"]
-    started, extra = flow.beyond_approved(calls, full_round=reserve)
+    started, extra = beyond_approved(flow, calls, full_round=reserve, current=current)
     if extra:
         approved = sum(planned.values()) - allowance["extra"]
         reason = because or next(
@@ -276,7 +285,7 @@ def spend(flow, calls, because=None, *, reserve=False):
             flow.note_intervention("raised_call_limit", f"{len(extra)} model call{'s' * (len(extra) > 1)} beyond "
                                    f"the {approved} approved with the scope", save=False)
     flow.data.pop(REFUSED_BATCH, None)
-    if not reserve:
+    if not reserve and not defer_start:
         allowance["started"] = started
     flow.state.save()
 
@@ -288,8 +297,7 @@ def calls_made(flow):
 
 def interrupted_calls(flow):
     """Calls whose record was never replaced by a result: the process ended while the model worked."""
-    return sum(1 for path in flow.state.directory.glob("*/result.json")
-               if json.loads(path.read_text()).get("unfinished"))
+    return sum(1 for path in flow.state.directory.glob("*/result.json") if read_call(path).get("unfinished"))
 
 
 def keep_limit(flow, calls):

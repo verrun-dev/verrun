@@ -292,6 +292,12 @@ def confirm_revision(number, reviews):
         f"Start plan revision {number} and {reviews} independent reviews ({reviews + 1} model calls)? [y/N] "))
 
 
+def confirm_crash(crashes):
+    return affirmative(terminal_answer(
+        f"Earlier model calls with unknown outcome: {len(crashes)}. They count as used. "
+        "Continue under the existing call budget? [y/N] "))
+
+
 def confirm_correction(review):
     return affirmative(terminal_answer(
         f"GREEN passed. The {review} reached the correction limit. "
@@ -1614,6 +1620,8 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
 
     flow.on_stage = on_stage
     flow.verbose, flow.session = getattr(args, "verbose", False), invocation.session
+    if (auto.person if auto else interactive_enabled(flow.cfg, args)) and at_terminal():
+        flow.confirm_crash = confirm_crash
     if auto:
         if auto.person:
             flow.confirm_scope = confirm_scope

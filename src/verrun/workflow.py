@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from copy import copy, deepcopy
 import difflib
@@ -229,8 +229,9 @@ def recorded_call(run_dir, record, work, model, timer, shown):
     works has still used the call: this record is what then counts it against --max-calls and shows it. However
     the call ends, the provider's own log is cleaned, the record is saved and the copy the model read is removed.
     shown(path) is how a file of the run is named to the owner."""
-    write_json(run_dir / "result.json", {**record, "unfinished": True, "failure_kind": "interrupted",
-                                         "failure": "The call was interrupted before its result was saved"})
+    interrupted = {"unfinished": True, "failure_kind": "interrupted",
+                   "failure": "The call was interrupted before its result was saved"}
+    write_json(run_dir / "result.json", {**record, **interrupted})
     try:
         yield
     except scope_requests.Requested:
@@ -244,6 +245,10 @@ def recorded_call(run_dir, record, work, model, timer, shown):
             lifts = exhausted(record.get("quota"), int(time.time()))
             if error.kind == "quota" and lifts:
                 error.resets_at = lifts
+        raise
+    except BaseException:
+        if "exit_code" not in record:
+            record.update(interrupted)  # Ctrl-C or a crash before the provider returned a known result
         raise
     finally:
         record["finished_at"] = now()
@@ -313,6 +318,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.data["pipeline"] = self.pipeline
         self.on_stage = None  # presentation only: called between stages, after the source check
         self.more_calls = None  # asks the owner about model calls beyond the approved number; None answers no
+        self.confirm_crash = None  # only a person can acknowledge a call with an unknown outcome
         self.confirm_revision = None  # a terminal decision before another expensive plan revision
         self.call_limit = None  # --max-calls typed on this command: no call starts past it, approved or not
         self.last_deliverable = None  # where the latest invoke saves or found its deliverable
@@ -489,8 +495,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def reserve_progress_calls(self, mixed, found):
         return call_budget.reserve_progress_calls(self, mixed, found)
 
-    def spend(self, calls, because=None, *, reserve=False):
-        return call_budget.spend(self, calls, because, reserve=reserve)
+    def spend(self, calls, because=None, *, reserve=False, defer_start=False):
+        return call_budget.spend(self, calls, because, reserve=reserve, defer_start=defer_start)
 
     def prepare(self, *, write=True):
         # Other tasks can publish new guidance during this run. Each task keeps its own snapshot.
@@ -836,45 +842,44 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             payload = saved["result"]
             artifact = saved["artifact"]
             report = self.read_artifact(artifact)
-            if reserved and self.data.get("model_calls"):
-                call_budget.uncount_stage_start(self, stage)
             return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True, role=role)
         if self.progress_tests() and stage in {"tests", "correct"}:
             # A resume can lower the limit after the batch was reserved.
             mixed = stage == "tests" and bool(self.data.get(PENDING_IMPLEMENTATION))
             self.keep_round(1 + int(mixed) + self.final_reviews())
         self.ready(model)
+        # Parallel reviews have already checked the entire batch before any worker starts.
+        # An unfinished record from another worker here is a live call, not a crash.
         if not reserved:
             self.keep_limit(1)
-            if stage != "refine":  # a refinement is asked for by name, before there is a scope to approve calls with
-                self.spend([self.call(stage, role, model)], because)
-        elif stage != "refine":
-            call_budget.require_crashes_clarified(self)
-        self.session.append(stage)
+            if stage == "refine":  # before there is a scope to approve calls with
+                call_budget.require_crashes_clarified(self)
+            else:
+                self.spend([self.call(stage, role, model)], because, defer_start=True)
         run_dir = Path(tempfile.mkdtemp(prefix=f"{stage}-{role}-", dir=self.state.directory))
         label = run_dir.relative_to(self.state.directory).as_posix()
         schema = run_dir / "schema.json"
         work = run_dir / "snapshot"
-        try:
+        with ExitStack() as pending, ExitStack() as running:
+            pending.callback(shutil.rmtree, run_dir, ignore_errors=True)
             write_json(schema, schema_definition)
             self.make_model_snapshot(work, self.data["edits"] if edited else None)
             signature = tree_signature(work)
-        except BaseException:  # the model has not started and the snapshot may still contain raw contracts
-            shutil.rmtree(run_dir, ignore_errors=True)
-            if stage != "refine":
-                call_budget.uncount_stage_start(self, stage)
-            raise
-        start, timer = now(), time.monotonic()
-        progress.say(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
-                     f"· {effort_text(effort_of(model))} · {PURPOSE.get(stage, stage)}"
-                     + (f" · {len(prompt.encode())} B" if self.verbose else ""))
-        record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"], "requested_model": model["model"],
-                  "effort": effort_of(model), "started_at": start, "artifact_directory": label,
-                  "binding": binding, "prompt_bytes": len(prompt.encode()), "engine": engine_identity()}
-        if lessons_used:
-            record["lessons"] = lessons_used
-        with recorded_call(run_dir, record, work, model, timer,
-                           lambda path: self.shown(path.relative_to(self.state.directory))):
+            start, timer = now(), time.monotonic()
+            progress.say(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
+                         f"· {effort_text(effort_of(model))} · {PURPOSE.get(stage, stage)}"
+                         + (f" · {len(prompt.encode())} B" if self.verbose else ""))
+            record = {"stage": stage, "role": assigned, "slot": role, "provider": model["provider"],
+                      "requested_model": model["model"], "effort": effort_of(model), "started_at": start,
+                      "artifact_directory": label, "binding": binding, "prompt_bytes": len(prompt.encode()),
+                      "engine": engine_identity()}
+            if lessons_used:
+                record["lessons"] = lessons_used
+            running.enter_context(recorded_call(run_dir, record, work, model, timer,
+                                                lambda path: self.shown(path.relative_to(self.state.directory))))
+            call_budget.record_start(self, stage)
+            pending.pop_all()  # keep the call record once the model starts, however it ends
+            self.session.append(stage)
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
                                              signature)
             # The engine knows which call this answer came from. A value the model gave itself is kept, so that a
@@ -1086,7 +1091,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                    else {})}
 
     def collect_runs(self):
-        self.data["runs"] = chronological_runs(self.state.directory)
+        self.data["runs"] = chronological_runs(self.state.directory, read_result=call_budget.read_call)
 
     def stop_outside_scope(self, found, what):
         """Stops the task for the owner when a blocking finding needs files outside the approved scope. Nothing is
@@ -1619,7 +1624,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # Carry only the approved inputs, plan reviews, accounting and task history. No candidate gate,
         # checkpoint, previous writer response or final approval can establish anything about this attempt.
         keep = ("task_id", "pipeline", "events", "runs", "timing", "autonomy", "model_calls", "extra_calls_by",
-                "provider_override",
+                "provider_override", "prior_model_runs", "clarified_unfinished",
                 "baseline", "agents", "lesson_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement", "scope_extensions", "plan", "plan_revisions",
                 "reviews", "review_round", "plan_review_round", "consolidation_from")
         proposal = copy(self)

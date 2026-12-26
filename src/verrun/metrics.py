@@ -415,7 +415,7 @@ def call_time(record, fallback=0):
     return fallback
 
 
-def chronological_runs(directory):
+def chronological_runs(directory, *, read_result=read_state):
     """Call directory names start with stage names. Times can tie within one second."""
     if not directory.exists():  # Registered tasks have no run directory until the first lock.
         return []
@@ -424,7 +424,7 @@ def chronological_runs(directory):
         path = folder / "result.json"
         if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
             continue
-        record = read_state(path)
+        record = read_result(path)
         stat = path.stat()
         runs.append((call_time(record, stat.st_mtime), stat.st_mtime_ns, folder.name, record))
     return [record for _, _, _, record in sorted(runs)]

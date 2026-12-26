@@ -5,12 +5,13 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import call_budget, diagnostics, state_reset, views
+from verrun import call_budget, diagnostics, main, state_reset, views
 from verrun.call_budget import Unauthorized
 from verrun.cli_commands import approval_rules
 from verrun.controller import Controller, ReadOnlyController
@@ -139,9 +140,104 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
              patch.object(flow, "binding", return_value={"baseline": "a" * 40}):
             with self.assertRaises(OSError):
                 flow.invoke("plan", "planner")
+            with patch("verrun.workflow.tempfile.mkdtemp", side_effect=OSError("no directory")):
+                with self.assertRaisesRegex(OSError, "no directory"):
+                    flow.invoke("plan", "planner")
         reloaded = State(root / ".verrun/local/F001", task)
         self.assertEqual(reloaded.data["model_calls"]["started"], {})
         self.assertEqual(flow.calls_made(), 0)
+        self.assertEqual(flow.session, [])
+
+    def test_parallel_reviews_only_charge_started_workers_and_never_prompt_about_each_other(self):
+        _, _, _, flow = self.make_flow()
+        calls = [flow.call("review", role) for role in ("architect", "tester")]
+        flow.grant(calls)
+        flow.spend(calls, defer_start=True)
+        self.assertEqual(flow.data["model_calls"]["started"], {})
+        # Start the second reviewer from inside the first call. Its sibling's marker is still live.
+        def answer(providers, role, *args):
+            if role == "architect":
+                with patch.object(flow, "make_model_snapshot", side_effect=OSError("no space")):
+                    with self.assertRaisesRegex(OSError, "no space"):
+                        flow.invoke("review", "tester", reserved=True)
+                self.assertEqual(flow.data["model_calls"]["started"], {"review": 1})
+                with self.assertRaisesRegex(Blocked, "tester started"):
+                    flow.invoke("review", "tester", reserved=True)
+            raise Blocked(f"{role} started")
+
+        flow.confirm_crash = lambda _: self.fail("a live sibling was flagged as crashed")
+        with patch.object(flow, "binding", return_value={}), patch.object(flow, "ready"), \
+             patch.object(flow, "saved_call", return_value=("review", {}, None, False)), \
+             patch.object(flow, "make_model_snapshot", side_effect=lambda work, edits: work.mkdir()), \
+             patch("verrun.workflow.answer", side_effect=answer):
+            with self.assertRaisesRegex(Blocked, "architect started"):
+                flow.invoke("review", "architect", reserved=True)
+        self.assertEqual(flow.data["model_calls"]["started"], {"review": 2})
+        self.assertEqual((flow.calls_made(), flow.session), (2, ["review", "review"]))
+        self.assertEqual(flow.interrupted_calls(), 0)
+
+    def test_interrupt_during_provider_call_keeps_unknown_outcome_until_owner_confirms(self):
+        _, _, _, flow = self.make_flow()
+        plan = flow.call("plan", "planner")
+        flow.grant([plan])
+        with patch.object(flow, "binding", return_value={}), patch.object(flow, "ready"), \
+             patch.object(flow, "saved_call", return_value=("plan", {}, None, False)), \
+             patch.object(flow, "make_model_snapshot", side_effect=lambda work, edits: work.mkdir()), \
+             patch("verrun.workflow.answer", side_effect=KeyboardInterrupt) as answer:
+            with self.assertRaises(KeyboardInterrupt):
+                flow.invoke("plan", "planner")
+            with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+                flow.invoke("plan", "planner")
+        answer.assert_called_once()
+        self.assertEqual((flow.calls_made(), flow.interrupted_calls()), (1, 1))
+        self.assertEqual(flow.data["model_calls"]["started"], {"plan": 1})
+
+    def test_broken_records_require_terminal_confirmation_and_still_exhaust_the_grant(self):
+        _, _, _, flow = self.make_flow()
+        plan = flow.call("plan", "planner")
+        flow.grant([plan] * 3)
+        for index, text in enumerate(('{"stage": "plan", "verdict": "DELIVERED"}', '{', '[]')):
+            run = flow.state.directory / f"plan-planner-{index}"
+            run.mkdir()
+            (run / "result.json").write_text(text)
+        flow.collect_runs()
+        self.assertEqual((len(flow.data["runs"]), flow.interrupted_calls()), (3, 2))
+        self.assertEqual(flow.beyond_approved([plan]), ({"plan": 4}, [plan]))
+        flow.data["delivery_stops"] = []
+        args = SimpleNamespace(command="resume", automatic_run=None, interactive=True)
+
+        def execute(*args):
+            with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+                flow.spend([plan])
+            self.assertNotIn("clarified_unfinished", flow.data)
+            # Even a yes to continuing after the crash is not permission for an extra call.
+            with self.assertRaisesRegex(Unauthorized, "beyond the 3 approved"):
+                flow.spend([plan])
+            self.assertEqual(approval_rules.calls_ahead(flow), 3)
+
+        with patch.object(main, "_execute_locked", side_effect=execute), patch.object(main, "at_terminal", return_value=True), \
+             patch.object(main, "terminal_answer", side_effect=["", "yes"]) as prompt:
+            main._locked_command(flow, None, args, None, SimpleNamespace(session=[]), importing=False)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertEqual(call_budget.recorded_starts(flow), ({"plan": 3}, []))
+        self.assertEqual(flow.session, [])
+
+    def test_refinement_and_legacy_grants_do_not_bypass_unknown_outcome(self):
+        _, _, _, flow = self.make_flow()
+        run = flow.state.directory / "refine-refiner-crash"
+        run.mkdir()
+        (run / "result.json").write_text('{"stage":"refine", "unfinished": true}')
+        with patch.object(flow, "binding", return_value={}), patch.object(flow, "ready"), \
+             patch.object(flow, "saved_call", return_value=("refine", {}, None, False)):
+            with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+                flow.invoke("refine", "refiner")
+        plan = flow.call("plan", "planner")
+        with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+            flow.spend([plan])
+        flow.grant([plan])
+        with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+            flow.spend([plan])
+        self.assertEqual(flow.calls_made(), 1)
 
     def test_unclarified_crash_requires_owner_input_before_charging_new_call(self):
         root, cfg, task, flow = self.make_flow()
