@@ -183,10 +183,26 @@ class ReviewHistoryTest(unittest.TestCase):
         with redirect_stdout(StringIO()):
             flow.correction("Build failed in the synthetic check step")
         entry = flow.data["correction_history"][-1]
-        self.assertEqual(set(entry), {"round", "source", "reason"}, f"{MARK} a failed-checks round saves as today")
+        self.assertEqual(set(entry), {"round", "source", "reason", "reason_code", "finding_refs", "changed_files",
+                                     "failing_tests", "calls", "seconds", "measurement_start"})
+        self.assertEqual(entry["reason_code"], "green_failure")
         _, section = self.section(flow)
         self.assertIn("Round 1 (correction): Build failed in the synthetic check step", section,
                       f"{MARK} a failed-checks round is shown as today")
+
+    def test_rechecking_a_build_drops_its_counts_but_keeps_the_evicted_round(self):
+        flow = self.make_flow()
+        flow.cfg["verrun"]["max_correction_iterations"] = 5
+        with redirect_stdout(StringIO()):
+            for i in range(5):
+                flow.data["stage"] = "GREEN_VERIFICATION"
+                flow.correction(f"Check {i} failed")
+            flow.data["green_correction"] = {"candidate": flow.candidate_hash()}
+            flow.recheck()
+        history = flow.data["correction_history"]
+        self.assertEqual([entry["round"] for entry in history], [3, 4])
+        self.assertEqual(history[0]["earlier_reason_counts"], {"green_failure": 2})
+        self.assertNotIn("measurement_start", history[-1])
 
     def test_a_history_in_the_old_form_is_shown_without_an_error(self):
         flow = self.make_flow()

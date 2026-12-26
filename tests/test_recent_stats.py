@@ -79,6 +79,23 @@ class RecentStatsTest(unittest.TestCase):
         self.assertIn("Last 3 tasks by recorded activity: F004, F002, F001", self.cli("--stats", "--last", "3"))
         self.assertEqual(before, {p: p.read_bytes() for p in self.local.rglob("*") if p.is_file()})
 
+    def test_stats_counts_only_recorded_correction_codes_for_the_selected_tasks(self):
+        old = self.save("F001", stage="COMPLETED", corrections=1, correction_history=[{"reason": "review"}])
+        original = old.read_bytes()
+        self.save("F002", stage="PAUSED", corrections=4, correction_history=[
+            {"reason_code": "syntax", "earlier_reason_counts": {"review_finding": 1}},
+            {"reason_code": "review_finding"}, {"reason_code": "green_failure"}])
+        self.save("F003", stage="COMPLETED", events=[{"at": "2026-01-01T15:00:00Z"}],
+                  corrections=2, correction_history=[{"reason_code": "green_failure"}, {"reason_code": "unknown"}])
+        calls = json.loads(self.cli("--stats", "--json"))["calls"]
+        self.assertEqual(calls["corrections"], 7)
+        self.assertEqual(calls["by_reason_code"], {"green_failure": 2, "review_finding": 2, "syntax": 1})
+        self.assertIn("reason_code (recorded rounds): green_failure 2 · review_finding 2 · syntax 1",
+                      self.cli("--stats"))
+        recent = json.loads(self.cli("--stats", "--last", "1", "--json"))
+        self.assertEqual(recent["calls"]["by_reason_code"], {"green_failure": 1})
+        self.assertEqual(old.read_bytes(), original)
+
     def test_interventions_distinguish_event_counts_task_counts_and_missing_history(self):
         self.save("F001", stage="COMPLETED", autonomy={"takeover": [{"at": "a"}, {"at": "b"}]})
         self.save("F002", stage="PAUSED", autonomy={"takeover": [], "person_correction": ["one"]})
