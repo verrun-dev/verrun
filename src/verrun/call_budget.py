@@ -83,8 +83,12 @@ def read_call(path):
     try:
         if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
             record = json.loads(path.read_text())
+            # Completed records can have older stage names, e.g. "final". Keep their
+            # original timing and label even when they no longer name a callable stage.
             if (isinstance(record, dict) and isinstance(record.get("stage"), str)
-                    and record["stage"] in PURPOSE):
+                    and record["stage"].strip() and type(record.get("unfinished", False)) is bool
+                    and (record["stage"] in PURPOSE or
+                         (not record.get("unfinished") and record.get("finished_at")))):
                 return record
     except (OSError, ValueError, RecursionError):
         pass
