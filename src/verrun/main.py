@@ -29,8 +29,12 @@ from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .cli_commands import approval_rules, task_stops
+from .cli_commands import approval_rules, automatic_run, task_stops
 from .cli_commands.approval_rules import PERSON_RISKS, calls_ahead
+from .cli_commands.automatic_run import (AUTO_STOPS, AutomaticRun, SUBSCRIPTION_REASON, affirmative,
+                                         can_confirm_interruption, claude_note, claude_reason,
+                                         claude_unauthorized, correction_question, crash_question,
+                                         extra_calls_heading, model_question, permissions, revision_question)
 from .cli_commands.task_stops import limit_reached, sign_in_required, signed_out, step_name
 from .cli_inspect import compare_commit, describe, emit, look, report, show
 from .cli_worktree import current, diff, review, review_copies, worktree_command
@@ -63,11 +67,6 @@ def terminal_answer(question, tty="/dev/tty"):
             return tty_input.readline()
     except (OSError, termios.error) as error:
         raise Blocked("Approval requires a human terminal; use approve from Terminal, Warp or IntelliJ") from error
-
-
-def affirmative(answer):
-    """y, yes or approve in any letter case. Enter, n and everything else mean no."""
-    return answer.strip().lower() in {"y", "yes", "approve"}
 
 
 def terminal_confirm(kind, binding, summary=None, commit=None):
@@ -110,205 +109,51 @@ def both_streams_terminal():
 
 
 def model_block(heading, calls):
-    return "\n".join([f"[MODEL] {heading}", *("  " + line for line in views.calls_text(calls))])
+    return automatic_run.model_block(heading, views.calls_text(calls))
 
 
 def model_confirm(text, kind, count=1):
     """Ask the owner whether the model calls just shown may start. kind: "start" for the first call of a
     new task, "extra" for calls beyond the approved number, "authorize" for the Claude account alone.
     Only the terminal answers, and Enter means no."""
-    question = ("Use this Claude account for this command?" if kind == "authorize"
-                else f"Run {'this model' if count == 1 else 'these models'}?")
-    prompt = f"{question} [y/N] "
+    prompt = model_question(kind, count)
     return affirmative(terminal_answer(f"\n{ui.panel(text, 'Model calls')}\n\n{prompt}"))
 
 
-AUTO_STOPS = ("Stops for a person at: a specification that is not ready, "
-              f"scope over {SCOPE_REVIEW_FILES} files, combined contract and migration changes, "
-              "risk deep, a change of existing test lines "
-              "(asked of the owner at a terminal), "
-              "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
-
-
 @dataclass
-class Auto:
-    """One command typed with --auto: the yes a person would give, and the cases where it stops instead.
-
-    It lasts for that command and is never read from a settings file. Its approvals go through the same
-    rules as a person's, bound to the same hashes, and are stored with the command as their actor.
-    """
-    typed: str                 # the command as the owner typed it
-    limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
-    person: bool = False       # the owner sits at this command's terminal and interactive use is on
-    permit: BuildPermit | None = None
-    consent_setup: str | None = None
-    executor: IsolatedExecution | None = None
-    patch_delivery: bool = False  # startup answer, saved only after the task is locked and rechecked
-
-    def budget(self, flow):
-        """A total over the task's history. The refiner can select either pipeline."""
-        if self.limit is not None:
-            return self.limit
-        detail = flow.data.get("refinement")
-        if not detail:
-            return STANDARD_EXTENDED
-        files = set(detail.get("test_files") or []) | set(detail.get("implementation_files") or [])
-        if len(files) >= LARGE_SCOPE or flow.security_review():
-            return STANDARD_EXTENDED if flow.planned() else FAST_EXTENDED
-        return STANDARD_CALLS if flow.planned() else FAST_CALLS
+class Auto(AutomaticRun):
+    """CLI boundary binding terminal I/O and patch points onto AutomaticRun."""
 
     def allow_builds(self, flow):
-        """Bind one terminal answer to this task and build setup across chained CLI steps."""
-        isolated = (self.executor is not None and flow.quality.execution is self.executor
-                    and self.executor.isolated and self.executor.mode == "isolated")
-        if not isolated and (not self.person or not flow.cfg["verrun"].get("interactive", True) or not at_terminal()):
-            progress.say("[VERRUN] Unattended candidate checks require enforced OS isolation. "
-                         f"Continue in an interactive terminal with {views.command(flow, 'resume', *self.flags())}")
-            return False
-        key = flow.task["id"]
-        setup = readiness.setup_digest(flow.cfg)
-        digest = setup_digest(flow.cfg)
-        mode = flow.quality.execution.mode
-        flow.quality.require_permit = True
-        if self.permit is not None:
-            try:
-                self.permit.validate(root=flow.root, task_id=key, setup=digest, mode=mode, operation="probe")
-                require(setup == self.consent_setup, "Settings changed")
-            except Blocked:
-                progress.say("[VERRUN] The task or build settings changed after consent. Start the command again.")
-                return False
-            flow.quality.permit = self.permit
-            return True
-        if isolated:
-            # Only run-all --isolated supplies this executor. Never infer a permit from a settings file.
-            self.consent_setup = setup
-            self.permit = BuildPermit(flow.root, key, digest, uuid4().hex, execution_mode=mode)
-            flow.quality.permit = self.permit
-            return True
-        quality = flow.cfg["quality"]
-        checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
-                                                     *quality["checks"]])
-        budget = f"limit {self.limit}" if self.limit is not None else DEFAULT_BUDGET
-        question = (f"\n{key} · Build checks in {progress.printable(str(flow.root))}\n"
-                    f"  {ui.path(initialize.SHARED)} · RED, {checks}\n"
-                    f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
-                    "  Project commands can run generated code with your account's permissions.\n"
-                    "  This covers the source, candidate, derived files and repeat checks.\n"
-                    "Allow build checks and this model budget for this command only? [y/N] ")
-        try:
-            accepted = affirmative(terminal_answer(question))
-        except Blocked:
-            accepted = False
-        if not accepted or not at_terminal():
-            progress.say("[VERRUN] Build permission was not granted. To continue in a terminal, run "
-                         f"{views.command(flow, 'resume', *self.flags())}")
-            return False
-        self.consent_setup = setup
-        self.permit = BuildPermit(flow.root, key, digest, uuid4().hex, execution_mode=mode)
-        flow.quality.permit = self.permit
-        return True
-
-    def flags(self):
-        """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""
-        return ["--auto", *(["--max-calls", str(self.limit)] if self.limit is not None else [])]
-
-    @property
-    def actor(self):
-        return f"automatic · {self.typed}"
-
-    def within(self, flow, extra=0, planned=None):
-        """Keep calls already made and reserved, including the proposed batch, inside the total."""
-        return calls_ahead(flow, planned) + extra <= self.budget(flow)
-
-    def asks(self, flow):
-        """The risk of this task when its approvals are asked of the owner at this terminal, else None.
-
-        Auto never approves such a task. With the owner there, the question is put where they sit instead of
-        ending the command and naming `approve`: the answer is theirs, and is stored as theirs."""
-        risk = (flow.data.get("refinement") or {}).get("risk")
-        return risk if self.person and risk in PERSON_RISKS else None
-
-    def asks_lines(self, flow):
-        """Whether the scope approval of this task is asked of the owner at this terminal because the specification
-        changes existing test lines. A task of risk deep has its own question (asks) and is not covered here.
-        Only the scope approval is asked this way; the plan and the final approval stay automatic."""
-        return bool(self.person and flow.test_updates() and not self.asks(flow))
-
-    def refusal(self, flow, label, calls, offer, asked=False, lines=False):
-        """Why this approval is left to a person, or None when the automatic run may give it.
-        asked: the owner answers this one at the terminal, so the risk is no reason to stop. The others are.
-        lines: the owner answers the scope approval of a task with changed test lines at the terminal. It lifts
-        only the test-lines reason: a new source baseline, the scope and call-limit reasons still stop the run."""
-        return approval_rules.refusal(approval_rules.TaskFacts(self, flow, label, calls, offer, asked, lines))
-
-    def allows(self, flow, calls):
-        """Whether `calls` model calls beyond the approved ones get this run's yes. Nothing is said or changed."""
-        return self.within(flow, extra=calls)
+        return super().allow_builds(
+            flow, ask=terminal_answer, at_terminal=at_terminal, say=progress.say,
+            shared_path=ui.path(initialize.SHARED), run_id_factory=lambda: uuid4().hex,
+            resume_command=lambda: views.command(flow, "resume", *self.flags()),
+        )
 
     def extend_budget(self, flow, extra):
-        """Let the owner fund a specific live batch without restarting the command."""
-        if not self.person or not at_terminal():
-            return False
-        required = calls_ahead(flow) + extra
-        binding = flow.binding(diff=True)
-        current = self.budget(flow)
-        message = f"{flow.task['id']} · This round needs a total of {required} calls including reservations. "
-        for attempt in range(2):
-            try:
-                answer = terminal_answer(
-                    f"{message}Enter a new total limit (current {current}) or press Enter to pause: ").strip()
-            except Blocked:
-                return False
-            if not answer.isascii() or not answer.isdecimal() or len(answer) > 9:
-                return False
-            total = int(answer)
-            if total >= required:
-                break
-            # Only a requested increase that falls short gets one chance to correct the total.
-            if attempt or total <= current:
-                return False
-            message = (f"{flow.task['id']} · {total} is too low for this round. The limit is unchanged. "
-                       f"The minimum total including reservations is {required}. ")
-        flow.prepare(write=False)
-        require(binding == flow.binding(diff=True) and required == calls_ahead(flow) + extra,
-                "The candidate or call count changed during confirmation")
-        self.limit = flow.call_limit = total
-        flow.note_limit()
-        return True
+        return super().extend_budget(flow, extra, ask=terminal_answer, at_terminal=at_terminal)
 
     def more(self, flow):
-        """Approve a complete batch only when it fits the agreed budget."""
-        def answer(calls, reason, approved):
-            allowed = self.allows(flow, len(calls))
-            rule = f"{'allowed' if allowed else 'not allowed'} within the limit of {self.budget(flow)}"
-            progress.say(f"[VERRUN] Automatic run · {len(calls)} model call{'s' * (len(calls) > 1)} beyond the "
-                         f"{approved} approved · {rule} · why: {reason}")
-            return allowed or self.extend_budget(flow, len(calls))
-        return answer
+        return super().more(flow, extend=self.extend_budget, say=progress.say)
 
 
 def confirm_revision(number, reviews):
-    return affirmative(terminal_answer(
-        f"Start plan revision {number} and {reviews} independent reviews ({reviews + 1} model calls)? [y/N] "))
+    return affirmative(terminal_answer(revision_question(number, reviews)))
 
 
 def confirm_crash(crashes):
-    return affirmative(terminal_answer(
-        f"Earlier model calls with unknown outcome: {len(crashes)}. They count as used. "
-        "Continue under the existing call budget? [y/N] "))
+    return affirmative(terminal_answer(crash_question(crashes)))
 
 
 def confirm_correction(review):
-    return affirmative(terminal_answer(
-        f"GREEN passed. The {review} reached the correction limit. "
-        "Allow one extra correction with the usual model budget, GREEN and independent review? [y/N] "))
+    return affirmative(terminal_answer(correction_question(review)))
 
 
 def ask_for_more(flow):
     """The owner's answer to model calls beyond the number approved with the scope."""
     def ask(calls, reason, approved):
-        heading = (f"{len(calls)} call{'s' * (len(calls) > 1)} beyond the {approved} you approved for "
-                   f"{flow.task['id']}\n  Why: {reason}")
+        heading = extra_calls_heading(flow.task["id"], len(calls), reason, approved)
         try:
             return model_confirm(model_block(heading, calls), "extra", len(calls))
         except Blocked:
@@ -322,37 +167,6 @@ def setup_required(reason, then):
     progress.say("\n".join(["", "[VERRUN] Verrun setup required", "", reason, ""]))
     print("\n".join([ui.heading("Run:"), ui.next_command(f"{cli()} setup"), "",
                      ui.heading("Then:"), ui.next_command(then), "", "No model call was started."]))
-
-
-SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
-                       "overages and additional API spending disabled.")
-
-
-def claude_reason(roles):
-    return (f"Claude is configured for {', '.join(roles)}, but this project has no saved authorization to use "
-            "your Claude subscription.")
-
-
-def permissions(cfg, args):
-    """Subscription use and Claude use for one command: given by its flags, or saved for this project by setup.
-
-    Nothing else gives them: not the shared configuration, not a signed-in CLI, not a provider remembered for a task.
-    """
-    saved = cfg["verrun"]
-    return (getattr(args, "subscription_only", False) or saved.get("subscription_confirmed", False),
-            getattr(args, "authorize_claude", False) or saved.get("claude_authorized", False))
-
-
-def claude_unauthorized(flow, calls):
-    """The roles among these calls that run on Claude when this command was not allowed to use it."""
-    if getattr(flow.providers, "claude", True):
-        return []
-    return list(dict.fromkeys(call["role"] for call in calls if call["provider"] == "claude"))
-
-
-def claude_note(roles, also="also "):
-    return (f"Claude is the model for {', '.join(roles)}. Your yes {also}authorizes this Claude account for "
-            f"this command. Nothing is saved: {cli()} setup saves it for this project.")
 
 
 def authorize_claude(flow, roles):
@@ -1007,9 +821,11 @@ def auto_result(flow, *, interactive=False):
 
 
 def automatic_intro(typed, first=None):
-    intro = f"[VERRUN] Automatic run · {progress.shorten(typed)}"
-    stops = ui.wrap(AUTO_STOPS, indent="  ") if ui.terminal() else "  " + AUTO_STOPS
-    return ui.panel(intro + "\n" + stops + ("\n\n" + first if first else ""))
+    intro, stops, detail = automatic_run.automatic_intro_text(
+        typed, first=first, scope_review_files=SCOPE_REVIEW_FILES,
+    )
+    wrapped = ui.wrap(stops, indent="  ") if ui.terminal() else "  " + stops
+    return ui.panel(intro + "\n" + wrapped + ("\n\n" + detail if detail else ""))
 
 
 def enter_refinement(flow, args, session, typed, auto, flags, claude):
@@ -1623,7 +1439,11 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
 
     def confirm_interruption(crashes):
         # Only consult interactive settings when a new call would follow an unknown outcome.
-        if not at_terminal() or not (auto.person if auto else interactive_enabled(flow.cfg, args)):
+        if not can_confirm_interruption(
+            at_terminal=at_terminal(),
+            auto_person=auto.person if auto else None,
+            interactive=interactive_enabled(flow.cfg, args),
+        ):
             return False
         return confirm_crash(crashes)
 

@@ -24,7 +24,8 @@ from verrun.task_views import stop_decisions
 from verrun.task_views.stop_decisions import Stop
 from verrun.workflow_steps import suggestion_reuse
 
-MODULES = ("cli_commands/approval_rules.py", "task_views/stop_decisions.py", "workflow_steps/suggestion_reuse.py")
+MODULES = ("cli_commands/approval_rules.py", "cli_commands/automatic_run.py",
+           "task_views/stop_decisions.py", "workflow_steps/suggestion_reuse.py")
 LARGE = "Large scope · 16 files. Consider splitting the task before approving more than 15 files"
 TOGETHER = "A person must approve changing an authoritative OpenAPI contract and a registered migration together"
 
