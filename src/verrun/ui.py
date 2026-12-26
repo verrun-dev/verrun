@@ -292,6 +292,20 @@ def role_table(providers, roles, statuses):
     states = {name: statuses.get(name, "signed in") for name in providers}
     labels = {name: "catalog ready" if state == "model catalog available" else state for name, state in states.items()}
     col = max([29, *(19 + len(label) for label in labels.values())])
+    columns = width()
+    if columns < col + 18:
+        lines = [muted(wrap("  #  Provider  Status", width=columns))]
+        for index, name in enumerate(providers, 1):
+            assigned = ", ".join(sorted(roles.get(name, ()))) or "no assigned roles"
+            kind = "ok" if labels[name] in {"signed in", "catalog ready"} else "warn"
+            head = f"  {index}  {heading(name.ljust(8))}  {badge(kind, labels[name])}"
+            if visible_length(head) > columns:
+                lines.append(f"  {index}  {heading(name)}")
+                lines.append(f"     {badge(kind, labels[name])}")
+            else:
+                lines.append(head)
+            lines.append(wrap(f"roles: {assigned}", indent="     ", subsequent_indent="       ", width=columns))
+        return "\n".join(lines)
     lines = [muted("  #  Provider  Status".ljust(col) + "Assigned roles")]
     for index, name in enumerate(providers, 1):
         assigned = ", ".join(sorted(roles.get(name, ()))) or "no assigned roles"

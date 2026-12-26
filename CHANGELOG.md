@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show validated current vs proposed setup state, target file, project name and blocked-call warning before saving `.verrun/verrun.local.toml`, and wrap provider tables and previews cleanly for narrow terminals.
+
 - Extract pure stop-reason and quota-expiry helpers into `stop_notes.py` (breaking the `stop_decisions -> metrics -> suggest -> views` import cycle) and add read-only offline replay/reconciliation in `stop_replay.py`.
 
 - Round-budget summaries (`next_round`) share exact used, reserved, needed and minimum-total counts across engine, CLI, status JSON and read-only controller; reviewer groups are reserved atomically and extra-call/limit prompts re-verify binding, policy, roles and reservations before continuing.

@@ -3,6 +3,7 @@
 Version, help and module checks only. Nothing here calls a model, reads a credential or changes a setting
 without the developer's explicit yes. Outside the policy hash.
 """
+from dataclasses import dataclass
 import json
 import re
 import shutil
@@ -119,6 +120,101 @@ def override_lines(text):
 def consent_text(settings):
     """The project's consents in one line, as setup and doctor show them."""
     return " · ".join(f"{name}: {'yes' if settings.get(name, False) else 'no'}" for name in CONSENTS)
+
+
+@dataclass(frozen=True)
+class SetupOutcome:
+    """Validated before/after summary of a setup write, strictly separated from writing to disk."""
+    project: str
+    target_file: str
+    current_providers: tuple[str, ...]
+    proposed_providers: tuple[str, ...]
+    current_consents: dict[str, bool]
+    proposed_consents: dict[str, bool]
+    changed_consents: dict[str, bool]
+    missing: tuple[str, ...]
+    blocked_notice: str | None
+    save_question: str
+    ready_for_calls: bool
+
+
+def _provider_label(names):
+    labels = [NAMES.get(name, name) for name in names]
+    if not labels:
+        return "configured"
+    if len(labels) == 1:
+        return labels[0]
+    if len(labels) == 2:
+        return f"{labels[0]} and {labels[1]}"
+    return ", ".join(labels[:-1]) + f" and {labels[-1]}"
+
+
+def evaluate_setup_outcome(root, current_cfg, final_cfg, *, changed_consents=None):
+    """Describe what saving `final_cfg` changes and whether model calls remain blocked."""
+    current_used = tuple(used_providers(current_cfg))
+    proposed_used = tuple(used_providers(final_cfg))
+    current_consents = {name: bool(current_cfg["verrun"].get(name, False)) for name in CONSENTS}
+    proposed_consents = {name: bool(final_cfg["verrun"].get(name, False)) for name in CONSENTS}
+    changed = dict(changed_consents) if changed_consents is not None else {
+        name: value for name, value in proposed_consents.items() if value != current_consents[name]
+    }
+    missing = tuple(missing_consents(final_cfg["verrun"], proposed_used))
+    target = _provider_label(proposed_used)
+    missing_sub = "subscription use not confirmed" in missing
+    missing_claude = "Claude not authorized for this project" in missing
+    if not missing:
+        blocked_notice = None
+        save_question = f"Write {LOCAL_FILE}?"
+    elif missing_sub and missing_claude:
+        blocked_notice = (f"{target} calls through Verrun will stay blocked until you give "
+                          "subscription and Claude permission.")
+        save_question = f"Save {target} roles without subscription and Claude permission?"
+    elif missing_sub:
+        blocked_notice = f"{target} calls through Verrun will stay blocked until you give permission."
+        save_question = f"Save {target} roles without subscription permission?"
+    else:
+        blocked_notice = "Claude calls through Verrun will stay blocked until you authorize Claude."
+        save_question = f"Save {target} roles without Claude permission?"
+    return SetupOutcome(
+        project=Path(root).name or str(root),
+        target_file=LOCAL_FILE,
+        current_providers=current_used,
+        proposed_providers=proposed_used,
+        current_consents=current_consents,
+        proposed_consents=proposed_consents,
+        changed_consents=changed,
+        missing=missing,
+        blocked_notice=blocked_notice,
+        save_question=save_question,
+        ready_for_calls=not missing,
+    )
+
+
+def format_setup_preview(outcome, *, sections=(), reduced=(), existing_exists=False):
+    """Render validated current vs proposed state, wrapped cleanly for narrow terminals."""
+    action = "Updating" if existing_exists else "Creating"
+    heading_text = f"Proposed changes · {outcome.target_file}"
+    lines = [
+        "",
+        ui.style(ui.wrap(heading_text), progress.BOLD) if ui.enabled() else ui.wrap(heading_text),
+        ui.wrap(f"{action} {outcome.target_file} for project {outcome.project}.", indent="  "),
+        ui.wrap(f"Current: {', '.join(outcome.current_providers) or 'none'} · "
+                f"{consent_text(outcome.current_consents)}", indent="  "),
+        ui.wrap(f"Proposed: {', '.join(outcome.proposed_providers) or 'none'} · "
+                f"{consent_text(outcome.proposed_consents)}", indent="  "),
+    ]
+    for name, value in outcome.changed_consents.items():
+        lines.append(ui.wrap(f"{name:<22} = {str(value).lower()}", indent="  "))
+    for section_line in sections:
+        lines.append(ui.wrap(section_line) if ui.visible_length(section_line) > ui.width() else section_line)
+    if reduced:
+        lines.append(ui.style(ui.wrap(
+            "⚠ Review independence is reduced to separate sessions on one provider in "
+            + ", ".join(reduced) + ". Every scope approval shows this.", "  "), progress.YELLOW))
+    if outcome.blocked_notice:
+        lines.append(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
+    lines.append(ui.wrap(f"y saves {outcome.target_file}; n or Enter leaves it unchanged.", indent="  "))
+    return lines
 
 
 def capabilities(root, cfg, name):
@@ -800,26 +896,38 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         proposed = validated(root, text)
         out(f"Proposed provider for this project: {provider}.")
         out("\n".join(ui.wrap(line, "    ") for line in models_text(proposed, sorted(proposed["pipelines"]))))
-        text = with_consents(text, consents(proposed))
+        changes = consents(proposed)
+        text = with_consents(text, changes)
         if text != existing:
-            if not yes(f"Write {LOCAL_FILE}?"):
+            final_cfg = validated(root, text)
+            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
+            for line in format_setup_preview(outcome, existing_exists=existing is not None):
+                out(line)
+            if not yes(outcome.save_question):
                 return abort()
             save_local(root, existing, text)
             out(ui.file_status("written", LOCAL_FILE))
     elif existing is not None and not starter and ask is not None:
         before = local.read_text()
-        out(f"Personal settings · {ui.path(LOCAL_FILE)}")
+        out(ui.wrap(f"Personal settings · {ui.path(LOCAL_FILE)} (project {Path(root).name or str(root)})"))
         own = override_lines(before)
         if own:
             out("  Your settings, kept as they are:\n" + "\n".join(own))
         current = validated(root, before)  # what the file says now, not what this command started with
+        out(ui.wrap("Active providers: " + (", ".join(used_providers(current)) or "none"), indent="  "))
         out("  " + consent_text(current["verrun"]))
+        out(ui.wrap("Enter keeps each saved consent unchanged.", indent="  "))
         changes = consents(current)
         if changes:
+            updated_text = with_consents(before, changes)
+            final_cfg = validated(root, updated_text)
+            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
             out("Saving in " + ui.path(LOCAL_FILE))
             for name, value in changes.items():
                 out(f"  {name:<22} = {str(value).lower()}")
-            save_local(root, before, with_consents(before, changes))
+            if outcome.blocked_notice:
+                out(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
+            save_local(root, before, updated_text)
             out("Saved.")
         else:
             out("Consents unchanged. Nothing was written.")
@@ -853,15 +961,12 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out(ui.wrap("The shared defaults fit this machine. No personal settings are needed."
                         + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
         else:
-            out("\n" + ui.heading("Proposed changes") + " · " + ui.path(LOCAL_FILE))
-            for name, value in changes.items():
-                out(f"  {name:<22} = {str(value).lower()}")
-            if sections:
-                out("\n".join(sections))
-            if reduced:
-                out(ui.style(ui.wrap("⚠ Review independence is reduced to separate sessions on one provider in "
-                                     + ", ".join(reduced) + ". Every scope approval shows this.", "  "), progress.YELLOW))
-            if yes(f"Write {LOCAL_FILE}?"):
+            final_cfg = validated(root, text)
+            outcome = evaluate_setup_outcome(root, cfg, final_cfg, changed_consents=changes)
+            for line in format_setup_preview(outcome, sections=sections, reduced=reduced,
+                                             existing_exists=existing is not None):
+                out(line)
+            if yes(outcome.save_question):
                 save_local(root, existing, text)
                 out(ui.file_status("written", LOCAL_FILE))
             else:
@@ -890,7 +995,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             configure(root, cfg, ["diff-viewer", answer], out)
         else:
             out("  " + ui.badge("ok", "Reviewing in the terminal."))
-            out("  To see how to change the viewer later, run")
+            out(ui.wrap("To see how to change the viewer later, run", indent="  "))
             out(ui.command(f"{cli()} config"))
     saved = load_config(root / ".verrun/verrun.toml")  # what setup saved, not what it started with
     found.update(subscription_confirmed=saved["verrun"].get("subscription_confirmed", False),
