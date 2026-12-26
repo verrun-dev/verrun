@@ -6,7 +6,6 @@ unittest runner. A provider that was built or started would fail the test that s
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +17,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
+from isolated_git import isolated_git
 from verrun import check
 from verrun import main as app
 from verrun.core import Blocked
@@ -39,17 +39,7 @@ class Check(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        home = Path(folder.name).resolve() / "home"
-        home.mkdir()
-        env_patch = patch.dict(os.environ, {
-            "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_ATTR_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-        })
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
+        self.enterContext(isolated_git(Path(folder.name).resolve() / "home"))
         self.root = Path(folder.name).resolve() / "calc"
         shutil.copytree(FIXTURE, self.root, ignore=shutil.ignore_patterns("build", "__pycache__", "local"))
         self.git("init", "-q", "-b", "main")
