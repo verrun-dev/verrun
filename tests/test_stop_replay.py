@@ -1,11 +1,14 @@
 """Import-cycle break, stop_notes extraction, hardened replay edges, and stop_replay reconciliation."""
 import ast
+from contextlib import redirect_stderr
 from copy import deepcopy
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
@@ -144,9 +147,53 @@ class StopReplayEdgesTest(unittest.TestCase):
         self.assertEqual((result["category"], result["action"], result["condition"]),
                          ("owner_required", None, "stale_refused_batch_requires_owner"))
 
+    def test_quota_option_cannot_override_a_future_reset(self):
+        from verrun import stop_replay
+
+        scenario = next(s for s in stop_replay.synthetic_benchmark_scenarios(FIXED_NOW)
+                        if s["name"] == "quota_01_before_reset")
+        scenario["options"]["quota_state"] = "lifted"
+        with self.assertRaisesRegex(ValueError, "quota_state"):
+            replay_scenarios([scenario])
+        scenario["options"]["quota_state"] = "wait_until"
+        result, = replay_scenarios([scenario])
+        self.assertEqual(result["action"], "wait_for_quota")
+
 
 class StopReplayModuleTest(unittest.TestCase):
     """Dedicated read-only replay and aggregate reconciliation boundary."""
+
+    def test_cli_refuses_an_unpaired_aggregate_before_writing(self):
+        from verrun import stop_replay
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "input.json"
+            source.write_text("{}", encoding="utf-8")
+            output = Path(directory) / "out.json"
+            for flag in ("--replay-aggregate", "--deepdive-aggregate"):
+                with self.subTest(flag=flag), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        stop_replay.main([flag, str(source), "--output", str(output)])
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertFalse(output.exists())
+
+    def test_cli_refuses_output_aliases_of_either_aggregate_before_processing(self):
+        from verrun import stop_replay
+
+        with TemporaryDirectory() as directory:
+            replay = Path(directory) / "replay.json"
+            deepdive = Path(directory) / "deepdive.json"
+            for source in (replay, deepdive):
+                source.write_text("{}", encoding="utf-8")
+            alias = Path(directory) / "alias.json"
+            alias.hardlink_to(deepdive)
+            args = ["--replay-aggregate", str(replay), "--deepdive-aggregate", str(deepdive)]
+            for output in (replay, deepdive, alias):
+                with self.subTest(output=output), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        stop_replay.main([*args, "--output", str(output)])
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(output.read_text(encoding="utf-8"), "{}")
 
     def test_two_replays_are_identical_and_never_mutate_inputs(self):
         from verrun import stop_replay

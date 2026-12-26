@@ -465,7 +465,9 @@ def replay_scenarios(scenarios):
                 quota_ctx["providers"], quota_ctx["latest"], quota_ctx.get("spent") or {},
                 quota_ctx["now"], label,
             )
-            options.setdefault("quota_state", state)
+            if options.get("quota_state", state) != state:
+                raise ValueError(f"Scenario {entry.get('name')!r} has a quota_state that contradicts quota_context")
+            options["quota_state"] = state
         if stale_batch and not stop.active_run and not stop.unknown_outcome and not stop.drift:
             decision = Continuation("owner_required", stop_code(stop), advised_step(stop), None,
                                     "stale_refused_batch_requires_owner")

@@ -232,8 +232,14 @@ def main(argv=None):
     parser.add_argument("--deepdive-aggregate", type=Path, help="Path to anonymized a4_deepdive.json.")
     parser.add_argument("--output", type=Path, help="Explicit destination JSON file for anonymized measurements.")
     args = parser.parse_args(argv)
+    inputs = (args.replay_aggregate, args.deepdive_aggregate)
+    if any(inputs) and not all(inputs):
+        parser.error("--replay-aggregate and --deepdive-aggregate must be supplied together")
+    if all(inputs) and args.output is not None and args.output.exists():
+        if any(args.output.samefile(source) for source in inputs):
+            parser.error("--output must be different from both aggregate inputs")
     payload = {"replay": run_replay(synthetic_benchmark_scenarios(args.now))}
-    if args.replay_aggregate and args.deepdive_aggregate:
+    if all(inputs):
         payload["reconciliation"] = reconcile_aggregates(
             json.loads(args.replay_aggregate.read_text(encoding="utf-8")),
             json.loads(args.deepdive_aggregate.read_text(encoding="utf-8")),
