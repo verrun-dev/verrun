@@ -286,6 +286,16 @@ class RecheckCharacterizationTest(unittest.TestCase):
             "A resume replays this saved answer: add --retry-agent to ask again.",
         )
 
+    def test_rejected_candidate_does_not_consume_the_automatic_rebuild(self):
+        flow = self._flow()
+        flow.prepare()
+        flow.auto = True
+        flow.data.update(stage="IMPLEMENTATION", green_correction={"candidate": "changed"}, corrections=1)
+        before = deepcopy(flow.data)
+        with self.assertRaisesRegex(Blocked, "candidate has changed"):
+            flow.auto_recheck("correct/report.md")
+        self.assertEqual(flow.data, before)
+
     def test_char_patch_points_on_simple_namespace_and_views(self):
         stub = SimpleNamespace(
             auto=True,
@@ -800,6 +810,58 @@ class InterruptedRebuildTest(unittest.TestCase):
         self.assertEqual(self.quality.green_runs, 3)
         self.assertEqual(self.models(), ["refine", "tests", "implement", "correct", "final-review"])
         self.assertEqual(final["corrections"], corrections_before - 1, "the recheck gives back one correction")
+
+    def assert_rebuild_resumes_once(self):
+        self.assertEqual(self.quality.green_runs, 1)
+        self.assertEqual(self.models(), ["refine", "tests", "implement", "correct"])
+        code, out, err, asked = self.cli("resume", "F001", "--auto", "--max-calls", "5")
+        final = self.state()
+        self.assertEqual((code, final["stage"], asked), (0, "COMPLETED", []), out + err)
+        self.assertEqual(final["auto_recheck"]["outcome"], "passed")
+        self.assertEqual(self.quality.green_runs, 2)
+        self.assertEqual(self.models(), ["refine", "tests", "implement", "correct", "final-review"])
+        self.assertEqual((final["corrections"], final["model_calls"]["extra"]), (0, 1))
+
+    def test_interrupt_during_rebuild_announcement_resumes_from_green(self):
+        from verrun import progress
+        from verrun.workflow_steps import build_recheck
+
+        self.quality = _SyntheticQuality([_unrelated_failed_build(), True])
+        say = progress.say
+
+        def interrupt_announcement(message, *args, **kwargs):
+            if message == build_recheck.AUTO_RECHECK_PROGRESS:
+                raise KeyboardInterrupt
+            return say(message, *args, **kwargs)
+
+        with patch.object(progress, "say", interrupt_announcement):
+            code, out, err, asked = self.cli("run", "F001", "--auto", "--max-calls", "5")
+        self.assertEqual((code, asked), (130, []), out + err)
+        saved = self.state()
+        self.assertEqual((saved["stage"], saved["resume_stage"]), ("PAUSED", "GREEN_VERIFICATION"))
+        self.assertEqual((saved["auto_recheck"]["outcome"], saved["corrections"]), ("pending", 0))
+        self.assertNotIn("green_correction", saved)
+        self.assert_rebuild_resumes_once()
+
+    def test_interrupt_before_rebuild_transition_keeps_the_previous_correction_intact(self):
+        self.quality = _SyntheticQuality([_unrelated_failed_build(), True])
+        move = State.move
+
+        def interrupt_transition(state, stage, note):
+            if stage == "GREEN_VERIFICATION" and self.quality.green_runs == 1:
+                raise KeyboardInterrupt
+            return move(state, stage, note)
+
+        with patch.object(State, "move", interrupt_transition):
+            code, out, err, asked = self.cli("run", "F001", "--auto", "--max-calls", "5")
+        self.assertEqual((code, asked), (130, []), out + err)
+        saved = self.state()
+        self.assertEqual((saved["stage"], saved["resume_stage"]), ("PAUSED", "IMPLEMENTATION"))
+        self.assertNotIn("auto_recheck", saved)
+        self.assertTrue(saved["green_correction"]["candidate"])
+        self.assertEqual((saved["corrections"], saved["correction_history"][-1]["round"]), (1, 1))
+        self.assertEqual(len(saved["failures_seen"]), 1)
+        self.assert_rebuild_resumes_once()
 
     def test_exit_before_the_automatic_rebuild_ran_builds_it_once_on_resume(self):
         self.run_with_exit(lambda state, stage: stage == "GREEN_VERIFICATION" and self.quality.green_runs == 1

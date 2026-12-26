@@ -1389,7 +1389,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             return reason
         return build_recheck.candidate_refusal(marker, self.candidate_hash())
 
-    def recheck(self, note=None):
+    def recheck(self, note=None, *, automatic_artifact=None):
         """Build the same candidate again without a model call, and give back the correction it led to."""
         refusal = self.recheck_refusal()
         require(refusal is None, refusal)
@@ -1405,14 +1405,28 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             history_last_round=last_round,
             failures_seen_count=len(seen) if isinstance(seen, list) else 0,
         )
+        changes = {"corrections": plan.new_corrections}
         if plan.pop_history:
-            history.pop()
-        self.data["corrections"] = plan.new_corrections
+            changes["correction_history"] = history[:-1]
         if plan.pop_failure_seen:
-            seen.pop()  # the same check of the same candidate is asked for again
-        for key in plan.clear_keys:
-            self.data.pop(key, None)
-        self.state.move("GREEN_VERIFICATION", note or build_recheck.OWNER_RECHECK_NOTE)
+            changes["failures_seen"] = seen[:-1]
+        if automatic_artifact is not None:
+            changes["auto_recheck"] = build_recheck.pending_record(self.data["green_correction"], automatic_artifact)
+
+        # Ctrl-C saves the live state as PAUSED. Until move advances the stage, keep the complete
+        # correction available to restore. Once at GREEN, the rollback and marker must stay together.
+        previous = self.data.copy()
+        try:
+            self.data.update(changes)
+            for key in plan.clear_keys:
+                self.data.pop(key, None)
+            self.state.move("GREEN_VERIFICATION", note or build_recheck.OWNER_RECHECK_NOTE)
+        except KeyboardInterrupt:
+            if self.data["stage"] == previous["stage"]:
+                self.data.update(previous)
+                for key in changes.keys() - previous.keys():
+                    self.data.pop(key, None)
+            raise
 
     def empty_correction_stop(self, path, stage="correct"):
         """The stop for a writer that proposed no file changes. One wording for every place that stops this way."""
@@ -1437,9 +1451,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def auto_recheck(self, path):
         """Build the same candidate again without a model call. The correction call that was made stays counted."""
-        self.data["auto_recheck"] = build_recheck.pending_record(self.data["green_correction"], path)
+        self.recheck(build_recheck.AUTO_RECHECK_NOTE, automatic_artifact=path)
         progress.say(build_recheck.AUTO_RECHECK_PROGRESS)
-        self.recheck(build_recheck.AUTO_RECHECK_NOTE)
 
     def first_build_failure(self, records):
         """The failed check and its first failing test, as one redacted line each, for the note of a recheck."""
