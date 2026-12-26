@@ -2,7 +2,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeAlias
 
 
 class TechnologyRecogniser(Protocol):
@@ -18,10 +18,13 @@ class TechnologyRecogniser(Protocol):
         ...
 
 
-class StarterProvider(Protocol):
-    def __call__(self, project: str, about: str, *extra: Any) -> tuple[Any, dict[str, str]]:
-        """Return starter metadata and generated file contents for a new repository."""
-        ...
+# The dispatcher chooses one exact arity from STARTER_SUBJECT and STARTER_QUESTIONS.
+_StarterFiles = tuple[tuple[str, ...], dict[str, str]]
+StarterProvider: TypeAlias = (
+    Callable[[str, str], _StarterFiles]
+    | Callable[[str, str, str], _StarterFiles]
+    | Callable[[str, str, str, tuple[str, ...]], _StarterFiles]
+)
 
 
 @dataclass(frozen=True, slots=True)

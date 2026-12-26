@@ -5,10 +5,9 @@ import json
 import re
 from xml.etree import ElementTree as ET
 
-from .types import CaseId, Counts, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
+from .types import DEFAULT_FORMAT, CaseId, Counts, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
 
 
-DEFAULT_FORMAT = "junit"
 COUNTERS = ("tests", "failures", "errors", "skipped")
 STATUSES = {"failure", "error", "skipped"}
 MESSAGE_MAX = 4000

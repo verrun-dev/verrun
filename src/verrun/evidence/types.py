@@ -5,6 +5,9 @@ from typing import Protocol
 from xml.etree import ElementTree as ET
 
 
+DEFAULT_FORMAT = "junit"
+
+
 class InvalidEvidence(ValueError):
     """A report contradicts itself or cannot establish test outcomes."""
 

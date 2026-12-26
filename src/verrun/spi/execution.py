@@ -1,16 +1,20 @@
-"""Contract for build execution backends (local or OS-isolated)."""
+"""Operations shared by the local and isolated build backends."""
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
+@runtime_checkable
 class ExecutionBackend(Protocol):
-    def available(self) -> bool:
-        """Return True when this backend can run commands safely on the current host."""
-        ...
+    mode: str
+    isolated: bool
 
-    def run(self, argv: list[str], cwd: Path, *, runner: Any, **options: Any) -> Any:
-        """Execute a permitted build or test command and return its captured result."""
-        ...
+    def scratch(self, prefix: str) -> AbstractContextManager[Path]: ...
+
+    def runtime_identity(self, quality: Any, cwd: Path) -> list[dict[str, Any]]: ...
+
+    def run(self, argv: list[str], cwd: Path, *, runner: Callable[..., Any], **options: Any) -> Any: ...
 
 
 __all__ = ["ExecutionBackend"]
