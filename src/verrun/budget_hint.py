@@ -108,13 +108,16 @@ def compute_round_budget(*, stage, used, allowance, needed, limit=None, stop_cod
 
     reason = None
     stopped_text = stopped or ""
-    if unknown_outcome:
-        reason = "unknown_outcome"
-    elif active:
+    if active:
         reason = "active_run"
+    elif unknown_outcome:
+        reason = "unknown_outcome"
+    elif stop_code not in {None, "call_limit", "paused", "blocked", "failed"}:
+        # A source change or owner decision takes precedence over an old budget note.
+        reason = None
     elif stop_code == "call_limit" or CALL_LIMIT.search(stopped_text):
         reason = "call_limit"
-    elif EXTRA_CALLS.match(stopped_text) or (extra is not None and extra > 0):
+    elif EXTRA_CALLS.match(stopped_text):
         reason = "extra_calls"
 
     if active:
@@ -163,36 +166,33 @@ def _state_snapshot(flow):
     }
 
 
-def _roles_snapshot(flow, calls):
-    roles = tuple(dict.fromkeys(c.get("role") for c in (calls or ()) if isinstance(c, dict) and c.get("role")))
+def _settings_snapshot(flow):
+    """Bind the question to both settings files, including personal permissions."""
     root = getattr(flow, "root", None)
     if root is None:
         return None
-    shared = Path(root) / ".verrun" / "verrun.toml"
-    if not shared.is_file():
-        return None
+    from .core import Blocked, sha
+    directory = Path(root) / ".verrun"
     try:
-        from .core import load_config
-        fresh_cfg = load_config(shared)
-    except Exception:
-        return ("unreadable",)
-    cfg_roles = fresh_cfg.get("roles") or {}
-    selected = roles if roles else tuple(sorted(cfg_roles))
-    return tuple(
-        (name, (cfg_roles.get(name) or {}).get("provider"), (cfg_roles.get(name) or {}).get("model"),
-         (cfg_roles.get(name) or {}).get("effort"))
-        for name in selected
-    )
+        shared = sha((directory / "verrun.toml").read_bytes())
+        try:
+            personal = sha((directory / "verrun.local.toml").read_bytes())
+        except FileNotFoundError:
+            personal = None
+        return shared, personal
+    except OSError as error:
+        raise Blocked("Could not verify project settings during confirmation.") from error
 
 
 def confirmation_snapshot(flow, *, extra=0, calls=(), ahead=0):
     """Capture binding, policy, role config, reservations and call counts before prompting."""
     return {
         "binding": flow.binding(diff=True),
+        "limit": getattr(flow, "call_limit", None),
         "ahead": ahead,
         "extra": extra,
         "state": _state_snapshot(flow),
-        "roles": _roles_snapshot(flow, calls),
+        "settings": _settings_snapshot(flow),
         "calls": tuple(
             (c.get("stage"), c.get("role"), c.get("provider"), c.get("model"), c.get("effort"))
             for c in (calls or ()) if isinstance(c, dict)

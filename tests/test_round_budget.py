@@ -119,6 +119,25 @@ class CharacterizationTest(unittest.TestCase):
 class RoundBudgetCalculationTest(unittest.TestCase):
     """Pure typed RoundBudget calculation and client consistency."""
 
+    def test_estimates_and_stale_stops_do_not_request_permission(self):
+        for code in (None, "baseline_changed", "scope_extension", "approval", "attention", "cancelled"):
+            with self.subTest(code=code):
+                info = budget_hint.compute_round_budget(
+                    stage="IMPLEMENTATION", used=3, allowance={"planned": {}, "started": {}},
+                    needed=1, stop_code=code,
+                    stopped="Waiting for your yes to 1 model call" if code else None,
+                )
+                self.assertEqual(info.extra, 1)
+                self.assertIsNone(info.recommended_action)
+
+    def test_manual_refusal_is_not_covered_by_reservations_for_other_stages(self):
+        flow = SimpleNamespace(data={"stage": "CHANGES_REQUIRED", "model_calls": {
+            "planned": {"tests": 1, "implement": 1, "final-review": 1}, "started": {}, "extra": 0,
+        }})
+        info = views.next_round_budget(flow, used=5, stopped="Waiting for your yes to 3 model calls beyond the 8 approved")
+        self.assertEqual((info.reason, info.extra), ("extra_calls", 3))
+        self.assertIsNone(info.minimum_total)
+
     def test_refused_extras_and_whole_round_have_different_meanings(self):
         started = {"plan": 1, "review": 3, "tests": 1, "implement": 1, "final-review": 1}
         grant = {"planned": {**started, "final-review": 2}, "started": started, "extra": 0}
@@ -482,6 +501,7 @@ class PromptWordingAndReverificationTest(unittest.TestCase):
 
     def test_ask_for_more_rechecks_binding_policy_roles_and_reservations_after_prompt(self):
         mutations = (
+            "consent",
             "candidate",
             "policy",
             "baseline",
@@ -495,7 +515,10 @@ class PromptWordingAndReverificationTest(unittest.TestCase):
                          flow.call("final-review", "code_reviewer")]
 
                 def confirm_and_mutate(*args, **kwargs):
-                    if kind == "candidate":
+                    if kind == "consent":
+                        local = root / ".verrun/verrun.local.toml"
+                        local.write_text(local.read_text().replace("confirmed = true", "confirmed = false"))
+                    elif kind == "candidate":
                         flow.data["edits"]["src/calc.py"] = "x = 2\n"
                     elif kind == "policy":
                         flow.data["policy_hash"] = "changed-policy"
@@ -570,6 +593,18 @@ class AtomicReviewerGroupsTest(MixedFixture):
         self.assertEqual(self.providers.count("review"), before_reviews)
         self.assertEqual(flow.calls_made(), made)
         self.assertEqual(self.saved().get(REFUSED_BATCH, {}).get("calls"), 2)
+
+    def test_observing_invocations_preserves_atomic_review_limits(self):
+        flow = self.granted(self.start([("APPROVED", False, None)], risk="security"))
+        _, error = self.drive(flow, "FINAL_REVIEW")
+        self.assertIsNone(error)
+        made = flow.calls_made()
+        flow.call_limit = made + 1
+        with patch.object(flow, "invoke", wraps=flow.invoke) as observed:
+            _, error = self.drive(flow)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual(flow.calls_made(), made)
+        observed.assert_not_called()
 
     def test_granted_final_review_with_security_checks_whole_group_and_asks_once(self):
         # 1. Room for 1 of 2 final reviews: must start 0 calls and record refused_batch calls=2.

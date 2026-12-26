@@ -16,7 +16,7 @@ class FakeFlow:
     def __init__(self, *, made=10, planned=2, limit=12, risk="low", updates=(), planned_pipe=False,
                  security=False, refinement=None, candidate="cand-1"):
         self.task = {"id": "F001", "kind": "feature"}
-        self.root = Path("/tmp/synthetic-repo")
+        self.root = Path(__file__).parent / "fixtures/python-project"
         self.cfg = {"verrun": {"interactive": True}, "quality": {"checks": [{"name": "UNITTEST"}]}}
         self.data = {"refinement": refinement if refinement is not None else {
             "risk": risk, "verification": "red",
@@ -144,11 +144,32 @@ class AutomaticRunTest(unittest.TestCase):
         self.assertIn("14 is too low", prompts[1])
         self.assertEqual((attended.limit, flow.call_limit, flow.noted), (15, 15, 1))
 
+    def test_failed_extension_callback_is_never_invoked_twice(self):
+        flow = FakeFlow(made=10, planned=2, limit=12)
+        run = ar.AutomaticRun("run --auto --max-calls 12", limit=12, person=True)
+        with patch.object(run, "extend_budget", side_effect=TypeError("failed after prompt")) as extend:
+            answer = run.more(flow, extend=extend, say=lambda text: None)
+            with self.assertRaisesRegex(TypeError, "failed after prompt"):
+                answer([{"stage": "correct"}], "fix", 12)
+            extend.assert_called_once()
+
+    def test_limit_reduced_during_question_is_not_overwritten(self):
+        flow = FakeFlow(limit=12)
+        run = ar.AutomaticRun("run --auto --max-calls 12", limit=12, person=True)
+
+        def change_limit(prompt):
+            flow.call_limit = 11
+            return "16"
+
+        with self.assertRaises(Blocked):
+            run.extend_budget(flow, 3, ask=change_limit, at_terminal=lambda: True)
+        self.assertEqual((run.limit, flow.call_limit, flow.noted), (12, 11, 0))
+
     def test_more_batch_logs_and_only_extends_when_over_limit(self):
         flow = FakeFlow(made=10, planned=2, limit=15)
         said, extended = [], []
         run = ar.AutomaticRun("run --auto --max-calls 15", limit=15, person=True)
-        answer = run.more(flow, extend=lambda f, n: extended.append(n) or False, say=said.append)
+        answer = run.more(flow, extend=lambda f, n, *, reason: extended.append(n) or False, say=said.append)
         # Exactly fitting (12 + 3 == 15): allowed without calling extend.
         self.assertTrue(answer([{}, {}, {}], "fix", 12))
         self.assertEqual(extended, [])

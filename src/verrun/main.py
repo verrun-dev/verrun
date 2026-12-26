@@ -1,7 +1,6 @@
 """The verrun command."""
 
 import contextlib
-from contextvars import ContextVar
 import sys
 
 if sys.version_info < (3, 11):
@@ -113,15 +112,11 @@ def model_block(heading, calls):
     return automatic_run.model_block(heading, views.calls_text(calls))
 
 
-_EXTRA_PROMPT = ContextVar("extra_prompt", default=(None, None))
-
-
 def model_confirm(text, kind, count=1, *, task_id=None, purpose=None):
     """Ask the owner whether the model calls just shown may start. kind: "start" for the first call of a
     new task, "extra" for calls beyond the approved number, "authorize" for the Claude account alone.
     Only the terminal answers, and Enter means no."""
-    ctx_task, ctx_purpose = _EXTRA_PROMPT.get()
-    prompt = model_question(kind, count, task_id=task_id or ctx_task, purpose=purpose or ctx_purpose)
+    prompt = model_question(kind, count, task_id=task_id, purpose=purpose)
     return affirmative(terminal_answer(f"\n{ui.panel(text, 'Model calls')}\n\n{prompt}"))
 
 
@@ -162,11 +157,8 @@ def ask_for_more(flow):
         purpose = budget_hint.round_purpose(calls)
 
         def confirm():
-            token = _EXTRA_PROMPT.set((flow.task["id"], purpose))
-            try:
-                return model_confirm(model_block(heading, calls), "extra", len(calls))
-            finally:
-                _EXTRA_PROMPT.reset(token)
+            return model_confirm(model_block(heading, calls), "extra", len(calls),
+                                 task_id=flow.task["id"], purpose=purpose)
 
         return automatic_run.confirm_extra_batch(flow, calls, confirm=confirm)
     return ask

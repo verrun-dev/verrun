@@ -295,6 +295,25 @@ class OnboardingWarpConsentTest(unittest.TestCase):
                                  which=lambda n: None if n == "brew" else f"/bin/{n}", out=lambda *_: None)
         self.assertTrue(local.read_text().endswith("# external edit\n"))
 
+    def test_shared_settings_changed_during_confirmation_leave_consent_untouched(self):
+        root = _make_repo(self.parent, "shared-race")
+        shared = root / ".verrun/verrun.toml"
+        local = root / onboarding.LOCAL_FILE
+        before = '[verrun]\nsubscription_confirmed = false\n'
+        local.write_text(before)
+
+        def answer(question):
+            if "Write " in question or "Save " in question:
+                shared.write_text(shared.read_text().replace('project = "calc"', 'project = "other"'))
+            return "y"
+
+        with patch.object(onboarding, "survey", return_value=_synthetic_machine(local_present=True)):
+            with self.assertRaisesRegex(Blocked, "changed while this command ran"):
+                onboarding.setup(root, load_config(shared), provider="gemini", ask=answer,
+                                 which=lambda _: None, out=lambda *_: None)
+        self.assertEqual(local.read_text(), before)
+        self.assertIn('project = "other"', shared.read_text())
+
     def test_narrow_warp_terminal_widths_40_80_120_colour_and_plain(self):
         for cols in (40, 80, 120):
             for colour in (False, True):

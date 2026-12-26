@@ -242,7 +242,7 @@ class Presentation(resilience.Fixture):
             self.questions.append(question)
             return self.look
 
-        def models(text, kind, count=1):
+        def models(text, kind, count=1, *, task_id=None, purpose=None):
             self.model_questions.append((kind, text))
             self.questions.append(text)
             return self.models[kind]

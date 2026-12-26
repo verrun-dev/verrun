@@ -657,7 +657,11 @@ def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=F
     # spend saves only *extra* calls, while keep_limit saves a whole round.
     # Reuse the terminal's binding checks before counting the reserved tail.
     extra = None
-    if isinstance(batch, dict) and budget_hint.EXTRA_CALLS.match(stopped or ""):
+    request = budget_hint.EXTRA_CALLS.match(stopped or "")
+    if request and batch is None:
+        # Manual refusal records the extra count alone. Other stages' grants cannot cover it.
+        needed, extra = None, int(request.group(1))
+    elif request and isinstance(batch, dict):
         allowance = data.get("model_calls")
         hint = budget_hint.stop(stopped, used, limit, lambda: (needed, refused), batch)
         if (refused and hint and hint.cap is not None and "reserved" in batch
@@ -689,6 +693,9 @@ def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=F
 
 
 def _round_stages(flow, stage):
+    if stage == "IMPLEMENTATION":
+        correcting = flow.data.get("corrections", 0) > 0 or flow.review_corrections()
+        return ("correct", "final-review") if correcting else ("implement",)
     mapping = {
         "REFINING": ("refine",),
         "PLANNING": ("plan",),
@@ -696,7 +703,6 @@ def _round_stages(flow, stage):
         "PLAN_REVIEW": ("rereview" if flow.data.get("review_round") == "rereview" else "review",),
         "CHANGES_REQUIRED": ("consolidate", "rereview"),
         "TEST_IMPLEMENTATION": ("tests", "correct", "final-review") if flow.data.get("pending_implementation") else ("tests",),
-        "IMPLEMENTATION": ("correct", "final-review") if (flow.data.get("corrections", 0) > 0 or bool(getattr(flow, "review_corrections", lambda: 0)())) else ("implement",),
         "FINAL_REVIEW": ("final-review",),
     }
     return mapping.get(stage, ())

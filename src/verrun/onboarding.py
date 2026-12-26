@@ -159,7 +159,7 @@ def evaluate_setup_outcome(root, current_cfg, final_cfg, *, changed_consents=Non
         name: value for name, value in proposed_consents.items() if value != current_consents[name]
     }
     missing = tuple(missing_consents(final_cfg["verrun"], proposed_used))
-    target = _provider_label(proposed_used)
+    target = _provider_label(name for name in proposed_used if name != "local")
     missing_sub = "subscription use not confirmed" in missing
     missing_claude = "Claude not authorized for this project" in missing
     if not missing:
@@ -176,7 +176,7 @@ def evaluate_setup_outcome(root, current_cfg, final_cfg, *, changed_consents=Non
         blocked_notice = "Claude calls through Verrun will stay blocked until you authorize Claude."
         save_question = f"Save {target} roles without Claude permission?"
     return SetupOutcome(
-        project=Path(root).name or str(root),
+        project=ui.single_line(Path(root).name or str(root)),
         target_file=LOCAL_FILE,
         current_providers=current_used,
         proposed_providers=proposed_used,
@@ -664,7 +664,7 @@ def validated(root, text):
         return load_config(directory / "verrun.toml")
 
 
-def save_local(root, before, text):
+def save_local(root, before, text, *, shared_before=None):
     """Replace the personal settings with `text`, if they still read `before` (None: there was no file).
 
     The new text must load with the shared configuration first. It replaces the file in one step and keeps
@@ -675,6 +675,9 @@ def save_local(root, before, text):
     validated(root, text)
     current = local.read_text() if local.exists() else None
     require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
+    if shared_before is not None:
+        require((root / ".verrun/verrun.toml").read_bytes() == shared_before,
+                ".verrun/verrun.toml changed while this command ran. Nothing was written: run it again.")
     atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
@@ -833,6 +836,7 @@ def ask_providers(cfg, working, ask, out, statuses=None):
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
     require(provider is None or ask is not None, f"Run {cli()} setup --provider {provider} in a terminal.")
+    shared_before = (root / ".verrun/verrun.toml").read_bytes()
     out(ui.header("setup", root, "Check sign-in, assign roles and save your consents. No model call."))
     out("")
     local = root / LOCAL_FILE
@@ -905,11 +909,11 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                 out(line)
             if not yes(outcome.save_question):
                 return abort()
-            save_local(root, existing, text)
+            save_local(root, existing, text, shared_before=shared_before)
             out(ui.file_status("written", LOCAL_FILE))
     elif existing is not None and not starter and ask is not None:
         before = local.read_text()
-        out(ui.wrap(f"Personal settings · {ui.path(LOCAL_FILE)} (project {Path(root).name or str(root)})"))
+        out(ui.wrap(f"Personal settings · {ui.path(LOCAL_FILE)} (project {ui.single_line(Path(root).name or str(root))})"))
         own = override_lines(before)
         if own:
             out("  Your settings, kept as they are:\n" + "\n".join(own))
@@ -927,7 +931,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                 out(f"  {name:<22} = {str(value).lower()}")
             if outcome.blocked_notice:
                 out(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
-            save_local(root, before, updated_text)
+            save_local(root, before, updated_text, shared_before=shared_before)
             out("Saved.")
         else:
             out("Consents unchanged. Nothing was written.")
@@ -967,7 +971,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                                              existing_exists=existing is not None):
                 out(line)
             if yes(outcome.save_question):
-                save_local(root, existing, text)
+                save_local(root, existing, text, shared_before=shared_before)
                 out(ui.file_status("written", LOCAL_FILE))
             else:
                 return abort()

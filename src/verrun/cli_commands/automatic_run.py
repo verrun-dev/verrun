@@ -150,7 +150,7 @@ def budget_extension_decision(answer, *, current, required, retried=False):
 def verify_confirmation_snapshot(flow, before, *, extra=0, calls=(), ahead=0):
     """Fail closed when candidate, policy, baseline, roles or reservations changed while a prompt was open."""
     after = budget_hint.confirmation_snapshot(flow, extra=extra, calls=calls, ahead=ahead)
-    require(before == after, "The candidate, policy, roles or call reservation changed during confirmation")
+    require(before == after, "The candidate, policy, settings, limit or call reservation changed during confirmation")
 
 
 def confirm_extra_batch(flow, calls, *, confirm):
@@ -329,9 +329,5 @@ class AutomaticRun:
             say(auto_batch_note(len(calls), reason, approved, budget=self.budget(flow), allowed=allowed))
             if allowed:
                 return True
-            purpose = budget_hint.round_purpose(calls)
-            try:
-                return extend(flow, len(calls), reason=purpose)
-            except TypeError:
-                return extend(flow, len(calls))
+            return extend(flow, len(calls), reason=budget_hint.round_purpose(calls))
         return answer

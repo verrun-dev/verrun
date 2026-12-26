@@ -27,6 +27,11 @@ Clients should check the version, ignore new optional fields and treat all retur
   specification_changed, policy_changed, scope_rejected and affected_files. The count covers
   distinct files the refinement used, including additions and removals. It is null when there is
   no saved refinement. An unreadable comparison returns only the inspect action.
+  At a call limit or a request for extra calls, the optional `next_round` object shows
+  the stage, reason, purpose, calls used, calls reserved, calls needed, extra calls, limit,
+  minimum total and recommended action. A null count is unknown. A reservation can cover
+  part of a round. Use `minimum_total` directly and never add `reserved` to it.
+  A recommendation grants no permission to start a call or increase the limit.
 - `events` uses the cursor below and returns only from, to and at for each transition.
 - `report` reads saved gate records without creating REPORT.md. It returns task, stage and gates
   with gate, passed, at and any recorded tests, failures, errors and skipped counts.
