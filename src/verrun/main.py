@@ -1,6 +1,7 @@
 """The verrun command."""
 
 import contextlib
+from contextvars import ContextVar
 import sys
 
 if sys.version_info < (3, 11):
@@ -21,7 +22,7 @@ import termios
 import tomllib
 from uuid import uuid4
 
-from . import (check, commit, initialize, precheck, progress, readiness, review_checks, suggest, ui, use_case,
+from . import (budget_hint, check, commit, initialize, precheck, progress, readiness, review_checks, suggest, ui, use_case,
                use_case_editor, views, worktree, reverify)
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
 from . import delivery, scope_requests
@@ -112,11 +113,15 @@ def model_block(heading, calls):
     return automatic_run.model_block(heading, views.calls_text(calls))
 
 
-def model_confirm(text, kind, count=1):
+_EXTRA_PROMPT = ContextVar("extra_prompt", default=(None, None))
+
+
+def model_confirm(text, kind, count=1, *, task_id=None, purpose=None):
     """Ask the owner whether the model calls just shown may start. kind: "start" for the first call of a
     new task, "extra" for calls beyond the approved number, "authorize" for the Claude account alone.
     Only the terminal answers, and Enter means no."""
-    prompt = model_question(kind, count)
+    ctx_task, ctx_purpose = _EXTRA_PROMPT.get()
+    prompt = model_question(kind, count, task_id=task_id or ctx_task, purpose=purpose or ctx_purpose)
     return affirmative(terminal_answer(f"\n{ui.panel(text, 'Model calls')}\n\n{prompt}"))
 
 
@@ -131,8 +136,8 @@ class Auto(AutomaticRun):
             resume_command=lambda: views.command(flow, "resume", *self.flags()),
         )
 
-    def extend_budget(self, flow, extra):
-        return super().extend_budget(flow, extra, ask=terminal_answer, at_terminal=at_terminal)
+    def extend_budget(self, flow, extra, *, reason=None):
+        return super().extend_budget(flow, extra, ask=terminal_answer, at_terminal=at_terminal, reason=reason)
 
     def more(self, flow):
         return super().more(flow, extend=self.extend_budget, say=progress.say)
@@ -154,10 +159,16 @@ def ask_for_more(flow):
     """The owner's answer to model calls beyond the number approved with the scope."""
     def ask(calls, reason, approved):
         heading = extra_calls_heading(flow.task["id"], len(calls), reason, approved)
-        try:
-            return model_confirm(model_block(heading, calls), "extra", len(calls))
-        except Blocked:
-            return False  # no terminal to ask at: nothing starts
+        purpose = budget_hint.round_purpose(calls)
+
+        def confirm():
+            token = _EXTRA_PROMPT.set((flow.task["id"], purpose))
+            try:
+                return model_confirm(model_block(heading, calls), "extra", len(calls))
+            finally:
+                _EXTRA_PROMPT.reset(token)
+
+        return automatic_run.confirm_extra_batch(flow, calls, confirm=confirm)
     return ask
 
 

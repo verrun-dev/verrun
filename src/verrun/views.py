@@ -207,6 +207,9 @@ def roles_for(flow, stage):
     if stage == "IMPLEMENTATION":
         return ["developer"]
     if stage == "FINAL_REVIEW":
+        security = getattr(flow, "security_review", None)
+        if callable(security) and security() and not flow.data.get("security_final_review"):
+            return ["security_reviewer", "code_reviewer"]
         return ["code_reviewer"]
     return []
 
@@ -521,10 +524,24 @@ def status(flow, attention=None, *, settled=False):
     )
     changes, timing, following = resolved["changes"], resolved["timing"], resolved["following"]
     waiting, label = resolved["waiting"], resolved["label"]
+    def _used_calls(flow):
+        directory = getattr(getattr(flow, "state", None), "directory", None)
+        if isinstance(directory, Path):
+            return flow.calls_made()
+        return len(flow.data.get("runs", []))
+
+    next_round = next_round_budget(
+        flow,
+        stop_code=resolved["stop_code"],
+        stopped=resolved["stopped"],
+        used=_used_calls(flow),
+        active=timing["activity"] == "working",
+    )
     return {
         "status_version": 1,
         **({"baseline_changes": changes} if changes else {}),
         "stop_code": resolved["stop_code"],
+        "next_round": next_round.to_dict(),
         "id": flow.task["id"],
         "title": printable(task_title(flow.root, flow.task, data)),
         "kind": flow.task.get("kind"),
@@ -619,6 +636,55 @@ def calls_needed(flow):
     return call_estimate(flow)[0]
 
 
+def next_round_budget(flow, *, stop_code=None, stopped=None, used=None, active=False):
+    """Typed summary of the next complete round, shared by status JSON and ReadOnlyController."""
+    data = flow.data
+    stage = effective_stage(data)
+    if used is None:
+        used = flow.calls_made()
+    needed, _ = call_estimate(flow)
+    if needed is None and not roles_for(flow, stage):
+        needed = 0
+    batch = data.get(REFUSED_BATCH)
+    limit = (data.get("autonomy") or {}).get("limit")
+    if limit is None and isinstance(batch, dict):
+        limit = batch.get("limit")
+    purpose = budget_hint.round_purpose(
+        [{"stage": stage_name} for stage_name in _round_stages(flow, stage)]
+    )
+    unknown_outcome = False
+    if data.get("stage") in INTERRUPTED:
+        unknown_outcome = stop_decisions.unclarified_unknown_outcome(
+            data, crashes=_crashes_for(flow), reason=stopped,
+        )
+    return budget_hint.compute_round_budget(
+        stage=stage,
+        used=used,
+        allowance=data.get("model_calls"),
+        needed=needed,
+        limit=limit,
+        stop_code=stop_code,
+        stopped=stopped,
+        purpose=purpose,
+        active=active,
+        unknown_outcome=unknown_outcome,
+    )
+
+
+def _round_stages(flow, stage):
+    mapping = {
+        "REFINING": ("refine",),
+        "PLANNING": ("plan",),
+        "PLAN_READY": ("review",),
+        "PLAN_REVIEW": ("rereview" if flow.data.get("review_round") == "rereview" else "review",),
+        "CHANGES_REQUIRED": ("consolidate", "rereview"),
+        "TEST_IMPLEMENTATION": ("tests", "correct", "final-review") if flow.data.get("pending_implementation") else ("tests",),
+        "IMPLEMENTATION": ("correct", "final-review") if (flow.data.get("corrections", 0) > 0 or flow.review_corrections()) else ("implement",),
+        "FINAL_REVIEW": ("final-review",),
+    }
+    return mapping.get(stage, ())
+
+
 def call_estimate(flow):
     """Return (calls, is_refused_round) so the display never presents a guess as a reservation."""
     data = flow.data
@@ -638,9 +704,7 @@ def call_estimate(flow):
         elif (stage == "FINAL_REVIEW" and (review := data.get("final_review"))
               and review.get("verdict") == "CHANGES_REQUIRED" and mixed_round(flow, review)):
             # A mixed final review that the limit stopped: both writers and the reviews that follow them are to come.
-            needed += 2 + (1 if flow.security_review() else 0)
-        elif stage == "FINAL_REVIEW" and flow.security_review() and not data.get("security_final_review"):
-            needed += 1  # the security review is still to come, and the code review after it
+            needed = 3 + (1 if flow.security_review() else 0)
         elif stage == "TEST_IMPLEMENTATION" and data.get("pending_implementation"):
             needed += 2 if flow.security_review() else 1  # the final reviews that follow both writers
         elif stage == "IMPLEMENTATION" and (data.get("corrections", 0) > 0 or flow.review_corrections()):

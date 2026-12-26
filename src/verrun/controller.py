@@ -86,8 +86,15 @@ class ReadOnlyController(_ProjectReader):
         fields = ("source_changed", "specification_changed", "policy_changed", "affected_files",
                   "scope_rejected", "action")
         changes = selected(info.get("baseline_changes", {}), fields)
+        next_round = info.get("next_round")
+        round_fields = ("stage", "reason", "purpose", "used", "reserved", "needed", "extra",
+                        "limit", "minimum_total", "recommended_action")
+        include_round = (info.get("stop_code") == "call_limit"
+                         or (isinstance(next_round, dict) and next_round.get("reason") in {"call_limit", "extra_calls"}))
+        safe_round = selected(next_round, round_fields) if include_round and isinstance(next_round, dict) else None
         return {**version, **selected(info, ("id", "stage", "stop_code")),
                 **({"baseline_changes": changes} if changes else {}),
+                **({"next_round": safe_round} if safe_round else {}),
                 "needs_approval": bool(info["needs_approval"]), "model_calls": info["model_calls"]["total"]}
 
 

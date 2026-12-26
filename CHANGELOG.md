@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Round-budget summaries (`next_round`) share exact used, reserved, needed and minimum-total counts across engine, CLI, status JSON and read-only controller; reviewer groups are reserved atomically and extra-call/limit prompts re-verify binding, policy, roles and reservations before continuing.
+
 ## 0.4.0 (preview), 2026-12-26
 
 - Keep personal settings variants such as `.verrun/verrun.local.toml.power` out of distribution archives.

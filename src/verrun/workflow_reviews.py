@@ -73,18 +73,17 @@ class ReviewRounds:
         # call is counted, so a changed earlier plan stops the task first. Built for every role, not only the pending
         # ones: when all answers are saved, the earlier plan is still checked before the round is accepted.
         contexts = {role: self.review_context(stage, role) for role in self.review_roles()}
-        if self.cfg["verrun"]["parallel_reviews"] and pending:
-            # Counted, and asked about if need be, here: a question is never put from two threads at once.
-            # A saved result of the same call is reused without a model call, so only the others are counted.
-            binding = {**self.binding(), "stage": stage}
-            calls = [role for role in pending
-                     if not self.saved_call(stage, role, self.model_for(role), binding, context=contexts[role])[3]]
+        binding = {**self.binding(), "stage": stage}
+        calls = ([role for role in pending
+                  if not self.saved_call(stage, role, self.model_for(role), binding, context=contexts[role])[3]]
+                 if pending else [])
+        if calls:
             for role in calls:
                 self.ready(self.model_for(role))
             self.keep_limit(len(calls))
-            if calls:
-                self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None,
-                           defer_start=True)
+            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None,
+                       defer_start=True)
+        if self.cfg["verrun"]["parallel_reviews"] and pending:
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
                        for role in pending}
@@ -122,7 +121,7 @@ class ReviewRounds:
         else:
             for role in pending:
                 answer = self.invoke(stage, role, context=contexts[role],
-                                     because=REVISED if stage == "rereview" else None)
+                                     because=REVISED if stage == "rereview" else None, reserved=role in calls)
                 reviews[role] = self.track_review(stage, role, answer)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
@@ -269,9 +268,31 @@ class ReviewRounds:
                     and {**self.binding(diff=True), "stage": "final-review"} == binding,
                     "Verified candidate changed during final review")
 
+        reserved_final = set()
+        sec_context = {**notes, **context}
+        if self.security_review():
+            security = self.data.get("security_final_review")
+            if security:
+                require(security["binding"] == binding and security["verdict"] == "APPROVED",
+                        "Final security review is stale")
+                self.read_artifact(security["artifact"])
+            elif self.data.get("model_calls") is not None:
+                # Reserve both pending final reviews together so one remaining call starts neither,
+                # and two extra calls are asked of the owner in one decision.
+                pending_final = (("security_reviewer", sec_context), ("code_reviewer", code_context))
+                unsaved = [role for role, inputs in pending_final
+                           if not self.saved_call("final-review", role, self.model_for(role), binding, (), inputs)[3]]
+                for role in unsaved:
+                    self.ready(self.model_for(role))
+                self.keep_limit(len(unsaved))
+                if unsaved:
+                    self.spend([self.call("final-review", role) for role in unsaved],
+                               "final review", defer_start=True)
+                    reserved_final = set(unsaved)
+
         def review(role, inputs):
             current()
-            item = self.invoke("final-review", role, edited=True, context=inputs)
+            item = self.invoke("final-review", role, edited=True, context=inputs, reserved=role in reserved_final)
             current()
             require(item["binding"] == binding, "Final review is stale")
             item = self.track_review("final-review", role, item)
@@ -280,6 +301,8 @@ class ReviewRounds:
             return item
 
         def code_available():
+            if "code_reviewer" in reserved_final:
+                return True
             # An older task without a recorded budget must not buy another call on a rejection.
             if self.call_limit is None and self.data.get("model_calls") is None:
                 return False
@@ -297,7 +320,7 @@ class ReviewRounds:
                         "Final security review is stale")
                 self.read_artifact(security["artifact"])
             else:
-                security = review("security_reviewer", {**notes, **context})
+                security = review("security_reviewer", sec_context)
                 if security["verdict"] == "CHANGES_REQUIRED":
                     rejected = security
                     if outside_scope(self.task, blocking_findings(security)) or not code_available():

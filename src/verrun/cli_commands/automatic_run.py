@@ -11,7 +11,7 @@ from ..cli import cli
 from ..commands import (DEFAULT_BUDGET, FAST_CALLS, FAST_EXTENDED, LARGE_SCOPE, STANDARD_CALLS,
                         STANDARD_EXTENDED)
 from ..core import Blocked, require
-from .. import progress, readiness
+from .. import budget_hint, progress, readiness
 from . import approval_rules
 from .approval_rules import PERSON_RISKS, calls_ahead
 
@@ -63,11 +63,17 @@ def claude_unauthorized(flow, calls):
     return list(dict.fromkeys(call["role"] for call in calls if call["provider"] == "claude"))
 
 
-def model_question(kind, count=1):
+def model_question(kind, count=1, *, task_id=None, purpose=None):
     """The terminal prompt text for confirming model calls. Enter always declines."""
-    question = ("Use this Claude account for this command?" if kind == "authorize"
-                else f"Run {'this model' if count == 1 else 'these models'}?")
-    return f"{question} [y/N] "
+    if kind == "authorize":
+        return "Use this Claude account for this command? [y/N] "
+    if kind == "extra":
+        noun = "1 extra call" if count == 1 else f"{count} extra calls"
+        pronoun = "it" if count == 1 else "both" if count == 2 else f"all {count}"
+        target = f" for {purpose}" if purpose else ""
+        subject = f"{task_id} needs " if task_id else "Needs "
+        return f"Enter pauses here. No new calls will start.\n{subject}{noun}{target}. Allow {pronoun} now? [y/N] "
+    return f"Run {'this model' if count == 1 else 'these models'}? [y/N] "
 
 
 def model_block(heading, lines):
@@ -110,13 +116,19 @@ def budget_for(limit, refinement, *, planned, security_review):
     return STANDARD_CALLS if planned else FAST_CALLS
 
 
-def budget_prompt(task_id, *, current, required, too_low=None):
-    if too_low is None:
-        message = f"{task_id} · This round needs a total of {required} calls including reservations. "
-    else:
-        message = (f"{task_id} · {too_low} is too low for this round. The limit is unchanged. "
-                   f"The minimum total including reservations is {required}. ")
-    return f"{message}Enter a new total limit (current {current}) or press Enter to pause: "
+def budget_prompt(task_id, *, current, required, too_low=None, used_or_reserved=None, extra=None, reason=None):
+    if too_low is not None:
+        return (f"{task_id} · {too_low} is too low for this round. The limit is unchanged ({current}). "
+                f"Minimum new total {required}. Enter a new total call limit of at least {required}, "
+                "or press Enter to pause (no new calls start): ")
+    if used_or_reserved is not None and extra is not None:
+        why = f" for {reason}" if reason else ""
+        return (f"{task_id} · {used_or_reserved} used or reserved. {extra} new needed{why}. "
+                f"Current limit {current}. Minimum new total {required}. "
+                f"Enter a new total call limit of at least {required}, or press Enter to pause "
+                "(no new calls start): ")
+    return (f"{task_id} · This round needs a total of {required} calls including reservations. "
+            f"Enter a new total limit (current {current}) or press Enter to pause: ")
 
 
 def budget_extension_decision(answer, *, current, required, retried=False):
@@ -133,6 +145,28 @@ def budget_extension_decision(answer, *, current, required, retried=False):
     if not retried and total > current:
         return "retry", total
     return "pause", None
+
+
+def verify_confirmation_snapshot(flow, before, *, extra=0, calls=(), ahead=0):
+    """Fail closed when candidate, policy, baseline, roles or reservations changed while a prompt was open."""
+    after = budget_hint.confirmation_snapshot(flow, extra=extra, calls=calls, ahead=ahead)
+    require(before == after, "The candidate, policy, roles or call reservation changed during confirmation")
+
+
+def confirm_extra_batch(flow, calls, *, confirm):
+    """Ask once for a complete extra-call batch and re-verify the full binding before returning yes."""
+    before = budget_hint.confirmation_snapshot(flow, extra=len(calls), calls=calls, ahead=calls_ahead(flow))
+    try:
+        accepted = bool(confirm())
+    except (Blocked, EOFError, KeyboardInterrupt):
+        return False
+    if not accepted:
+        return False
+    prepare = getattr(flow, "prepare", None)
+    if callable(prepare):
+        prepare(write=False)
+    verify_confirmation_snapshot(flow, before, extra=len(calls), calls=calls, ahead=calls_ahead(flow))
+    return True
 
 
 def auto_batch_note(count, reason, approved, *, budget, allowed):
@@ -257,19 +291,23 @@ class AutomaticRun:
         flow.quality.permit = self.permit
         return True
 
-    def extend_budget(self, flow, extra, *, ask, at_terminal):
+    def extend_budget(self, flow, extra, *, ask, at_terminal, reason=None):
         """Let the owner fund a specific live batch without restarting the command."""
         if not self.person or not at_terminal():
             return False
-        required = calls_ahead(flow) + extra
-        binding = flow.binding(diff=True)
+        ahead = calls_ahead(flow)
+        required = ahead + extra
+        before = budget_hint.confirmation_snapshot(flow, extra=extra, ahead=ahead)
         current = self.budget(flow)
         too_low = None
         for attempt in range(2):
-            prompt = budget_prompt(flow.task["id"], current=current, required=required, too_low=too_low)
+            prompt = budget_prompt(
+                flow.task["id"], current=current, required=required, too_low=too_low,
+                used_or_reserved=ahead, extra=extra, reason=reason,
+            )
             try:
                 answer = ask(prompt)
-            except Blocked:
+            except (Blocked, EOFError, KeyboardInterrupt):
                 return False
             decision, total = budget_extension_decision(answer, current=current, required=required,
                                                         retried=bool(attempt))
@@ -279,8 +317,7 @@ class AutomaticRun:
                 return False
             too_low = total
         flow.prepare(write=False)
-        require(binding == flow.binding(diff=True) and required == calls_ahead(flow) + extra,
-                "The candidate or call count changed during confirmation")
+        verify_confirmation_snapshot(flow, before, extra=extra, ahead=calls_ahead(flow))
         self.limit = flow.call_limit = total
         flow.note_limit()
         return True
@@ -290,5 +327,11 @@ class AutomaticRun:
         def answer(calls, reason, approved):
             allowed = self.allows(flow, len(calls))
             say(auto_batch_note(len(calls), reason, approved, budget=self.budget(flow), allowed=allowed))
-            return allowed or extend(flow, len(calls))
+            if allowed:
+                return True
+            purpose = budget_hint.round_purpose(calls)
+            try:
+                return extend(flow, len(calls), reason=purpose)
+            except TypeError:
+                return extend(flow, len(calls))
         return answer
