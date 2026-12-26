@@ -94,17 +94,26 @@ def extract_tree(repo: Path, ref: str, dst: Path, env: dict[str, str]) -> str:
     return sha
 
 
+# Use each engine's own policy and role documents, as Rules.policy_hash does for
+# a project without overrides. Neither probe reads files from a user's project.
+_BASIS_PROBE = """
+import hashlib, json, tomllib
+from verrun import core, metrics, rules
+
+with core.SETTINGS.open("rb") as stream:
+    roles = tomllib.load(stream)["roles"]
+names = set(core.POLICY_DOCUMENTS) | {role["instructions"] for role in roles.values()}
+print(json.dumps({
+    "engine_identity": metrics.engine_identity(),
+    "guarded": rules.guarded_sources(),
+    "prompts": rules.prompt_hashes(),
+    "defaults": {name: hashlib.sha256((core.DOCUMENTS / name).read_bytes()).hexdigest() for name in names},
+}))
+"""
+
+
 def read_approval_basis_from_src(src_dir: Path, env: dict[str, str]) -> dict:
-    code = (
-        "import json, sys\n"
-        f"sys.path.insert(0, {str(src_dir)!r})\n"
-        "from verrun import metrics, rules\n"
-        "print(json.dumps({\n"
-        "  'engine_identity': metrics.engine_identity(),\n"
-        "  'guarded': rules.guarded_sources(),\n"
-        "  'prompts': rules.prompt_hashes(),\n"
-        "}))\n"
-    )
+    code = f"import sys\nsys.path.insert(0, {str(src_dir)!r})\n" + _BASIS_PROBE
     proc = subprocess.run(
         [sys.executable, "-I", "-B", "-c", code],
         env=env,
@@ -121,16 +130,8 @@ def read_approval_basis_from_installed(executable: Path, env: dict[str, str]) ->
     py = resolved.parent / "python"
     if not py.is_file():
         return None
-    code = (
-        "import json\n"
-        "from verrun import metrics, rules\n"
-        "print(json.dumps({\n"
-        "  'engine_identity': metrics.engine_identity(),\n"
-        "  'guarded': rules.guarded_sources(),\n"
-        "  'prompts': rules.prompt_hashes(),\n"
-        "}))\n"
-    )
-    proc = subprocess.run([str(py), "-I", "-B", "-c", code], env=env, capture_output=True, text=True, check=False)
+    proc = subprocess.run([str(py), "-I", "-B", "-c", _BASIS_PROBE],
+                          env=env, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return None
     return json.loads(proc.stdout)
@@ -145,11 +146,16 @@ def compare_approval_basis(old: dict, new: dict) -> dict:
 
     guarded_diff = diff_map(old["guarded"], new["guarded"])
     prompt_diff = diff_map(old["prompts"], new["prompts"])
+    defaults_diff = diff_map(old["defaults"], new["defaults"])
     reasons = []
     for key in ("added", "removed", "changed"):
         reasons.extend(f"guarded:{key}:{name}" for name in guarded_diff[key])
         reasons.extend(f"prompt:{key}:{name}" for name in prompt_diff[key])
+        reasons.extend(f"default:{key}:{name}" for name in defaults_diff[key])
     reapproval = bool(reasons)
+    summary = f"åpne oppgaver må godkjennes på nytt: {'ja' if reapproval else 'nei'}"
+    if reapproval and not any(guarded_diff.values()) and not any(prompt_diff.values()):
+        summary += " i prosjekter som arver berørte standarddokumenter"
     return {
         "old_engine_identity": old["engine_identity"],
         "new_engine_identity": new["engine_identity"],
@@ -157,10 +163,13 @@ def compare_approval_basis(old: dict, new: dict) -> dict:
         "new_guarded_count": len(new["guarded"]),
         "old_prompt_count": len(old["prompts"]),
         "new_prompt_count": len(new["prompts"]),
+        "old_default_count": len(old["defaults"]),
+        "new_default_count": len(new["defaults"]),
         "guarded_diff": guarded_diff,
         "prompt_diff": prompt_diff,
+        "defaults_diff": defaults_diff,
         "reapproval_required": reapproval,
-        "summary_no": f"åpne oppgaver må godkjennes på nytt: {'ja' if reapproval else 'nei'}",
+        "summary_no": summary,
         "reasons": reasons,
     }
 
@@ -256,7 +265,13 @@ def parse_junit_xml(path: Path) -> dict:
           and all(suite.tag == "testsuite" and len(suite) and consistent(suite, counts(suite))
                   and all(case.tag == "testcase" and not len(case) for case in suite)
                   for suite in root))
-    return {**actual, "ok": ok}
+    non_passing = [
+        {"suite": suite.get("name"), "name": case.get("name"), "origin": case.get("origin"), "status": issue.tag}
+        for suite in root.findall("testsuite")
+        for case in suite.findall("testcase")
+        for issue in case if issue.tag in {"failure", "error", "skipped"}
+    ]
+    return {**actual, "ok": ok, "non_passing_tests": non_passing}
 
 
 def run_junit(repo: Path, env: dict[str, str], xml_out: Path, args: list[str]) -> dict:
@@ -553,7 +568,11 @@ def run_checks(args: argparse.Namespace, result: dict, tmp_path: Path) -> None:
     result["affected_tests"] = affected
 
     if not args.skip_tests:
-        build_dir = target_tree / "build"
+        build_dir = repo / "build"
+        if target_tree != repo:
+            # Keep reports outside the temporary Git export and separate repeat runs of one commit.
+            build_dir.mkdir(parents=True, exist_ok=True)
+            build_dir = Path(tempfile.mkdtemp(prefix=f"port-{target_sha[:12]}-", dir=build_dir))
         if affected:
             result["affected_suite"] = run_junit(target_tree, env, build_dir / "port-affected.xml", affected)
             if not result["affected_suite"]["ok"]:

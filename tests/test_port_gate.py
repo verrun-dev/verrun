@@ -3,7 +3,6 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,6 +42,16 @@ class PortGateTest(unittest.TestCase):
         package.mkdir(parents=True)
         (package / "__init__.py").write_text('__version__ = "1.0"\n')
         (package / "metrics.py").write_text('def engine_identity(): return "sample"\n')
+        (package / "core.py").write_text('from pathlib import Path\n'
+                                         'DOCUMENTS = Path(__file__).parent / "defaults"\n'
+                                         'SETTINGS = DOCUMENTS / "verrun.toml"\n'
+                                         'POLICY_DOCUMENTS = ("PROJECT.md", "policies/quality.md")\n')
+        defaults = package / "defaults"
+        (defaults / "agents").mkdir(parents=True)
+        (defaults / "policies").mkdir()
+        (defaults / "verrun.toml").write_text('[roles.tester]\ninstructions = "agents/tester.md"\n')
+        for name in ("PROJECT.md", "policies/quality.md", "agents/tester.md", "README.md"):
+            (defaults / name).write_text("original\n")
         (package / "rules.py").write_text('def guarded_sources(): return {"rules.py": "v1"}\n'
                                           'def prompt_hashes(): return {}\n')
         (self.repo / "README.md").write_text("Test\n")
@@ -102,6 +111,45 @@ class PortGateTest(unittest.TestCase):
         rules.write_text(rules.read_text().replace("v1", "v2"))
         self.assertTrue(self.gate(*flags)["approval_basis"]["reapproval_required"])
         self.assertFalse(self.gate(*flags, "--target-ref", "HEAD")["approval_basis"]["reapproval_required"])
+
+    def test_default_policy_and_role_documents_affect_projects_that_inherit_them(self):
+        self.commit()
+        defaults = self.repo / "src/verrun/defaults"
+        flags = ["--skip-tests", "--skip-package", "--compare-ref", "HEAD"]
+        (defaults / "README.md").write_text("not an input to policy_hash\n")
+        self.assertFalse(self.gate(*flags)["approval_basis"]["reapproval_required"])
+        names = ["PROJECT.md", "agents/tester.md", "policies/quality.md"]
+        for name in names:
+            (defaults / name).write_text("updated\n")
+        result = self.gate(*flags)["approval_basis"]
+        self.assertTrue(result["reapproval_required"])
+        self.assertEqual(result["defaults_diff"]["changed"], names)
+        self.assertEqual(result["reasons"], [f"default:changed:{name}" for name in names])
+        self.assertIn("arver", result["summary_no"])
+
+    def test_failed_export_keeps_case_names_and_xml_after_cleanup(self):
+        self.commit()
+        runner = Path("src/verrun/unittest_junit.py")
+        (self.repo / runner).write_bytes((ROOT / runner).read_bytes())
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_sample.py").write_text(
+            "import unittest\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def test_fail(self): self.fail('wrong')\n"
+            "    def test_error(self): raise ValueError()\n"
+            "    def test_skip(self): self.skipTest('missing')\n"
+            "    def test_pass(self): pass\n")
+        port.git(self.repo, self.env, "add", "tests", "src").check_returncode()
+        port.git(self.repo, self.env, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "Failing examples").check_returncode()
+        result = self.gate("--target-ref", "HEAD", "--base", "HEAD~1", "--skip-full-suite", "--skip-package")
+        self.assertFalse(result["ok"])
+        suite = result["affected_suite"]
+        self.assertEqual({item["name"]: item["status"] for item in suite["non_passing_tests"]},
+                         {"Sample.test_fail": "failure", "Sample.test_error": "error", "Sample.test_skip": "skipped"})
+        report = Path(suite["report"])
+        self.assertTrue(report.is_relative_to(self.repo / "build"))
+        self.assertIn("Sample.test_fail", report.read_text())
 
     def test_failed_suite_and_unknown_approval_basis_leave_old_target_in_place(self):
         self.commit()
