@@ -22,6 +22,19 @@ WRONG_LINES = "The implementation writer says that a change of existing test lin
 WRONG_LINES_END = " to ask the writer again."
 ASKS_ANEW = " Another correction from here would only repeat it. To ask the writer anew: "
 ASKS_ANEW_END = ". To change what is asked for, edit "
+UNKNOWN_OUTCOME_PREFIX = "An earlier model call was interrupted with unknown outcome:"
+STAGE_CALLS = {
+    "REFINING": ("refine",),
+    "PLANNING": ("plan",),
+    "PLAN_READY": ("review", "rereview"),
+    "PLAN_REVIEW": ("review", "rereview"),
+    "CHANGES_REQUIRED": ("consolidate",),
+    "TEST_IMPLEMENTATION": ("tests",),
+    "IMPLEMENTATION": ("implement", "correct"),
+    "FINAL_REVIEW": ("final-review",),
+}
+MODEL_STAGES = frozenset(STAGE_CALLS)
+BUILD_STAGES = frozenset({"RED_VERIFICATION", "GREEN_VERIFICATION"})
 
 
 @dataclass(frozen=True)
@@ -39,6 +52,8 @@ class Stop:
     budget: object = None            # the call-limit stop of a paused task, when its note is one
     requires_limit: bool = False     # the step that was advised asks the owner for a higher call limit
     approval: str | None = None      # the approval the task waits for
+    failure_origin: str | None = None  # "provider", "build", or "unknown" for a FAILED stop
+    unknown_outcome: bool = False    # an interrupted model call has unknown outcome and is unclarified
 
 
 def advised_step(stop):
@@ -179,6 +194,57 @@ def other_providers(providers, latest, spent, now):
     return available, resets
 
 
+def unclarified_unknown_outcome(data, *, crashes=(), reason=None):
+    """True when a model call was interrupted with unknown outcome and has not been confirmed by the owner."""
+    if crashes or (reason or "").startswith(UNKNOWN_OUTCOME_PREFIX):
+        return True
+    clarified = {name for name in (data.get("clarified_unfinished") or ()) if isinstance(name, str) and name}
+    for run in data.get("runs") or ():
+        if not isinstance(run, dict) or run.get("unfinished") is not True:
+            continue
+        artifact = run.get("artifact_directory")
+        if not isinstance(artifact, str) or not artifact or artifact not in clarified:
+            return True
+    return False
+
+
+def timeout_origin(data, *, stage, resume_stage, reason, providers=(), check_names=(), unknown_outcome=False):
+    """Classify a FAILED timeout stop as 'provider', 'build', or 'unknown' from structured facts only.
+
+    A bare string ending in 'timeout' never proves a provider timeout on its own: it must match a completed,
+    structured provider run record for the stopped stage with failure_kind == 'timeout'.
+    """
+    text = reason or ""
+    if stage != "FAILED" or not text.endswith(": timeout"):
+        return None
+    if unknown_outcome:
+        return "unknown"
+    label = text[:-len(": timeout")].strip()
+    checks = {"RED", "GREEN", *(name for name in (check_names or ()) if isinstance(name, str) and name)}
+    if (resume_stage in BUILD_STAGES or label in checks or label.startswith("DIFF-")
+            or label.endswith(("-RED", "-BASELINE", "-OTHER"))):
+        return "build"
+    allowed_stages = STAGE_CALLS.get(resume_stage)
+    if not allowed_stages or not label:
+        return "unknown"
+    runs = data.get("runs") or ()
+    if not runs or not isinstance(runs[-1], dict):
+        return "unknown"
+    last = runs[-1]
+    if last.get("unfinished") or last.get("failure_kind") != "timeout":
+        return "unknown"
+    if last.get("stage") not in allowed_stages:
+        return "unknown"
+    provider = last.get("provider")
+    if not isinstance(provider, str) or not provider or (providers and provider not in providers):
+        return "unknown"
+    failure = last.get("failure")
+    if (not isinstance(failure, str) or not failure.endswith(": timeout")
+            or not (text == failure or text.endswith(": " + failure))):
+        return "unknown"
+    return "provider"
+
+
 MAX_AUTO_CONTINUATIONS = 3
 OWNER_INTERRUPTS = ("Interrupted by owner", "Requested from terminal")
 
@@ -218,6 +284,7 @@ def continuation_decision(
       - never passes or renews any approval (baseline, scope, plan, final, scope_extension)
       - never raises a correction, plan or model-call limit
       - never overrides an owner pause/cancel or a continuation/retry cap
+      - never proposes retrying a build timeout, unidentified timeout or unknown-outcome interruption
     """
     code = stop_code(stop)
     step = advised_step(stop)
@@ -240,6 +307,8 @@ def continuation_decision(
         return decide("owner_required", None, "limit_never_raised")
     if stop.stage == "PAUSED" and (stop.reason or "").startswith(OWNER_INTERRUPTS):
         return decide("owner_required", None, "owner_interrupted")
+    if stop.unknown_outcome or (stop.reason or "").startswith(UNKNOWN_OUTCOME_PREFIX):
+        return decide("owner_required", None, "unknown_outcome_requires_owner")
     if stop.requires_limit and step != "raise_limit":
         return decide("owner_required", None, "call_ceiling_exceeded")
     counters = (auto_continuations_used, stage_retries_used, max_auto_continuations,
@@ -291,11 +360,67 @@ def continuation_decision(
             return decide("preapproved_budget", "consume_preapproved_calls", "within_preapproved_call_ceiling")
         return decide("owner_required", None, "call_ceiling_exceeded")
 
-    # A single retry on a transient timeout only; process_error and all other failures stop for the owner.
+    # A single retry only on an unambiguous provider timeout; build timeouts, unidentified timeouts
+    # and all other failures stop for the owner.
     if stop.stage == "FAILED":
         failure = (stop.reason or "").rsplit(": ", 1)[-1]
         if failure == "timeout":
-            return retry("retry_after_timeout", "retry_timeout_with_preapproved_calls")
+            if stop.resume_stage in BUILD_STAGES or stop.failure_origin == "build":
+                return decide("owner_required", None, "build_timeout_requires_owner")
+            if stop.failure_origin == "provider" and stop.resume_stage in MODEL_STAGES:
+                return retry("retry_after_timeout", "retry_timeout_with_preapproved_calls")
+            return decide("owner_required", None, "unidentified_timeout_requires_owner")
         return decide("owner_required", None, "process_error_requires_owner")
 
     return decide("owner_required", None, "unclassified_stop_requires_owner")
+
+
+def replay_scenarios(scenarios):
+    """Deterministically replay synthetic stop scenarios with explicit clocks and structured facts.
+
+    Each entry is a dict with 'name', 'stop' (a Stop), and optional 'options', 'task_data',
+    'providers', 'check_names', 'crashes', and 'quota_context' (using explicit integer 'now').
+    Never mutates input mappings and never consults the wall clock.
+    """
+    results = []
+    for entry in scenarios:
+        stop = entry["stop"]
+        options = dict(entry.get("options") or {})
+        task_data = entry.get("task_data")
+        if task_data is not None:
+            unknown = unclarified_unknown_outcome(
+                task_data, crashes=entry.get("crashes") or (), reason=stop.reason,
+            ) or stop.unknown_outcome
+            origin = stop.failure_origin or timeout_origin(
+                task_data, stage=stop.stage, resume_stage=stop.resume_stage, reason=stop.reason,
+                providers=entry.get("providers") or (), check_names=entry.get("check_names") or (),
+                unknown_outcome=unknown,
+            )
+            stop = Stop(
+                stage=stop.stage, resume_stage=stop.resume_stage, reason=stop.reason,
+                task_id=stop.task_id, hand_delivered=stop.hand_delivered, drift=stop.drift,
+                pending_scope=stop.pending_scope, attention=stop.attention, limit=stop.limit,
+                budget=stop.budget, requires_limit=stop.requires_limit, approval=stop.approval,
+                failure_origin=origin, unknown_outcome=unknown,
+            )
+        quota_ctx = entry.get("quota_context")
+        if quota_ctx is not None:
+            label = (stop.reason or "").removesuffix(": quota")
+            state, _ = independent_quota(
+                quota_ctx["providers"], quota_ctx["latest"], quota_ctx.get("spent") or {},
+                quota_ctx["now"], label,
+            )
+            options.setdefault("quota_state", state)
+        decision = continuation_decision(stop, **options)
+        results.append({
+            "name": entry["name"],
+            "category": decision.category,
+            "stop_code": decision.stop_code,
+            "advised_step": decision.advised_step,
+            "action": decision.action,
+            "condition": decision.condition,
+            "failure_origin": stop.failure_origin,
+            "unknown_outcome": stop.unknown_outcome,
+            "quota_state": options.get("quota_state"),
+        })
+    return results

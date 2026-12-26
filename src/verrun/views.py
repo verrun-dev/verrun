@@ -12,7 +12,9 @@ import shlex
 import subprocess
 import time
 
-from . import budget_hint, chosen, commit, delivery
+from pathlib import Path
+
+from . import budget_hint, call_budget, chosen, commit, delivery
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, sha
 from .display import effort_text
@@ -450,6 +452,35 @@ class StopFacts:
     @property
     def requires_limit(self):
         return bool(self._following and self._following.get("requires_limit"))
+
+    @cached_property
+    def unknown_outcome(self):
+        crashes = ()
+        state = getattr(self._flow, "state", None)
+        directory = getattr(state, "directory", None)
+        if isinstance(directory, Path):
+            try:
+                crashes = call_budget.recorded_starts(self._flow)[1]
+            except (OSError, ValueError, KeyError, TypeError):
+                crashes = ()
+        return stop_decisions.unclarified_unknown_outcome(self._data, crashes=crashes, reason=self.reason)
+
+    @cached_property
+    def failure_origin(self):
+        cfg = getattr(self._flow, "cfg", None)
+        if not isinstance(cfg, dict):
+            cfg = {}
+        providers = tuple(cfg.get("providers") or ())
+        quality = cfg.get("quality") if isinstance(cfg.get("quality"), dict) else {}
+        check_names = tuple(
+            item["name"] for group in ("checks", "prepare", "derived")
+            for item in (quality.get(group) or ())
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        )
+        return stop_decisions.timeout_origin(
+            self._data, stage=self.stage, resume_stage=self.resume_stage, reason=self.reason,
+            providers=providers, check_names=check_names, unknown_outcome=self.unknown_outcome,
+        )
 
 
 def writer_retry_step(flow, stop=None):

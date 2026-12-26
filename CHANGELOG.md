@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Advisory stop classification separates confirmed provider timeouts from build, unidentified and unknown-outcome interruptions.
+
 - Maintainer docs describe the external `verrun-tools` helpers (`vr-test`, `vr-test-status`, `vr-sync`, `vr-ci`) for the full suite, JUnit freshness, worktrees and CI without model calls.
 
 - A read-only `validate_prompt_guide.py` script compares the local prompt guide's documented limits and verification modes with current source, checks links and template syntax, and separates drift from manual review.
