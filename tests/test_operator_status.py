@@ -1,7 +1,7 @@
 """Unified read-only operator_status across CLI `status --json` and `ReadOnlyController`.
 
 Covers:
-1. Two simultaneous `F001` tasks in separate project roots on a clean `PATH="/usr/bin:/bin"`
+1. Two simultaneous `F001` tasks in separate project roots with only Git on PATH
    without Warp, AoE, tmux, or Tailscale, proving zero file creation, zero state mutation,
    and zero model calls.
 2. Active sibling thread with an in-flight `"unfinished": true` call record (`working` / `engine`,
@@ -197,11 +197,17 @@ class TwoProjectsAndCleanPathTest(unittest.TestCase):
     """Two simultaneous F001 in separate roots on clean PATH without Warp, AoE, tmux, or Tailscale."""
 
     def test_parallel_f001_in_two_roots_on_clean_path_match_cli_and_controller_without_writes(self):
-        for tool in ("warp", "aoe", "tmux", "tailscale"):
-            self.assertIsNone(shutil.which(tool, path=CLEAN_ENV["PATH"]))
-
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            # Hosted Linux runners may include tmux in /usr/bin. Expose only the Git used by status.
+            tools = base / "bin"
+            tools.mkdir()
+            git = shutil.which("git", path=CLEAN_ENV["PATH"])
+            self.assertIsNotNone(git)
+            (tools / "git").symlink_to(git)
+            env = dict(CLEAN_ENV, PATH=str(tools))
+            for tool in ("warp", "aoe", "tmux", "tailscale"):
+                self.assertIsNone(shutil.which(tool, path=env["PATH"]))
             # Project alpha: fresh BACKLOG without state.json on disk!
             alpha_root, _, _ = _create_project(base, "alpha-secret-project", project_title="alpha-private")
             # Project beta: drifted policy on unrefined BACKLOG -> baseline_changed / refine, 0 calls.
@@ -219,7 +225,7 @@ class TwoProjectsAndCleanPathTest(unittest.TestCase):
             def query_checkout(root: Path) -> tuple[dict, dict, dict]:
                 cli_proc = subprocess.run(
                     [sys.executable, "-B", "-m", "verrun.main", "status", "F001", "--json"],
-                    cwd=root, env=CLEAN_ENV, stdin=subprocess.DEVNULL,
+                    cwd=root, env=env, stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, check=True, timeout=20,
                 )
                 cli_task, = json.loads(cli_proc.stdout)["tasks"]
@@ -229,7 +235,7 @@ class TwoProjectsAndCleanPathTest(unittest.TestCase):
                 )
                 rpc_proc = subprocess.run(
                     [sys.executable, "-B", "-m", "verrun.main", "serve", "--stdio", "--read-only"],
-                    cwd=root, env=CLEAN_ENV, input=wire,
+                    cwd=root, env=env, input=wire,
                     capture_output=True, text=True, check=True, timeout=20,
                 )
                 r1, r2 = [json.loads(line) for line in rpc_proc.stdout.splitlines()]
