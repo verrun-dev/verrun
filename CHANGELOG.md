@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extract pure build-recheck rules into `workflow_steps/build_recheck.py`, prevent stale candidate note attribution, and finish failed automatic rebuilds at the call limit without an extra budget prompt.
+
 - Check both project settings files before saving consent or accepting more calls, and keep reviewer reservations intact when calls are instrumented.
 
 - Reject incomplete offline replay inputs, contradictory quota records and output paths that would overwrite an input.

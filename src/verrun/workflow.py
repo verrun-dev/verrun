@@ -42,7 +42,7 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import quality_evidence, suggestion_reuse
+from .workflow_steps import build_recheck, quality_evidence, suggestion_reuse
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
 from . import log_safety
@@ -1369,53 +1369,64 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def recheck_refusal(self):
         """Why --recheck cannot run now, or None. It is for one case only: a correction asked for by failed
         build checks, with the candidate exactly as those checks saw it."""
-        stage = self.data.get("resume_stage") if self.data["stage"] in INTERRUPTED else self.data["stage"]
         marker = self.data.get("green_correction")
-        if stage != "IMPLEMENTATION" or not marker:
-            return ("--recheck only applies to a task that waits for a correction after failed build checks. "
-                    f"{self.task['id']} is not waiting for one.")
-        if marker["candidate"] != self.candidate_hash():
-            return "--recheck builds the candidate the failed checks saw, and the candidate has changed since."
-        return None
+        if reason := build_recheck.stage_refusal(
+            self.task["id"], stage=self.data.get("stage"), resume_stage=self.data.get("resume_stage"), marker=marker,
+        ):
+            return reason
+        return build_recheck.candidate_refusal(marker, self.candidate_hash())
 
     def recheck(self, note=None):
         """Build the same candidate again without a model call, and give back the correction it led to."""
         refusal = self.recheck_refusal()
         require(refusal is None, refusal)
         history = self.data.get("correction_history")
-        if history and history[-1]["round"] == self.data["corrections"]:
+        seen = self.data.get("failures_seen")
+        last_round = (
+            history[-1].get("round")
+            if isinstance(history, list) and history and isinstance(history[-1], dict)
+            else None
+        )
+        plan = build_recheck.plan_rollback(
+            corrections=self.data.get("corrections", 0),
+            history_last_round=last_round,
+            failures_seen_count=len(seen) if isinstance(seen, list) else 0,
+        )
+        if plan.pop_history:
             history.pop()
-        self.data["corrections"] -= 1
-        (self.data.get("failures_seen") or [None]).pop()  # the same check of the same candidate is asked for again
-        for key in ("correction_reason", "test_failures", "green_correction"):
+        self.data["corrections"] = plan.new_corrections
+        if plan.pop_failure_seen:
+            seen.pop()  # the same check of the same candidate is asked for again
+        for key in plan.clear_keys:
             self.data.pop(key, None)
-        self.state.move("GREEN_VERIFICATION", note or "Owner asked for the build checks again without a model call; "
-                                                     "the correction is given back")
+        self.state.move("GREEN_VERIFICATION", note or build_recheck.OWNER_RECHECK_NOTE)
 
     def empty_correction_stop(self, path, stage="correct"):
         """The stop for a writer that proposed no file changes. One wording for every place that stops this way."""
-        return (f"The writer proposed no file changes; its reasons are in {path}. "
-                "A resume replays this saved answer: add --retry-agent to ask again"
-                + (", or --recheck to build the same candidate again without a model call."
-                   if stage == "correct" and self.data.get("green_correction") else "."))
+        return build_recheck.empty_correction_stop_message(
+            path,
+            stage=stage,
+            has_green_correction=build_recheck.marker_candidate(self.data.get("green_correction")) is not None,
+        )
 
     def auto_recheck_due(self):
         """An --auto run tests an empty answer to failed build checks itself, once per task and under the rules of
         --recheck: the candidate must be the one the failed checks saw. A failure in the task's own tests goes to
         the test writer instead. The record stays through a new baseline or refinement, so once means once."""
-        return bool(self.auto and self.data.get("green_correction") and not self.data.get("test_failures")
-                    and "auto_recheck" not in self.data and self.recheck_refusal() is None)
+        if not build_recheck.can_auto_recheck(
+            auto=bool(self.auto),
+            marker=self.data.get("green_correction"),
+            has_test_failures=bool(self.data.get("test_failures")),
+            has_prior_auto_recheck="auto_recheck" in self.data,
+        ):
+            return False
+        return self.recheck_refusal() is None
 
     def auto_recheck(self, path):
         """Build the same candidate again without a model call. The correction call that was made stays counted."""
-        marker = self.data["green_correction"]
-        self.data["auto_recheck"] = {"candidate": marker["candidate"], "gate": marker.get("gate"),
-                                     "first_failure": marker.get("first_failure"), "artifact": path,
-                                     "outcome": "pending"}
-        progress.say("[VERRUN] correct · proposed no file changes after failed build checks: building the same "
-                     "candidate again once, without a model call")
-        self.recheck("Automatic run: the correction proposed no file changes after failed build checks; the same "
-                     "candidate is built again once without a model call; the correction is given back")
+        self.data["auto_recheck"] = build_recheck.pending_record(self.data["green_correction"], path)
+        progress.say(build_recheck.AUTO_RECHECK_PROGRESS)
+        self.recheck(build_recheck.AUTO_RECHECK_NOTE)
 
     def first_build_failure(self, records):
         """The failed check and its first failing test, as one redacted line each, for the note of a recheck."""
@@ -1430,23 +1441,27 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def rebuild_passed(self):
         """The automatic rebuild passed: keep what the final reviewer, the report and the status say about it."""
         again = self.data.get("auto_recheck")
-        if again and again.get("outcome") == "pending" and again["candidate"] == self.candidate_hash():
+        if build_recheck.has_pending_candidate(again) is None:
+            return
+        if build_recheck.is_pending_for(again, self.candidate_hash()):
             again["outcome"] = "passed"
-            found = again.get("first_failure")
             again["note"] = redact_saved(
-                f"First build failed: {again.get('gate') or 'a check'}, "
-                + (f"first failure {found}" if found else "no failing test was reported")
-                + "; the unchanged candidate passed when built again.")[:600]
+                build_recheck.passed_note_text(gate=again.get("gate"), first_failure=again.get("first_failure"))
+            )[:600]
 
     def recheck_note(self):
         """The note of an automatic recheck for the candidate in hand, or None."""
         again = self.data.get("auto_recheck")
-        if not again or again.get("outcome") != "passed" or not again.get("note"):
+        if build_recheck.passed_note_candidate(again) is None:
             return None
-        current = {self.data.get("verified_candidate")}
-        if "baseline" in self.data and "edits" in self.data:
-            current.add(self.candidate_hash())
-        return again["note"] if again.get("candidate") in current else None
+        has_live = "baseline" in self.data and "edits" in self.data
+        current = self.candidate_hash() if has_live else None
+        return build_recheck.passed_note_for(
+            again,
+            candidate_hash=current,
+            has_live_candidate=has_live,
+            verified_candidate=self.data.get("verified_candidate"),
+        )
 
     def review_evidence(self):
         return corrections.review_evidence(self)

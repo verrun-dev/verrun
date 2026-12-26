@@ -7,6 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
+from .workflow_steps import build_recheck
 from .call_budget import PENDING_IMPLEMENTATION
 from .cli import cli
 from .core import Blocked, require, sha
@@ -300,7 +301,7 @@ def verify_green(flow):
         marker = {"candidate": flow.candidate_hash(), **flow.first_build_failure(records)}
         flow.data["green_correction"] = marker
         again = flow.data.get("auto_recheck")
-        if again and again.get("outcome") == "pending" and again["candidate"] == marker["candidate"]:
+        if build_recheck.is_pending_for(again, marker["candidate"]):
             # The automatic rebuild failed too: stop as an empty correction does, with the same message.
             again["outcome"] = "failed"
             flow.state.save()
