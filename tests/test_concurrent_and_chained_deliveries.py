@@ -65,6 +65,11 @@ def _build_workflow(root, task_id, models):
     return Workflow(root, cfg, task, state, models, quality)
 
 
+def _approve(flow, kind):
+    if not flow.approve(kind, lambda _kind, _binding: True):
+        raise AssertionError(f"Expected {kind} approval for {flow.task['id']}")
+
+
 def _drive_to_branch(root, task_id, models, *, auto_final=True):
     """Run one task end-to-end inside its own lock and return (flow, branch_sha)."""
     flow = _build_workflow(root, task_id, models)
@@ -72,16 +77,16 @@ def _drive_to_branch(root, task_id, models, *, auto_final=True):
         if flow.data["stage"] == "BACKLOG":
             flow.refine()
         if not flow.has_approval("baseline"):
-            assert flow.approve("baseline", lambda kind, binding: True)
+            _approve(flow, "baseline")
             flow.grant(flow.planned_calls())
         if flow.data["stage"] in INTERRUPTED:
             flow.state.move(flow.data["resume_stage"], "Explicit resume")
         flow.advance()
         if flow.data["stage"] == "PLAN_APPROVAL_REQUIRED":
-            assert flow.approve("plan", lambda kind, binding: True)
+            _approve(flow, "plan")
             flow.advance()
         if auto_final and flow.data["stage"] == "FINAL_APPROVAL_REQUIRED":
-            assert flow.approve("final", lambda kind, binding: True)
+            _approve(flow, "final")
             flow.advance()
         if flow.data["stage"] == "COMPLETED":
             planned = commit.plan(flow)
@@ -292,6 +297,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         t_b.start()
         t_a.join(timeout=60)
         t_b.join(timeout=60)
+        self.assertFalse(t_a.is_alive() or t_b.is_alive(), "Concurrent delivery did not finish")
         self.assertEqual(errors, [])
         self.assertEqual(len([item for item in order if item[1] == "overlap"]), 2)
 
@@ -348,7 +354,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
                 flow = _build_workflow(root, id_a, models_a)
                 with flow.state.lock():
                     flow.refine()
-                    assert flow.approve("baseline", lambda kind, binding: True)
+                    _approve(flow, "baseline")
                     flow.grant(flow.planned_calls())
 
                     def interrupt_at_impl():
@@ -380,6 +386,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         t_b.start()
         t_a.join(timeout=60)
         t_b.join(timeout=60)
+        self.assertFalse(t_a.is_alive() or t_b.is_alive(), "Concurrent delivery did not finish")
         self.assertEqual(errors, [])
         self.assertTrue(b_done.is_set())
         self.assertEqual(outcome["b"][0].data["stage"], "COMPLETED")
@@ -457,7 +464,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         quota_flow = _build_workflow(root, id_a, quota_models)
         with quota_flow.state.lock():
             quota_flow.refine()
-            assert quota_flow.approve("baseline", lambda kind, binding: True)
+            _approve(quota_flow, "baseline")
             quota_flow.grant(quota_flow.planned_calls())
             try:
                 quota_flow.advance()
@@ -494,7 +501,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         d_flow_b = _build_workflow(repo_drift, d_b, self._calc_models(d_b))
         with d_flow_b.state.lock():
             d_flow_b.refine()
-            assert d_flow_b.approve("baseline", lambda kind, binding: True)
+            _approve(d_flow_b, "baseline")
         _git(repo_drift, self.env, "merge", "--ff-only", f"verrun/{d_a}")
 
         def make_flow(r, c, t, st):
@@ -534,10 +541,10 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         wt_flow_2 = _build_workflow(wt_two, "F001", self._calc_models("F001", fix="    return (a + b)\n"))
         with wt_flow_2.state.lock():
             wt_flow_2.refine()
-            assert wt_flow_2.approve("baseline", lambda kind, binding: True)
+            _approve(wt_flow_2, "baseline")
             wt_flow_2.grant(wt_flow_2.planned_calls())
             wt_flow_2.advance()
-            assert wt_flow_2.approve("final", lambda kind, binding: True)
+            _approve(wt_flow_2, "final")
             wt_flow_2.advance()
             with self.assertRaisesRegex(Blocked, "already exists and is not exactly this candidate"):
                 commit.plan(wt_flow_2)
@@ -744,7 +751,7 @@ class ConcurrentAndChainedDeliveriesTest(unittest.TestCase):
         flow_2a = _build_workflow(root, id_2, models_2a)
         with flow_2a.state.lock():
             flow_2a.refine()
-            assert flow_2a.approve("baseline", lambda kind, binding: True)
+            _approve(flow_2a, "baseline")
             flow_2a.grant(flow_2a.planned_calls())
 
             def interrupt_step2():
