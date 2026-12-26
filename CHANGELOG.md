@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- GREEN verifies Python test discovery per file on new and resumed builds and rejects unmapped JVM integration tests.
+
+- Approval checks now cover test evidence, baseline caching and state resets. Open tasks with earlier approvals need fresh approval.
+
+- Refining again or changing the baseline clears obsolete review decisions and candidate data while retaining the archived attempt.
+
+- Model calls interrupted after starting count against the allowance. An unknown outcome needs owner confirmation before another call.
+
+- Maven test compilation failures with a `CompilationFailureException` footer can be routed to test correction.
+
+- Maintainers can use `python3 tools/port.py` to check a revision and verify the packaged engine before switching installations.
+
 - Correction history records the reason, finding IDs and origins, changed files, failing tests, calls and active seconds per round. `report --stats` groups recorded corrections by `reason_code`.
 
 - GREEN checks each identifiable new JUnit method in its class, module and report group, including when resuming or approving a candidate.

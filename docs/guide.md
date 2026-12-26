@@ -379,6 +379,11 @@ There is no denominator when no limit applies. Token counts appear by provider w
 uses the task clock. A separate `suggest` call and your account balance are outside these task totals.
 The block makes no extra model or network requests. Pipes, CI and JSON output keep their regular format.
 
+When a process exits before it can save the result of a model call, Verrun still counts that start.
+Before another call, confirm at an interactive terminal that you want to continue. This leaves the
+existing call limit in place. A failure while preparing the model's workspace spends no call.
+Parallel reviewers can finish their own calls while another review in the same batch is still running.
+
 ### Reverify a local commit
 
 ```sh
@@ -582,7 +587,22 @@ cannot accept a proposal.
 
 ### What invalidates an approval
 
-A changed source file in scope, a changed specification, a changed policy or instruction file, a changed prompt file of the engine, changed gate or scope configuration (`[classification]` included), and a change to the controller modules that enforce them (`core.py`, `providers.py`, `quality.py`, `intake.py`, `rules.py`, `classification.py`, and `unittest_junit.py`, which writes a Python project's test reports). The wording of every model prompt belongs to the engine, in `verrun/src/verrun/prompts/`: one plain text file per part with named `$placeholders`. It is read from the Verrun checkout that runs the task, never from the repository of the task, and it names no language or build tool: where tests and production code live comes from `[classification]`, and what a RED assertion looks like from `[quality.red]`. The controller only chooses the parts and fills in the values. Stage sequencing, the CLI, how output looks (`display.py`, `views.py`, `onboarding.py`, the `[display]` settings), timeouts and the provider or model behind a role are outside: fixing the controller, changing the presentation or switching provider does not restart a task. After a new approval of an unchanged task, earlier agent deliverables are reused, and `status` counts them as avoided model calls.
+An approval binds the source in scope, the specification, project policies and instructions,
+engine prompts, gate and scope configuration (including `[classification]`), and the code that enforces
+them. Verrun follows local imports from the modules listed in `rules.GUARDED`. This includes test
+discovery evidence, migration checks, baseline caching, state resets and the Python test report writer.
+An engine upgrade that changes these checks requires fresh approval for open tasks.
+
+Each model prompt is assembled from plain text templates in the running engine's `src/verrun/prompts/`.
+The project defines where tests and production code live in `[classification]` and how to identify a
+RED assertion in `[quality.red]`. Changes confined to presentation, stage sequencing, timeouts or model
+selection leave approvals valid. After you approve an unchanged task again, `status` counts reused
+agent deliverables as avoided model calls.
+
+For GREEN-only changes to Python tests, Verrun saves hashed test identities with the checkpoint and
+checks discovery again on replay. A legacy checkpoint without the required proof needs a fresh build.
+If a new JVM integration test has no matching report group, configure the integration reports in
+`[[quality.checks]]` or map the class in `[[quality.test_classes]]`.
 
 Before the first model call of a task, `verrun new` and `verrun refine` print one line `Note: N source files differ from the last commit (first: NAME). ...` when tracked source files hold changes that are not committed: the task builds on them and `verrun commit` asks about them. Nothing stops because of it.
 
