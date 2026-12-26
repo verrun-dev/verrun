@@ -386,7 +386,8 @@ class StopFacts(next_steps.StopFacts):
 
     def __init__(self, data, attention=None, *, flow=None, approval=None, following=None):
         super().__init__(data, attention, flow=flow, approval=approval, following=following,
-                         budget_reader=budget_stop, crashes_reader=_crashes_for)
+                         budget_reader=budget_stop, crashes_reader=_crashes_for,
+                         active_reader=lambda d: read_timing(d, None)["activity"] == "working")
 
 
 def writer_retry_step(flow, stop=None):

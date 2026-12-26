@@ -85,10 +85,11 @@ class StopFacts:
     """stop_decisions.Stop as a saved task has it. Each fact is read only when a decision asks for it."""
 
     def __init__(self, data, attention=None, *, flow=None, approval=None, following=None,
-                 budget_reader=None, crashes_reader=None):
+                 budget_reader=None, crashes_reader=None, active_reader=None):
         self.attention, self.approval = attention, approval
         self._data, self._flow, self._following = data, flow, following
         self._budget_reader, self._crashes_reader = budget_reader, crashes_reader
+        self._active_reader = active_reader
 
     @property
     def stage(self):
@@ -138,6 +139,12 @@ class StopFacts:
     def unknown_outcome(self):
         crashes = self._crashes_reader(self._flow) if self._crashes_reader is not None else ()
         return stop_decisions.unclarified_unknown_outcome(self._data, crashes=crashes, reason=self.reason)
+
+    @cached_property
+    def active_run(self):
+        if self._active_reader is not None:
+            return bool(self._active_reader(self._data))
+        return False
 
     @cached_property
     def failure_origin(self):

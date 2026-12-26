@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 import shlex
 
 from ..core import INTERRUPTED
-from ..metrics import exhausted, stop_reason
+from ..stop_notes import exhausted, stop_reason
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
 RECHECK = ", or --recheck to build the same candidate"
@@ -55,6 +55,7 @@ class Stop:
     approval: str | None = None      # the approval the task waits for
     failure_origin: str | None = None  # "provider", "build", or "unknown" for a FAILED stop
     unknown_outcome: bool = False    # an interrupted model call has unknown outcome and is unclarified
+    active_run: bool = False         # a live worker/controller owns this task right now
 
 
 def advised_step(stop):
@@ -314,6 +315,8 @@ def continuation_decision(
         return Continuation(category, code, step, action, condition)
 
     # Hard owner boundaries come first.
+    if stop.active_run:
+        return decide("owner_required", None, "active_run_in_progress")
     if stop.stage == "CANCELLED" or step == "finished_by_hand":
         return decide("owner_required", None, "task_cancelled")
     if stop.drift:
@@ -330,6 +333,8 @@ def continuation_decision(
         return decide("owner_required", None, "owner_interrupted")
     if stop.unknown_outcome or (stop.reason or "").startswith(UNKNOWN_OUTCOME_PREFIX):
         return decide("owner_required", None, "unknown_outcome_requires_owner")
+    if stop.stage == "PAUSED" and (stop.reason or "").startswith("Waiting for your yes to") and not stop.budget:
+        return decide("owner_required", None, "extra_calls_declined_requires_owner")
     if stop.requires_limit and step != "raise_limit":
         return decide("owner_required", None, "call_ceiling_exceeded")
     counters = (auto_continuations_used, stage_retries_used, max_auto_continuations,
@@ -401,40 +406,71 @@ def continuation_decision(
     return decide("owner_required", None, "unclassified_stop_requires_owner")
 
 
+def _clone_plain(value):
+    if isinstance(value, dict):
+        return {k: _clone_plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_plain(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_clone_plain(v) for v in value)
+    return value
+
+
+def _stale_refused_batch(task_data):
+    batch = task_data.get("refused_batch")
+    current = task_data.get("candidate_hash")
+    if isinstance(batch, dict) and isinstance(current, str) and current:
+        return batch.get("candidate") != current
+    return False
+
+
 def replay_scenarios(scenarios):
     """Deterministically replay synthetic stop scenarios with explicit clocks and structured facts.
 
     Each entry is a dict with 'name', 'stop' (a Stop), and optional 'options', 'task_data',
-    'providers', 'check_names', 'crashes', and 'quota_context' (using explicit integer 'now').
+    'providers', 'check_names', 'crashes', 'active_run', and 'quota_context' (using explicit integer 'now').
     Never mutates input mappings and never consults the wall clock.
     """
     results = []
     for entry in scenarios:
         stop = entry["stop"]
-        options = dict(entry.get("options") or {})
-        task_data = entry.get("task_data")
+        options = _clone_plain(dict(entry.get("options") or {}))
+        task_data = _clone_plain(entry.get("task_data"))
+        active = bool(entry.get("active_run") or stop.active_run)
+        if task_data is not None and isinstance(task_data.get("timing"), dict) and task_data["timing"].get("active"):
+            active = True
+        stale_batch = False
         if task_data is not None or entry.get("crashes"):
             task_data = task_data or {}
+            stale_batch = _stale_refused_batch(task_data)
             unknown = unclarified_unknown_outcome(
-                task_data, crashes=entry.get("crashes") or (), reason=stop.reason,
+                task_data, crashes=tuple(entry.get("crashes") or ()), reason=stop.reason,
             ) or stop.unknown_outcome
             origin = timeout_origin(
                 task_data, stage=stop.stage, resume_stage=stop.resume_stage, reason=stop.reason,
-                providers=entry.get("providers") or (), check_names=entry.get("check_names") or (),
+                providers=tuple(entry.get("providers") or ()), check_names=tuple(entry.get("check_names") or ()),
                 unknown_outcome=unknown,
             )
             if stop.failure_origin and stop.failure_origin != origin and origin != "build":
                 origin = "unknown"
-            stop = replace(stop, failure_origin=origin, unknown_outcome=unknown)
-        quota_ctx = entry.get("quota_context")
+            stop = replace(stop, failure_origin=origin, unknown_outcome=unknown, active_run=active)
+        elif active != stop.active_run:
+            stop = replace(stop, active_run=active)
+        quota_ctx = _clone_plain(entry.get("quota_context"))
         if quota_ctx is not None:
+            if type(quota_ctx.get("now")) is not int:
+                raise ValueError(f"Scenario {entry.get('name')!r} requires an explicit integer clock 'now'")
             label = (stop.reason or "").removesuffix(": quota")
             state, _ = independent_quota(
                 quota_ctx["providers"], quota_ctx["latest"], quota_ctx.get("spent") or {},
                 quota_ctx["now"], label,
             )
             options.setdefault("quota_state", state)
-        decision = continuation_decision(stop, **options)
+        if stale_batch and not stop.active_run and not stop.unknown_outcome and not stop.drift:
+            decision = Continuation("owner_required", stop_code(stop), advised_step(stop), None,
+                                    "stale_refused_batch_requires_owner")
+        else:
+            decision = continuation_decision(stop, **options)
         results.append({
             "name": entry["name"],
             "category": decision.category,
