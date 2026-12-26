@@ -44,6 +44,17 @@ def declarations(text, owner, *, surefire):
     return found
 
 
+def integration_test_owners(text, suite_name):
+    """Depart from the filename convention only when every test has a verifiable owner and name."""
+    code = NON_CODE.sub(" ", text)
+    names = {suite_name(name, code) or name for name in CLASS.findall(code)}
+    methods = {owner: declarations(text, owner, surefire=False) for owner in names}
+    count = len(TEST.findall(code))
+    if count and sum(map(len, methods.values())) == count:
+        return sorted(owner for owner, found in methods.items() if found)
+    return []
+
+
 def additions(before, after, owner, report):
     """Yield exact owners, safe display labels and acceptable logical inventory names."""
     surefire = "/surefire-reports/" in report or "/failsafe-reports/" in report

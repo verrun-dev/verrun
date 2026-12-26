@@ -1,0 +1,211 @@
+"""Recognize Python test owners and collection rules without executing project code."""
+import ast
+from pathlib import PurePosixPath
+
+
+UNITTEST_BASES = {"TestCase", "IsolatedAsyncioTestCase"}
+
+
+def direct_cases(text):
+    """Recognize module-level unittest.TestCase subclasses without importing project code."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+    modules, bases, cases = set(), set(), {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            modules.update(item.asname or item.name for item in node.names if item.name == "unittest")
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module == "unittest":
+            bases.update(item.asname or item.name for item in node.names if item.name in UNITTEST_BASES)
+        elif isinstance(node, ast.ClassDef) and any(
+                (isinstance(base, ast.Name) and base.id in bases)
+                or (isinstance(base, ast.Attribute) and base.attr in UNITTEST_BASES
+                    and isinstance(base.value, ast.Name) and base.value.id in modules)
+                for base in node.bases):
+            cases[node.name] = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                and item.name.startswith("test")]
+    return cases
+
+
+def _resolve_import_paths(current_path, module, level):
+    """Candidate repository-relative .py paths for a Python ImportFrom without importing code."""
+    parts = PurePosixPath(current_path).parts
+    base_parts = ()
+    if level:
+        if level > len(parts):
+            return ()
+        base_parts = parts[:-level]
+        target_parts = (*base_parts, *(module.split(".") if module else ()))
+        candidates = []
+        if target_parts:
+            candidates.append("/".join(target_parts) + ".py")
+            candidates.append("/".join((*target_parts, "__init__.py")))
+        return tuple(candidates)
+    if not module:
+        return ()
+    mod_parts = tuple(module.split("."))
+    prefixes = [(), ("src",), ("tests",)]
+    if len(parts) > 1:
+        prefixes.append(parts[:-1])
+    seen, out = set(), []
+    for prefix in prefixes:
+        for rel in ("/".join((*prefix, *mod_parts)) + ".py", "/".join((*prefix, *mod_parts, "__init__.py"))):
+            if rel not in seen:
+                seen.add(rel)
+                out.append(rel)
+    return tuple(out)
+
+
+def _testcase_classes(path, text, read_source, *, _seen=None, _depth=0):
+    """Collect module-level direct and indirect unittest.TestCase subclasses without executing project code."""
+    if _depth > 8 or not isinstance(text, str):
+        return {}
+    seen = set() if _seen is None else _seen
+    if path in seen:
+        return {}
+    seen.add(path)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {}
+
+    unittest_modules = set()
+    direct_bases = set()
+    imported_bases = {}  # local_name -> (module_path_candidates, remote_name)
+    modules = {}
+    class_nodes = {}
+
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "unittest":
+                    unittest_modules.add(item.asname or item.name)
+                else:
+                    modules[item.asname or item.name] = (item.name, 0)
+        elif isinstance(node, ast.ImportFrom):
+            if not node.level and node.module == "unittest":
+                for item in node.names:
+                    if item.name in UNITTEST_BASES:
+                        direct_bases.add(item.asname or item.name)
+            else:
+                paths = _resolve_import_paths(path, node.module, node.level)
+                if paths:
+                    for item in node.names:
+                        if item.name != "*":
+                            imported_bases[item.asname or item.name] = (paths, item.name)
+                            module = ".".join(filter(None, (node.module, item.name)))
+                            modules[item.asname or item.name] = (module, node.level)
+        elif isinstance(node, ast.ClassDef):
+            class_nodes[node.name] = node
+
+    known = set()
+    memo = {}
+
+    def is_unittest_base(expr):
+        if isinstance(expr, ast.Name):
+            if expr.id in direct_bases or expr.id in known:
+                return True
+            if expr.id in class_nodes:
+                return resolves_to_testcase(expr.id)
+            if expr.id in imported_bases:
+                return resolves_imported(expr.id)
+        elif isinstance(expr, ast.Attribute):
+            module = ast.unparse(expr.value)
+            if expr.attr in UNITTEST_BASES and module in unittest_modules:
+                return True
+            if module in modules:
+                name = module + "." + expr.attr
+                imported_bases[name] = (_resolve_import_paths(path, *modules[module]), expr.attr)
+                return resolves_imported(name)
+        return False
+
+    def resolves_imported(local_name):
+        if local_name in memo:
+            return memo[local_name]
+        memo[local_name] = False
+        paths, remote_name = imported_bases[local_name]
+        for candidate_path in paths:
+            src = read_source(candidate_path)
+            if src is None:
+                continue
+            remote_cases = _testcase_classes(
+                candidate_path, src, read_source, _seen=set(seen), _depth=_depth + 1)
+            if remote_name in remote_cases:
+                memo[local_name] = True
+                return True
+        return False
+
+    def resolves_to_testcase(name):
+        if name in known:
+            return True
+        if name in memo:
+            return memo[name]
+        memo[name] = False
+        node = class_nodes.get(name)
+        if node is None:
+            return False
+        if any(is_unittest_base(base) for base in node.bases):
+            known.add(name)
+            memo[name] = True
+            return True
+        return False
+
+    cases = {}
+    for name, node in class_nodes.items():
+        if resolves_to_testcase(name):
+            cases[name] = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and item.name.startswith("test")]
+    return cases
+
+
+def _fixtures(tree):
+    """Identify pytest fixture declarations by their import, without loading the project."""
+    modules = {item.asname or item.name for node in tree.body if isinstance(node, ast.Import)
+               for item in node.names if item.name == "pytest"}
+    aliases = {item.asname or item.name for node in tree.body if isinstance(node, ast.ImportFrom)
+               and not node.level and node.module == "pytest" for item in node.names if item.name == "fixture"}
+
+    def is_fixture(node):
+        if isinstance(node, ast.Call):
+            node = node.func
+        return ((isinstance(node, ast.Name) and node.id in aliases)
+                or (isinstance(node, ast.Attribute) and node.attr == "fixture"
+                    and isinstance(node.value, ast.Name) and node.value.id in modules))
+
+    scopes = [("", tree)] + [(node.name, node) for node in tree.body if isinstance(node, ast.ClassDef)]
+    return {(owner, fn.name) for owner, scope in scopes for fn in scope.body
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(map(is_fixture, fn.decorator_list))}
+
+
+def collected_methods(path, text, declarations, read_source, known, native, new_file):
+    """Use actual test owners first, then the discovery conventions of unittest and pytest."""
+    cases = _testcase_classes(path, text, read_source)
+    tree = ast.parse(text)  # declarations already came from a successful parse
+    fixtures = _fixtures(tree)
+    removed = {target.id for node in tree.body if isinstance(node, ast.Delete)
+               for target in node.targets if isinstance(target, ast.Name)}
+    filename = PurePosixPath(path).name
+    test_file = filename.startswith("test") or filename.endswith("_test.py")
+    # A new test module with only unrecognised classes may be missing its TestCase base.
+    # Do not let a different file supply the only proof that anything was collected.
+    unreported = native and new_file and test_file and not cases and not any(known(owner) for owner, _ in declarations)
+    for owner, name in declarations:
+        if owner in cases and owner in removed:
+            # A deleted TestCase base is discovered through its surviving concrete subclasses.
+            children = [node.name for node in tree.body
+                        if isinstance(node, ast.ClassDef) and node.name in cases and node.name not in removed
+                        and any(isinstance(base, ast.Name) and base.id == owner for base in node.bases)]
+            for child in children or [owner]:
+                yield child, name
+        elif owner in cases:
+            yield owner, name
+        elif (owner, name) in fixtures or filename == "conftest.py":
+            continue
+        elif known(owner):
+            yield owner, name
+        elif owner:
+            if unreported or (owner.startswith("Test") and not (native and cases)):
+                yield owner, name
+        elif not native or (not cases and test_file):
+            yield owner, name
