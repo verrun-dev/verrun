@@ -66,6 +66,17 @@ class ReviewRounds:
                 result[role] = item
         return result
 
+    def reserve_reviews(self, stage, binding, contexts, reason=None):
+        """Check every unsaved slot before starting any reviewer. Only invoke records starts."""
+        roles = [role for role, context in contexts.items()
+                 if not self.saved_call(stage, role, self.model_for(role), binding, context=context)[3]]
+        if roles:
+            for role in roles:
+                self.ready(self.model_for(role))
+            self.keep_limit(len(roles))
+            self.spend([self.call(stage, role) for role in roles], reason, defer_start=True)
+        return set(roles)
+
     def reviews(self, stage):
         reviews = self.current_reviews(stage)
         pending = [role for role in self.review_roles() if role not in reviews]
@@ -74,15 +85,8 @@ class ReviewRounds:
         # ones: when all answers are saved, the earlier plan is still checked before the round is accepted.
         contexts = {role: self.review_context(stage, role) for role in self.review_roles()}
         binding = {**self.binding(), "stage": stage}
-        calls = ([role for role in pending
-                  if not self.saved_call(stage, role, self.model_for(role), binding, context=contexts[role])[3]]
-                 if pending else [])
-        if calls:
-            for role in calls:
-                self.ready(self.model_for(role))
-            self.keep_limit(len(calls))
-            self.spend([self.call(stage, role) for role in calls], REVISED if stage == "rereview" else None,
-                       defer_start=True)
+        calls = self.reserve_reviews(stage, binding, {role: contexts[role] for role in pending},
+                                     REVISED if stage == "rereview" else None)
         if self.cfg["verrun"]["parallel_reviews"] and pending:
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
@@ -271,25 +275,6 @@ class ReviewRounds:
 
         reserved_final = set()
         sec_context = {**notes, **context}
-        if self.security_review():
-            security = self.data.get("security_final_review")
-            if security:
-                require(security["binding"] == binding and security["verdict"] == "APPROVED",
-                        "Final security review is stale")
-                self.read_artifact(security["artifact"])
-            elif self.data.get("model_calls") is not None and "invoke" not in getattr(self, "__dict__", {}):
-                # Reserve both pending final reviews together so one remaining call starts neither,
-                # and two extra calls are asked of the owner in one decision.
-                pending_final = (("security_reviewer", sec_context), ("code_reviewer", code_context))
-                unsaved = [role for role, inputs in pending_final
-                           if not self.saved_call("final-review", role, self.model_for(role), binding, (), inputs)[3]]
-                for role in unsaved:
-                    self.ready(self.model_for(role))
-                self.keep_limit(len(unsaved))
-                if unsaved:
-                    self.spend([self.call("final-review", role) for role in unsaved],
-                               "final review", defer_start=True)
-                    reserved_final = set(unsaved)
 
         def review(role, inputs):
             current()
@@ -322,6 +307,10 @@ class ReviewRounds:
                         "Final security review is stale")
                 self.read_artifact(security["artifact"])
             else:
+                if self.data.get("model_calls") is not None:
+                    reserved_final = self.reserve_reviews(
+                        "final-review", binding,
+                        {"security_reviewer": sec_context, "code_reviewer": code_context}, "final review")
                 security = review("security_reviewer", sec_context)
                 if security["verdict"] == "CHANGES_REQUIRED":
                     rejected = security

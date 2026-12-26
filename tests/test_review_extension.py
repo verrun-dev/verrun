@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import main as app, scope_requests
+from verrun import call_budget, main as app, scope_requests
 from verrun.core import Blocked, State, load_config
 from verrun.intake import load_tasks, register
 from verrun.workflow import SCOPE_REVIEW_FILES, LimitReached, Unauthorized, Workflow
@@ -50,12 +50,19 @@ class ReviewExtensionTest(unittest.TestCase):
         flow.data["gates"].append(gate)
         return [gate]
 
+    @staticmethod
+    def start_call(flow, stage, role, reserved):
+        # A reserved reviewer has already passed the group's budget check.
+        if not reserved:
+            flow.spend([flow.call(stage, role)], defer_start=True)
+        call_budget.record_start(flow, stage)
+
     def blocked(self, security=False):
         flow = self.flow
         if security:
             flow.data["refinement"]["risk"] = "security"
         flow.approve("baseline", lambda *_: True)
-        flow.grant([])
+        flow.grant([call for call in flow.planned_calls() if call["stage"] == "final-review"])
         limit = flow.cfg["verrun"]["max_correction_iterations"]
         flow.data.update(stage="FINAL_REVIEW", edits={"README.md": "Draft\n"}, corrections=limit,
                          review_corrections=limit, correction_history=[{"round": i + 1} for i in range(limit)])
@@ -65,7 +72,8 @@ class ReviewExtensionTest(unittest.TestCase):
                   "artifact": flow.artifact("review.md", "Check the example.\n"),
                   "findings": [{"severity": "blocking", "text": "Correct the sum.", "edits": ["README.md"],
                                 "origin": "missed"}]}
-        def assess(stage, role, **kwargs):
+        def assess(stage, role, *, reserved=False, **kwargs):
+            self.start_call(flow, stage, role, reserved)
             if security and role == "code_reviewer":
                 return {**review, "verdict": "APPROVED", "findings": []}
             return review
@@ -83,8 +91,8 @@ class ReviewExtensionTest(unittest.TestCase):
             self.flow = flow = Workflow(root, cfg, task, state, SimpleNamespace(subscription=True), None)
             flow.prepare = Mock()
 
-            def invoke(stage, role, *args, **kwargs):
-                flow.spend([flow.call(stage, role)])
+            def invoke(stage, role, *args, reserved=False, **kwargs):
+                self.start_call(flow, stage, role, reserved)
                 self.calls.append(role)
                 if stage == "correct":
                     reason = args[-1]["Gate or review evidence summary"]
@@ -109,6 +117,28 @@ class ReviewExtensionTest(unittest.TestCase):
             code = app.main(["resume", self.flow.task["id"], "--interactive"], self.root)
         self.questions = [question.args[0] for question in ask.call_args_list]
         return code
+
+    def test_final_review_preflight_reserves_only_missing_answers_without_charging(self):
+        flow = self.flow
+        stage = "final-review"
+        contexts = {"security_reviewer": {}, "code_reviewer": {}}
+        binding = {**flow.binding(diff=True), "stage": stage}
+        for missing in ("code_reviewer", "security_reviewer", None):
+            with self.subTest(missing=missing):
+                flow.grant([flow.call(stage, missing)] if missing else [])
+                flow.call_limit = int(bool(missing))
+                flow.ready = Mock()
+                flow.saved_call = Mock(side_effect=lambda stage, role, *a, **kw: (None, None, None, role != missing))
+                with patch.object(flow, "keep_limit", wraps=flow.keep_limit) as check:
+                    reserved = flow.reserve_reviews(stage, binding, contexts)
+                self.assertEqual(reserved, {missing} if missing else set())
+                self.assertEqual(flow.data["model_calls"]["started"], {})
+                if missing:
+                    flow.ready.assert_called_once_with(flow.model_for(missing))
+                    check.assert_called_once_with(1)
+                else:
+                    flow.ready.assert_not_called()
+                    check.assert_not_called()
 
     def test_worktree_shows_open_blockers_and_skips_notes_or_stale_reviews(self):
         self.blocked(security=True)
