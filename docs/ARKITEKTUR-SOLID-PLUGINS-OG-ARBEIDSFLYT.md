@@ -28,13 +28,15 @@ Codex (`codex/solid-26`, `35e8c16`) tok første målrettede steg ved å trekke l
 | --- | ---: | ---: | ---: |
 | Direkte sykliske grupper på modulnivå | 1 (`evidence` ↔ `evidence.junit`) | 1 | **0** |
 | Sykliske grupper inkl. lokale importer | 4 (25 moduler) | 4 (24 moduler) | **1 (3 moduler)** |
-| Vernede moduler i `rules.guarded_sources()` | 65 filer | 65 filer | Vernet kjerne inkl. nye `kernel/`, `policy/`, `verification/`, `evidence/types.py` |
+| Vernede moduler i `rules.guarded_sources()` | 65 filer | 65 filer | **76 filer**, inkludert nye `kernel/`, `policy/`, `verification/`, `evidence/types.py` |
 | `verrun.engine` og `verrun.cli_commands` i `policy_hash` | Utenfor | Utenfor | **Utenfor** |
 | Kjøring av `validate_prompt_guide.py` på Python 3.9 | Krasjer med `TypeError` | Krasjer med `TypeError` | **Tydelig feilmelding + `exit 1`** |
 | Variabelnavnet `open = True` i teknologiplugin | Blokkert av `SIDE_EFFECTS` | Blokkert av `SIDE_EFFECTS` | **Tillatt (AST sjekker kall og ubundne innebygde navn)** |
 | `_helper_a.py` → `_helper_b.py` import | Blokkert (`helpers = ()`) | Blokkert (`helpers = ()`) | **Tillatt asyklisk (sirkel avvises før import)** |
 
-> De 3 gjenstående modulene i syklisk gruppe 4 er `suggest.py` ↔ `views.py` ↔ `workflow.py`. Disse ble bevisst holdt urørt i Etappe 1 fordi `carbon-operator-01` (`carbon/operator-040`) har aktive `samspill.py`-låser på `views.py` og `workflow.py`. Gruppen løses rent i Etappe 2 ved å bruke `verrun.engine`.
+Etter første etappe danner `suggest.py`, `views.py` og `workflow.py` fortsatt en sykel gjennom lokale importer. Integrasjonen deler formateringen av lagrede forslag. Oppslagene som trenger arbeidsflyten gjenstår.
+
+**Ved oppgradering fra `d5152d6` endres godkjenningsgrunnlaget.** De nye filene inneholder regler som tidligere lå i vernede moduler. Gamle godkjenninger kan derfor ikke brukes videre uten ny kontroll. Se `verrun status --json` for hva den enkelte oppgaven trenger. En operatør skal aldri godkjenne på eierens vegne.
 
 ---
 
@@ -108,11 +110,11 @@ For å unngå navnekollisjoner i Python med eksisterende `src/verrun/providers.p
 
 | Lag | Domenepakke | Ansvar | I `policy_hash`? | Status i Etappe 1 |
 | --- | --- | --- | --- | --- |
-| **Lag 0** | `verrun.kernel/` | Rene stdlib-primitiver: feiltyper, hashing, atomisk FS, sikre stier, Git-miljø, konfigprimitiver. **0 eksterne/interne importer.** | **Ja** (via lukke) | **Opprettet** (`errors`, `hashing`, `fs`, `git`, `config_primitives`) |
-| **Lag 1** | `verrun.spi/` | Stabile `typing.Protocol`- og dataclass-kontrakter for teknologier, testbevis, tilbydere og kjøremiljø. | **Ja** (kun typer) | **Opprettet** (`technology`, `evidence`, `provider`, `execution`) |
+| **Lag 0** | `verrun.kernel/` | Rene stdlib-primitiver: feiltyper, hashing, atomisk FS, sikre stier, Git-miljø, konfigprimitiver. Bruker standardbiblioteket og egne moduler. | **Ja** (via lukke) | **Opprettet** (`errors`, `hashing`, `fs`, `git`, `config_primitives`) |
+| **Lag 1** | `verrun.spi/` | Stabile `typing.Protocol`- og dataclass-kontrakter for teknologier, testbevis, tilbydere og kjøremiljø. | **Nei**. De delte bevisverdiene i `evidence/types.py` er vernet. | **Opprettet** (`technology`, `evidence`, `provider`, `execution`) |
 | **Lag 2** | `verrun.policy/` | Rene godkjennings-, kandidat- og omfangsregler (sammen med `rules.py`, `intake.py`, `classification.py`). | **Ja** | **Opprettet** (`candidate.py` — bryter SCC 3) |
 | **Lag 3a** | `verrun.verification/` + `verrun.evidence/` | Isolerte byggprofiler, kjøringspermits og strenge rapportlesere (`junit`, `go_json`, `trx`). | **Ja** | **Opprettet** (`isolated_profiles.py` + `evidence/types.py` — bryter SCC 1 og 2) |
-| **Lag 3b** | `verrun.technologies/` | Data-baserte gjenkjennere og startmaler (`recognise`, `starter`, AST-kontroll, eksterne pakker). | Kun gjenkjenner-kontrakt | **Oppgradert** (`check_source` og asykliske `_helper`-importer) |
+| **Lag 3b** | `verrun.technologies/` | Data-baserte gjenkjennere og startmaler (`recognise`, `starter`, AST-kontroll, eksterne pakker). | Oppdagelse og utvalgte hjelpere | **Oppgradert** (`check_source` og asykliske `_helper`-importer) |
 | **Lag 3c** | `verrun.provider_adapters/` (+ `providers.py`) | Transportadaptere for Codex, Claude, Gemini/Antigravity CLI og lokal OpenAI-kompatibel HTTP. | **Ja** (grenser) | **Avkoblet** fra `core.py` (importerer `verrun.kernel`) |
 | **Lag 4** | `verrun.engine/` (+ `workflow_steps/`) | Stegorkestrering, forslagsgjenbruk, byggomprøving, rollevalg — **komposisjon i stedet for arv**. | **Nei** | **Opprettet** (`suggestion_lookup.py` — utenfor `guarded_sources()`) |
 | **Lag 5** | `verrun.cli_commands/` (+ `task_views/`) | CLI-delkommandoer, køforhåndsvisning, operatørstatus, rapporter og lesekommandoer. | **Nei** | Eksisterer; avkobles videre i Etappe 2 |
@@ -211,7 +213,7 @@ classDiagram
 | Etappe | Innhold | Status |
 | --- | --- | --- |
 | **Etappe 1** | `kernel/`, `spi/`, `policy/candidate.py`, `verification/isolated_profiles.py`, `evidence/types.py`, `engine/suggestion_lookup.py`, oppgradert `technologies/__init__.py`, Python 3.11-vakt i `validate_prompt_guide.py`, `tests/test_architecture_invariants.py`, dette dokumentet | **Levert nå** |
-| **Etappe 2** | Etter at `carbon/operator-040` er integrert: flytte `suggest.matching_suggestion`/`leads` til `engine/suggestion_lookup.py` (fjerner siste SCC 4), skille køregler fra innlesing, og la `report --stats` / `status --json` kjøre uten å importere hele `workflow.py` | Planlagt neste |
+| **Etappe 2** | Flytte oppslag ut av `suggest.matching_suggestion`, skille køregler fra innlesing, og la `report --stats` / `status --json` kjøre uten å importere hele `workflow.py` | Planlagt neste |
 | **Etappe 3** | Flytte gjenværende `Workflow`-miksklasser til rene tjenester i `engine/`, offentlig plugin-kontrakttestpakke for eksterne bidragsytere, og valgfri forenkling av `policy_hash` for ubrukte policydokumenter | Senere |
 
 ---
@@ -241,8 +243,8 @@ sequenceDiagram
 
 | Før (`SIDE_EFFECTS` navnesvarteliste) | Etter (scope-bevisst AST-sjekk) |
 | --- | --- |
-| `open = True` eller `def f(open=False)` ble avvist som «forbidden operation open» | **Tillatt**: `open` og `system` er gyldige lokale variabler, parametre og dataattributter |
-| `system = "linux"` ble avvist | **Tillatt**: bare kall som `*.system(...)`, `os.system` eller ubundet `system(...)` avvises |
+| `open = True` eller `def f(open=False)` ble avvist som «forbidden operation open» | Tillatt for entydige data og parametre. Tvetydig bruk avvises. |
+| `system = "linux"` ble avvist | Et rent datafelt er tillatt. Kall og importerte operasjoner avvises. |
 | `Path("x").write_text("x")` ble avvist | **Fortsatt avvist** før import |
 | `open("x")`, `fn = open`, `Path("x").open()` ble avvist | **Fortsatt avvist** før import |
 | `_helper_a.py` kunne ikke importere `_helper_b.py` (`helpers = ()`) | **Tillatt asyklisk**: private `_*.py`-hjelpere kan dele hjelpefunksjoner; importsirkler og import av offentlige gjenkjennere avvises før lasting |
@@ -256,7 +258,7 @@ sequenceDiagram
    - Bruk bare Python stdlib, `verrun.proposal_common` og eventuelle private `_*.py`-hjelpere i samme katalog.
    - Legg til en kontraktstest i `tests/` som beviser at `propose()` returnerer riktig forslag på et syntetisk tre.
 2. **Ekstern pakke (for eksperimentelle teknologier):**
-   - Pakk den samme `recognise`-kontrakten (`verrun.spi.technology.TechnologyRecogniser`) i en vanlig pip/uv-pakke og aktiver den via `VERRUN_TECHNOLOGIES`.
+   - Registrer `recognise` i gruppen `verrun.technologies` i pakken. Installer en betrodd pakke utenfor prosjektet og velg den med `VERRUN_TECHNOLOGIES=distribusjon:navn`. Modulen kjører Python-kode ved lasting. AST-sjekken for innebygde moduler gir ingen sikkerhetsgaranti for eksterne pakker.
    - Merk at eksterne pakker kun foreslår oppsett i `init` — selve byggingen og testverifiseringen kjører alltid under brukerens eksplisitte godkjenning i Verruns vernede motor.
 
 ---
@@ -293,13 +295,15 @@ flowchart LR
     INIT["1. verrun init"] --> SETUP["2. verrun setup"]
     SETUP --> NEW["3. verrun new beskrivelse --auto"]
     NEW --> GATE{"Menneskelig godkjenning"}
-    GATE -->|Godkjenn omfang| RUN["RED -> Plan -> Implementer -> GREEN -> Review"]
+    GATE -->|Godkjenn omfang| RUN["Plan ved behov -> Tester -> Implementering -> GREEN -> Review"]
     RUN --> MERGE["4. git merge verrun/F001"]
     RUN -.->|M6 ved avbrutt kall| RESUME["verrun resume F001 i terminal"]
     RESUME --> RUN
 ```
 
-For de fleste prosjekter er altså hele dagligflyten **én kommando per oppgave** (`verrun new "..." --auto`) pluss én kort godkjenning av omfang og eventuell lokal `git merge`.
+Start med `verrun new "..." --auto`. Hvor mange ganger du må svare, avhenger blant annet av risiko, byggetillatelse og grensen for modellkall. Kontroller at oppgaven faktisk har levert en lokal gren før du fletter den. Ved levering som patch må du vurdere den lagrede diffen.
+
+Fjernstyring i eksemplene forutsetter en økt med tilgang til riktig arbeidsmappe på Mac-en. Status kan leses uten å gi verktøyet tillatelse til å starte kjøringer.
 
 ### 5.2 Tre måter å styre Verrun på (Mac, Codex og `antigravity.google.com`)
 

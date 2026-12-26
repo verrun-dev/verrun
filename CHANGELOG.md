@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Keep the extracted kernel, candidate rules, isolated build profiles and shared test evidence under approval checks. Open tasks approved with the previous engine need fresh approval.
+
+- Allow acyclic imports between private technology helpers and unambiguous data fields named `open` or `system` while rejecting unsafe operations before import.
+
+- Show a Python 3.11 requirement when the prompt guide validator runs with an older interpreter.
+
+- Report owner decisions, documentation writers and unreadable state in the queue preview so they cannot silently produce a false ready signal.
+
 - Save the `--recheck` candidate marker and failed automatic rebuild outcome with the correction checkpoint, and settle any earlier interrupted rebuild on load without extra builds or model calls.
 
 - Let plan reviews, final reviews, the status view and `run-all --dry-run --json` use one rule for the reviewers of the next call, so a security reviewer without consent, quota or a known model is reported per role and never shown as ready.
