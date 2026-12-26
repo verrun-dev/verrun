@@ -284,6 +284,25 @@ class InteractiveTest(Suggest):
 
 
 class OneCallTest(Suggest):
+    def test_prompt_for_is_the_complete_prompt_sent_once_with_the_analysis_contract(self):
+        from verrun.core import load_config
+
+        (self.root / "AGENTS.md").write_text("a " * suggest.AGENTS_LIMIT + "beyond the limit", encoding="utf-8")
+        cfg = load_config(self.root / ".verrun/verrun.toml")
+        prompt = suggest.prompt_for(self.root, cfg, self.root / ".verrun/local", "improvement", "src")
+        code, output = self.suggest(self.answered(), "improvement", "--path", "src")
+        self.assertEqual(code, 0, output)
+        call, = self.provider.calls
+        self.assertEqual(call["prompt"], prompt)
+        analysis = call["schema"]["properties"]["suggestions"]["items"]["properties"]["analysis"]
+        self.assertEqual(prompt.count(analysis["description"]), 1)
+        self.assertIn(f"The RED selector is {cfg['quality']['red']['suite']}.", prompt)
+        self.assertIn(f"Pipelines: {', '.join(cfg['pipelines'])}.", prompt)
+        self.assertEqual(prompt.count("fast has no plan stage"), 1)
+        self.assertNotIn("standard has no plan stage", prompt)
+        self.assertIn(f"AGENTS.md was cut at {suggest.AGENTS_LIMIT} bytes", prompt)
+        self.assertNotIn("beyond the limit", prompt)
+
     def test_a_suggestion_that_holds_is_shown_with_its_evidence_and_the_command_that_starts_it(self):
         code, output = self.suggest(self.answered(suggestion()), "improvement", "--path", "src")
         self.assertEqual(code, 0, output)

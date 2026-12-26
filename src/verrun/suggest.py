@@ -119,7 +119,18 @@ def known_tasks(root, cfg, local):
     return views.task_list(root, cfg, local)
 
 
+def analysis_instructions(cfg):
+    """Use the schema's analysis contract and the project's actual pipelines and test selector."""
+    pipelines = cfg["pipelines"]
+    selector = suggest_selector(cfg["quality"].get("red", {}))
+    instructions = ANALYSIS_GUIDANCE + f" Pipelines: {', '.join(pipelines)}. The RED selector is {selector}."
+    unplanned = [prompts.fill("refine-unplanned", name=name)
+                 for name, pipeline in pipelines.items() if not pipeline.get("plan", True)]
+    return instructions + "\n\n" + "\n".join(unplanned) if unplanned else instructions
+
+
 def prompt_for(root, cfg, local, kind, folder):
+    """The complete prompt sent to the suggestion provider."""
     agents = read_agents(root)
     guidance = []
     if agents:
@@ -130,10 +141,11 @@ def prompt_for(root, cfg, local, kind, folder):
              "and its evidence includes a file in that folder or a commit that touched it. You still see the whole "
              "workspace, so that the project's shared conventions and the neighbouring modules are known to you."
              if folder else "A suggestion may concern any part of the workspace.")
-    return "\n\n".join([prompts.fill("rules"), *guidance, prompts.fill(
+    request = prompts.fill(
         "suggest/suggest", scope=scope, limit=ACCEPTED, kinds=", ".join(sorted(KINDS)),
         kind_rule=f", every one of kind {kind}" if kind else "", known=redact(known) or "(none)",
-        history=history(root, folder))])
+        history=history(root, folder))
+    return "\n\n".join([prompts.fill("rules"), *guidance, request, analysis_instructions(cfg)])
 
 
 def clean(text, what):
@@ -442,14 +454,7 @@ def search(root, cfg, local, providers, kind, scope):
     from . import delivery
     ready = delivery.readiness(root, cfg)
     blockers = ready["blockers"]
-    red = cfg["quality"].get("red", {})
-    selector = suggest_selector(red)
-    pipeline_policy = [prompts.fill("refine-unplanned", name=name)
-                       for name, pipeline in cfg["pipelines"].items() if not pipeline.get("plan", True)]
-    prompt = (prompt_for(root, cfg, local, kind, folder) + "\n\n" + ANALYSIS_GUIDANCE
-              + f" Pipelines: {', '.join(cfg['pipelines'])}. The RED selector is {selector}.")
-    if pipeline_policy:
-        prompt += "\n\n" + "\n".join(pipeline_policy)
+    prompt = prompt_for(root, cfg, local, kind, folder)
     home = safe_path(local, FOLDER)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"suggest-{ROLE}-", dir=home))
