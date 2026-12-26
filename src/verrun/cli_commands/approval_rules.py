@@ -46,6 +46,13 @@ def calls_ahead(flow, planned=None):
     return made + call_budget.unstarted(allowance)
 
 
+def untested_production(kind, refined, rules):
+    """Production work without tests requires a person unless a refactor preserves behavior."""
+    preserve = kind == "refactor" and refined.get("verification") == "preserve"
+    return not preserve and not refined.get("test_files") and any(
+        rules.category(path) == "production" for path in refined.get("implementation_files") or [])
+
+
 class TaskFacts:
     """Pending as a task has it. A fact is read from the task when a rule first asks for it, so a rule that
     is not reached reads nothing. auto: the run that would approve, for its owner and its call budget."""
@@ -74,11 +81,7 @@ class TaskFacts:
     @cached_property
     def untested_production(self):
         flow = self._flow
-        refined = flow.data.get("refinement") or {}
-        rules = flow.cfg["file_rules"]
-        preserve = flow.task.get("kind") == "refactor" and refined.get("verification") == "preserve"
-        return not preserve and not refined.get("test_files") and any(
-            rules.category(path) == "production" for path in refined.get("implementation_files") or [])
+        return untested_production(flow.task.get("kind"), flow.data.get("refinement") or {}, flow.cfg["file_rules"])
 
     @cached_property
     def calls(self):

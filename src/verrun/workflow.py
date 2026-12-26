@@ -448,9 +448,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def implementation_role(self):
         """The documentation writer when the approved scope is documentation only, else the developer."""
-        files = self.task.get("implementation_files") or []
-        documentation = bool(files) and all(self.cfg["file_rules"].writable_documentation(p) for p in files)
-        return "documentation" if documentation else "developer"
+        return model_roles.implementer(self.task.get("implementation_files"), self.cfg.get("file_rules"))
 
     def planned_calls(self):
         return call_budget.planned_calls(self)

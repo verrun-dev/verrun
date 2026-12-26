@@ -24,6 +24,20 @@ def final_review_roles(security: bool, security_approved: bool = False) -> list[
     return ["code_reviewer"]
 
 
+def security_approved(data: dict) -> bool:
+    """A saved security verdict is reusable only for the same verified candidate."""
+    saved = data.get("security_final_review")
+    binding = saved.get("binding") if isinstance(saved, dict) else None
+    candidate = data.get("verified_candidate")
+    return bool(isinstance(binding, dict) and saved.get("verdict") == "APPROVED"
+                and isinstance(candidate, str) and candidate and binding.get("diff_hash") == candidate)
+
+
+def implementer(files, file_rules) -> str:
+    """The documentation writer handles scopes consisting solely of writable documents."""
+    return "documentation" if files and all(file_rules.writable_documentation(p) for p in files) else "developer"
+
+
 def next_roles(
     stage: object,
     *,
@@ -31,21 +45,26 @@ def next_roles(
     security: bool,
     pending_implementation: bool = False,
     security_approved: bool = False,
+    scope: dict | None = None,
+    file_rules=None,
 ) -> list[str]:
     """The roles of the next model call at `stage`, empty when the next step is a build check or the owner's."""
     if stage in {"BACKLOG", "REFINING"}:
         return ["refiner"]
-    if stage in {"REFINED", "PLANNING"}:
-        return ["planner"] if planned else ["test_writer"]
+    if stage in {"REFINED", "PLANNING"} and planned:
+        return ["planner"]
     if stage in PLAN_REVIEW_STAGES:
         return plan_review_roles(security)
     if stage == "CHANGES_REQUIRED":
         return ["orchestrator"]
-    if stage == "TEST_IMPLEMENTATION":
-        # A mixed final review: the implementation writer follows the test writer.
-        return ["test_writer", "developer"] if pending_implementation else ["test_writer"]
-    if stage == "IMPLEMENTATION":
-        return ["developer"]
+    if stage in {"REFINED", "PLANNING", "TEST_IMPLEMENTATION", "IMPLEMENTATION"}:
+        # write_tests advances straight to the implementation writer for an explicitly empty test scope.
+        detail = scope or {}
+        if stage != "IMPLEMENTATION" and detail.get("test_files") != []:
+            if stage != "TEST_IMPLEMENTATION" or not pending_implementation:
+                return ["test_writer"]
+            return ["test_writer", implementer(detail.get("implementation_files"), file_rules)]
+        return [implementer(detail.get("implementation_files"), file_rules)]
     if stage == "FINAL_REVIEW":
         return final_review_roles(security, security_approved)
     return []

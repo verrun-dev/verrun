@@ -20,18 +20,21 @@ import time
 from types import SimpleNamespace
 
 from .. import call_budget, delivery, metrics
-from ..core import INTERRUPTED, VerrunError, assigned_role, identity, profile, safe_path, sha
+from ..core import INTERRUPTED, TRANSITIONS, VerrunError, assigned_role, identity, profile, safe_path, sha
+from ..provider_contract import valid_model
 from ..rules import Rules
 from ..source_requirements import new_notes
 from ..stop_notes import exhausted, stop_reason
 from ..task_views import stop_decisions
 from ..timing import read_timing
 from ..workflow_steps import model_roles
-from .approval_rules import PERSON_RISKS
+from .approval_rules import PERSON_RISKS, untested_production
 from .automatic_run import SCOPE_LIMIT_FILES, permissions
 
 SCHEMA_VERSION = 1
 CLOSED = frozenset({"CANCELLED", "COMPLETED"})
+KNOWN_STAGES = frozenset(TRANSITIONS) | INTERRUPTED
+STATE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, VerrunError)
 
 ORDERING_NOTE = (
     "Only first_eligible_id is selected now. Any subsequent order is conditional on preceding "
@@ -224,7 +227,7 @@ def _check_source_prerequisite(
         ]
         if missing:
             return {"id": req_id, "reason": "unintegrated"}
-    except (OSError, ValueError, TypeError, KeyError, VerrunError):
+    except STATE_ERRORS:
         return {"id": req_id, "reason": "evidence_unavailable"}
     return None
 
@@ -239,10 +242,7 @@ def _security_review_state(data: dict) -> tuple[bool, bool, bool]:
     saved = data.get("security_final_review")
     if not needed or not saved:
         return needed, False, False
-    binding = saved.get("binding") if isinstance(saved, dict) else None
-    verified = data.get("verified_candidate")
-    approved = bool(isinstance(saved, dict) and saved.get("verdict") == "APPROVED" and isinstance(binding, dict)
-                    and isinstance(verified, str) and verified and binding.get("diff_hash") == verified)
+    approved = model_roles.security_approved(data)
     return needed, approved, not approved
 
 
@@ -254,21 +254,27 @@ def _next_roles_for_stage(cfg: dict, pipeline_name: str, data: dict) -> list[str
     security, approved, _ = _security_review_state(data)
     return model_roles.next_roles(stage, planned=planned, security=security,
                                   pending_implementation=bool(data.get("pending_implementation")),
-                                  security_approved=approved)
+                                  security_approved=approved, scope=data.get("refinement"),
+                                  file_rules=cfg.get("file_rules"))
 
 
 def _role_providers(cfg: dict, pipeline_name: str, roles: list[str], data: dict) -> dict[str, str | None]:
     """Each role's provider as `Workflow.model_for` resolves it, or None when it cannot be resolved."""
     override = data.get("provider_override")
-    if isinstance(override, dict) and isinstance(override.get("provider"), str):
-        return {role: override["provider"] for role in roles}
     providers: dict[str, str | None] = {}
     for role in roles:
         provider = None
         if "roles" in cfg:
             try:
                 prof = profile(cfg, assigned_role(cfg, pipeline_name, role))
-                if isinstance(prof.get("provider"), str) and prof["provider"] in (cfg.get("providers") or {}):
+                if override:
+                    name = override["provider"]
+                    model = override.get("model") or (
+                        prof["model"] if name == prof["provider"] else cfg["providers"][name].get("default_model")
+                    )
+                    if name in cfg["providers"] and valid_model(name, model):
+                        provider = name
+                else:
                     provider = prof["provider"]
             except (VerrunError, KeyError, TypeError):
                 provider = None
@@ -334,7 +340,7 @@ def _task_execution_blockers(
         blockers.append("isolated_host_jdk_unsupported")
 
     stage = data.get("stage", "BACKLOG")
-    timing = read_timing(data, None) if isinstance(data.get("timing", {}), dict) else {"activity": "unknown"}
+    timing = read_timing(data, None)
     active = timing.get("activity") == "working"
     if active:
         blockers.append("active_run")
@@ -351,7 +357,7 @@ def _task_execution_blockers(
         if stage == "BLOCKED" and stop_reason({"note": last_note}) == "quota":
             blockers.append("provider_quota_exhausted")
 
-    default_pipe = (cfg.get("verrun") or {}).get("default_pipeline", "standard")
+    default_pipe = cfg.get("default_pipeline", "standard")
     saved_pipe = data.get("pipeline")
     effective_pipe = saved_pipe or requested_pipeline or default_pipe
     if requested_pipeline and saved_pipe and saved_pipe != requested_pipeline:
@@ -419,15 +425,14 @@ def _task_execution_blockers(
                 or refinement.get("risk") in PERSON_RISKS
                 or bool(refinement.get("test_updates"))
                 or len(scope_files) > SCOPE_LIMIT_FILES
-                or (
-                    not refinement.get("test_files")
-                    and refinement.get("verification") != "preserve"
-                    and bool(refinement.get("implementation_files"))
-                )
+                or Rules.contract_migration_warning(SimpleNamespace(cfg=cfg), refinement)
+                or untested_production(task.get("kind"), refinement, cfg["file_rules"])
             )
             if needs_person:
                 blockers.append("owner_approval_required")
-    elif stage in {"PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"} and not isolated:
+    elif stage in {"PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"} and (
+        not isolated or (refinement or {}).get("risk") in PERSON_RISKS
+    ):
         blockers.append("owner_approval_required")
 
     if "verrun" in cfg and (root / ".git").exists() and not data.get("patch_delivery"):
@@ -467,20 +472,22 @@ def inspect_queue(
     for key, item in tasks.items():
         try:
             loaded = state_reader(item).data
-            if not isinstance(loaded, dict) or not isinstance(loaded.get("stage"), str):
+            if not isinstance(loaded, dict) or loaded.get("stage") not in KNOWN_STAGES:
                 raise ValueError("Invalid task state")
-            if loaded.get("timing") is not None and not isinstance(loaded.get("timing"), dict):
-                raise ValueError("Invalid task timing")
-            if loaded.get("approvals") is not None and not isinstance(loaded.get("approvals"), dict):
-                raise ValueError("Invalid task approvals")
+            for field in ("timing", "approvals", "refinement"):
+                if field in loaded and not isinstance(loaded[field], dict):
+                    raise ValueError(f"Invalid task {field}")
+            for field in ("runs", "events"):
+                if field in loaded and not isinstance(loaded[field], list):
+                    raise ValueError(f"Invalid task {field}")
             states[key] = loaded
             stages[key] = loaded["stage"]
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, VerrunError):
+        except STATE_ERRORS:
             unreadable_ids.append(key)
             states[key] = {}
             stages[key] = "unknown"
 
-    if unreadable_ids:
+    def unavailable():
         return {
             "schema_version": SCHEMA_VERSION,
             "command": "run-all",
@@ -517,6 +524,9 @@ def inspect_queue(
                 if stages[key] not in CLOSED
             ],
         }
+
+    if unreadable_ids:
+        return unavailable()
 
     pending, completed = select_pending(tasks, stages, priority=priority)
     pending_ids = {key for key, _ in pending}
@@ -576,24 +586,18 @@ def inspect_queue(
 
         in_cycle = key in cyclic_ids
         is_queue_eligible = not blocking_deps and not in_cycle
-        task_blockers, role_info = _task_execution_blockers(
-            root=root,
-            cfg=cfg,
-            local=local,
-            task_id=key,
-            task=task,
-            data=states[key],
-            blocking_deps=blocking_deps,
-            in_cycle=in_cycle,
-            missing_sources=missing_sources,
-            isolated=isolated,
-            unattended_available=unattended_available,
-            requested_pipeline=pipeline,
-            args=args,
-            current_source=current_source,
-            quota_snapshot=quota_snapshot,
-            now_epoch=now_value,
-        )
+        try:
+            task_blockers, role_info = _task_execution_blockers(
+                root=root, cfg=cfg, local=local, task_id=key, task=task, data=states[key],
+                blocking_deps=blocking_deps, in_cycle=in_cycle, missing_sources=missing_sources,
+                isolated=isolated, unattended_available=unattended_available,
+                requested_pipeline=pipeline, args=args, current_source=current_source,
+                quota_snapshot=quota_snapshot, now_epoch=now_value,
+            )
+        except STATE_ERRORS:
+            # A readable top-level state can still have malformed timing, run records or approval details.
+            states[key], stages[key] = {}, "unknown"
+            return unavailable()
         if key == first_id:
             first_blockers = list(task_blockers)
 

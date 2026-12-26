@@ -195,24 +195,18 @@ def progress(data, planned=True):
 
 def roles_for(flow, stage):
     """The roles that make the next model call, empty when the next step is a build check or the owner's."""
-    if stage in {"BACKLOG", "REFINING"}:
-        return ["refiner"]
-    if stage in {"REFINED", "PLANNING"}:
-        return ["planner"] if flow.planned() else ["test_writer"]
-    if stage in {"PLAN_READY", "PLAN_REVIEW"}:
+    if stage in model_roles.PLAN_REVIEW_STAGES:
         return flow.review_roles()
-    if stage == "CHANGES_REQUIRED":
-        return ["orchestrator"]
-    if stage == "TEST_IMPLEMENTATION":
-        # A mixed final review: the implementation writer follows the test writer.
-        return ["test_writer", "developer"] if flow.data.get("pending_implementation") else ["test_writer"]
-    if stage == "IMPLEMENTATION":
-        return ["developer"]
-    if stage == "FINAL_REVIEW":
-        security = getattr(flow, "security_review", None)
-        return model_roles.final_review_roles(callable(security) and bool(security()),
-                                              bool(flow.data.get("security_final_review")))
-    return []
+    data = getattr(flow, "data", {})
+    rules = getattr(flow, "cfg", {}).get("file_rules")
+    security = getattr(flow, "security_review", None)
+    return model_roles.next_roles(
+        stage, planned=stage not in {"REFINED", "PLANNING"} or flow.planned(),
+        security=stage == "FINAL_REVIEW" and callable(security) and bool(security()),
+        pending_implementation=bool(data.get("pending_implementation")),
+        security_approved=model_roles.security_approved(data),
+        scope=data.get("refinement") if rules else None, file_rules=rules,
+    )
 
 
 def models(flow, roles):
