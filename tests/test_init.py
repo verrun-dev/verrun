@@ -856,7 +856,7 @@ class ProviderChoiceTest(Repositories):
         found = {"providers": {"gemini": {"ok": True, "path": "/bin/agy",
                                           "sign_in": {"state": "sign-in required", "detail": "fake"}}}}
         onboarding.offer_sign_in(self.folder, found, lambda question: True, None, said.append, then="/x/verrun init")
-        text = "\n".join(said)
+        text = re.sub(r"\x1b\[[0-9;]+m", "", "\n".join(said))
         self.assertIn("Gemini", text)
         self.assertIn("Google OAuth", text)
         self.assertIn("    agy", text.splitlines())
@@ -962,7 +962,7 @@ class SetupAfterInitTest(Repositories):
                                     ask=lambda question: said.append(question) or next(answers, ""),
                                     run=lambda *a, **k: subprocess.CompletedProcess(a, 0), which=lambda name: None,
                                     out=said.append)
-        text = "\n".join(said)
+        text = re.sub(r"\x1b\[[0-9;]+m", "", "\n".join(said))
         self.assertIn("Providers to use", text)
         self.assertIn("Providers & roles\n  #  Provider  Status        Assigned roles", text)
         self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", text)
