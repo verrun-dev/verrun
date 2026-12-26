@@ -349,6 +349,21 @@ class ModelCallLimitTest(StopBlock):
         self.assertEqual(info["next"]["commands"], self.commands(labels))
         self.assertIn(info["next"]["text"], self.sentences(labels, "NEXT"))
 
+    def test_setup_before_resume_preserves_the_limit_and_only_labels_the_placeholder(self):
+        self.limited()
+        self.local("[verrun]\nsubscription_confirmed = false\nclaude_authorized = true\n")
+        before = self.state()
+        info = json.loads(self.status("--json"))["tasks"][0]
+        self.assertEqual(info["stop_code"], "call_limit")
+        self.assertIs(info["next"]["requires_limit"], True)
+        setup, resume = f"{cli()} setup", f"{cli()} resume F001 --auto --max-calls N"
+        self.assertEqual(info["next"]["commands"], [setup, resume])
+        output = self.status()
+        _, labels = self.block(output)
+        for lines in (labels["NEXT"], self.next_row(output)[-1]):
+            self.assertEqual(lines[-2:], [setup, "Type " + resume])
+        self.assertEqual(self.state(), before)
+
     def test_the_resume_that_reaches_the_limit_ends_with_the_block(self):
         output = self.limited()
         self.assertIn("To continue, run the command above with a higher --max-calls than 3.", output,

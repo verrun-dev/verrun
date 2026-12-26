@@ -124,6 +124,14 @@ def stop_block_text(block, colour=False):
     return "\n".join(lines)
 
 
+def step_commands(step):
+    """Only the final resume needs a number from the owner. Setup may precede it."""
+    commands = list(step["commands"])
+    if step.get("requires_limit") and commands:
+        commands[-1] = "Type " + commands[-1]
+    return commands
+
+
 def status_text(info, detail=None, *, full=False, colour=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose.
     colour: the labels Stopped and Next in the colour of STOPPED and NEXT of the stop block."""
@@ -201,7 +209,7 @@ def status_text(info, detail=None, *, full=False, colour=False):
                       + ("" if info["needs_approval"] == "new baseline" else " are waiting for you"
                          if info["needs_approval"] == "extra model calls" else " is waiting for you")))
     step = info["next"]
-    commands = ["Type " + cmd for cmd in step["commands"]] if step.get("requires_limit") else step["commands"]
+    commands = step_commands(step)
     if colour and not step.get("requires_limit"):
         commands = [BOLD_CYAN + ui.single_line(cmd) + RESET for cmd in commands]
     pairs.append(("Next", [step["text"], *commands]))

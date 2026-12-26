@@ -22,6 +22,10 @@
 
 - GREEN checks async and imported Python test cases and verifies each identifiable Kotlin integration class in a shared source file.
 
+- Status retains the call limit when setup is also required and marks only the resume command as needing a number.
+
+- Spring Boot starters keep the requested HTTP route when its plural would be a reserved Java or Kotlin package name.
+
 - Correction history records the reason, finding IDs and origins, changed files, failing tests, calls and active seconds per round. `report --stats` groups recorded corrections by `reason_code`.
 
 - GREEN checks each identifiable new JUnit method in its class, module and report group, including when resuming or approving a candidate.

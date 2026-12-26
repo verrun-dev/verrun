@@ -189,9 +189,13 @@ def generate(language, project, about, subject, options):
     """One small service from HTTP to the table: the files it owns, and every file as text. Nothing is written here."""
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", subject).lower()
     path = plural(words)
+    package = path.replace("-", "")
+    # A legal subject can become a Java or Kotlin keyword after pluralization (Thi -> this).
+    if package in {"as", "class", "extends", "implements", "is", "this", "throws"}:
+        package += "domain"
     artifact = re.sub(r"[^a-z0-9-]", "-", project.lower()).strip("-") or "project"
     http, postgres = "http" in options, "postgres" in options
-    values = {"SUBJECT": subject, "PACKAGE": path.replace("-", ""), "PATH": path,
+    values = {"SUBJECT": subject, "PACKAGE": package, "PATH": path,
               "TABLE": words.replace("-", "_") + "_record", "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"),
               "LANGUAGE": language.dependencies, "LANGUAGE_TESTS": language.test_dependencies,
               "SOURCES": language.source_folders, "COMPILER": language.compiler, "WIREMOCK": WIREMOCK if http else "",

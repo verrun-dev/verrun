@@ -160,6 +160,20 @@ class GeneratedServiceTest(unittest.TestCase):
 class KotlinServiceTest(unittest.TestCase):
     OPTIONS = ((), ("http",), ("postgres",), ("http", "postgres"))
 
+    def test_a_plural_that_is_a_keyword_keeps_the_route_but_gets_a_legal_package(self):
+        for module, language, suffix in ((spring_boot, "java", "java"), (spring_boot_kotlin, "kotlin", "kt")):
+            for subject, route in (("Thi", "this"), ("Throw", "throws"), ("Extend", "extends")):
+                with self.subTest(subject=subject, language=language):
+                    files = module.starter("Shop", "", subject, ("http", "postgres"))[1]
+                    package = route + "domain"
+                    controller = f"src/main/{language}/demo/{package}/{subject}Controller.{suffix}"
+                    self.assertIn(f'@RequestMapping("/{route}")', files[controller])
+                    for name, text in files.items():
+                        if name.endswith("." + suffix):
+                            self.assertNotRegex(text, rf"\bdemo\.{route}\b", name)
+                            if f"/{package}/" in name:
+                                self.assertIn(f"package demo.{package}", text, name)
+
     def generated(self, subject="Order", options=()):
         return spring_boot_kotlin.starter("Shop API", "", subject, options)[1]
 

@@ -34,7 +34,7 @@ from .task_views import approvals, stop_decisions
 from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
                                         asks_again, quota_returned)
 from .status_views import (QUOTA_WINDOWS, baseline_text, duration, epoch, list_text, quota_text, rows, status_text,
-                           stop_block_text, tests_first_text, timing_rows, when)
+                           step_commands, stop_block_text, tests_first_text, timing_rows, when)
 
 
 # The owner's view of the pipeline: one step per thing that happens, in order.
@@ -384,7 +384,7 @@ def next_step(flow, attention=None, *, changes=None):
     """
     step = following(flow, attention, changes=changes)
     if live_flags(flow) and any(item.split()[1] in LIVE for item in step["commands"]):
-        step = {"text": step["text"] + f" First give this project your consent: {cli()} setup.",
+        step = {**step, "text": step["text"] + f" First give this project your consent: {cli()} setup.",
                 "commands": [f"{cli()} setup", *step["commands"]]}
     return step
 
@@ -894,9 +894,7 @@ def stop_block(flow, info, setup=None):
                   "commands": [f"{cli()} setup", one_line(setup[1])]} if setup else info["next"])
     if stage == "PAUSED" and not setup and "status_version" not in info:
         following = budget_action(flow, reason, info["model_calls"]["total"]) or following
-    text, commands = following["text"], list(following["commands"])
-    if following.get("requires_limit"):
-        commands[0] = "Type " + commands[0]
+    text, commands = following["text"], step_commands(following)
     first = ("YOUR DECISION" if waiting else "STOPPED", BOLD_YELLOW if waiting or stage == "PAUSED" else BOLD_RED)
     return [(first[0], [f"{info['id']} · {shown}"], [], first[1]),
             ("SAFE", [safe_text(flow)], [], BOLD),
