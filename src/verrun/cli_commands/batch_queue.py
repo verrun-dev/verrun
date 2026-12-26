@@ -17,13 +17,16 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from types import SimpleNamespace
 
 from .. import call_budget, delivery, metrics
 from ..core import INTERRUPTED, VerrunError, assigned_role, identity, profile, safe_path, sha
+from ..rules import Rules
 from ..source_requirements import new_notes
 from ..stop_notes import exhausted, stop_reason
 from ..task_views import stop_decisions
 from ..timing import read_timing
+from ..workflow_steps import model_roles
 from .approval_rules import PERSON_RISKS
 from .automatic_run import SCOPE_LIMIT_FILES, permissions
 
@@ -226,42 +229,50 @@ def _check_source_prerequisite(
     return None
 
 
+def _security_review_state(data: dict) -> tuple[bool, bool, bool]:
+    """(needed, approved for the verified candidate, saved but not usable) for the task's security review.
+
+    Whether it is needed is the approved risk as the guarded `Rules.security_review` reads it. The engine reuses
+    a saved security review only when it approved this exact candidate and stops otherwise, so a saved review
+    that does not match is never counted as done."""
+    needed = bool(Rules.security_review(SimpleNamespace(data=data)))
+    saved = data.get("security_final_review")
+    if not needed or not saved:
+        return needed, False, False
+    binding = saved.get("binding") if isinstance(saved, dict) else None
+    verified = data.get("verified_candidate")
+    approved = bool(isinstance(saved, dict) and saved.get("verdict") == "APPROVED" and isinstance(binding, dict)
+                    and isinstance(verified, str) and verified and binding.get("diff_hash") == verified)
+    return needed, approved, not approved
+
+
 def _next_roles_for_stage(cfg: dict, pipeline_name: str, data: dict) -> list[str]:
+    """The roles of the next model call, from the same rule the workflow and the status view use."""
     stage = data.get("resume_stage") if data.get("stage") in INTERRUPTED else data.get("stage")
     pipelines = cfg.get("pipelines") or {}
-    planned = bool((pipelines.get(pipeline_name) or {}).get("plan", pipeline_name == "standard"))
-    if stage in {"BACKLOG", "REFINING"}:
-        return ["refiner"]
-    if stage in {"REFINED", "PLANNING"}:
-        return ["planner"] if planned else ["test_writer"]
-    if stage in {"PLAN_READY", "PLAN_REVIEW"}:
-        return ["architect", "tester"]
-    if stage == "CHANGES_REQUIRED":
-        return ["orchestrator"]
-    if stage == "TEST_IMPLEMENTATION":
-        return ["test_writer", "developer"] if data.get("pending_implementation") else ["test_writer"]
-    if stage == "IMPLEMENTATION":
-        return ["developer"]
-    if stage == "FINAL_REVIEW":
-        return ["code_reviewer"]
-    return []
+    planned = bool((pipelines.get(pipeline_name) or {}).get("plan", True))  # as Rules.planned reads it
+    security, approved, _ = _security_review_state(data)
+    return model_roles.next_roles(stage, planned=planned, security=security,
+                                  pending_implementation=bool(data.get("pending_implementation")),
+                                  security_approved=approved)
 
 
-def _role_providers(cfg: dict, pipeline_name: str, roles: list[str], data: dict) -> set[str]:
+def _role_providers(cfg: dict, pipeline_name: str, roles: list[str], data: dict) -> dict[str, str | None]:
+    """Each role's provider as `Workflow.model_for` resolves it, or None when it cannot be resolved."""
     override = data.get("provider_override")
     if isinstance(override, dict) and isinstance(override.get("provider"), str):
-        return {override["provider"]}
-    providers: set[str] = set()
-    if "roles" not in cfg:
-        return providers
+        return {role: override["provider"] for role in roles}
+    providers: dict[str, str | None] = {}
     for role in roles:
-        try:
-            mapped = assigned_role(cfg, pipeline_name, role)
-            prof = profile(cfg, mapped)
-            if isinstance(prof.get("provider"), str):
-                providers.add(prof["provider"])
-        except (VerrunError, KeyError, TypeError):
-            continue
+        provider = None
+        if "roles" in cfg:
+            try:
+                prof = profile(cfg, assigned_role(cfg, pipeline_name, role))
+                if isinstance(prof.get("provider"), str) and prof["provider"] in (cfg.get("providers") or {}):
+                    provider = prof["provider"]
+            except (VerrunError, KeyError, TypeError):
+                provider = None
+        providers[role] = provider
     return providers
 
 
@@ -299,7 +310,7 @@ def _task_execution_blockers(
     current_source: dict | None,
     quota_snapshot: dict,
     now_epoch: int,
-) -> list[str]:
+) -> tuple[list[str], dict]:
     blockers: list[str] = []
     if in_cycle:
         blockers.append("dependency_cycle")
@@ -347,19 +358,32 @@ def _task_execution_blockers(
         blockers.append("pipeline_pinned")
 
     roles = _next_roles_for_stage(cfg, effective_pipe, data)
-    next_providers = _role_providers(cfg, effective_pipe, roles, data)
+    assignments = _role_providers(cfg, effective_pipe, roles, data)
+    sub_ok, claude_ok = permissions(cfg, args) if "verrun" in cfg else (True, True)
+    role_blockers = []
+    for role in roles:
+        provider = assignments.get(role)
+        reasons = []
+        if provider is None:
+            reasons.append("model_assignment_unknown")
+        else:
+            if exhausted(quota_snapshot.get(provider), now_epoch):
+                reasons.append("provider_quota_exhausted")
+            if provider == "claude" and not claude_ok:
+                reasons.append("claude_authorization_required")
+            if provider != "local" and not sub_ok:
+                reasons.append("subscription_consent_required")
+        if reasons:
+            role_blockers.append({"role": role, "reasons": reasons})
 
-    if any(exhausted(quota_snapshot.get(prov), now_epoch) for prov in next_providers):
-        if "provider_quota_exhausted" not in blockers:
-            blockers.append("provider_quota_exhausted")
-
-    if "verrun" in cfg:
-        sub_ok, claude_ok = permissions(cfg, args)
-        all_non_local = bool(next_providers and any(p != "local" for p in next_providers))
-        if not sub_ok and (all_non_local or not next_providers):
-            blockers.append("subscription_consent_required")
-        if not claude_ok and "claude" in next_providers:
-            blockers.append("claude_authorization_required")
+    for item in role_blockers:
+        for reason in item["reasons"]:
+            if reason not in blockers:
+                blockers.append(reason)
+    if "verrun" in cfg and not sub_ok and not roles and "subscription_consent_required" not in blockers:
+        blockers.append("subscription_consent_required")  # a build step still leads to the next model call
+    if _security_review_state(data)[2] and (data.get("resume_stage") if stage in INTERRUPTED else stage) == "FINAL_REVIEW":
+        blockers.append("security_review_stale")
 
     if data.get("stale"):
         blockers.append("baseline_drift")
@@ -417,7 +441,7 @@ def _task_execution_blockers(
             except (OSError, VerrunError, subprocess.SubprocessError):
                 blockers.append("delivery_unknown")
 
-    return list(dict.fromkeys(blockers))
+    return list(dict.fromkeys(blockers)), {"next_roles": roles, "role_blockers": role_blockers}
 
 
 def inspect_queue(
@@ -481,6 +505,8 @@ def inspect_queue(
                     "blocking_dependencies": [],
                     "requires_source": list(item.get("requires_source") or ()),
                     "missing_source_prerequisites": [],
+                    "next_roles": [],
+                    "role_blockers": [],
                     "execution_ready": False,
                     "execution_blockers": ["task_state_unavailable"],
                 }
@@ -550,7 +576,7 @@ def inspect_queue(
 
         in_cycle = key in cyclic_ids
         is_queue_eligible = not blocking_deps and not in_cycle
-        task_blockers = _task_execution_blockers(
+        task_blockers, role_info = _task_execution_blockers(
             root=root,
             cfg=cfg,
             local=local,
@@ -583,6 +609,8 @@ def inspect_queue(
                 "blocking_dependencies": blocking_deps,
                 "requires_source": req_sources,
                 "missing_source_prerequisites": missing_sources,
+                "next_roles": role_info["next_roles"],
+                "role_blockers": role_info["role_blockers"],
                 "execution_ready": is_queue_eligible and not task_blockers,
                 "execution_blockers": task_blockers,
             }

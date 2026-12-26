@@ -42,7 +42,7 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import build_recheck, quality_evidence, suggestion_reuse
+from .workflow_steps import build_recheck, model_roles, quality_evidence, suggestion_reuse
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
 from . import log_safety
@@ -721,10 +721,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         })
 
     def review_roles(self):
-        roles = ["architect", "tester"]
-        if self.security_review():
-            roles.append("security_reviewer")
-        return roles
+        return model_roles.plan_review_roles(self.security_review())
 
     def test_route(self):
         """True when the task has tests of its own: a final review may then send them back to their writer."""

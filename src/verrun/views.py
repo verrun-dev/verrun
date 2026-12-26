@@ -34,6 +34,7 @@ from .candidate_views import (candidate, candidate_text, changes, changes_text, 
                               source_changes, source_moved, test_update_lines)
 from .stop_notes import stop_reason
 from .task_views import approvals, next_steps, operator_status, stop_decisions
+from .workflow_steps import model_roles
 from .task_views.next_steps import AUTOMATIC, BY_OWNER, DRIFT, FRESH_ANSWER, LIMIT_STOPS, LIVE, NO_NEW_CORRECTION, is_drift, limit_stop, one_line, pending_approval, stopped_reason
 from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
                                         asks_again, quota_returned)
@@ -209,9 +210,8 @@ def roles_for(flow, stage):
         return ["developer"]
     if stage == "FINAL_REVIEW":
         security = getattr(flow, "security_review", None)
-        if callable(security) and security() and not flow.data.get("security_final_review"):
-            return ["security_reviewer", "code_reviewer"]
-        return ["code_reviewer"]
+        return model_roles.final_review_roles(callable(security) and bool(security()),
+                                              bool(flow.data.get("security_final_review")))
     return []
 
 

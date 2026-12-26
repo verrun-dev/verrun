@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let plan reviews, final reviews, the status view and `run-all --dry-run --json` use one rule for the reviewers of the next call, so a security reviewer without consent, quota or a known model is reported per role and never shown as ready.
+
 - Share batch queue selection between `verrun run-all` and a new read-only `verrun run-all --dry-run --json` preview that reports priority, blocking dependencies, unintegrated `requires_source` prerequisites, execution blockers and `first_eligible_id`.
 
 - Add a closed-vocabulary `operator_status` view shared by `verrun status --json` and `verrun serve --stdio --read-only` to separate active runs, unknown-outcome interruptions, owner choices, baseline drift and unreadable state without prose parsing.
