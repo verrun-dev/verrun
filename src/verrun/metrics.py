@@ -16,7 +16,7 @@ from .correction_metrics import reason_counts
 from .commit import candidate_evidence
 from .rules import candidate_digest
 from .stop_notes import BASELINE_FAILED, STATIC_STOPS, exhausted, stop_reason  # noqa: F401 (re-exported)
-from .suggestion_records import REUSE_REASONS, saved_calls as suggest_calls
+from .suggestion_records import reuse_reason_text, saved_calls as suggest_calls
 
 CONTROLLER = Path(__file__).resolve().parent
 
@@ -226,7 +226,7 @@ def start_lines(result):
     if reuse := result["suggest_reuse"]:
         lines.append(f"- Recorded suggestion: reused for the refinement, no model call · `{reuse['record']}`"
                      if reuse["reused"] else "- Recorded suggestion: not reused, "
-                     + REUSE_REASONS.get(reuse["reason"], "the reason is not known to this version"))
+                     + reuse_reason_text(reuse["reason"]))
     return lines
 
 

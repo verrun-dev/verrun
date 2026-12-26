@@ -1,11 +1,8 @@
 """Pure formatting and reuse-reason helpers for saved suggestions (outside policy_hash)."""
-from ..suggestion_records import REUSE_REASONS
+from ..suggestion_records import REUSE_REASONS, reuse_reason_text
 
 DEFAULT_LEAD_LIMIT = 4000
-SAFE_STEP_LABELS = {
-    "reproduction": "Reproduction proposed",
-    "safety_check": "Safety check proposed",
-}
+SAFE_STEP_LABELS = {"first": "Do first", "stop": "Stop if"}
 
 
 def format_suggestion_leads(item, *, max_chars=DEFAULT_LEAD_LIMIT, labels=None):
@@ -23,11 +20,6 @@ def format_suggestion_leads(item, *, max_chars=DEFAULT_LEAD_LIMIT, labels=None):
         *(f"{label}: {item[key]}" for key, label in step_labels.items() if item.get(key)),
     ]
     return "\n".join(lines)[:max_chars]
-
-
-def reuse_reason_text(reason):
-    """Return the human-readable reason a saved suggestion was not reused."""
-    return REUSE_REASONS.get(reason, "the reason is not known to this version")
 
 
 __all__ = ["DEFAULT_LEAD_LIMIT", "REUSE_REASONS", "SAFE_STEP_LABELS", "format_suggestion_leads", "reuse_reason_text"]

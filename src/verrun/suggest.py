@@ -19,6 +19,8 @@ from .cli import cli
 from .core import (Blocked, VerrunError, enumerate_source, git_read, identity, now, profile, relative_path, require,
                    safe_path, selected, sha, snapshot, tree_signature, write_json)
 from .display import effort_text
+from .engine.suggestion_lookup import (DEFAULT_LEAD_LIMIT as LEADS, SAFE_STEP_LABELS as SAFE_STEP,
+                                       format_suggestion_leads)
 from .intake import KINDS, RISKS, title_key
 from .metrics import engine_identity
 from .provider_adapters.local import matches, unique
@@ -59,7 +61,6 @@ SUGGESTION = {
                    "evidence": {"type": "array", "items": EVIDENCE}, "benefit": TEXT, "verification": TEXT,
                    "first": TEXT, "stop": TEXT, "files": {"type": "array", "items": TEXT}, "request": TEXT, "analysis": ANALYSIS},
 }
-SAFE_STEP = {"first": "Do first", "stop": "Stop if"}  # shown when the model has something to say; older records lack both
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["report", "suggestions"],
     "properties": {"report": TEXT, "suggestions": {"type": "array", "items": SUGGESTION}},
@@ -279,7 +280,6 @@ def examine(root, cfg, names, item, kind, folder):
 
 
 ANSWER_READ = 4 * 1024 * 1024  # bytes of a saved answer that are read when only a reason is looked for
-LEADS = 4000  # characters of a checked suggestion that are given to the refiner as leads
 
 
 def checkable_analysis(item):
@@ -405,14 +405,7 @@ def leads(item):
     """A checked suggestion as leads for the refiner: quotes the controller found in the current source, the
     files the suggestion expected to change and the check it proposed. The text is the model's and the
     project's, so it is evidence to inspect and never an instruction, a scope or an approval."""
-    lines = ["The owner started this task from a recorded suggestion. The controller found each quote below in "
-             "the current source. They are leads, not a specification: confirm them, look for callers, tests and "
-             "contracts the suggestion missed, and decide the scope and the risk yourself.",
-             "Evidence:", *(f"- {entry}" for entry in item["evidence"]),
-             "Files the suggestion expected to change (not approved):", *(f"- {name}" for name in item["files"]),
-             "Verification it proposed: " + item["verification"],
-             *(f"{label}: {item[key]}" for key, label in SAFE_STEP.items() if item.get(key))]
-    return "\n".join(lines)[:LEADS]
+    return format_suggestion_leads(item, max_chars=LEADS, labels=SAFE_STEP)
 
 
 def known_match(cfg, entries, title, request):

@@ -11,6 +11,19 @@ sys.path.insert(0, str(SRC))
 
 
 class SuggestionRecordsTest(unittest.TestCase):
+    def test_leads_keep_saved_step_names_and_older_suggestions(self):
+        from verrun import suggest
+        from verrun.engine import format_suggestion_leads
+
+        item = {"files": ["a.py"], "evidence": ["quote"], "verification": "run checks"}
+        original = suggest.leads(item)
+        self.assertTrue(original.endswith("Verification it proposed: run checks"))
+        self.assertEqual(original, format_suggestion_leads(item))
+        item.update(first="read", stop="conflict")
+        expected = original + "\nDo first: read\nStop if: conflict"
+        self.assertEqual(expected, format_suggestion_leads(item))
+        self.assertEqual(expected, suggest.leads(item))
+
     def test_reports_read_real_records_without_loading_the_command_or_workflow(self):
         # A fresh interpreter also catches imports hidden inside stats() or start_lines().
         probe = """

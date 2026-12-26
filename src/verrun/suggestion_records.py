@@ -22,6 +22,11 @@ REUSE_REASONS = {
 }
 
 
+def reuse_reason_text(reason):
+    """Return the human-readable reason a saved suggestion was not reused."""
+    return REUSE_REASONS.get(reason, "the reason is not known to this version")
+
+
 def saved_calls(local):
     """The calls verrun suggest made, read from the result.json files in its folder: how many, how many failed,
     and the files that could not be read. A link is skipped, and a missing folder gives no calls."""
