@@ -596,6 +596,35 @@ class PriceTest {
         with self.assertRaisesRegex(Blocked, r"CONFIGURATION_REQUIRED.*ITSecurity\.java"):
             self.run_green(1)
 
+    def test_kotlin_integration_file_requires_both_declared_classes_in_the_correct_group(self):
+        path = "payments/src/integrationTest/kotlin/demo/Scenarios.kt"
+        self.options["checks"][0]["reports"]["integration"] = "payments/build/test-results/integrationTest/TEST-*.xml"
+        self.flow.task["red_selector_kind"] = "jvm_class"
+        self.files({path: """package demo
+class Fixture {}
+class CardIT { @Test fun debit() {} }
+class WireIT { @Test fun transfer() {} }
+"""})
+        self.extra["integration"] = [("demo.CardIT", "debit")]
+        self.extra["second"] = [("demo.WireIT", "transfer")]
+        self.reject("Scenarios.kt")
+        self.extra["second"] = []
+        self.extra["integration"].append(("demo.WireIT", "other"))
+        self.reject("WireIT.transfer")
+        self.extra["integration"][-1] = ("demo.WireIT", "transfer")
+        result = self.run_green(2)
+        self.assertEqual(result["integration_status"], "VERIFIED")
+        inventory, = [gate["baseline_inventory"] for gate in self.flow.data["gates"] if "baseline_inventory" in gate]
+        self.assertEqual(inventory["required_classes"], 2)
+        self.assertEqual(inventory["new_test_methods"], 2)
+        self.assertEqual(self.run_green(2), result)
+
+    def test_kotlin_integration_file_with_unresolved_owners_stays_blocked(self):
+        path = "payments/src/integrationTest/kotlin/demo/Scenarios.kt"
+        self.files({path: "package demo\nclass CardIT { @Test fun debit() {} }\n"
+                          "class OtherIT { @Test @JvmName(\"changed\") fun named() {} }"})
+        self.reject("Scenarios.kt")
+
     def test_integration_test_in_wrong_group_or_module_fails_green(self):
         it_file = "payments/src/test/java/demo/ITSecurity.java"
         self.options["checks"][0]["reports"]["integration"] = "payments/target/failsafe-reports/TEST-*.xml"

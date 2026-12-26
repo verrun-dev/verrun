@@ -267,9 +267,13 @@ def python_report_modules(path):
     return tuple(".".join(parts[start:]) for start in range(len(parts)))
 
 
-def new_test_methods(task, baseline, candidate):
+def new_test_methods(task, baseline, candidate, *, classes=()):
     """Count distinct logical methods, never extra parameters or a repeat in another report group."""
-    def matches(method):
+    declared = {item.identity for item in classes if item.path in task.get("test_files", ())}
+
+    def matches(group, method):
+        if (group, method.module, method.owner.split("$", 1)[0]) in declared:
+            return True
         # An origin from the Python runner survives inventory normalization as the exact source path.
         paths = task.get("test_files", ())
         if method.owner.endswith(".py"):
@@ -283,8 +287,8 @@ def new_test_methods(task, baseline, candidate):
         return method_in_scope(task, method)
 
     original = {method for group in baseline.values() for method in group}
-    return len({method for group in candidate.values() for method, count in group.items()
-                if count > 0 and method not in original and matches(method)})
+    return len({method for group, inventory in candidate.items() for method, count in inventory.items()
+                if count > 0 and method not in original and matches(group, method)})
 
 
 def report_paths(directory, pattern):

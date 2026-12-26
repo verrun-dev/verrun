@@ -348,6 +348,7 @@ class Verification:
             "evidence": "baseline-inventory",
             "reduced": self.quality.compare_baseline_inventory(known),
         }
+        classes = self.required_test_classes(records=records)
         if all(record["passed"] for record in records):
             module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                       records[-1]["baseline_inventory"])
@@ -357,8 +358,8 @@ class Verification:
                                                       evidence=evidence)
             if scope := self.new_method_scope():
                 records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
-                    scope, known, self.quality.inventories)
-        if classes := self.required_test_classes(records=records):
+                    scope, known, self.quality.inventories, classes=classes)
+        if classes:
             class_evidence.record(evidence, classes, known, self.quality.inventories)
             records[-1]["baseline_inventory"]["required_classes"] = len(classes)
         if self.preserve_route():

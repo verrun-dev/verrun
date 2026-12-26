@@ -17,6 +17,7 @@ from .verification_coverage import INTEGRATION_PATTERN
 
 
 PYTHON_PROOF = "baseline-inventory/python-methods.json"
+UNITTEST_BASES = {"TestCase", "IsolatedAsyncioTestCase"}
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 UNIT_STEM = re.compile(r"Test.+|.+Tests?|.+TestCase|.+Specs?")
@@ -72,10 +73,10 @@ def direct_cases(text):
         if isinstance(node, ast.Import):
             modules.update(item.asname or item.name for item in node.names if item.name == "unittest")
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module == "unittest":
-            bases.update(item.asname or item.name for item in node.names if item.name == "TestCase")
+            bases.update(item.asname or item.name for item in node.names if item.name in UNITTEST_BASES)
         elif isinstance(node, ast.ClassDef) and any(
                 (isinstance(base, ast.Name) and base.id in bases)
-                or (isinstance(base, ast.Attribute) and base.attr == "TestCase"
+                or (isinstance(base, ast.Attribute) and base.attr in UNITTEST_BASES
                     and isinstance(base.value, ast.Name) and base.value.id in modules)
                 for base in node.bases):
             cases[node.name] = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -155,7 +156,7 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
         elif isinstance(node, ast.ImportFrom):
             if not node.level and node.module == "unittest":
                 for item in node.names:
-                    if item.name == "TestCase":
+                    if item.name in UNITTEST_BASES:
                         direct_bases.add(item.asname or item.name)
             else:
                 paths = _resolve_import_paths(path, node.module, node.level)
@@ -181,7 +182,7 @@ def _python_testcase_classes(path, text, *, root=None, manifest=None, edits=None
                 return resolves_imported(expr.id)
         elif isinstance(expr, ast.Attribute):
             module = ast.unparse(expr.value)
-            if expr.attr == "TestCase" and module in unittest_modules:
+            if expr.attr in UNITTEST_BASES and module in unittest_modules:
                 return True
             if module in modules:
                 name = module + "." + expr.attr
@@ -247,13 +248,17 @@ def _fixtures(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(map(is_fixture, fn.decorator_list))}
 
 
-def _collected_methods(path, text, declarations, cases, known, native):
+def _collected_methods(path, text, declarations, cases, known, native, new_file):
     """Use actual test owners first, then the discovery conventions of unittest and pytest."""
     tree = ast.parse(text)  # declarations already came from a successful parse
     fixtures = _fixtures(tree)
     removed = {target.id for node in tree.body if isinstance(node, ast.Delete)
                for target in node.targets if isinstance(target, ast.Name)}
     filename = PurePosixPath(path).name
+    test_file = filename.startswith("test") or filename.endswith("_test.py")
+    # A new test module with only unrecognised classes may be missing its TestCase base.
+    # Do not let a different file supply the only proof that anything was collected.
+    unreported = native and new_file and test_file and not cases and not any(known(owner) for owner, _ in declarations)
     for owner, name in declarations:
         if owner in cases and owner in removed:
             # A deleted TestCase base is discovered through its surviving concrete subclasses.
@@ -269,9 +274,9 @@ def _collected_methods(path, text, declarations, cases, known, native):
         elif known(owner):
             yield owner, name
         elif owner:
-            if owner.startswith("Test") and not (native and cases):
+            if unreported or (owner.startswith("Test") and not (native and cases)):
                 yield owner, name
-        elif not native or (not cases and (filename.startswith("test") or filename.endswith("_test.py"))):
+        elif not native or (not cases and test_file):
             yield owner, name
 
 
@@ -340,7 +345,8 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                         for path in paths for module in python_report_modules(path))
 
     for path in sorted(paths):
-        before = "" if manifest.get(path, {}).get("kind", "M") == "M" else safe_path(root, path).read_text()
+        new_file = manifest.get(path, {}).get("kind", "M") == "M"
+        before = "" if new_file else safe_path(root, path).read_text()
         if path in edits:
             text = edits[path]
             new_decls = sorted(declarations(text) - declarations(before))
@@ -350,7 +356,7 @@ def _check_python_with_proof(root, manifest, edits, proof, updates=()):
                 def known(owner):
                     return json_sha(["py-owner", path, owner]) in owner_hashes
 
-                required_methods = sorted(set(_collected_methods(path, text, new_decls, cases, known, native)))
+                required_methods = sorted(set(_collected_methods(path, text, new_decls, cases, known, native, new_file)))
                 if has_origins:
                     for owner, name in required_methods:
                         if known(owner) or not owner or native:
@@ -435,8 +441,22 @@ def unit_owner(path, text):
     return test_owner(path, text)
 
 
-def integration_owner(path, text):
-    return test_owner(path, text) if is_integration_path(path) else None
+def integration_owners(path, text):
+    """A Kotlin integration source may collect several top-level classes in one file."""
+    if not is_integration_path(path):
+        return ()
+    if path.endswith(".kt") and INTEGRATION_PATH.fullmatch(path):
+        from .technologies._jvm_methods import CLASS, NON_CODE, TEST, declarations
+
+        code = NON_CODE.sub(" ", text)
+        names = {declared_suite_name(name, code) or name for name in CLASS.findall(code)}
+        methods = {owner: declarations(text, owner, surefire=False) for owner in names}
+        # Only depart from the filename convention if every annotation has a verifiable owner and name.
+        count = len(TEST.findall(code))
+        if count and sum(map(len, methods.values())) == count:
+            return sorted(owner for owner, found in methods.items() if found)
+    owner = test_owner(path, text)
+    return (owner,) if owner else ()
 
 
 def companion_classes(options, task, manifest, edits):
@@ -504,7 +524,7 @@ def with_integration_reports(options, task, manifest, edits, explicit, records, 
         if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
             continue
         match = INTEGRATION_PATH.fullmatch(path) or UNIT.fullmatch(path)
-        if not match or not (owner := integration_owner(path, edits.get(path) or "")):
+        if not match or not (owners := integration_owners(path, edits.get(path) or "")):
             continue
         module = match[1] or ""
         groups = {
@@ -516,9 +536,10 @@ def with_integration_reports(options, task, manifest, edits, explicit, records, 
         }
         if not groups:
             continue
-        other = files.setdefault((module, owner), path)
-        require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
-        result.update(RequiredClass(path, group, module, owner) for group in groups)
+        for owner in owners:
+            other = files.setdefault((module, owner), path)
+            require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
+            result.update(RequiredClass(path, group, module, owner) for group in groups)
     return result
 
 
@@ -535,7 +556,7 @@ def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes)
             continue
         if not is_integration_path(path):
             continue
-        if integration_owner(path, edits.get(path) or "") is not None:
+        if integration_owners(path, edits.get(path) or ""):
             require(False,
                     f"CONFIGURATION_REQUIRED: No matching integration report for {path}. "
                     "Configure failsafe/integrationTest reports in [[quality.checks]] "

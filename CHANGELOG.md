@@ -20,6 +20,8 @@
 
 - The release check now compares inherited project documents and keeps failed test names and XML for exported revisions.
 
+- GREEN checks async and imported Python test cases and verifies each identifiable Kotlin integration class in a shared source file.
+
 - Correction history records the reason, finding IDs and origins, changed files, failing tests, calls and active seconds per round. `report --stats` groups recorded corrections by `reason_code`.
 
 - GREEN checks each identifiable new JUnit method in its class, module and report group, including when resuming or approving a candidate.

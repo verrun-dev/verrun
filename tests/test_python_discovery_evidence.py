@@ -117,16 +117,37 @@ class PythonDiscoveryEvidenceTest(unittest.TestCase):
         self.check_discovery({path: source}, (path, "Shape.test_shape"),
                              missing={"tests/test_square.py": source})
 
+    def test_a_new_test_module_with_a_forgotten_base_cannot_borrow_another_modules_result(self):
+        path = "tests/test_circle.py"
+        source = "import unittest\nclass Shape(unittest.TestCase):\n    def test_shape(self): pass\n"
+        self.check_discovery({path: source}, (path, "Shape.test_shape"),
+                             missing={"tests/test_square.py": "class Square:\n    def test_area(self): assert False\n"})
+
+    def test_missing_async_case_is_detected_next_to_a_passing_sync_case(self):
+        path = "tests/test_async.py"
+        first = "import unittest\nclass Good(unittest.TestCase):\n    def test_good(self): pass\n"
+        for statement, base in [("", "unittest.IsolatedAsyncioTestCase"),
+                                ("from unittest import IsolatedAsyncioTestCase as Async\n", "Async")]:
+            with self.subTest(base=base):
+                source = first + statement + f"class Other({base}):\n    async def test_more(self): pass\n"
+                self.check_discovery({path: first}, (path, "Good.test_good"), missing={path: source})
+                self.check_discovery({path: source}, (path, "Good.test_good"), (path, "Other.test_more"))
+
     def test_module_qualified_unittest_base_still_needs_each_method(self):
         path = "tests/test_circle.py"
-        source = "class Circle(helpers.Shape):\n    def test_shape(self): self.assertTrue(True)\n"
+        source = ("import unittest\nclass Other(unittest.TestCase):\n    def test_other(self): pass\n"
+                  "class Circle(helpers.Shape):\n    def test_shape(self): self.assertTrue(True)\n")
         for statement in ("from tests import helpers", "import tests.helpers as helpers"):
             with self.subTest(statement=statement):
                 text = statement + "\n" + source
-                self.check_discovery({
+                files = {
                     "tests/helpers.py": "import unittest\nclass Shape(unittest.TestCase): pass\n",
                     path: text,
-                }, (path, "Circle.test_shape"), missing={path: text + "    def test_hidden(self): self.fail()\n"})
+                }
+                with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*Circle.test_shape"):
+                    self.check_discovery(files, (path, "Other.test_other"))
+                self.check_discovery(files, (path, "Other.test_other"), (path, "Circle.test_shape"),
+                                     missing={path: text + "    def test_hidden(self): self.fail()\n"})
 
     def test_unittest_base_removed_after_subclassing_is_not_a_discovered_case(self):
         path = "tests/test_circle.py"
