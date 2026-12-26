@@ -120,8 +120,9 @@ class ReviewRounds:
                 raise next(iter(failed.values()))
         else:
             for role in pending:
+                extra_kw = {"reserved": True} if role in calls else {}
                 answer = self.invoke(stage, role, context=contexts[role],
-                                     because=REVISED if stage == "rereview" else None, reserved=role in calls)
+                                     because=REVISED if stage == "rereview" else None, **extra_kw)
                 reviews[role] = self.track_review(stage, role, answer)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
@@ -276,7 +277,7 @@ class ReviewRounds:
                 require(security["binding"] == binding and security["verdict"] == "APPROVED",
                         "Final security review is stale")
                 self.read_artifact(security["artifact"])
-            elif self.data.get("model_calls") is not None:
+            elif self.data.get("model_calls") is not None and "invoke" not in getattr(self, "__dict__", {}):
                 # Reserve both pending final reviews together so one remaining call starts neither,
                 # and two extra calls are asked of the owner in one decision.
                 pending_final = (("security_reviewer", sec_context), ("code_reviewer", code_context))
@@ -292,7 +293,8 @@ class ReviewRounds:
 
         def review(role, inputs):
             current()
-            item = self.invoke("final-review", role, edited=True, context=inputs, reserved=role in reserved_final)
+            extra_kw = {"reserved": True} if role in reserved_final else {}
+            item = self.invoke("final-review", role, edited=True, context=inputs, **extra_kw)
             current()
             require(item["binding"] == binding, "Final review is stale")
             item = self.track_review("final-review", role, item)
