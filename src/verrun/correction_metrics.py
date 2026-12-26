@@ -28,13 +28,36 @@ def finding_refs(data, review):
     """Detailed handoffs order IDs like the report. Older reviews list open IDs in registry order."""
     if not review:
         return []
-    if ids := review.get("blocking_ids"):
+    if ids := finding_ids(review.get("blocking_ids")):
         return [{"id": key, "origin": item.get("origin")}
                 for key, item in zip(ids, blocking_findings(review))]
-    slots = data.get("finding_registry", {}).get("final", {})
-    origins = {item["id"]: ("unresolved" if item["first_round"] < slot["round"] else item.get("origin"))
-               for slot in slots.values() for item in slot.get("entries", [])}
-    return [{"id": key, "origin": origins.get(key)} for key in review.get("open_finding_ids", [])]
+    origins = registry_origins(data.get("finding_registry"))
+    return [{"id": key, "origin": origins.get(key)} for key in finding_ids(review.get("open_finding_ids"))]
+
+
+def finding_ids(stored):
+    """The engine saves finding IDs as a list of strings. A value of any other shape names no finding."""
+    return stored if isinstance(stored, list) and all(isinstance(key, str) for key in stored) else []
+
+
+def registry_origins(registry):
+    """Origin per finding ID in the final registry. Stored state of an unknown shape gives no origin, never a stop."""
+    slots = registry.get("final") if isinstance(registry, dict) else None
+    origins = {}
+    for slot in slots.values() if isinstance(slots, dict) else ():
+        entries = slot.get("entries") if isinstance(slot, dict) else None
+        for item in entries if isinstance(entries, list) else ():
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                origins[item["id"]] = origin(item, slot.get("round"))
+    return origins
+
+
+def origin(item, current):
+    """Carried over from an earlier round, or as the reviewer declared it. A round nobody recorded says neither."""
+    first = item.get("first_round")
+    if type(first) is not int or type(current) is not int:
+        return None
+    return "unresolved" if first < current else item.get("origin")
 
 
 def failing_tests(failing, records, redact):
