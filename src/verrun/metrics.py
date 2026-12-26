@@ -16,6 +16,7 @@ from .correction_metrics import reason_counts
 from .commit import candidate_evidence
 from .rules import candidate_digest
 from .stop_notes import BASELINE_FAILED, STATIC_STOPS, exhausted, stop_reason  # noqa: F401 (re-exported)
+from .suggestion_records import REUSE_REASONS, saved_calls as suggest_calls
 
 CONTROLLER = Path(__file__).resolve().parent
 
@@ -223,7 +224,6 @@ def start_lines(result):
         lines.append(f"- Stopped before a model call, no verified local commit possible: {stops['total']} "
                      f"({stops['blocked']} blocked, {stops['unknown']} unknown)")
     if reuse := result["suggest_reuse"]:
-        from .suggest import REUSE_REASONS  # suggest imports this module
         lines.append(f"- Recorded suggestion: reused for the refinement, no model call · `{reuse['record']}`"
                      if reuse["reused"] else "- Recorded suggestion: not reused, "
                      + REUSE_REASONS.get(reuse["reason"], "the reason is not known to this version"))
@@ -451,12 +451,6 @@ def share(found):
     return {"autonomous": autonomous, "closed": len(seen), "interventions": interventions,
             "percent": round(100 * autonomous / len(seen)) if seen else None,
             "not_recorded": len(closed) - len(seen), "delivered_by_hand": sum(bool(task["by_hand"]) for task in found)}
-
-
-def suggest_calls(local):
-    """The calls of verrun suggest, from its own result files. Never mixed with the calls of tasks."""
-    from . import suggest  # suggest imports this module
-    return suggest.saved_calls(local)
 
 
 def share_lines(result):

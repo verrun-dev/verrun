@@ -25,10 +25,10 @@ from .provider_adapters.local import matches, unique
 from .providers import NAMES, ProcessFailure, effort_of, redact
 from .rules import validate_findings
 from .suggest_menu import ACCEPTED, SHOWN, menu
+from .suggestion_records import FOLDER, REUSE_REASONS, saved_calls  # re-exported for existing callers
 from .test_selectors import suggest_selector
 from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
 
-FOLDER = "suggest"  # in the local directory: its result.json files are where the quota of every call is read
 ROLE = "refiner"  # the role that turns a request into a specification also looks for requests: same model, same effort
 COMMITS, FIX_COMMITS = 30, 200  # recent commits in the prompt, and how far back fixes are looked for
 TEXT = {"type": "string"}
@@ -65,29 +65,6 @@ SCHEMA = {
     "properties": {"report": TEXT, "suggestions": {"type": "array", "items": SUGGESTION}},
 }
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
-
-
-def saved_calls(local):
-    """The calls verrun suggest made, read from the result.json files in its folder: how many, how many failed,
-    and the files that could not be read. A link is skipped, and a missing folder gives no calls."""
-    found = {"calls": 0, "failed": 0, "unreadable": []}
-    home = Path(local) / FOLDER
-    if home.is_symlink() or not home.is_dir():
-        return found
-    for folder in sorted(home.iterdir()):
-        path = folder / "result.json"
-        if folder.is_symlink() or not folder.is_dir() or path.is_symlink() or not path.is_file():
-            continue
-        try:
-            record = json.loads(path.read_text())
-            if not isinstance(record, dict):
-                raise ValueError("the file is not a JSON object")
-        except (OSError, ValueError, RecursionError):
-            found["unreadable"].append(str(path))
-            continue
-        found["calls"] += 1
-        found["failed"] += "failure" in record
-    return found
 
 
 class Dropped(Exception):
@@ -289,22 +266,6 @@ def examine(root, cfg, names, item, kind, folder):
             "test_only": test_only}
 
 
-# Why a recorded suggestion that holds a task's request did not replace its refinement. A reason is shown and
-# stored, and is never an approval: the refiner is asked as for any other task.
-REUSE_REASONS = {
-    "no_analysis": "the suggestion came without a completed low-risk analysis",
-    "risk": "its analysis did not rate the risk as low",
-    "title": "its title is longer than the 60 characters of a task title",
-    "scope": "it does not name exactly one test file and one production file to change",
-    "pipeline": "its analysis names a pipeline this project does not configure",
-    "conflict": "more than one recorded suggestion holds this request, and they differ",
-    "source": "the commit or the source files changed after the suggestion was made",
-    "evidence": "its evidence is no longer found in the source",
-    "record": "the saved suggestion is incomplete, or is not the answer the controller checked",
-    "kind": "the task is not a bug fix or an improvement of the kind the suggestion named",
-    "task": "the task has dependencies or was imported, or the project configures no RED test command",
-    "specification": "the specification built from it did not pass the controller's checks",
-}
 ANSWER_READ = 4 * 1024 * 1024  # bytes of a saved answer that are read when only a reason is looked for
 LEADS = 4000  # characters of a checked suggestion that are given to the refiner as leads
 
