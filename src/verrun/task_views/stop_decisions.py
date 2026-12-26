@@ -177,3 +177,117 @@ def other_providers(providers, latest, spent, now):
             continue
         available.append(name)
     return available, resets
+
+
+MAX_AUTO_CONTINUATIONS = 3
+OWNER_INTERRUPTS = ("Interrupted by owner", "Requested from terminal")
+
+
+@dataclass(frozen=True)
+class Continuation:
+    """Whether a stop may continue without an owner decision, and on what exact condition.
+
+    category:
+      - "autonomous": may continue without new consent or extra calls beyond the approved allowance
+      - "preapproved_budget": may continue only within a call ceiling the owner pre-approved
+      - "owner_required": requires an explicit decision from the owner
+    """
+    category: str
+    stop_code: str | None
+    advised_step: str
+    action: str | None
+    condition: str
+
+
+def continuation_decision(
+    stop,
+    *,
+    calls_remaining_in_allowance=0,
+    preapproved_extra_calls=0,
+    calls_needed=None,
+    auto_continuations_used=0,
+    stage_retries_used=0,
+    quota_state=None,
+    consented_other_providers=(),
+    cross_provider_required=True,
+    max_auto_continuations=MAX_AUTO_CONTINUATIONS,
+):
+    """Pure classification of whether a stopped task may continue automatically.
+
+    Hard invariants:
+      - never passes or renews any approval (baseline, scope, plan, final, scope_extension)
+      - never raises a correction, plan or model-call limit
+      - never overrides an owner pause/cancel or a continuation/retry cap
+    """
+    code = stop_code(stop)
+    step = advised_step(stop)
+
+    def decide(category, action, condition):
+        return Continuation(category, code, step, action, condition)
+
+    # Hard owner boundaries come first.
+    if stop.stage == "CANCELLED" or step == "finished_by_hand":
+        return decide("owner_required", None, "task_cancelled")
+    if stop.drift:
+        return decide("owner_required", None, "baseline_drift_requires_owner")
+    if stop.pending_scope:
+        return decide("owner_required", None, "scope_extension_requires_owner")
+    if stop.attention:
+        return decide("owner_required", None, "attention_requires_owner")
+    if stop.approval or (stop.stage not in INTERRUPTED and step == "stage"):
+        return decide("owner_required", None, "approval_never_automated")
+    if stop.limit:
+        return decide("owner_required", None, "limit_never_raised")
+    if stop.stage == "PAUSED" and (stop.reason or "").startswith(OWNER_INTERRUPTS):
+        return decide("owner_required", None, "owner_interrupted")
+    if auto_continuations_used >= max_auto_continuations:
+        return decide("owner_required", None, "continuation_cap_reached")
+
+    # Quota stops use only already-approved calls: either wait/resume when reset is known, or switch
+    # to another consented provider when cross-provider independence is not required.
+    if step == "quota":
+        if quota_state == "lifted":
+            return decide("autonomous", "resume_after_quota", "quota_lifted")
+        if quota_state == "wait_until":
+            return decide("autonomous", "wait_for_quota", "quota_reset_known")
+        if not cross_provider_required and consented_other_providers:
+            return decide("autonomous", "switch_consented_provider", "consented_provider_available")
+        return decide("owner_required", None, "quota_reset_unknown")
+
+    # Recognised replayed-answer stops: at most one retry per stage/candidate.
+    if step == "fresh_answer":
+        kind = replayed_answer(stop)
+        if kind == "approved_lines":
+            return decide("owner_required", None, "approved_lines_conflict")
+        if kind == "writer_or_recheck" and calls_needed == 0 and stage_retries_used == 0:
+            return decide("autonomous", "recheck_candidate", "zero_call_recheck")
+        if stage_retries_used >= 1:
+            return decide("owner_required", None, "retry_already_used_for_stage")
+        needed = 1 if calls_needed is None else calls_needed
+        if needed <= calls_remaining_in_allowance:
+            return decide("autonomous", "retry_agent_once", "single_retry_within_allowance")
+        if needed <= calls_remaining_in_allowance + preapproved_extra_calls:
+            return decide("preapproved_budget", "retry_agent_with_preapproved_calls", "within_preapproved_call_ceiling")
+        return decide("owner_required", None, "call_ceiling_exceeded")
+
+    # Budget/call-limit pauses: only allowed within a pre-approved extra-call ceiling.
+    if step == "raise_limit" or code == "call_limit":
+        if calls_needed is not None and 0 < calls_needed <= preapproved_extra_calls:
+            return decide("preapproved_budget", "consume_preapproved_calls", "within_preapproved_call_ceiling")
+        return decide("owner_required", None, "call_ceiling_exceeded")
+
+    # A single retry on a transient timeout only; process_error and all other failures stop for the owner.
+    if stop.stage == "FAILED":
+        failure = (stop.reason or "").rsplit(": ", 1)[-1]
+        if failure == "timeout":
+            if stage_retries_used >= 1:
+                return decide("owner_required", None, "retry_already_used_for_stage")
+            needed = 1 if calls_needed is None else calls_needed
+            if needed <= calls_remaining_in_allowance:
+                return decide("autonomous", "retry_after_timeout", "single_retry_within_allowance")
+            if needed <= calls_remaining_in_allowance + preapproved_extra_calls:
+                return decide("preapproved_budget", "retry_timeout_with_preapproved_calls", "within_preapproved_call_ceiling")
+            return decide("owner_required", None, "call_ceiling_exceeded")
+        return decide("owner_required", None, "process_error_requires_owner")
+
+    return decide("owner_required", None, "unclassified_stop_requires_owner")
