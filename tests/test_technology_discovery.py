@@ -214,6 +214,56 @@ def recognise(root, names, read, project, tracked):
         self.example.write_text(source)
         self.assertEqual(self.result(self.extended)[1]["shape"], "example:True:linux")
 
+    def test_ambiguous_bindings_and_operation_aliases_are_rejected_without_importing(self):
+        from verrun.technologies import check_source
+
+        for source in (
+            "from io import open as reader",
+            "from os import open as descriptor",
+            "from io import *",
+            "import io as streams\nreader = streams.open",
+            "from pathlib import Path\nreader = Path('sample').open",
+            "import os as tools\ncommand = tools.system",
+            "from os import remove as discard",
+            "from types import SimpleNamespace\nbox = SimpleNamespace()\nreader = box.open",
+            "from types import SimpleNamespace\nbox = SimpleNamespace(open=True)\nbox.open()",
+            "if False:\n    open = True\nreader = open",
+            "reader = open\nopen = True",
+            "def callback(open=open):\n    return open",
+            "def callback(open=False):\n    return open()",
+            "def callback():\n    open = True\nreader = open",
+            "class Example:\n    open = True\n    def method(self):\n        return open",
+            "open = True\ndel open\nreader = open",
+            "open = open",
+            "from pathlib import Path\nreader = Path('sample').write_text",
+            "from types import SimpleNamespace\nSimpleNamespace = factory\n"
+            "box = SimpleNamespace(open=True)\nreader = box.open",
+            "from types import SimpleNamespace\nbox = SimpleNamespace(open=True)\n"
+            "import io as box\nreader = box.open",
+        ):
+            with self.subTest(source=source):
+                self.example.write_text(source)
+                with self.assertRaisesRegex(ValueError, r"example[.]py:.*forbidden"):
+                    check_source(self.example)
+
+    def test_nested_helpers_are_all_checked_before_the_first_import(self):
+        self.example.write_text("from verrun.technologies._first import LABEL\n" + EXAMPLE)
+        first = self.technologies / "_first.py"
+        first.write_text("import verrun.technologies._second as second\n"
+                         "raise AssertionError('first was loaded')\n")
+        second = self.technologies / "_second.py"
+        second.write_text("from verrun.technologies._third import LABEL as NAME\n")
+        last = self.technologies / "_third.py"
+        for code, reason in (("from io import open as reader", "forbidden"),
+                             ("from verrun.technologies._first import LABEL", "Circular technology helper import")):
+            with self.subTest(code=code):
+                last.write_text(code)
+                failed = self.probe(self.extended)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(reason, failed.stderr)
+                self.assertIn("_third", failed.stderr)
+                self.assertNotIn("first was loaded", failed.stderr)
+
     def test_private_helpers_may_import_other_helpers_acyclically(self):
         (self.technologies / "_base_helper.py").write_text("LABEL = 'from-base'\n")
         (self.technologies / "_top_helper.py").write_text(

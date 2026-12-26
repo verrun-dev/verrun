@@ -16,75 +16,74 @@ FORBIDDEN = {"builtins", "subprocess", "importlib", "ctypes", "socket", "http", 
 DYNAMIC = {"__import__", "__builtins__", "eval", "exec"}
 MUTATION_METHODS = {"popen", "write_text", "write_bytes", "unlink", "mkdir", "rmdir", "touch", "chmod", "chown",
                     "symlink_to", "hardlink_to", "rmtree", "removedirs", "makedirs"}
-DANGEROUS_OS_NAMES = {"system", "popen", "remove", "unlink", "rename", "replace", "rmdir", "removedirs", "mkdir",
-                      "makedirs", "chmod", "chown", "symlink", "link"}
+DANGEROUS_OS_NAMES = {"open", "system", "popen", "remove", "unlink", "rename", "replace", "rmdir", "removedirs",
+                      "mkdir", "makedirs", "chmod", "chown", "symlink", "link"}
+DATA_NAMES = {"open", "system"}
 
 
-def _bound_in_node(node):
-    """Names bound directly in one lexical scope body (without descending into nested scopes)."""
-    bound = set()
-    stack = list(ast.iter_child_nodes(node))
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        args = node.args
-        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-            bound.add(arg.arg)
-        if args.vararg:
-            bound.add(args.vararg.arg)
-        if args.kwarg:
-            bound.add(args.kwarg.arg)
-    while stack:
-        current = stack.pop()
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(current.name)
-            continue
-        if isinstance(current, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            continue
-        if isinstance(current, ast.Name) and isinstance(current.ctx, ast.Store):
-            bound.add(current.id)
-        elif isinstance(current, ast.ExceptHandler) and current.name:
-            bound.add(current.name)
-        elif isinstance(current, ast.Assign):
-            if any(isinstance(value, ast.Name) and value.id in {"open", "system", "compile"}
-                   for value in ast.walk(current.value)):
-                # Do not treat `open = open`, `system = system`, or `compile = compile` as shadowing the builtin.
-                continue
-        elif isinstance(current, (ast.AnnAssign, ast.NamedExpr)):
-            if current.value is not None and any(
-                    isinstance(value, ast.Name) and value.id in {"open", "system", "compile"}
-                    for value in ast.walk(current.value)):
-                continue
-        stack.extend(ast.iter_child_nodes(current))
-    return bound
+def _binds(node, name):
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name.split(".")[0]) == name
+    if isinstance(node, ast.arg):
+        return node.arg == name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest == name
+    return getattr(node, "name", None) == name
 
 
-def _check_scope_ops(path, scope_node, outer_bound, os_aliases):
-    local_bound = outer_bound | _bound_in_node(scope_node)
-    stack = list(ast.iter_child_nodes(scope_node))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
-                             ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            _check_scope_ops(path, node, local_bound, os_aliases)
-            continue
-        if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in {"open", "system", "compile"}:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.func.id}")
-            if isinstance(node.func, ast.Attribute) and node.func.attr in {"open", "system"}:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.func.attr}")
-        if isinstance(node, ast.Name):
-            if node.id == "compile" and "compile" not in local_bound:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation compile")
-            if node.id == "open" and "open" not in local_bound:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation open")
-            if node.id == "system" and isinstance(node.ctx, ast.Load) and "system" not in local_bound:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation system")
-        elif isinstance(node, ast.Attribute):
-            if node.attr in MUTATION_METHODS:
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.attr}")
-            if (node.attr in DANGEROUS_OS_NAMES and isinstance(node.value, ast.Name)
-                    and node.value.id in os_aliases):
-                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.attr}")
-        stack.extend(ast.iter_child_nodes(node))
+def _namespace_constructor(func, parents):
+    """Only a uniquely imported types.SimpleNamespace establishes data attributes."""
+    if not isinstance(func, ast.Name):
+        return False
+    bindings = [node for node in parents if _binds(node, func.id)]
+    if len(bindings) != 1 or not isinstance(bindings[0], ast.alias) or bindings[0].name != "SimpleNamespace":
+        return False
+    source = parents[bindings[0]]
+    return isinstance(source, ast.ImportFrom) and source.module == "types" and not source.level
+
+
+def _binding(node, name, parents):
+    """Prove a simple, earlier binding in this block. Never infer one from another branch or scope."""
+    while node in parents:
+        owner = parents[node]
+        if isinstance(node, ast.stmt):
+            for _, suite in ast.iter_fields(owner):
+                if not isinstance(suite, list) or node not in suite:
+                    continue
+                for previous in reversed(suite[:suite.index(node)]):
+                    if (isinstance(previous, ast.Assign) and len(previous.targets) == 1
+                            and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == name):
+                        return previous.value
+                    if any(_binds(child, name) for child in ast.walk(previous)):
+                        return None
+        if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node in owner.body:  # Defaults, annotations and decorators run outside the function.
+                args = owner.args
+                return next((arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+                             if arg.arg == name), None)
+            return None
+        if isinstance(owner, (ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return None
+        node = owner
+    return None
+
+
+def _ordinary_data(node, parents):
+    """Permit flags, parameters and declared data fields. Reject calls and references to unknown methods."""
+    parent = parents[node]
+    if isinstance(parent, ast.Call) and parent.func is node:
+        return False
+    if isinstance(node, ast.Name):
+        if isinstance(node.ctx, ast.Store):
+            return isinstance(parent, ast.Assign) and isinstance(parent.value, ast.Constant)
+        return isinstance(node.ctx, ast.Load) and isinstance(_binding(node, node.id, parents), (ast.Constant, ast.arg))
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name):
+        value = _binding(node, node.value.id, parents)
+        return (isinstance(value, ast.Call) and _namespace_constructor(value.func, parents)
+                and any(field.arg == node.attr for field in value.keywords))
+    return False
 
 
 def _check_helper_cycles(deps):
@@ -108,24 +107,8 @@ def _check_helper_cycles(deps):
         visit(helper)
 
 
-def _helper_imports(path, helpers):
-    parsed = ast.parse(path.read_bytes(), filename=str(path))
-    found = set()
-    for node in ast.walk(parsed):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = ["." * node.level + (node.module or "")]
-        else:
-            continue
-        for name in names:
-            if name in helpers:
-                found.add(name)
-    return found
-
-
 def check_source(path, helpers=None):
-    """Check all imports and dangerous operations before loading the module."""
+    """Check reviewed engine code before import and return its private helper dependencies."""
     if path.is_symlink() or not path.is_file() or not path.stem.isidentifier():
         raise ValueError(f"{path.name} must be a regular module in the technologies package")
     try:
@@ -142,13 +125,13 @@ def check_source(path, helpers=None):
         allowed_helpers = set(all_helpers) - {f"{__name__}.{path.stem}"}
     else:
         allowed_helpers = set(all_helpers)
-    os_aliases = set()
+    dependencies = set()
+    parents = {child: parent for parent in ast.walk(parsed) for child in ast.iter_child_nodes(parent)}
+    os_aliases = {alias.asname or "os" for node in ast.walk(parsed) if isinstance(node, ast.Import)
+                  for alias in node.names if alias.name == "os" or alias.name.startswith("os.")}
     for node in ast.walk(parsed):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
-            for alias in node.names:
-                if alias.name == "os" or alias.name.startswith("os."):
-                    os_aliases.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom):
             names = ["." * node.level + (node.module or "")]
             if node.level == 0 and node.module == "os":
@@ -158,21 +141,29 @@ def check_source(path, helpers=None):
         else:
             names = []
         for name in names:
+            if name in allowed_helpers:
+                dependencies.add(name)
             top = name.split(".")[0]
             if name != "verrun.proposal_common" and name not in allowed_helpers and (
                     top in FORBIDDEN or top not in sys.stdlib_module_names):
                 raise ValueError(f"{path.name}:{node.lineno} forbidden import {name}")
         if isinstance(node, ast.alias):
             name = node.name
+            if name == "*" or node.asname in DATA_NAMES:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden import {name}")
         elif isinstance(node, ast.Name):
             name = node.id
         elif isinstance(node, ast.Attribute):
             name = node.attr
+            if name in DANGEROUS_OS_NAMES and isinstance(node.value, ast.Name) and node.value.id in os_aliases:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {name}")
         else:
             continue
-        if name in DYNAMIC:
+        if (name in DYNAMIC or name in MUTATION_METHODS
+                or (name == "compile" and not isinstance(node, ast.Attribute))
+                or (name in DATA_NAMES and not _ordinary_data(node, parents))):
             raise ValueError(f"{path.name}:{node.lineno} forbidden operation {name}")
-    _check_scope_ops(path, parsed, set(), os_aliases)
+    return dependencies
 
 
 def validate_function(module, name, parameters):
@@ -212,12 +203,15 @@ def discover():
     paths = {f"{__name__}.{p.stem}": p for p in sorted(folder.iterdir())
              if p.suffix == ".py" and p.name != "__init__.py"}
     helpers = {name for name, path in paths.items() if path.stem.startswith("_")}
+    dependencies = {}
     for qualified, path in paths.items():
-        check_source(path, helpers)
+        imports = check_source(path, helpers)
+        if qualified in helpers:
+            dependencies[qualified] = imports
         spec = find_spec(qualified)
         if spec is None or spec.origin != str(path) or spec.submodule_search_locations is not None:
             raise ValueError(f"{path.name} resolves outside its installed source file")
-    _check_helper_cycles({name: _helper_imports(paths[name], helpers) for name in helpers})
+    _check_helper_cycles(dependencies)
     for qualified, path in paths.items():
         if qualified in helpers:
             continue
