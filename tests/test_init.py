@@ -630,6 +630,12 @@ class InitToSetupTest(Repositories):
     def ready(self):
         return python_repository(self.folder / "calc", readme="# calc\n", agents="# Agents\n")
 
+    def test_terminal_question_may_wrap_but_must_be_complete_and_unanswered(self):
+        question = b"? Run /a/long/path/verrun check\r\n  now? [y/N]"
+        self.assertTrue(support.question_visible("check now?", question))
+        self.assertFalse(support.question_visible("check now?", question.split(b"? [")[0]))
+        self.assertFalse(support.question_visible("check now?", question + b"\x00next"))
+
     def test_empty_repository_to_check_offer_without_a_commit_or_model_call(self):
         repo = self.folder / "words"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -644,7 +650,7 @@ class InitToSetupTest(Repositories):
         order = ["Verrun init · words", "Create these files?", "Write this to .verrun/verrun.toml?",
                  "✓ Init complete · .verrun/verrun.toml written", "Continue to setup now?", "Verrun setup · words",
                  "Did you mean all signed-in providers", "✓ Setup complete", "check now?"]
-        positions = [out.index(item) for item in order]
+        positions = [out.replace("\n  ", " ").index(item) for item in order]
         self.assertEqual(positions, sorted(positions), out)
         self.assertTrue((repo / "tests/test_words.py").is_file())
         cfg = initialize.load_project(repo)
@@ -684,7 +690,7 @@ class InitToSetupTest(Repositories):
             ("Continue to setup now? [Y/n]", "y"), ("Providers to use", ""),
             ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y"),
             ("Where should candidate diffs open?", "")], whenever=[("check now?", "n")])
-        self.assertEqual("check now?" in out, code == 0, out)
+        self.assertEqual("check now?" in out.replace("\n  ", " "), code == 0, out)
         self.assertLess(out.index("Continue to setup now?"), out.index(f"Verrun setup · {repo.name}"), out)
         self.assertIn(f"✓ written   {onboarding.LOCAL_FILE}\n", re.sub(r"\x1b\[[0-9;]+m", "", out))
         settings = tomllib.loads((repo / onboarding.LOCAL_FILE).read_text())

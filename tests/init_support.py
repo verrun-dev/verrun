@@ -137,6 +137,12 @@ def open_terminal():
 INTERRUPT = object()  # as an answer: Ctrl-C at that question instead of a typed line
 
 
+def question_visible(question, output):
+    """Match a complete question even when a long command wraps onto an indented line."""
+    current = output.rsplit(b"\x00", 1)[-1]
+    return question.encode() in current or question.encode() in current.replace(b"\r\n  ", b" ").replace(b"\n  ", b" ")
+
+
 def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, whenever=()):
     """Run a command on a terminal of its own and answer its questions in order.
 
@@ -162,10 +168,10 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None, w
                 process.send_signal(signal.SIGINT)
                 interrupt_when = None
             for question, answer in whenever:
-                if question.encode() in output.split(b"\x00")[-1]:
+                if question_visible(question, output):
                     output += b"\x00"
                     os.write(leader, answer.encode() + b"\n")
-            if pending and pending[0][0].encode() in output.split(b"\x00")[-1]:
+            if pending and question_visible(pending[0][0], output):
                 question, answer = pending.pop(0)
                 output += b"\x00"  # each question is answered once, even when the next one repeats its words
                 if answer is INTERRUPT:
