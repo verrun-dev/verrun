@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 import re
 from typing import NamedTuple
 
-from .core import atomic_write, json_sha, relative_path, require, safe_path, strings
+from .kernel import atomic_write, json_sha, relative_path, require, safe_path, strings
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 

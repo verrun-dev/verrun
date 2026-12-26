@@ -183,13 +183,59 @@ def starter(project, about):
                     EXAMPLE.replace(", tracked", ", tracked=None"), EXAMPLE.replace(f"ORDER = {NEXT_ORDER}", ""),
                     "import subprocess as process", "from importlib import import_module", "import another_package",
                     "from . import maven", "from builtins import __import__ as get", "__import__('sys')",
-                    "def hidden():\n    import subprocess", "from pathlib import Path\nPath('x').write_text('x')"):
+                    "def hidden():\n    import subprocess", "from pathlib import Path\nPath('x').write_text('x')",
+                    "open('x')", "fn = open", "from pathlib import Path\nPath('x').open()",
+                    "import os\nos.system('true')", "from os import system",
+                    "if False:\n    open = True\nopen('x')"):
             with self.subTest(module=bad):
                 self.example.write_text(bad)
                 done = self.probe(self.extended)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn("example.py", done.stderr)
                 self.assertFalse((self.cwd / "x").exists())
+
+    def test_ordinary_variable_names_open_and_system_are_allowed(self):
+        source = '''from types import SimpleNamespace
+__all__ = ["recognise"]
+ORDER = __POSITION__
+
+def _flag(open=False):
+    system = "linux"
+    box = SimpleNamespace(open=open, system=system)
+    return box.open, box.system
+
+def recognise(root, names, read, project, tracked):
+    if "example.build" in names:
+        open = True
+        enabled, target = _flag(open=open)
+        return {"shape": f"example:{enabled}:{target}", "text": read("example.build"),
+                "evidence": [project], "commands": []}
+'''.replace("__POSITION__", str(NEXT_ORDER))
+        self.example.write_text(source)
+        self.assertEqual(self.result(self.extended)[1]["shape"], "example:True:linux")
+
+    def test_private_helpers_may_import_other_helpers_acyclically(self):
+        (self.technologies / "_base_helper.py").write_text("LABEL = 'from-base'\n")
+        (self.technologies / "_top_helper.py").write_text(
+            "from verrun.technologies._base_helper import LABEL\nVALUE = LABEL + '-via-top'\n")
+        self.example.write_text(
+            "from verrun.technologies._top_helper import VALUE\n"
+            + EXAMPLE.replace('"example"', "VALUE"))
+        self.assertEqual(self.result(self.extended)[1]["shape"], "from-base-via-top")
+
+        # Cyclic helper imports are rejected before loading any module.
+        (self.technologies / "_base_helper.py").write_text(
+            "from verrun.technologies._top_helper import VALUE\nLABEL = VALUE\n")
+        cyclic = self.probe(self.extended)
+        self.assertNotEqual(cyclic.returncode, 0)
+        self.assertIn("Circular technology helper import", cyclic.stderr)
+
+        # A helper may never import a public recogniser.
+        (self.technologies / "_base_helper.py").write_text("from verrun.technologies import maven\n")
+        public = self.probe(self.extended)
+        self.assertNotEqual(public.returncode, 0)
+        self.assertIn("_base_helper.py", public.stderr)
+        self.assertIn("forbidden import", public.stderr)
 
     def test_maven_still_wins_in_a_repository_with_both_builds(self):
         paths = {"pom.xml": "<project/>", "src/test/java/Test.java": "class Test {}",

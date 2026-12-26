@@ -16,43 +16,11 @@ from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .evidence.groups import group_conflict
-from .build_profiles import BUILD_TOOLS
+from .kernel import (BUILD_TOOLS, ENGINE, ENGINE_FILES, GIT_SYSTEM_OFF, INTERRUPTED, Blocked, VerrunError, atomic_write,
+                     build_entry, build_output, check_programs, derived_owner, git_environment, git_read, json_sha,
+                     now, relative_path, require, safe_path, selected, sha, strings, write_json)
 from .provider_contract import CLI_INTERFACES, valid_local, valid_model
 from .test_selectors import SELECTOR_KINDS
-
-
-class VerrunError(Exception):
-    pass
-
-
-class Blocked(VerrunError):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise Blocked(message)
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def json_sha(value):
-    return sha(json.dumps(value, sort_keys=True, ensure_ascii=True).encode())
-
-
-def relative_path(value):
-    require(isinstance(value, str) and value and "\\" not in value, "Invalid repository path")
-    path = PurePosixPath(value)
-    require(not path.is_absolute() and str(path) == value
-            and all(part not in {".", "..", ".git"} and not part.startswith(".env")
-                    for part in path.parts), f"Invalid repository path: {value!r}")
-    return path
 
 
 QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
@@ -74,32 +42,9 @@ REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
 # What a RED command may be given from the task: the top folder of its test file, the test suite as the
 # report names it, the last part of that name, and the test file itself. All four are validated paths or names.
 PLACEHOLDERS = ("{module}", "{suite}", "{class}", "{test_file}")
-# Files of the running engine a command may be given as one whole argument. The path is filled in when the
-# command starts and always leads into the engine that runs the task, never into the repository under test.
-ENGINE = Path(__file__).resolve().parent
-ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py"}
+# Files of the running engine a command may be given as one whole argument live in verrun.kernel.
 # A build tool a check can say it uses. The controller then looks for the program, records its version
 # and keeps the owner's personal settings for it out of the run.
-
-
-def build_entry(name, folders):
-    """The entry of the build output list that holds this path, or None. A plain name is a folder at any depth;
-    an entry with a / is a path from the repository root: a folder when it ends in /, else one file.
-    A single file at the root uses ./ to distinguish it from a folder name."""
-    parts = set(PurePosixPath(name).parts)
-    for folder in folders:
-        if "/" in folder:
-            if (name == folder.removeprefix("./").removesuffix("/")
-                    or (folder.endswith("/") and name.startswith(folder))):
-                return folder
-        elif folder in parts:
-            return folder
-    return None
-
-
-def build_output(name, folders):
-    """Whether a path is inside one of the folders the project lets its checks write in."""
-    return build_entry(name, folders) is not None
 
 
 def sources_in_build_folders(names, folders):
@@ -125,10 +70,6 @@ def require_sources_outside_build_folders(names, folders):
     problem = build_folder_problem(names, folders)
     if problem:
         raise Blocked(problem)
-
-
-def strings(value):
-    return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
 
 
 def plain(text):
@@ -365,29 +306,10 @@ def prepare_entries(quality, taken):
                 f"{where}: failure_output lists short texts that mark a failure of the environment")
 
 
-def check_programs(quality):
-    """The programs the configured commands start by name: what doctor looks for on this machine."""
-    commands = [*quality["checks"], quality["red"], *quality.get("prepare", [])]
-    named = [item["argv"][0] for item in commands if "/" not in item["argv"][0]]
-    # A derived command is a program of this machine too, unless it is a script of the repository.
-    derived = [item["argv"][0] for item in quality.get("derived", []) if "/" not in item["argv"][0]]
-    return list(dict.fromkeys(named + derived + [BUILD_TOOLS[tool] for item in commands for tool in item.get("uses", [])]
-                              + list(quality.get("runtime_programs", []))))
-
-
 def writer_edits(data):
     """The edits the writers made: a task's edits without the files a derived command wrote."""
     derived = data.get("derived") or {}
     return {path: text for path, text in data.get("edits", {}).items() if path not in derived}
-
-
-def derived_owner(cfg, path):
-    """The name of the [[quality.derived]] entry whose paths hold this file, or None."""
-    if isinstance(path, str):
-        for entry in cfg["quality"].get("derived", []):
-            if any(path == own or (own.endswith("/") and path.startswith(own)) for own in entry["paths"]):
-                return entry["name"]
-    return None
 
 
 def overlapping(first, second):
@@ -456,14 +378,6 @@ def derived_entries(cfg):
             claimed.append((path, name))
 
 
-def safe_path(root, name):
-    current = root
-    for part in relative_path(name).parts:
-        current = current / part
-        require(not current.is_symlink(), f"Symlink is outside Verrun scope: {name}")
-    return current
-
-
 DOCUMENTS = ENGINE / "defaults"
 SETTINGS = DOCUMENTS / "verrun.toml"
 POLICY_DOCUMENTS = ("PROJECT.md", "WORKFLOW.md", *(f"policies/{name}.md" for name in
@@ -480,29 +394,6 @@ def project_document(root, name):
     default = DOCUMENTS / relative_path(name)
     require(default.is_file(), f"Missing .verrun/{name}: the project has no such file and the engine no default")
     return f"engine:defaults/{name}", default
-
-
-def atomic_write(path, data, mode=0o600):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as sink:
-        temp = Path(sink.name)
-        try:
-            os.fchmod(sink.fileno(), mode)
-            sink.write(data)
-            sink.flush()
-            os.fsync(sink.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def write_json(path, value):
-    atomic_write(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
 
 
 # Consent to use the owner's subscriptions belongs to one checkout on one machine: only verrun.local.toml gives it.
@@ -725,30 +616,6 @@ def profile(cfg, role):
     return result
 
 
-def selected(cfg, name):
-    locations = (location for layout in cfg.get("quality", {}).get("migrations", []) for location in layout["locations"])
-    return (name in cfg["workspace"]["files"] or any(name.startswith(p) for p in cfg["workspace"]["prefixes"])
-            or any(name.startswith(location + "/") for location in locations))
-
-
-GIT_SYSTEM_OFF = ("GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM")
-
-
-def git_environment():
-    """The environment of every Git call the engine makes. No GIT_ variable of the caller decides which repository,
-    index or configuration Git reads. The two that only switch the system files off are kept: a sandbox that
-    denies those files sets them, and without them Git stops there."""
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in GIT_SYSTEM_OFF}
-    environment.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
-    return environment
-
-
-def git_read(root, *args):
-    environment = git_environment()
-    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", *args], cwd=root, env=environment,
-                                   timeout=30)
-
-
 def enumerate_source(root, cfg):
     """Read both lists in one Git process. Keep byte ordering and collapse unmerged index stages."""
     raw = git_read(root, "ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
@@ -836,7 +703,6 @@ TRANSITIONS = {
     "FINAL_APPROVAL_REQUIRED": {"COMPLETED"},
     "COMPLETED": set(),
 }
-INTERRUPTED = {"BLOCKED", "FAILED", "PAUSED", "CANCELLED"}
 # The subcommands that take the task lock. The lock record names one of these and nothing else of the command line.
 LOCK_COMMANDS = ("show", "diff", "worktree", "commit", "refine", "plan", "review-plan", "approve", "run", "resume",
                  "report", "pause", "cancel")

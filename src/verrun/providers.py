@@ -17,7 +17,7 @@ from .provider_adapters.gemini import AntigravityCli
 from .provider_adapters.local import LocalHttpProvider
 from .provider_contract import (AgentResult, ProcessResult, CATALOG, CREDENTIAL_VALUE, redact, requested_effort,
                                 valid_local)
-from .core import Blocked, VerrunError, require
+from .kernel import Blocked, VerrunError, require
 from . import progress as ticker
 
 

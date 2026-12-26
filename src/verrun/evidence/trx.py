@@ -3,7 +3,7 @@ import hashlib
 import re
 from xml.etree import ElementTree as ET
 
-from . import CaseId, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
+from .types import CaseId, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
 
 
 NAMESPACE = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"

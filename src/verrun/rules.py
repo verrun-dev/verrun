@@ -17,6 +17,7 @@ import unicodedata
 import warnings
 
 from . import migrations, openapi, source_requirements, state_reset
+from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
@@ -449,14 +450,6 @@ def any_cut(findings):
     return any(len(item["text"]) > FINDING_MAX for item in findings)
 
 
-def candidate_digest(data):
-    """Bind the approved source, file contents and ownership of any derived edits."""
-    value = {"baseline": data["baseline"]["fingerprint"], "edits": data["edits"]}
-    if data.get("derived"):
-        value["derived"] = data["derived"]
-    return json_sha(value)
-
-
 def blocking_findings(review):
     return [item for item in review.get("findings") or [] if item.get("severity") == "blocking"]
 
@@ -486,8 +479,6 @@ def validate_result(data, binding, stage, allowed, *, scope_requested=False):
                 "Proposed file must be bounded, nonempty UTF-8 text")
         seen.add(path)
     require(not allowed or changes, "Writer returned no file changes")
-
-OWNER = "terminal owner"  # the actor of an approval a person gave at the terminal
 
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.

@@ -9,7 +9,7 @@ from threading import Event, Thread
 import time
 
 from . import ProcessFailure
-from ..core import Blocked, require, safe_path
+from ..kernel import Blocked, require, safe_path
 from ..provider_contract import AgentResult, CATALOG, ProcessResult, loopback, redact, valid_model
 
 

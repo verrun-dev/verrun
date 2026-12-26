@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from ..core import Blocked, VerrunError, require
+from ..kernel import Blocked, VerrunError, require
 
 FORMAT_FILE = Path(__file__).resolve().parents[1] / "defaults/provider-flags.toml"
 

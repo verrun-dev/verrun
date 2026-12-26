@@ -17,7 +17,7 @@ import re
 import sys
 import tempfile
 
-from .core import ENGINE, ENGINE_FILES, Blocked, check_programs, json_sha, require
+from .kernel import ENGINE, ENGINE_FILES, Blocked, check_programs, json_sha, require
 
 # The kinds of process a check starts. A permit names the ones it allows.
 OPERATIONS = frozenset({"red", "check", "diff", "baseline", "derive", "prepare", "probe"})
@@ -117,7 +117,7 @@ _LINUX_LIBRARIES = ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/share", "/
 @contextmanager
 def _mac_terminals(command):
     """Open private terminals for the bundled runner before entering the sandbox."""
-    from .build_profiles import private_terminal_count
+    from .verification.isolated_profiles import private_terminal_count
     with ExitStack() as stack:
         terminals = []
         for _ in range(private_terminal_count(command, ENGINE)):
@@ -259,7 +259,7 @@ class IsolatedExecution(BuildExecution):
             if path.is_relative_to(self.cache):
                 require(path.resolve() == path and path.is_dir(), "Invalid isolated dependency cache")
                 clean[key] = str(path)
-        from .build_profiles import isolated_profile_environment
+        from .verification.isolated_profiles import isolated_profile_environment
         clean.update(isolated_profile_environment(env, self.cache, home, tmp))
         return clean, scratch
 

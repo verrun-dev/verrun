@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .core import Blocked, VerrunError, git_environment, identity, now, require, selected, writer_edits
 from .progress import cut_command
-from .rules import OWNER, candidate_digest
+from .policy.candidate import OWNER, candidate_digest
 
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",

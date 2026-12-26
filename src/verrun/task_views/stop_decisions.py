@@ -13,7 +13,7 @@ it apart, and its wording in `views.following`.
 from dataclasses import dataclass, replace
 import shlex
 
-from ..core import INTERRUPTED
+from ..kernel import INTERRUPTED
 from ..stop_notes import exhausted, stop_reason
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording

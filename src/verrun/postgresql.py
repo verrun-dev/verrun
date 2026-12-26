@@ -1,7 +1,7 @@
 """PostgreSQL checks. Static compatibility hints never establish a live server version."""
 import re
 
-from .core import require
+from .kernel import require
 from .evidence import DEFAULT_FORMAT
 from .migration_conventions import local_tag
 

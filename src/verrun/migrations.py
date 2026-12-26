@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import re
 import xml.etree.ElementTree as ET
 
-from .core import Blocked, relative_path, require, safe_path, sha
+from .kernel import Blocked, relative_path, require, safe_path, sha
 from .migration_conventions import SPRING_DB, VERSIONED, local_tag, spring_tool, sql_references
 
 SCHEMA_LOCATION = "{http://www.w3.org/2001/XMLSchema-instance}schemaLocation"

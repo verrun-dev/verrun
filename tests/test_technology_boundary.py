@@ -15,14 +15,17 @@ LIMITS = {
     "evidence/__init__.py": 1,  # built-in report reader registration
     "check.py": 0,
     "classification.py": 1,
-    "core.py": 3,
+    "core.py": 2,
     "initialize.py": 14,
+    "kernel/config_primitives.py": 2,
     "onboarding.py": 0,
     "proposal_common.py": 0,
     "quality.py": 4,  # legacy XML compatibility only
     "rules.py": 1,
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
+    "verification/__init__.py": 3,
+    "verification/isolated_profiles.py": 14,
     "workflow.py": 4,
 }
 # Search for build tools and test frameworks, including executable and configuration names.
@@ -56,10 +59,10 @@ class TechnologyBoundaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder)
             path = package / "core.py"
-            path.write_text("mvn test and Maven\ngradle\npytest\n")
+            path.write_text("mvn test and Maven\ngradle\n")
             self.assertEqual(list(new_locations(package)), [])
             path.write_text(path.read_text() + "pytest\n")
-            self.assertEqual(list(new_locations(package)), ["core.py:4 (pytest)"])
+            self.assertEqual(list(new_locations(package)), ["core.py:3 (pytest)"])
 
     def test_reports_the_new_location_and_allows_only_direct_technology_modules(self):
         with tempfile.TemporaryDirectory() as folder:

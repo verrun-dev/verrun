@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from . import CaseId, Counts, InvalidEvidence, ReportEvidence, SuiteEvidence, TestCase, counted_suite
+from .types import CaseId, Counts, InvalidEvidence, ReportEvidence, SuiteEvidence, TestCase, counted_suite
 
 
 def unique_object(pairs):

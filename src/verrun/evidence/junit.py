@@ -5,7 +5,7 @@ import json
 import re
 from xml.etree import ElementTree as ET
 
-from . import CaseId, Counts, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
+from .types import CaseId, Counts, InvalidEvidence, NoDoctype, ReportEvidence, TestCase, counted_suite
 
 
 DEFAULT_FORMAT = "junit"

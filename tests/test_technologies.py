@@ -136,9 +136,9 @@ class TechnologyModulesTest(unittest.TestCase):
                 self.assertTrue(callable(module.recognise), f"{MARKER} {module.__name__}.recognise is a function")
 
     def test_only_recognisers_may_import_private_family_helpers(self):
-        for path in HELPERS.values():
+        for name, path in HELPERS.items():
             with self.subTest(helper=path.name):
-                self.assertEqual(wrong_imports(path, common_allowed=True), [])
+                self.assertEqual(wrong_imports(path, common_allowed=True, helpers=set(HELPERS) - {name}), [])
         for name in TECHNOLOGY_MODULES:
             with self.subTest(module=name):
                 self.assertEqual(wrong_imports(PACKAGE / name, common_allowed=True, helpers=HELPERS), [],

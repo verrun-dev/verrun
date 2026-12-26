@@ -13,7 +13,7 @@ from unicodedata import normalize
 from urllib.parse import unquote
 
 from . import openapi_yaml
-from .core import Blocked, build_output, derived_owner, relative_path, require, safe_path, selected
+from .kernel import Blocked, build_output, derived_owner, relative_path, require, safe_path, selected
 from .provider_contract import redact
 
 AUTHORITIES = {"read_only_input", "authoritative_editable", "derived", "code_authoritative"}

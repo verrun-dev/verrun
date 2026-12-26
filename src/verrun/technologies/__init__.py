@@ -11,37 +11,155 @@ import sys
 
 PARAMETERS = ("root", "names", "read", "project", "tracked")
 SUBJECT = re.compile(r"[A-Z][A-Za-z0-9]{1,30}")  # what a starter's example is about, as a type name
-FORBIDDEN = {"builtins", "subprocess", "importlib"}
+FORBIDDEN = {"builtins", "subprocess", "importlib", "ctypes", "socket", "http", "urllib", "shutil",
+             "multiprocessing", "threading", "pty", "webbrowser"}
 DYNAMIC = {"__import__", "__builtins__", "eval", "exec"}
-SIDE_EFFECTS = {"system", "popen", "write_text", "write_bytes", "unlink", "mkdir", "touch", "open"}
+MUTATION_METHODS = {"popen", "write_text", "write_bytes", "unlink", "mkdir", "rmdir", "touch", "chmod", "chown",
+                    "symlink_to", "hardlink_to", "rmtree", "removedirs", "makedirs"}
+DANGEROUS_OS_NAMES = {"system", "popen", "remove", "unlink", "rename", "replace", "rmdir", "removedirs", "mkdir",
+                      "makedirs", "chmod", "chown", "symlink", "link"}
 
 
-def check_source(path, helpers=None):
-    """Check all imports before loading the module. This is a convention for reviewed engine code."""
-    if path.is_symlink() or not path.is_file() or not path.stem.isidentifier():
-        raise ValueError(f"{path.name} must be a regular module in the technologies package")
-    try:
-        parsed = ast.parse(path.read_bytes(), filename=str(path))
-    except (OSError, SyntaxError, ValueError) as error:
-        raise ValueError(f"Cannot read technology {path.name}: {error}") from error
-    if path.stem.startswith("_"):
-        if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "recognise"
-               for item in parsed.body):
-            raise ValueError(f"{path.name} defines recognise and needs a filename without a leading underscore")
-        helpers = ()
-    elif helpers is None:
-        helpers = {f"{__name__}.{p.stem}" for p in path.parent.glob("_*.py")
-                   if p.name != "__init__.py" and not p.is_symlink()}
+def _bound_in_node(node):
+    """Names bound directly in one lexical scope body (without descending into nested scopes)."""
+    bound = set()
+    stack = list(ast.iter_child_nodes(node))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        args = node.args
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+            bound.add(arg.arg)
+        if args.vararg:
+            bound.add(args.vararg.arg)
+        if args.kwarg:
+            bound.add(args.kwarg.arg)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(current.name)
+            continue
+        if isinstance(current, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(current, ast.Name) and isinstance(current.ctx, ast.Store):
+            bound.add(current.id)
+        elif isinstance(current, ast.ExceptHandler) and current.name:
+            bound.add(current.name)
+        elif isinstance(current, ast.Assign):
+            if any(isinstance(value, ast.Name) and value.id in {"open", "system", "compile"}
+                   for value in ast.walk(current.value)):
+                # Do not treat `open = open`, `system = system`, or `compile = compile` as shadowing the builtin.
+                continue
+        elif isinstance(current, (ast.AnnAssign, ast.NamedExpr)):
+            if current.value is not None and any(
+                    isinstance(value, ast.Name) and value.id in {"open", "system", "compile"}
+                    for value in ast.walk(current.value)):
+                continue
+        stack.extend(ast.iter_child_nodes(current))
+    return bound
+
+
+def _check_scope_ops(path, scope_node, outer_bound, os_aliases):
+    local_bound = outer_bound | _bound_in_node(scope_node)
+    stack = list(ast.iter_child_nodes(scope_node))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                             ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            _check_scope_ops(path, node, local_bound, os_aliases)
+            continue
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in {"open", "system", "compile"}:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.func.id}")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {"open", "system"}:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.func.attr}")
+        if isinstance(node, ast.Name):
+            if node.id == "compile" and "compile" not in local_bound:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation compile")
+            if node.id == "open" and "open" not in local_bound:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation open")
+            if node.id == "system" and isinstance(node.ctx, ast.Load) and "system" not in local_bound:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation system")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in MUTATION_METHODS:
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.attr}")
+            if (node.attr in DANGEROUS_OS_NAMES and isinstance(node.value, ast.Name)
+                    and node.value.id in os_aliases):
+                raise ValueError(f"{path.name}:{node.lineno} forbidden operation {node.attr}")
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _check_helper_cycles(deps):
+    """Raise ValueError if private helper imports contain a cycle."""
+    visiting, visited = [], set()
+
+    def visit(name):
+        if name in visiting:
+            cycle = visiting[visiting.index(name):] + [name]
+            raise ValueError("Circular technology helper import: " + " -> ".join(cycle))
+        if name in visited:
+            return
+        visiting.append(name)
+        for dep in sorted(deps.get(name, ())):
+            if dep in deps:
+                visit(dep)
+        visiting.pop()
+        visited.add(name)
+
+    for helper in sorted(deps):
+        visit(helper)
+
+
+def _helper_imports(path, helpers):
+    parsed = ast.parse(path.read_bytes(), filename=str(path))
+    found = set()
     for node in ast.walk(parsed):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = ["." * node.level + (node.module or "")]
         else:
+            continue
+        for name in names:
+            if name in helpers:
+                found.add(name)
+    return found
+
+
+def check_source(path, helpers=None):
+    """Check all imports and dangerous operations before loading the module."""
+    if path.is_symlink() or not path.is_file() or not path.stem.isidentifier():
+        raise ValueError(f"{path.name} must be a regular module in the technologies package")
+    try:
+        parsed = ast.parse(path.read_bytes(), filename=str(path))
+    except (OSError, SyntaxError, ValueError) as error:
+        raise ValueError(f"Cannot read technology {path.name}: {error}") from error
+    all_helpers = (helpers if helpers is not None else
+                   {f"{__name__}.{p.stem}" for p in path.parent.glob("_*.py")
+                    if p.name != "__init__.py" and not p.is_symlink()})
+    if path.stem.startswith("_"):
+        if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "recognise"
+               for item in parsed.body):
+            raise ValueError(f"{path.name} defines recognise and needs a filename without a leading underscore")
+        allowed_helpers = set(all_helpers) - {f"{__name__}.{path.stem}"}
+    else:
+        allowed_helpers = set(all_helpers)
+    os_aliases = set()
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+            for alias in node.names:
+                if alias.name == "os" or alias.name.startswith("os."):
+                    os_aliases.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            names = ["." * node.level + (node.module or "")]
+            if node.level == 0 and node.module == "os":
+                for alias in node.names:
+                    if alias.name in DANGEROUS_OS_NAMES or alias.name == "*":
+                        raise ValueError(f"{path.name}:{node.lineno} forbidden import os.{alias.name}")
+        else:
             names = []
         for name in names:
             top = name.split(".")[0]
-            if name != "verrun.proposal_common" and name not in helpers and (
+            if name != "verrun.proposal_common" and name not in allowed_helpers and (
                     top in FORBIDDEN or top not in sys.stdlib_module_names):
                 raise ValueError(f"{path.name}:{node.lineno} forbidden import {name}")
         if isinstance(node, ast.alias):
@@ -52,8 +170,9 @@ def check_source(path, helpers=None):
             name = node.attr
         else:
             continue
-        if name in DYNAMIC or name in SIDE_EFFECTS:
+        if name in DYNAMIC:
             raise ValueError(f"{path.name}:{node.lineno} forbidden operation {name}")
+    _check_scope_ops(path, parsed, set(), os_aliases)
 
 
 def validate_function(module, name, parameters):
@@ -98,6 +217,7 @@ def discover():
         spec = find_spec(qualified)
         if spec is None or spec.origin != str(path) or spec.submodule_search_locations is not None:
             raise ValueError(f"{path.name} resolves outside its installed source file")
+    _check_helper_cycles({name: _helper_imports(paths[name], helpers) for name in helpers})
     for qualified, path in paths.items():
         if qualified in helpers:
             continue
