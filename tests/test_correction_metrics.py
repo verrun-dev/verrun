@@ -23,13 +23,53 @@ class CorrectionMeasurements(unittest.TestCase):
                           {"id": "CR-001", "origin": "missed"}])
 
     def test_without_detailed_handoffs_lookup_by_id_not_the_position_in_the_report(self):
-        data = {"finding_registry": {"final": {"code_reviewer": {"round": 2, "entries": [
-            {"id": "CR-001", "first_round": 1}, {"id": "CR-002", "first_round": 2, "origin": "missed"}]}}}}
-        review = {"open_finding_ids": ["CR-001", "CR-002"]}
+        # The registry keeps a resolved finding in front, so the open IDs and the entries are not in step.
+        data = {"finding_registry": {"final": {"code_reviewer": {"round": 3, "entries": [
+            {"id": "CR-001", "first_round": 1, "status": "resolved"},
+            {"id": "CR-002", "first_round": 2, "status": "open", "origin": "missed"},
+            {"id": "CR-003", "first_round": 3, "status": "open", "origin": "introduced"}]}}}}
+        # The report lists the new blocker before the unresolved one, so its order differs from the open IDs too.
+        review = {"open_finding_ids": ["CR-002", "CR-003"],
+                  "findings": [{"text": "new", "severity": "blocking", "origin": "introduced"},
+                               {"text": "old", "severity": "blocking", "origin": "unresolved"}]}
         self.assertEqual(metrics.finding_refs(data, review),
-                         [{"id": "CR-001", "origin": "unresolved"}, {"id": "CR-002", "origin": "missed"}])
+                         [{"id": "CR-002", "origin": "unresolved"}, {"id": "CR-003", "origin": "introduced"}])
         self.assertEqual(metrics.finding_refs({}, {"open_finding_ids": ["CR-001"]}),
                          [{"id": "CR-001", "origin": None}])
+
+    def test_a_registry_of_an_unknown_shape_gives_no_origin_and_never_stops_the_correction(self):
+        review = {"open_finding_ids": ["CR-001", "CR-002"]}
+        known = {"id": "CR-002", "first_round": 2, "origin": "missed"}
+        for registry in (None, [], {"final": None}, {"final": {"code_reviewer": None}},
+                         {"final": {"code_reviewer": {"round": 2, "entries": None}}},
+                         {"final": {"code_reviewer": {"round": 2, "entries": ["CR-001", {"first_round": 1},
+                                                                             {"id": ["CR-001"], "first_round": 1}]}}}):
+            with self.subTest(registry=registry):
+                self.assertEqual(metrics.finding_refs({"finding_registry": registry}, review),
+                                 [{"id": "CR-001", "origin": None}, {"id": "CR-002", "origin": None}])
+        # A round nobody recorded cannot say whether a finding was carried over. The other entries keep theirs.
+        for slot in ({"entries": [{"id": "CR-001", "first_round": 1}, known]},
+                     {"round": "2", "entries": [{"id": "CR-001", "first_round": 1}, known]}):
+            with self.subTest(slot=slot):
+                self.assertEqual(metrics.finding_refs({"finding_registry": {"final": {"code_reviewer": slot}}}, review),
+                                 [{"id": "CR-001", "origin": None}, {"id": "CR-002", "origin": None}])
+        for first in ({"id": "CR-001"}, {"id": "CR-001", "first_round": None}, {"id": "CR-001", "first_round": True}):
+            with self.subTest(first=first):
+                slot = {"round": 2, "entries": [first, known]}
+                self.assertEqual(metrics.finding_refs({"finding_registry": {"final": {"code_reviewer": slot}}}, review),
+                                 [{"id": "CR-001", "origin": None}, {"id": "CR-002", "origin": "missed"}])
+
+    def test_finding_ids_of_an_unknown_shape_name_no_finding_and_never_stop_the_correction(self):
+        registry = {"final": {"code_reviewer": {"round": 2, "entries": [{"id": "CR-001", "first_round": 1}]}}}
+        data = {"finding_registry": registry}
+        for stored in (None, 5, True, "CR-001", {"CR-001": 1}, [{"id": "CR-001"}], [["CR-001"]], ["CR-001", 1]):
+            with self.subTest(open_finding_ids=stored):
+                self.assertEqual(metrics.finding_refs(data, {"open_finding_ids": stored}), [])
+            # Without usable report IDs the open IDs still find their origin in the registry.
+            with self.subTest(blocking_ids=stored):
+                review = {"blocking_ids": stored, "open_finding_ids": ["CR-001"],
+                          "findings": [{"text": "old", "severity": "blocking", "origin": "missed"}]}
+                self.assertEqual(metrics.finding_refs(data, review), [{"id": "CR-001", "origin": "unresolved"}])
 
     def test_failure_identities_ignore_messages_and_deduplicate_within_a_suite(self):
         detail = {"suite": "first", "test": "example", "message": "sensitive"}
