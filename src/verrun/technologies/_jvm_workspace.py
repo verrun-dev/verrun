@@ -98,6 +98,14 @@ def isolation_problem(options, platform):
                 "or use an isolated Linux environment with a private network namespace.")
     if not options.get("java_versions"):
         return "Isolated Gradle needs an explicit Java version. Set java for the checks or run interactively."
+    for argv in launchers:
+        launcher = PurePosixPath(argv[gradle_prefix(argv) - 1])
+        if (argv[0] == "gradlew" or launcher.is_absolute() or ".." in launcher.parts):
+            return "Use a project-relative wrapper such as ./gradlew for isolated Gradle."
+        if any(arg.startswith(("-g", "--gradle-user-home", "-Dgradle.user.home"))
+               or arg == "gradle.user.home" or arg.startswith("gradle.user.home=")
+               for arg in argv[gradle_prefix(argv):]):
+            return "Isolated Gradle manages its own private GRADLE_USER_HOME. Remove the override."
     if any("--daemon" in argv for argv in launchers):
         return "Isolated Gradle cannot run a persistent daemon. Choose --no-daemon."
     return None

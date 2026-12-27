@@ -185,3 +185,15 @@ class OfflineJavaTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "explicit Java"):
             self.executor()
         self.runner.assert_not_called()
+
+    def test_isolated_commands_cannot_redirect_the_home_or_use_a_host_wrapper(self):
+        self.gradle(["./gradlew"])
+        for argv, message in ((["gradlew", "test"], "./gradlew"), (["sh", "../gradlew"], "./gradlew"),
+                              (["gradle", "--daemon"], "--no-daemon"),
+                              (["./gradlew", "-g", "cache"], "GRADLE_USER_HOME"),
+                              (["sh", "gradlew", "--gradle-user-home=cache"], "GRADLE_USER_HOME"),
+                              (["./gradlew", "-Dgradle.user.home=cache"], "GRADLE_USER_HOME")):
+            self.options["red"]["argv"] = argv
+            with self.subTest(argv=argv), self.assertRaisesRegex(Blocked, message):
+                self.executor()
+        self.runner.assert_not_called()
