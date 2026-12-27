@@ -1,4 +1,5 @@
-"""Maven options may change a build even when pom.xml is identical."""
+"""JVM workspace inputs and requirements for isolated builds."""
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 
@@ -32,10 +33,71 @@ def options_removal_warning(item):
     return None
 
 
-def offline_builder(programs, cache_env):
-    """Select the offline distribution and its launcher from the project's build tools."""
+@dataclass(frozen=True)
+class OfflineBuild:
+    directory: str | None = None
+    launcher: str | None = None
+    home_variable: str | None = None
+    # Each source is a separate directory directly under the operator's tool root.
+    copies: tuple[tuple[str, str], ...] = ()
+
+    def offline_command(self, argv):
+        """Add client options only to a recognized Gradle launcher, before the first task."""
+        if not self.copies or not (prefix := gradle_prefix(argv)):
+            return None
+        flags = [arg for arg in ("--offline", "--no-daemon") if arg not in argv[prefix:]]
+        return [*argv[:prefix], *flags, *argv[prefix:]]
+
+
+def offline_builder(programs, options):
+    """Keep wrapper selection intact. Never silently replace a project launcher."""
+    cache_env = options.get("cache_env")
+    launchers = list(gradle_launchers(options))
+    if launchers:
+        if "mvn" in programs or cache_env not in (None, "GRADLE_USER_HOME"):
+            raise ValueError("Isolated Gradle needs a dedicated GRADLE_USER_HOME")
+        copies = (("gradle-modules", "caches/modules-2"),)
+        if any(argv[0] != "gradle" for argv in launchers):
+            copies += (("gradle-dists", "wrapper/dists"),)
+        installed = "gradle" in programs
+        return OfflineBuild("gradle" if installed else None, "gradle" if installed else None,
+                            "GRADLE_USER_HOME", copies)
     if "mvn" in programs:
         if cache_env != "MAVEN_REPO_LOCAL":
             raise ValueError("Isolated Maven needs the MAVEN_REPO_LOCAL cache setting")
-        return "maven", "mvn"
-    return None, None
+        return OfflineBuild("maven", "mvn")
+    return OfflineBuild()
+
+
+def gradle_prefix(argv):
+    """Number of arguments starting the program, including the wrapper for a shell command."""
+    if not argv:
+        return 0
+    if argv[0] == "gradle" or PurePosixPath(argv[0]).name == "gradlew":
+        return 1
+    if (PurePosixPath(argv[0]).name in {"sh", "bash"} and len(argv) > 1
+            and PurePosixPath(argv[1]).name == "gradlew"):
+        return 2
+    return 0
+
+
+def gradle_launchers(options):
+    for entry in [*options.get("checks", ()), options.get("red") or {},
+                  *options.get("prepare", ()), *options.get("derived", ())]:
+        if gradle_prefix(entry.get("argv")):
+            yield entry["argv"]
+
+
+def isolation_problem(options, platform):
+    launchers = list(gradle_launchers(options))
+    if not launchers:
+        return None
+    if platform == "darwin":
+        return ("Gradle needs local sockets for build coordination, even offline. "
+                "The macOS sandbox blocks them. Run this task in an interactive terminal "
+                "or use an isolated Linux environment with a private network namespace.")
+    if not options.get("java_versions"):
+        return "Isolated Gradle needs an explicit Java version. Set java for the checks or run interactively."
+    if any("--daemon" in argv for argv in launchers):
+        return "Isolated Gradle cannot run a persistent daemon. Choose --no-daemon."
+    return None

@@ -104,6 +104,58 @@ class IsolatedJavaQueue(unittest.TestCase):
         self.runner.assert_not_called()
         self.model.assert_not_called()
 
+    def test_macos_gradle_blocks_preview_and_dispatch_before_the_first_call(self):
+        self.install()
+        (self.root / "build.gradle.kts").write_text("plugins { java }\n")
+        wrapper = self.root / "gradlew"
+        wrapper.write_text("#!/bin/sh\nexit 1\n")
+        wrapper.chmod(0o700)
+        config = self.root / ".verrun/verrun.toml"
+        header, original = config.read_text().split("[quality]\n")
+        classification = original[original.index("[classification]"):]
+        for launcher, java in ((["gradle"], True), (["./gradlew"], True), (["sh", "gradlew"], True),
+                               (["gradle"], False)):
+            with self.subTest(launcher=launcher, java=java), patch.object(sys, "platform", "darwin"):
+                args = [*launcher, "--no-daemon", "--console=plain"]
+                version = "java = 21" if java else ""
+                config.write_text(header + f"""[quality]
+diff = ["git", "diff", "--check"]
+build_directories = ["build", ".gradle"]
+cache_env = "GRADLE_USER_HOME"
+
+[quality.red]
+selector_kind = "jvm_class"
+argv = {json.dumps([*args, "test", "--tests", "{suite}"])}
+reports = "build/test-results/test/TEST-*.xml"
+{version}
+
+[[quality.checks]]
+name = "GRADLE"
+argv = {json.dumps([*args, "clean", "build"])}
+reports = {{ tests = "build/test-results/test/TEST-*.xml" }}
+{version}
+
+[workspace]
+files = ["build.gradle.kts", "gradlew", ".gitignore"]
+prefixes = ["src/"]
+
+""" + classification)
+                subprocess.run(["git", "add", ".verrun/verrun.toml", "gradlew", "build.gradle.kts"],
+                               cwd=self.root, check=True, capture_output=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "commit", "-qm", "Gradle checks"], cwd=self.root, check=True, capture_output=True)
+                preview = self.preview()
+                self.assertFalse(preview["execution_ready"], preview)
+                self.assertIn("isolated_build_unsupported", preview["execution_blockers"])
+                self.assertNotIn("isolated_host_jdk_unsupported", preview["execution_blockers"])
+                with self.assertRaises(Blocked) as stopped:
+                    self.cli()
+                for message in (preview["isolated_java_problem"], str(stopped.exception)):
+                    for word in ("Gradle", "macOS", "interactive"):
+                        self.assertIn(word, message)
+                self.runner.assert_not_called()
+                self.model.assert_not_called()
+
     def test_permitted_build_precedes_refinement_and_ignores_host_readiness(self):
         self.install()
         preview = self.preview()

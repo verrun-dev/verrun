@@ -319,6 +319,9 @@ class IsolatedExecution(BuildExecution):
         options["quiescent"] = True
         tools = self.tools.root if self.tools else None
         java = Path(options["env"]["JAVA_HOME"]) if tools else None
+        if self.tools and (offline := self.tools.build.offline_command(argv)):
+            options["env"].update(self.tools.private_environment(scratch / "home"))
+            argv = offline
         command = [self._program(argv[0], work, java), *argv[1:]]
         readonly = [ENGINE / name for name in ENGINE_FILES.values() if str(ENGINE / name) in argv]
         if options.get("label", "").startswith("DIFF-"):
@@ -329,7 +332,7 @@ class IsolatedExecution(BuildExecution):
                 require(source.is_file() and not source.is_symlink(), "Invalid isolated diff source")
                 readonly.append(source.resolve())
         roots = {"WORK": work, "SCRATCH": scratch}
-        if self.tools and self.tools.builder:
+        if self.tools and (self.tools.builder or self.tools.build.copies):
             # A build cannot change the offline dependencies used by a later check.
             readonly.append(self.cache)
         else:

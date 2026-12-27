@@ -124,3 +124,64 @@ class OfflineJavaTest(unittest.TestCase):
         self.assertNotEqual(first, second)
         (self.tools / "jdk-21/bin/javac").write_text("different build")
         self.assertNotEqual(second, identity())
+
+    def gradle(self, launcher):
+        self.options.update(red={"argv": [*launcher, "test"]}, checks=[{"argv": [*launcher, "build"]}],
+                            cache_env="GRADLE_USER_HOME")
+        for name in ("gradle-dists/version/marker", "gradle-modules/libs/marker", "gradle/bin/gradle"):
+            item = self.tools / name
+            item.parent.mkdir(parents=True)
+            item.write_text("original")
+            item.chmod(0o700)
+
+    def test_wrapper_keeps_its_distribution_and_each_command_gets_fresh_dependencies(self):
+        self.gradle(["sh", "gradlew"])
+        executor = self.executor()
+        for iteration in range(2):
+            with self.subTest(iteration=iteration), executor.scratch("command-") as scratch:
+                for folder in ("home", "tmp"):
+                    (scratch / folder).mkdir()
+                argv = ["sh", "gradlew", "--no-daemon", "clean", "test"]
+                env = dict(HOME=str(scratch / "home"), TMPDIR=str(scratch / "tmp"), GRADLE_USER_HOME="/host")
+                executor.run(argv, self.root, runner=self.runner, label="CHECK", env=env)
+                command = self.runner.call_args.args[0]
+                self.assertIn("--unshare-all", command)
+                self.assertEqual(command[command.index(str(executor.cache)) - 1], "--ro-bind")
+                self.assertEqual(command[-5:], ["gradlew", "--offline", "--no-daemon", "clean", "test"])
+                home = Path(self.runner.call_args.kwargs["env"]["GRADLE_USER_HOME"])
+                self.assertTrue(home.is_relative_to(scratch))
+                for name in ("wrapper/dists/version/marker", "caches/modules-2/libs/marker"):
+                    self.assertEqual((home / name).read_text(), "original")
+                    (home / name).write_text("modified")
+                self.assertFalse((home / "init.gradle").exists())
+                self.assertNotIn(str(self.tools), str(command))
+
+    def test_installed_distribution_is_used_only_when_requested(self):
+        self.gradle(["gradle"])
+        executor = self.executor()
+        self.assertEqual(executor._program("gradle", self.root), str(executor.tools.root / "gradle/bin/gradle"))
+        self.assertFalse((executor.tools.root / "gradle-dists").exists())
+        self.assertIsNone(executor.tools.build.offline_command(["sh", "other-script", "gradlew"]))
+        self.assertEqual(executor.tools.build.offline_command(["gradle", "test"]),
+                         ["gradle", "--offline", "--no-daemon", "test"])
+
+    def test_wrapper_rejects_missing_linked_and_changed_dependencies(self):
+        self.gradle(["./gradlew"])
+        executor = self.executor()
+        self.assertEqual(executor.tools.build.offline_command(["./gradlew", "--offline", "test"]),
+                         ["./gradlew", "--no-daemon", "--offline", "test"])
+        marker = self.tools / "gradle-dists/version/marker"
+        marker.write_text("another version")
+        self.assertNotEqual(self.executor().tools_digest, executor.tools_digest)
+        marker.unlink()
+        marker.symlink_to(self.package)
+        with self.assertRaises(Blocked):
+            self.executor()
+        marker.unlink()
+        marker.parent.rmdir()
+        with self.assertRaisesRegex(Blocked, "gradle-dists"):
+            self.executor()
+        self.options["java_versions"] = []
+        with self.assertRaisesRegex(Blocked, "explicit Java"):
+            self.executor()
+        self.runner.assert_not_called()

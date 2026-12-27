@@ -1168,14 +1168,15 @@ def run_all(root, cfg, local, args, typed):
               for key, task in tasks.items()}
     pending, completed = batch_queue.select_pending(tasks, stages, priority=priority)
     if dry_run:
-        if isolated and pending and cfg["quality"].get("java_versions"):
+        if isolated and pending:
             from .verification import isolated_java
             try:
-                isolated_java.plan(root, cfg["quality"])
+                tools = isolated_java.plan(root, cfg["quality"])
             except VerrunError as error:
                 progress.say(f"[VERRUN] {error}")
             else:
-                progress.say(f"[VERRUN] {isolated_java.PREVIEW}")
+                if tools:
+                    progress.say(f"[VERRUN] {isolated_java.PREVIEW}")
         for line in batch_queue.preview_lines(pending, stages, completed):
             progress.say(line)
         return 0

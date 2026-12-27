@@ -104,6 +104,7 @@ class Batch:
     claude: bool
     quota: dict
     now_epoch: int
+    unsupported_build: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,9 @@ def execution_blockers(batch, observed, data, *, in_cycle, blocking_deps, missin
         blockers.append("isolation_flag_required")
     elif not batch.unattended_available:
         blockers.append("os_sandbox_unavailable")
-    if batch.isolated and batch.host_jdk:
+    if batch.isolated and batch.unsupported_build:
+        blockers.append("isolated_build_unsupported")
+    elif batch.isolated and batch.host_jdk:
         blockers.append("isolated_host_jdk_unsupported")
 
     if observed.active:

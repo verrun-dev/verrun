@@ -240,3 +240,28 @@ configured preflight for code tasks before contacting a model. The checkout's
 ordinary readiness record cannot replace this check. Missing inputs stop the
 task. Supply them outside Verrun or choose an attended run. No setting enables
 network access, a host JDK fallback or automatic confirmation of interrupted calls.
+
+#### Offline Gradle inputs on Linux
+
+For Gradle, set an explicit Java major on the configured checks. Keep the same
+`jdk-<major>/` layout and provide the following directories under
+`VERRUN_ISOLATED_TOOLS`. Check the provenance of the distributions and copy only
+the dependencies needed for this project. Leave personal properties, credentials,
+init scripts and unrelated caches out.
+
+| Directory | When to include it |
+|---|---|
+| `gradle-modules/` | Always. Supply the contents of a clean, compatible `caches/modules-2/`. |
+| `gradle-dists/` | For `./gradlew` or `sh gradlew`. Supply the corresponding `wrapper/dists/` contents, including the version, URL-specific directory and completed distribution marker. Keep the project's wrapper files in the workspace. |
+| `gradle/` | For a direct `gradle` command. Supply a distribution with an executable `bin/gradle`. |
+
+Each check gets its own writable `GRADLE_USER_HOME` copied from the read-only
+snapshot. The executor adds `--offline` and `--no-daemon` to recognized commands.
+It keeps the Linux network namespace separate. Account for the extra disk space
+and time needed to copy the distribution. The preview checks paths and files.
+Only a real build can confirm compatibility and the presence of every dependency.
+
+On macOS, Gradle's local socket coordination can fail even with offline mode and
+a complete cache. The isolated queue reports `isolated_build_unsupported` before
+starting a build or model call. Run a single task interactively in a trusted
+checkout or use a Linux environment that provides the required isolation.

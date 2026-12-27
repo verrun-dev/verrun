@@ -303,18 +303,20 @@ def inspect_queue(
             quota_snapshot = {}
 
     java_problem = java_note = None
-    if isolated and pending and (cfg.get("quality") or {}).get("java_versions"):
+    unsupported_build = False
+    if isolated and pending:
         from ..verification import isolated_java
         try:
-            isolated_java.plan(root, cfg["quality"])
-            java_note = isolated_java.PREVIEW
+            if isolated_java.plan(root, cfg.get("quality") or {}):
+                java_note = isolated_java.PREVIEW
         except VerrunError as error:
             java_problem = str(error)
+            unsupported_build = isinstance(error, isolated_java.UnsupportedBuild)
 
     subscription, claude = permissions(cfg, args) if "verrun" in cfg else (True, True)
     batch = decisions.Batch(
         isolated=isolated, unattended_available=unattended_available,
-        host_jdk=bool(java_problem), pipeline=pipeline,
+        host_jdk=bool(java_problem), unsupported_build=unsupported_build, pipeline=pipeline,
         subscription=subscription, claude=claude, quota=quota_snapshot, now_epoch=now_value,
     )
     entries = []

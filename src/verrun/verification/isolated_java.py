@@ -6,9 +6,10 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 
 from ..kernel import Blocked, check_programs, json_sha, require
-from ..technologies._jvm_workspace import offline_builder
+from ..technologies._jvm_workspace import OfflineBuild, isolation_problem, offline_builder
 
 
 VARIABLE = "VERRUN_ISOLATED_TOOLS"
@@ -18,16 +19,23 @@ HELP = (f"Isolated checks cannot probe host JDKs. Set {VARIABLE} to an offline t
         "Or run one task in an interactive terminal.")
 
 
+class UnsupportedBuild(Blocked):
+    """The configured build cannot run under this backend even with a host JDK."""
+
+
 @dataclass(frozen=True)
 class Tools:
     root: Path
     versions: tuple
-    directory: str | None
-    builder: str | None
+    build: OfflineBuild
+
+    @property
+    def builder(self):
+        return self.build.launcher
 
     @property
     def launcher(self):
-        return self.root / self.directory / "bin" / self.builder
+        return self.root / self.build.directory / "bin" / self.builder
 
     def home(self, major):
         return self.root / f"jdk-{major}"
@@ -36,12 +44,30 @@ class Tools:
         for major in self.versions:
             yield self.home(major)
         if self.builder:
-            yield self.root / self.directory
-            yield self.root / "repository"
+            yield self.root / self.build.directory
+            if not self.build.copies:
+                yield self.root / "repository"
+        for source, _ in self.build.copies:
+            yield self.root / source
+
+    def private_environment(self, home):
+        """Give a build writable lock files without sharing state with the next command."""
+        if not self.build.copies:
+            return {}
+        target = home / "build-cache"
+        try:
+            target.mkdir(mode=0o700)
+            for source, relative in self.build.copies:
+                shutil.copytree(self.root / source, target / relative)
+        except OSError as error:
+            raise Blocked("Cannot prepare a private offline build cache") from error
+        return {self.build.home_variable: str(target)}
 
 
 def plan(project, options):
     """The same filesystem-only check for queue preview and dispatch. No host PATH or project overrides."""
+    if problem := isolation_problem(options, sys.platform):
+        raise UnsupportedBuild(problem)
     versions = tuple(options.get("java_versions", ()))
     if not versions:
         return None
@@ -51,10 +77,10 @@ def plan(project, options):
                 and not root.is_relative_to(project.resolve()) and not project.resolve().is_relative_to(root),
                 HELP)
         try:
-            builder = offline_builder(check_programs(options), options.get("cache_env"))
+            builder = offline_builder(check_programs(options), options)
         except ValueError as error:
             raise Blocked(str(error)) from error
-        tools = Tools(root, versions, *builder)
+        tools = Tools(root, versions, builder)
         for major in versions:
             require(type(major) is int and major > 0, "Invalid Java version")
             home = tools.home(major)
@@ -66,10 +92,16 @@ def plan(project, options):
                 version = re.search(rb'^JAVA_VERSION="(\d+)[."]', stream.read(65536), re.M)
             require(version and int(version[1]) == major, f"Wrong Java version in jdk-{major}/release. {HELP}")
         if tools.builder:
-            launcher, packages = tools.launcher, root / "repository"
-            require(launcher.is_file() and launcher.resolve() == launcher and os.access(launcher, os.X_OK)
-                    and packages.is_dir() and packages.resolve() == packages and any(packages.iterdir()),
-                    f"Offline {tools.directory}/bin/{tools.builder} or repository/ missing. {HELP}")
+            launcher = tools.launcher
+            require(launcher.is_file() and launcher.resolve() == launcher and os.access(launcher, os.X_OK),
+                    f"Offline {builder.directory}/bin/{tools.builder} missing. {HELP}")
+        packages = [source for source, _ in builder.copies]
+        if tools.builder and not packages:
+            packages.append("repository")
+        for name in packages:
+            folder = root / name
+            require(folder.is_dir() and folder.resolve() == folder and any(folder.iterdir()),
+                    f"Offline {name}/ missing or empty. {HELP}")
         for source in tools.inputs():
             _tree(source)
         return tools
@@ -111,7 +143,7 @@ def _tree(source, target=None, manifest=None, parent=None):
 
 def stage(tools, private, cache):
     """Snapshot an explicit tool set. Expose only its private copies to the sandbox."""
-    copy = Tools(private / "tools", tools.versions, tools.directory, tools.builder)
+    copy = Tools(private / "tools", tools.versions, tools.build)
     manifest = []
     try:
         copy.root.mkdir(mode=0o700)

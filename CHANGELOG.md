@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support private offline Gradle inputs for isolated Linux builds and explain incompatible macOS queues before a model call. Open tasks require fresh approval.
+
 - Keep the first refusal as correction context when a call limit pauses refinement. The same two-attempt limit still applies.
 
 - Explain known automatic stops before requesting build access and show how to request a fresh refinement when the saved answer lacks a title.
