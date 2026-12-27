@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain known automatic stops before requesting build access and show how to request a fresh refinement when the saved answer lacks a title.
+
 - Require matching test evidence for JVM methods with Unicode names and Kotlin backticks, including when reusing a verified build.
 - Reject unexecuted async and generator tests in the bundled unittest runner. Open tasks on the previous engine need fresh approval.
 - Recognize blank Maven log headers when routing a test compilation error and flag missing or removed .mvn/maven.config during setup and review.

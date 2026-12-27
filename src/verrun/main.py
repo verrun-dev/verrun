@@ -1679,6 +1679,13 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         prior = cfg["tasks"].get(dependency)
         require(prior and State(safe_path(local, prior["id"]), prior).data["stage"] == "COMPLETED",
                 f"Dependency {dependency} is not complete")
+    # A blocked resume may still change stage below. For a known stop, avoid asking for
+    # build access or starting an isolated check that cannot advance the task.
+    if (auto and command in {"run", "resume"} and flow.data["stage"] not in INTERRUPTED
+            and not getattr(args, "recheck", False) and (reason := task_stops.unready_for_auto(flow))):
+        if invocation.direct:
+            print(automatic_intro(invocation.typed), flush=True)
+        return _unready(flow, reason)
     if auto and isinstance(flow.quality, Quality):
         if not auto.allow_builds(flow):
             return STOPPED
@@ -1726,6 +1733,12 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     return _advance_task(flow, screen, args, show_stage, invocation)
 
 
+def _unready(flow, reason):
+    describe(flow, verbose=flow.verbose)
+    progress.say_panel(f"\n[VERRUN] Automatic run stopped: {reason}. Nothing was approved.", panel="Summary")
+    return STOPPED
+
+
 def _advance_task(flow, screen, args, show_stage, invocation):
     """Resolve approvals, run to the requested stop and show the result."""
     from . import views
@@ -1742,11 +1755,8 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         interactive = True
         if invocation.direct:
             print(automatic_intro(invocation.typed), flush=True)
-        unready = task_stops.unready_for_auto(flow)
-        if unready:
-            describe(flow, verbose=verbose)
-            progress.say_panel(f"\n[VERRUN] Automatic run stopped: {unready}. Nothing was approved.", panel="Summary")
-            return STOPPED
+        if reason := task_stops.unready_for_auto(flow):
+            return _unready(flow, reason)
         flow.more_calls = auto.more(flow)
         flow.extra_allowed = lambda calls: auto.allows(flow, calls)
     elif interactive:

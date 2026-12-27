@@ -22,6 +22,8 @@ WORKING_STEP_TEXT = "Verrun is working. Refresh this view to follow the running 
 FRESH_ANSWER = {
     "oversized_scope": ("Review the split and register smaller tasks for separate approval. To retry the same "
                         "request instead, ask for a fresh refinement with a new model call."),
+    "missing_title": ("A plain resume would replay the saved refinement without a title. "
+                      "Request a fresh refinement with a new model call."),
     "refinement": ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
                    "refinement with a new model call."),
     "writer": "Read the writer's report, then request a fresh answer with a new model call.",
@@ -85,6 +87,8 @@ def with_setup_first(step, *, needs_setup, launcher):
 
 class StopFacts:
     """stop_decisions.Stop as a saved task has it. Each fact is read only when a decision asks for it."""
+
+    saved_missing_title = False  # only a reader with the saved deliverables can confirm this
 
     def __init__(self, data, attention=None, *, flow=None, approval=None, following=None,
                  budget_reader=None, crashes_reader=None, active_reader=None):

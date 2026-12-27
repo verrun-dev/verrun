@@ -156,6 +156,33 @@ class AutoBuildConsentTest(PythonProject):
             code = app.main([*args, "--auto", "--subscription-only", "--authorize-claude"], self.root)
         return code, output.getvalue()
 
+    def test_unready_run_never_requests_build_access(self):
+        self.ok("new", "bug", "Add should not subtract")
+        code, output = self.automatic("run", "F001")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("it is not refined yet", output)
+        self.assertEqual((self.questions, self.models.stages), ([], []))
+
+    def test_clarification_precedes_build_permission_even_unattended(self):
+        self.ok("new", "bug", "Add should not subtract")
+        invoke = self.models.invoke
+
+        def unclear(*args):
+            result = invoke(*args)
+            result.data["refinement"]["outcome"] = "needs_clarification"
+            return result
+
+        self.models.invoke = unclear
+        self.ok("refine", "F001")
+        before = self.state()
+        for terminal in (True, False):
+            code, output = self.automatic("resume", "F001", terminal=terminal)
+            self.assertEqual(code, app.STOPPED, output)
+            self.assertIn("the refinement says needs_clarification", output)
+            self.assertEqual((self.questions, self.models.stages), ([], ["refine"]))
+            self.assertEqual(self.state()["approvals"], before["approvals"])
+            self.assertEqual(self.state()["stage"], "REFINED")
+
     def test_diff_uses_canonical_paths_when_the_temp_folder_is_a_symlink(self):
         # /tmp on macOS is an alias. Both diff operands must match their sandbox grants.
         link = self.root.parent / "scratch"

@@ -18,6 +18,7 @@ from ..scope_advice import OVER_LIMIT
 from ..stop_notes import exhausted, stop_reason
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
+TITLE_REQUIRED = "Invalid refinement title: a title is required"
 RECHECK = ", or --recheck to build the same candidate"
 WRONG_LINES = "The implementation writer says that a change of existing test lines approved with the scope is wrong ("
 WRONG_LINES_END = " to ask the writer again."
@@ -57,6 +58,7 @@ class Stop:
     failure_origin: str | None = None  # "provider", "build", or "unknown" for a FAILED stop
     unknown_outcome: bool = False    # an interrupted model call has unknown outcome and is unclarified
     active_run: bool = False         # a live worker/controller owns this task right now
+    saved_missing_title: bool = False  # the refused refinement is still available for replay
 
 
 def advised_step(stop):
@@ -144,6 +146,8 @@ def replayed_answer(stop):
         return None
     reason = stop.reason or ""
     if stage == "REFINING":
+        if reason == TITLE_REQUIRED and stop.saved_missing_title:
+            return "missing_title"
         if not reason.endswith(". " + REPLAYS):
             return None
         return "oversized_scope" if reason.startswith(OVER_LIMIT + ". ") else "refinement"
@@ -378,6 +382,8 @@ def continuation_decision(
     # Recognised replayed-answer stops: at most one retry per stage/candidate.
     if step == "fresh_answer":
         kind = replayed_answer(stop)
+        if kind == "missing_title":
+            return decide("owner_required", None, "fresh_refinement_requires_owner")
         if kind == "oversized_scope":
             return decide("owner_required", None, "scope_split_requires_owner")
         if kind == "approved_lines":

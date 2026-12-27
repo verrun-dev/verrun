@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import budget_hint, call_budget, chosen, commit, delivery
 from .cli import cli
-from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, sha
+from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, cut_command, printable
 from . import scope_mentions, ui
@@ -383,6 +383,37 @@ class StopFacts(next_steps.StopFacts):
         super().__init__(data, attention, flow=flow, approval=approval, following=following,
                          budget_reader=budget_stop, crashes_reader=_crashes_for,
                          active_reader=lambda d: read_timing(d, None)["activity"] == "working")
+
+    @cached_property
+    def saved_missing_title(self):
+        """Only advise a new call if the last refused answer is still in this task's cache."""
+        runs = self._data.get("runs") or []
+        directory = getattr(getattr(self._flow, "state", None), "directory", None)
+        if not runs or not isinstance(directory, Path):
+            return False
+        last = runs[-1]
+        if (not isinstance(last, dict) or last.get("stage") != "refine" or last.get("failure") != self.reason
+                or last.get("unfinished") or not last.get("artifact_directory")):
+            return False
+        report = f"{last['artifact_directory']}/report.md"
+        cache = directory / "deliverables"
+        if cache.is_symlink():
+            return False
+        for path in cache.glob("*.json"):
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                saved = json.loads(path.read_text())
+                result = saved["result"]
+                if (saved["artifact"]["path"] == report and result["stage"] == "refine"
+                        and result["task_id"] == self.task_id and result["verdict"] == "DELIVERED"
+                        and isinstance(result["refinement"], dict)
+                        and not isinstance(result["refinement"].get("title"), str)
+                        and saved["digest"] == json_sha(result)):
+                    return True
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue
+        return False
 
 
 def writer_retry_step(flow, stop=None):
