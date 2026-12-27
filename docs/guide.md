@@ -119,6 +119,11 @@ In an interactive terminal, `new`, `run` and `resume` with `--auto` ask once for
 
 Permission covers this repository, task, build configuration, execution mode and the allowed operations for this command. Preflight, RED, GREEN, generated files, baseline runs and repeat checks share it. Even a cached preflight requires permission for later builds. `--no-check` skips only the preliminary check. A new `resume --auto` asks again. Unattended execution requires enforced OS isolation and stops before model calls if it is unavailable.
 
+For offline Java and Kotlin queues, see [isolated builds](controller.md#isolated-java-and-kotlin-builds).
+If setup or check review warns about `.mvn/maven.config`, review the contents for sensitive data and instructions before explicitly including the file in the workspace. Two .NET builds sharing a writable dependency cache take turns using it. Builds with separate caches can proceed independently.
+
+A scope can include up to 16 implementation files and 16 test files. More than 15 writable files in total require owner review. For large proposals, Verrun can group filenames and match common test names. Check dependencies, tests and risk before creating any tasks. Integrate each verified change before rechecking the next part against the new baseline. The suggestion creates no tasks and grants no approvals.
+
 The startup question shows the task's total model call limits. The route and scope determine the default after refinement.
 
 Before the first model call, a run with `--auto` checks whether a verified local commit can be made from the working tree. The same check is used by `suggest`, `new` and `resume`, and it has three answers:

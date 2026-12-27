@@ -131,7 +131,7 @@ def _mac_terminals(command):
         yield terminals
 
 
-def _mac_command(program, roots, readonly, terminals=()):
+def _mac_command(program, roots, readonly, terminals=(), tools=None):
     # User-controlled paths are sandbox parameters, never fragments of profile code.
     args = [program]
     profile = ['(version 1)', '(deny default)', '(import "dyld-support.sb")',
@@ -150,6 +150,13 @@ def _mac_command(program, roots, readonly, terminals=()):
                ' (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime"))',
                '(allow file-write-data (literal "/dev/null"))',
                '(allow file-read-metadata (literal "/") (literal "/dev") (literal "/private"))']
+    if tools is not None:
+        args += ["-D", f"TOOLS={tools}"]
+        # HotSpot needs the page size to reserve its code cache.
+        profile.append('(allow sysctl-read (sysctl-name "hw.pagesize_compat") (sysctl-name "hw.memsize") '
+                       '(sysctl-name "hw.activecpu") (sysctl-name "hw.logicalcpu"))')
+        profile.append('(allow file-read* process-exec (subpath (param "TOOLS")))')
+        profile.append('(allow file-read-metadata (path-ancestors (param "TOOLS")))')
     for index, (_, slave) in enumerate(terminals):
         # Only a terminal allocated for this check. Never grant access to /dev/tty or other sessions.
         args += ["-D", f"TTY{index}={os.ttyname(slave)}"]
@@ -164,18 +171,21 @@ def _mac_command(program, roots, readonly, terminals=()):
         profile.append(f'(allow file-read-metadata (path-ancestors (param "{name}")))')
     for index, path in enumerate(readonly):
         args += ["-D", f"INPUT{index}={path}"]
-        profile.append(f'(allow file-read* (literal (param "INPUT{index}")))')
+        kind = "subpath" if tools and path.is_dir() else "literal"
+        profile.append(f'(allow file-read* ({kind} (param "INPUT{index}")))')
         profile.append(f'(allow file-read-metadata (path-ancestors (param "INPUT{index}")))')
     return [*args, "-p", "\n".join(profile)]
 
 
-def _linux_command(program, roots, readonly):
+def _linux_command(program, roots, readonly, tools=None):
     # Bubblewrap starts with an empty tmpfs. Only these mounts exist in the new namespaces.
     args = [program, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
             "--proc", "/proc", "--dev", "/dev"]
     for path in _COMMANDS + _LINUX_LIBRARIES:
         if Path(path).exists():
             args += ["--ro-bind", path, path]
+    if tools is not None:
+        args += ["--ro-bind", str(tools), str(tools)]
     for path in readonly:
         args += ["--ro-bind", str(path), str(path)]
     for path in roots.values():
@@ -212,11 +222,30 @@ class IsolatedExecution(BuildExecution):
         super().__init__(Path(self._private.name).resolve())
         self.cache = self.scratch_root / "cache"
         self.cache.mkdir(mode=0o700)
+        self.tools = None
+        self.javas = {}
+        self.java_checked = False
+
+    def provision(self, plan):
+        from .verification.isolated_java import stage
+        self.tools, self.tools_digest = stage(plan, self.scratch_root, self.cache)
+
+    def java_runtimes(self, runner):
+        from .verification.isolated_java import probe
+        require(self.tools is not None, "Isolated checks cannot probe host JDKs")
+        if not self.javas:
+            self.javas = probe(self, runner)
+        return self.javas
 
     def cleanup(self):
         self._private.cleanup()
 
-    def _program(self, name, cwd):
+    def _program(self, name, cwd, java=None):
+        if self.tools:
+            if name in {"java", "javac"}:
+                return str((java or self.tools.home(self.tools.versions[0])) / "bin" / name)
+            if name == self.tools.builder:
+                return str(self.tools.launcher)
         if "/" in name:
             candidate = (cwd / name).resolve()
             if not Path(name).is_absolute() and candidate.is_relative_to(cwd):
@@ -237,7 +266,15 @@ class IsolatedExecution(BuildExecution):
         programs = {"isolated": [self.program, Path(self.program).stat().st_mtime_ns]}
         for name in check_programs(quality.cfg["quality"]):
             path = self._program(name, Path(cwd).resolve())
-            programs[name] = [path, Path(path).stat().st_mtime_ns]
+            if self.tools and Path(path).is_relative_to(self.tools.root):
+                # Both the private path and mtime change on every invocation. The digest binds the bytes.
+                programs[name] = [Path(path).relative_to(self.tools.root).as_posix(), 1]
+            else:
+                programs[name] = [path, Path(path).stat().st_mtime_ns]
+        if self.tools:
+            programs["offline-tools"] = [self.tools_digest, 1]
+            return [programs, {major: [f"jdk-{major}", version, 1]
+                               for major, (_, version) in quality.runtimes(cwd, self.tools.versions).items()}]
         return [programs, {}]
 
     def _environment(self, env, work):
@@ -261,6 +298,14 @@ class IsolatedExecution(BuildExecution):
                 clean[key] = str(path)
         from .verification.isolated_profiles import isolated_profile_environment
         clean.update(isolated_profile_environment(env, self.cache, home, tmp))
+        if self.tools:
+            homes = [self.tools.home(major) for major in self.tools.versions]
+            java = next((home for home in homes if str(home) == env.get("JAVA_HOME")), homes[0])
+            paths = [str(java / "bin")]
+            if self.tools.builder:
+                paths.append(str(self.tools.launcher.parent))
+            clean.update(JAVA_HOME=str(java), PATH=os.pathsep.join([*paths, clean["PATH"]]),
+                         JAVA_TOOL_OPTIONS=f"-Duser.home={home} -Djava.io.tmpdir={tmp} -XX:-UsePerfData")
         return clean, scratch
 
     def run(self, argv, cwd, *, runner, **options):
@@ -272,7 +317,9 @@ class IsolatedExecution(BuildExecution):
                 and not self.scratch_root.is_relative_to(work), "Unsafe isolated workspace")
         options["env"], scratch = self._environment(options.get("env"), work)
         options["quiescent"] = True
-        command = [self._program(argv[0], work), *argv[1:]]
+        tools = self.tools.root if self.tools else None
+        java = Path(options["env"]["JAVA_HOME"]) if tools else None
+        command = [self._program(argv[0], work, java), *argv[1:]]
         readonly = [ENGINE / name for name in ENGINE_FILES.values() if str(ENGINE / name) in argv]
         if options.get("label", "").startswith("DIFF-"):
             require(argv[:-2] == ["git", "diff", "--check", "--no-index", "--no-ext-diff", "--"]
@@ -281,12 +328,17 @@ class IsolatedExecution(BuildExecution):
                 source = Path(argv[-2])
                 require(source.is_file() and not source.is_symlink(), "Invalid isolated diff source")
                 readonly.append(source.resolve())
-        roots = {"WORK": work, "SCRATCH": scratch, "CACHE": self.cache}
+        roots = {"WORK": work, "SCRATCH": scratch}
+        if self.tools and self.tools.builder:
+            # A build cannot change the offline dependencies used by a later check.
+            readonly.append(self.cache)
+        else:
+            roots["CACHE"] = self.cache
         if self.system != "darwin":
-            return runner([*_linux_command(self.program, roots, readonly), *command], work, **options)
+            return runner([*_linux_command(self.program, roots, readonly, tools), *command], work, **options)
         with _mac_terminals(command) as terminals:
             for pair in terminals:
                 command.extend(("--private-tty", *map(str, pair)))
             if terminals:
                 options["pass_fds"] = tuple(fd for pair in terminals for fd in pair)
-            return runner([*_mac_command(self.program, roots, readonly, terminals), *command], work, **options)
+            return runner([*_mac_command(self.program, roots, readonly, terminals, tools), *command], work, **options)

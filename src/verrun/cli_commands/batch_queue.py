@@ -133,7 +133,7 @@ def _check_source_prerequisite(
     return None
 
 
-def _has_unknown_outcome_on_disk(task_dir: Path, data: dict, active: bool) -> bool:
+def has_unknown_outcome_on_disk(task_dir: Path, data: dict, active: bool) -> bool:
     if active or data.get("stage") in CLOSED:
         return False
     clarified = set(data.get("clarified_unfinished") or ())
@@ -181,7 +181,7 @@ def _task_execution_blockers(*, root, cfg, local, task_id, task, data, blocking_
         source=current_source,
         spec_changed=_spec_changed(root, task, data, current_source),
         active=active,
-        unknown_outcome=_has_unknown_outcome_on_disk(safe_path(local, task_id), data, active),
+        unknown_outcome=has_unknown_outcome_on_disk(safe_path(local, task_id), data, active),
         delivery_ready=_delivery_ready(root, cfg, task_id, data),
     )
     pipeline = data.get("pipeline") or batch.pipeline or cfg.get("default_pipeline", "standard")
@@ -302,10 +302,19 @@ def inspect_queue(
         except (OSError, ValueError, TypeError, KeyError):
             quota_snapshot = {}
 
+    java_problem = java_note = None
+    if isolated and pending and (cfg.get("quality") or {}).get("java_versions"):
+        from ..verification import isolated_java
+        try:
+            isolated_java.plan(root, cfg["quality"])
+            java_note = isolated_java.PREVIEW
+        except VerrunError as error:
+            java_problem = str(error)
+
     subscription, claude = permissions(cfg, args) if "verrun" in cfg else (True, True)
     batch = decisions.Batch(
         isolated=isolated, unattended_available=unattended_available,
-        host_jdk=bool((cfg.get("quality") or {}).get("java_versions")), pipeline=pipeline,
+        host_jdk=bool(java_problem), pipeline=pipeline,
         subscription=subscription, claude=claude, quota=quota_snapshot, now_epoch=now_value,
     )
     entries = []
@@ -335,4 +344,9 @@ def inspect_queue(
                               blocking_deps=blocking_deps, missing_sources=missing_sources, roles=roles))
 
     status, blockers = decisions.queue_status(pending, first_id, first_blockers, cyclic_ids)
-    return document(status, entries, blockers, first_id)
+    result = document(status, entries, blockers, first_id)
+    if java_problem:
+        result["isolated_java_problem"] = java_problem
+    elif java_note:
+        result["isolated_java_note"] = java_note
+    return result

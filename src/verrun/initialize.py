@@ -358,7 +358,11 @@ def offer_checks(root, ask, out, accept=False):
         else f"Proposed {SHARED}, nothing written yet:\n")
     out("\n".join("    " + (ui.heading(line) if line.startswith("[") else line)
                   for line in found["text"].splitlines()))
-    quality = tomllib.loads(found["text"])["quality"]
+    from .technologies._jvm_workspace import options_warning
+    proposed = tomllib.loads(found["text"])
+    if warning := options_warning(root, proposed):
+        out(ui.badge("warn", warning))
+    quality = proposed["quality"]
     folders = list(quality.get("build_directories", []))
     folders.extend(path[:-1] for path in quality.get("build_paths", []) if path.endswith("/"))
     unignored = [folder for folder in dict.fromkeys(folders)

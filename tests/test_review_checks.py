@@ -169,6 +169,33 @@ class ReportsTest(Repository):
         self.assertIn('+ reports = { "m1" = "m1/target/surefire-reports/TEST-*.xml", '
                       '"m2" = "m2/target/surefire-reports/TEST-*.xml" }', output)
 
+    def test_maven_options_outside_copy_warn_at_init_and_review_without_reading_or_adding_them(self):
+        self.put(".mvn/maven.config", "--offline\n-Dprivate=never_print_this\n")
+        lines = []
+        initialize.offer_checks(self.root, None, lines.append)
+        output = "\n".join(lines)
+        self.assertIn(".mvn/maven.config is outside the build copy", output)
+        self.assertNotIn("never_print_this", output)
+        self.assertNotIn(".mvn/", self.accept())
+        self.assertIn(".mvn/maven.config is outside the build copy", self.review()[1])
+        data = json.loads(self.review(as_json=True)[1])
+        self.assertEqual(data["differences"], [])
+        self.assertIn(".mvn/maven.config", data["warnings"][0])
+        self.assertNotIn("never_print_this", str(data))
+
+    def test_maven_options_explicitly_included_are_kept_during_other_review_changes(self):
+        self.put(".mvn/maven.config", "--offline\n")
+        self.accept(self.today().replace("[workspace]\nfiles = [", '[workspace]\nfiles = [".mvn/maven.config", ')
+                    .replace(*self.THREE))
+        data = json.loads(self.review(as_json=True)[1])
+        self.assertNotIn("warnings", data)
+        item = next(d for d in data["differences"] if d["table"] == "workspace")
+        self.assertFalse(item["writable"])
+        self.assertIn("Maven options", item["why"])
+        self.assertEqual(self.review(ask=YES)[0], 0)
+        self.assertIn(b".mvn/maven.config", self.shared())
+        self.assertIn(self.THREE[0].encode(), self.shared())
+
     def test_equal_settings_report_the_outcome_between_header_and_footer(self):
         self.accept()
         code, output = self.review(ask=YES)

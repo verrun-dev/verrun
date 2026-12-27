@@ -947,6 +947,9 @@ def before_first_call(flow, root, cfg, local, args):
     say = lambda text: print(text, flush=True)
     if note := precheck.uncommitted_note(root, cfg):
         say(note)
+    if (getattr(flow, "auto", None) and isinstance(flow.quality, Quality) and flow.quality.execution.isolated
+            and cfg["quality"].get("java_versions")):
+        return True  # isolated_start ran after the build permit and never trusts host readiness
     if getattr(args, "no_check", False):
         flow.data["no_check"] = True
         flow.state.save()
@@ -1165,6 +1168,14 @@ def run_all(root, cfg, local, args, typed):
               for key, task in tasks.items()}
     pending, completed = batch_queue.select_pending(tasks, stages, priority=priority)
     if dry_run:
+        if isolated and pending and cfg["quality"].get("java_versions"):
+            from .verification import isolated_java
+            try:
+                isolated_java.plan(root, cfg["quality"])
+            except VerrunError as error:
+                progress.say(f"[VERRUN] {error}")
+            else:
+                progress.say(f"[VERRUN] {isolated_java.PREVIEW}")
         for line in batch_queue.preview_lines(pending, stages, completed):
             progress.say(line)
         return 0
@@ -1190,9 +1201,12 @@ def run_all(root, cfg, local, args, typed):
             if stage in INTERRUPTED:
                 progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
                 return STOPPED
-            require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
+            from .verification import isolated_java
+            tools = isolated_java.plan(root, cfg["quality"])
             executor = IsolatedExecution()
             try:
+                if tools:
+                    executor.provision(tools)
                 auto = Auto(typed, executor=executor)
                 result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
             finally:
@@ -1669,6 +1683,15 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         if not auto.allow_builds(flow):
             return STOPPED
         flow.build_terminal = at_terminal
+        if flow.quality.execution.isolated and cfg["quality"].get("java_versions"):
+            # Under the task lock, before an expensive offline build or any call.
+            if batch_queue.has_unknown_outcome_on_disk(flow.state.directory, flow.data, active=False):
+                key = flow.task["id"]
+                progress.say(f"[VERRUN] {key} has a model call with unknown outcome. "
+                             f"Resume at an interactive terminal with {cli()} resume {key}")
+                return STOPPED
+            if not precheck.isolated_start(flow, local, progress.say):
+                return STOPPED
     if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
         was = flow.data["stage"]
         extra = None

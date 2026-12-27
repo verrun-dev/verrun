@@ -53,7 +53,8 @@ def failure(quality, task, workspace, evidence):
         runtimes = {}
         if "java" in rule:
             quality.check_permit("probe")
-            runtimes = java_runtimes(workspace, [rule["java"]], quality.cfg["quality"].get("jdk_homes"))
+            runtimes = (quality.runtimes(workspace, [rule["java"]]) if quality.execution.isolated
+                        else java_runtimes(workspace, [rule["java"]], quality.cfg["quality"].get("jdk_homes")))
             if rule["java"] not in runtimes:
                 return None
         if quality.cfg["quality"].get("prepare"):

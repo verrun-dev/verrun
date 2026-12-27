@@ -206,3 +206,37 @@ does not authorize any work in the receiving task, which uses current policy.
   separately and can still contact their providers. Existing review rules,
   scope checks and budgets apply. A needed human decision stops the batch.
   Use `verrun status ID` to find the next action.
+
+### Isolated Java and Kotlin builds
+
+For an offline Maven project with an explicit Java version, set
+`VERRUN_ISOLATED_TOOLS` to the absolute, canonical path of a trusted directory
+outside the checkout. Keep the directory private. For a Java 21 project, supply
+these three directories.
+
+| Directory | Contents |
+|---|---|
+| `jdk-21/` | A complete JDK home including `release`, `bin/java` and `bin/javac`. Supply one home per configured major version. |
+| `maven/` | A complete Maven distribution with an executable `bin/mvn` that supports `MAVEN_ARGS`. Use the project's `MAVEN_REPO_LOCAL` cache setting. |
+| `repository/` | An offline repository with every required plugin, parent and dependency. |
+
+Use regular files and directories only. Reject links, including hard links,
+when preparing the directory. Keep credentials, private settings, unrelated
+packages and user caches out of it. Treat every file as visible to project code.
+Verrun checks the Java major and fingerprints the copies. Choose and verify
+the origin of the distributions yourself.
+
+```sh
+export VERRUN_ISOLATED_TOOLS="$HOME/verrun-offline"
+verrun run-all --isolated --dry-run --json
+verrun run-all --isolated
+```
+
+The preview checks the layout and reports `isolated_java_problem` or
+`isolated_java_note`. It starts no processes for the tools. A ready queue can
+still encounter an incompatible VM or an incomplete repository. At dispatch
+the sandbox sees private, read-only copies. It probes the VM and runs the
+configured preflight for code tasks before contacting a model. The checkout's
+ordinary readiness record cannot replace this check. Missing inputs stop the
+task. Supply them outside Verrun or choose an attended run. No setting enables
+network access, a host JDK fallback or automatic confirmation of interrupted calls.

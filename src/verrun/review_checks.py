@@ -343,6 +343,7 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 
 def _review(root, engine, ask, as_json, out):
     from .technologies._jvm_coverage import removes_integration_reports
+    from .technologies._jvm_workspace import options_removal_warning, options_warning
 
     path = root / SHARED
     if (root / ".verrun").is_symlink() or path.is_symlink():
@@ -410,13 +411,20 @@ def _review(root, engine, ask, as_json, out):
         return 0
     found, kept, added = compare(accepted, todays, today["evidence"])
     plan(found, expected.decode(), today["text"])
+    warning = options_warning(root, accepted)
+    for item in found:
+        if reason := options_removal_warning(item):
+            item.update(writable=False, why=reason, keep=True)
     cfg = initialize.load_project(root, engine)
     if as_json:
-        out(json.dumps({"proposal": today["shape"], "verification_coverage": result, "differences": [
+        notes = {"warnings": [warning]} if warning else {}
+        out(json.dumps({"proposal": today["shape"], "verification_coverage": result, **notes, "differences": [
             {key: item[key] for key in ("table", "key", "accepted", "today", "in_accepted", "in_today", "why", "writable")}
             for item in found], "yours_kept": [name for _, name in kept],
             "only_in_todays_proposal": [name for _, name in added]}, indent=2))
         return 0
+    if warning:
+        out(ui.badge("warn", warning))
     if not found and not added:
         out("The accepted checks are what init proposes today." + "".join(f"\nYours, kept: {name}" for _, name in kept))
         return 0
@@ -424,7 +432,7 @@ def _review(root, engine, ask, as_json, out):
     out("\n\n".join(text_of_difference(item) for item in found))
     for table, name in kept:
         out(f"\n{table}[{name}] · yours, kept: today's proposal has no entry by that name in this table.")
-    by_hand = [by_hand_text(item) for item in found if not item["writable"]]
+    by_hand = [by_hand_text(item) for item in found if not item["writable"] and not item.get("keep")]
     for (table, name), entry in added.items():
         by_hand.append(f"  [[{table}]] name = {json.dumps(name)}: today's proposal includes {json.dumps(entry)}")
     if by_hand:

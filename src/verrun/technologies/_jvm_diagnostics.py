@@ -8,8 +8,10 @@ def syntax_diagnostics(streams, *, envelope, location):
     for stream in streams:
         for raw in stream.splitlines():
             line = " ".join(raw.split())
-            if not line or line.startswith(("[INFO] ", "[WARNING] ", "Picked up JAVA_TOOL_OPTIONS:",
-                                            "OpenJDK 64-Bit Server VM warning: Sharing is only supported")):
+            if not line or line in {"[INFO]", "[WARNING]"}:
+                continue
+            if line.startswith(("[INFO] ", "[WARNING] ", "Picked up JAVA_TOOL_OPTIONS:",
+                                "OpenJDK 64-Bit Server VM warning: Sharing is only supported")):
                 continue
             if envelope.fullmatch(line):
                 continue

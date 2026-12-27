@@ -153,6 +153,14 @@ class GreenSyntaxRouting(unittest.TestCase):
         summary = "[ERROR] Failed to execute goal a:b:test-compile on project X: Compilation failure: unresolved name"
         self.assertFalse(has_test_syntax_error(failure(PARSE, summary)[0], {KOTLIN: BROKEN}))
 
+    def test_maven_empty_information_and_warning_lines_do_not_mask_compiler_locations(self):
+        profile = build_profile(["mvn", "test"])
+        for location in (PARSE, f"[ERROR] /build/candidate/{JAVA}:[2,37] ';' expected"):
+            output = f"[INFO]   \n{location}\n[INFO]"
+            self.assertEqual(profile.syntax_diagnostics([output, "[WARNING] \n[WARNING]"]), [location])
+            for unexpected in ("[INFO]suffix", "[WARNING]suffix", "unknown", "[ERROR] unresolved reference"):
+                self.assertEqual(profile.syntax_diagnostics([output, unexpected]), [])
+
     def test_filtered_compiler_error_on_other_stream_disqualifies_summary(self):
         command = ["mvn", "verify"]
         profile = build_profile(command)

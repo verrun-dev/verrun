@@ -89,3 +89,26 @@ def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=
                    f"Next: {next_step}",
                    f"To work on the failure itself: {cli()} refine {task_id} --no-check"]))
     return False
+
+
+def isolated_start(flow, local, say):
+    """Check the offline tools and build once per permitted task, never from a host readiness record."""
+    from .core import safe_path
+    quality = flow.quality
+    executor = quality.execution
+    if executor.java_checked:
+        return True
+    task_id = flow.task["id"]
+    quality.runtimes(flow.root, flow.cfg["quality"]["java_versions"])
+    if wanted(flow.cfg, flow.task):
+        say("[CHECK] Verifying the isolated build and offline dependencies before model calls")
+        directory = safe_path(local, f"{task_id}/isolated")
+        found = check.run(flow.root, flow.cfg, directory, executor.cache, quiet=True,
+                          quality=quality, task_id=task_id)
+        if not found["passed"]:
+            say("\n".join([*failed_lines(found),
+                           "[VERRUN] Offline build failed. Check the tool directory and dependencies. "
+                           "No model was called."]))
+            return False
+    executor.java_checked = True
+    return True

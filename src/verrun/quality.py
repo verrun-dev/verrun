@@ -14,6 +14,7 @@ from dataclasses import asdict
 from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, safe_path, sha)
 from .class_evidence import green_test_scope
+from .dependency_cache import cache_environment
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
@@ -432,7 +433,10 @@ class Quality:
         self.integration_patterns = None
         self.execution = execution or LocalExecution()
         if self.execution.isolated:
-            require(not cfg["quality"].get("java_versions"), "Isolated checks cannot probe host JDKs")
+            versions = cfg["quality"].get("java_versions")
+            if versions:
+                tools = getattr(self.execution, "tools", None)
+                require(tools and tuple(versions) == tools.versions, "Isolated checks cannot probe host JDKs")
 
     def subrun(self):
         """A Quality for a further run of the same command, such as the baseline inventory or the negative RED
@@ -484,6 +488,15 @@ class Quality:
             self.check_permit("probe")
         return self.execution.runtime_identity(self, cwd)
 
+    def runtimes(self, cwd, versions):
+        """Select JDKs using only the execution environment that owns this build."""
+        if self.execution.isolated:
+            if not versions:
+                return {}
+            self.check_permit("probe")
+            return self.execution.java_runtimes(run_process)
+        return java_runtimes(cwd, versions, self.cfg["quality"].get("jdk_homes"))
+
     def local_runtime_identity(self, cwd):
         """The runtime identity of checks that run as processes of this machine."""
         options = self.cfg["quality"]
@@ -496,22 +509,10 @@ class Quality:
     def process(self, argv, cwd, evidence, name, runtime=None, uses=(), red=False):
         self.allowed(name, red)
         env = environment()
-        if self.cache and (variable := self.cfg["quality"].get("cache_env")):
-            if self.execution.isolated:
-                base = Path(self.cache)
-                require(base == getattr(self.execution, "cache", None) and base.resolve() == base and base.is_dir(),
-                        "Isolated checks require a private dependency cache")
-            if isinstance(variable, dict):
-                # One folder of the cache per variable, such as YARN_CACHE_FOLDER and COREPACK_HOME.
-                for key, folder in variable.items():
-                    place = Path(self.cache) / folder
-                    require(not place.is_symlink(), "Dependency cache cannot be a link")
-                    place.mkdir(parents=True, exist_ok=True)
-                    env[key] = str(place)
-            else:
-                env[variable] = str(self.cache)
-        settings = self.cfg["verrun"]
-        with self.execution.scratch("verrun-check-") as temporary:
+        with (cache_environment(self.cache, self.cfg, self.execution, self.cancel) as cache_vars,
+              self.execution.scratch("verrun-check-") as temporary):
+            env.update(cache_vars)
+            settings = self.cfg["verrun"]
             home, scratch = Path(temporary) / "home", Path(temporary) / "tmp"
             home.mkdir(mode=0o700)
             scratch.mkdir(mode=0o700)
@@ -671,7 +672,7 @@ class Quality:
 
     def red(self, task, workspace, evidence):
         rule = self.cfg["quality"]["red"]
-        runtimes = java_runtimes(workspace, [rule["java"]], self.cfg["quality"].get("jdk_homes")) if "java" in rule else {}
+        runtimes = self.runtimes(workspace, [rule["java"]]) if "java" in rule else {}
         require("java" not in rule or rule["java"] in runtimes, f"RED needs Java {rule.get('java')}")
         # Every value filled in is trusted configuration or a validated path of the task.
         argv, reports = red_command(task, rule)
@@ -905,7 +906,7 @@ class Quality:
             return records + stop
         first = [check for check in checks if "needs" not in check]
         users = {check["name"]: [other for other in checks if other.get("needs") == check["name"]] for check in first}
-        runtimes = java_runtimes(workspace, options["java_versions"], options.get("jdk_homes"))
+        runtimes = self.runtimes(workspace, options["java_versions"])
         available = [("java" not in check or check["java"] in runtimes) for check in first]
         self.cancel = threading.Event()
         with tempfile.TemporaryDirectory(prefix="other-checks-", dir=workspace.parent) as temporary, \
