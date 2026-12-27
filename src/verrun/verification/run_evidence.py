@@ -1,0 +1,28 @@
+"""Evaluate collected build evidence without launching commands or mutating a task."""
+from .. import integration_failure, verification_coverage as coverage
+from ..kernel import json_sha, require
+
+
+def integration_record(integration, checks, records, evidence, *, task, options, accepted, cases):
+    """Missing reports may identify a known failing unit test, never a verified integration."""
+    status, problem = coverage.task_evidence(integration, checks, records, evidence)
+    if status == "MISSING_EVIDENCE" and accepted:
+        unit = integration_failure.known_unit_failure(
+            task, options, accepted, integration, checks, records, cases, evidence)
+        if unit:
+            status = integration_failure.UNIT_FAILURE
+            problem = f"Regression in {unit}. A full passing build is still required"
+    return {"gate": coverage.INTEGRATION_GATE, "passed": status == "VERIFIED",
+            "integration_status": status, "required_reports": sorted(integration.required.values()),
+            **({"reason": problem} if problem else {})}
+
+
+def negative_red_record(accepted, control):
+    """The approved tests must fail for the same reasons against the baseline production code."""
+    require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in control),
+            "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable during negative RED")
+    found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
+    require(bool(control) and all(r["passed"] for r in control)
+            and found == {json_sha(item) for item in accepted},
+            "Negative RED control failed: approved tests no longer fail on baseline production code")
+    return {"accepted": len(found), "evidence": "negative-red", "records": control}

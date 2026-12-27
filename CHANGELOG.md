@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report missing build evidence explicitly before repeating approved failing tests against baseline code.
+
 - Support private offline Gradle inputs for isolated Linux builds and explain incompatible macOS queues before a model call. Open tasks require fresh approval.
 
 - Keep the first refusal as correction context when a call limit pauses refinement. The same two-attempt limit still applies.

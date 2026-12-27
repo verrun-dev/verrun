@@ -7,15 +7,16 @@ import threading
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import feature_evidence, green_requirements, integration_failure, migration_evidence, module_red
+from . import feature_evidence, green_requirements, migration_evidence, module_red
 from . import verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
-from .core import derived_owner, require_sources_outside_build_folders, writer_edits
+from .core import derived_owner, writer_edits
 from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_test_method, new_test_methods,
                       red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
+from .verification import build_workspace, run_decisions, run_evidence
 from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
@@ -454,11 +455,51 @@ class Verification:
         raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
                       f"after resolving the failure. No model retry was made. Evidence: {evidence}")
 
+    def _derive_for_green(self, tree, evidence, original, edits, migration, integration):
+        """Only validated derived files become part of the candidate and its checkpoint key."""
+        work, options = tree.work, self.cfg["quality"]
+        try:
+            require(edits, "No writer changes to build a candidate from")
+            for path in sorted(edits):
+                owner = derived_owner(self.cfg, path)
+                require(owner is None, f"{path} is written by derived {owner}; change its sources")
+            manifest = self.data["baseline"]["manifest"]
+            ran, found, left = self.quality.derive(work, evidence, original, manifest)
+            generated = {path: text for path, (_, text) in found.items()}
+            migration_evidence.require_registered_sql(self.root, options, manifest, edits=generated)
+            require(not migrations.registered_scope(self.root, options, manifest, edits=generated),
+                    "Registered migrations must be writer changes")
+            require(self.integration_coverage({**edits, **generated}, migration=migration) == integration,
+                    "Derived changes to integration coverage require explicit configuration")
+            for path, (_, text) in found.items():
+                # Store an independent file with the same mode that a commit would have.
+                atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
+            extra = set(found) | left
+            openapi.verify(work, self.cfg, tree.names | extra, set(edits) | set(found))
+            tree.include_generated(extra)
+        except (VerrunError, OSError):
+            self.store_derived({})
+            self.state.save()
+            raise
+        self.store_derived(found)
+        return ran, found
+
+    def _negative_red(self, directory, evidence, edits, accepted):
+        manifest = self.data["baseline"]["manifest"]
+        with build_workspace.negative_copy(
+                directory, evidence, manifest, self.negative_red_edits(edits),
+                self.cfg["quality"]["build_directories"], self.make_snapshot) as (work, output):
+            task = {**self.task, "red_file_new": red_file_new(self.task, manifest)}
+            quality = self.quality.subrun()
+            self.require_build(quality, "red")
+            return run_evidence.negative_red_record(accepted, quality.red(task, work, output))
+
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
+        engine = isinstance(self.quality, Quality)
         options = self.cfg["quality"]
         edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
         green = stage == "green" and not characterisation
-        if isinstance(self.quality, Quality):
+        if engine:
             self.require_build(self.quality, "probe", entering_stage=True)
         migration = self.migration_gate(edits, ask=True) if green else any(
             migrations.under(path, layout["locations"]) for layout in options.get("migrations", [])
@@ -467,10 +508,10 @@ class Verification:
         checks = [check for check in options["checks"] if required(check, self.task)]
         if integration and green:
             require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
-            require(isinstance(self.quality, Quality), "MISSING_EVIDENCE: integration requires engine-collected reports")
-        if isinstance(self.quality, Quality):
+            require(engine, "MISSING_EVIDENCE: integration requires engine-collected reports")
+        if engine:
             self.quality.integration_patterns = set(integration.required.values()) if integration else None
-        runtime_identity = self.quality.runtime_identity(self.root) if isinstance(self.quality, Quality) else None
+        runtime_identity = self.quality.runtime_identity(self.root) if engine else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.
         accepted = self.data.get("red_tests") if stage != "red" and self.red_route() else None
@@ -486,9 +527,7 @@ class Verification:
 
         key = checkpoint_key()
         verified = self.data.get("quality_checkpoints", {}).get(key)
-        if (checkpoints.current(verified, policy) and checkpoints.reusable(verified, stage)
-                and (stage != "green" or not isinstance(self.quality, Quality)
-                     or baseline_cache.runtime_valid(runtime_identity))):
+        if run_decisions.may_replay(verified, stage, policy, engine=engine, runtime=runtime_identity):
             records = self.checked_quality_records(verified, stage=stage, candidate=fingerprint(), refresh_legacy=True)
             if records and (not (integration and green) or any(r["gate"] == coverage.INTEGRATION_GATE for r in records)):
                 label = "characterisation" if characterisation else stage
@@ -503,16 +542,8 @@ class Verification:
             self.make_snapshot(work, edits)
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(edits)
-            before = read_manifest(work, source_names)[1]
             folders = options["build_directories"]
-            # A check may write there and a copy leaves it out, so nothing the task covers can live there.
-            require_sources_outside_build_folders(source_names, folders)
-            extra = set()
-
-            def check_snapshot():
-                changed, written = tree_changes(work, source_names | extra, before, folders)
-                require(not changed, "Quality command changed candidate files")
-                require(not written, "Quality command wrote files outside build outputs")
+            tree = build_workspace.CandidateTree(work, source_names, folders)
 
             if stage == TESTS_FIRST_STAGE:
                 task = {**self.task, "red_suite": suite, "red_file_new": True}
@@ -541,30 +572,7 @@ class Verification:
                     if not characterisation:
                         self.store_derived({})
                 elif generating:
-                    try:
-                        require(edits, "No writer changes to build a candidate from")
-                        for path in sorted(edits):
-                            owner = derived_owner(self.cfg, path)
-                            require(owner is None, f"{path} is written by derived {owner}; change its sources")
-                        manifest = self.data["baseline"]["manifest"]
-                        ran, found, left = self.quality.derive(work, evidence, original, manifest)
-                        generated = {path: text for path, (_, text) in found.items()}
-                        migration_evidence.require_registered_sql(self.root, options, manifest, edits=generated)
-                        require(not migrations.registered_scope(self.root, options, manifest, edits=generated),
-                                "Registered migrations must be writer changes")
-                        require(self.integration_coverage({**edits, **generated}, migration=migration) == integration,
-                                "Derived changes to integration coverage require explicit configuration")
-                        for path, (_, text) in found.items():
-                            # Store an independent file with the same mode that a commit would have.
-                            atomic_write(safe_path(work, path), text.encode(), mode=snapshot_mode(manifest, path))
-                        extra = set(found) | left
-                        openapi.verify(work, self.cfg, source_names | extra, set(edits) | set(found))
-                        before.update(read_manifest(work, extra)[1])
-                    except (VerrunError, OSError):
-                        self.store_derived({})
-                        self.state.save()
-                        raise
-                    self.store_derived(found)
+                    ran, found = self._derive_for_green(tree, evidence, original, edits, migration, integration)
                     key = checkpoint_key()
                     if native:
                         generated = self.quality.diff_checks(work, evidence, original, found, start=len(writer) + 1)
@@ -576,7 +584,7 @@ class Verification:
                     task = {**self.task, "red_tests": accepted} if accepted else self.task
                     contents = edits if characterisation else self.data["edits"]
                     results = self.quality.green(task, work, evidence, original, {} if native else contents, *made)
-                    check_snapshot()
+                    tree.verify()
                     return results
 
                 if made and not all(r["passed"] for r in made[0]):
@@ -584,7 +592,7 @@ class Verification:
                 else:
                     if native and not characterisation and accepted and self.quality.permit:
                         focused_stop = self.focused_green(work, directory, evidence)
-                        check_snapshot()
+                        tree.verify()
                     records = ([*made[0], focused_stop] if focused_stop
                                else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
             if characterisation:
@@ -592,41 +600,15 @@ class Verification:
                         "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
             # A failed focused precheck stops before the integration build can run.
             if integration and green and not focused_stop:
-                status, problem = coverage.task_evidence(integration, checks, records, evidence)
-                if status == "MISSING_EVIDENCE" and accepted:
-                    unit = integration_failure.known_unit_failure(
-                        self.task, options, accepted, integration, checks, records, self.quality.cases, evidence)
-                    if unit:
-                        status = integration_failure.UNIT_FAILURE
-                        problem = f"Regression in {unit}. A full passing build is still required"
-                records.append({"gate": coverage.INTEGRATION_GATE, "passed": status == "VERIFIED",
-                                "integration_status": status, "required_reports": sorted(integration.required.values()),
-                                **({"reason": problem} if problem else {})})
+                records.append(run_evidence.integration_record(
+                    integration, checks, records, evidence, task=self.task, options=options,
+                    accepted=accepted, cases=self.quality.cases))
             if green:
                 self.check_feature_tests(records, evidence)
             if stage in {TESTS_FIRST_STAGE, "red"}:
-                check_snapshot()
-            if stage == "green" and accepted and isinstance(self.quality, Quality) and all(r["passed"] for r in records):
-                negative = directory / "negative"
-                test_edits = self.negative_red_edits(edits)
-                self.make_snapshot(negative, test_edits)
-                negative_names = set(self.data["baseline"]["manifest"]) | set(test_edits)
-                negative_before = read_manifest(negative, negative_names)[1]
-                negative_evidence = evidence / "negative-red"
-                negative_evidence.mkdir()
-                task = {**self.task, "red_file_new": red_file_new(self.task, self.data["baseline"]["manifest"])}
-                control_quality = self.quality.subrun()
-                self.require_build(control_quality, "red")
-                control = control_quality.red(task, negative, negative_evidence)
-                require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in control),
-                        "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable during negative RED")
-                found = {json_sha(item) for record in control for item in record.get("red_tests", [])}
-                require(bool(control) and all(r["passed"] for r in control)
-                        and found == {json_sha(item) for item in accepted},
-                        "Negative RED control failed: approved tests no longer fail on baseline production code")
-                negative_changed, negative_written = tree_changes(negative, negative_names, negative_before, folders)
-                require(not negative_changed and not negative_written, "Negative RED control changed source files")
-                records[-1]["negative_red"] = {"accepted": len(found), "evidence": "negative-red", "records": control}
+                tree.verify()
+            if run_decisions.needs_negative_red(stage, accepted, records, engine=engine):
+                records[-1]["negative_red"] = self._negative_red(directory, evidence, edits, accepted)
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
             contents_for_display = edits if characterisation else self.data["edits"]
@@ -643,9 +625,7 @@ class Verification:
                 progress.say(f"  first failure: {first}")
         # Save unavailable optional checks for the live review only. They never qualify for replay.
         checkpoint = {"policy_hash": policy, "baseline_commit": self.data["baseline"]["commit"], "records": records}
-        if checkpoints.reusable(checkpoint, stage) or (
-                isinstance(self.quality, Quality) and stage == "green" and records
-                and all(item["passed"] is True for item in records)):
+        if run_decisions.keep_for_review(records, stage, engine=engine):
             checkpoint["evidence"] = checkpoints.evidence_manifest(self.state.directory, evidence)
             self.data.setdefault("quality_checkpoints", {})[key] = checkpoint
         self.state.save()
