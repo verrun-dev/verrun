@@ -3,15 +3,26 @@ import re
 
 
 TEST = re.compile(r"@(?:\w+\.)*(Test|RepeatedTest|ParameterizedTest)\b")
-NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'', re.S)
+NON_CODE = re.compile(r'`[^`\r\n]+`|//[^\n]*|/\*.*?\*/|""".*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'', re.S)
 ANNOTATION = re.compile(r"(@(?:\w+\.)*\w+)\s*\((?:[^()]|\([^()]*\))*\)")
 CLASS = re.compile(r"\bclass\s+(\w+)")
-METHOD = re.compile(r"\b(?:void|fun)\s+([A-Za-z_][\w$]*|`[\w ]+`)\s*\(")
+METHOD = re.compile(r"\b(?:void|fun)\s+([^`\s(){};]+|`\d+`)\s*\(")
 
 
 def declarations(text, owner, *, surefire):
     """Follow brace scopes only for the file class and explicit @Nested children."""
-    code = ANNOTATION.sub(r"\1 ", NON_CODE.sub(" ", text))
+    # Replace each quoted identifier with an index before interpreting braces,
+    # annotations and quotes in the surrounding code. Restore only actual names.
+    quoted = {}
+
+    def mask(match):
+        if not match[0].startswith("`"):
+            return " "
+        key = f"`{len(quoted)}`"
+        quoted[key] = match[0][1:-1]
+        return key
+
+    code = ANNOTATION.sub(r"\1 ", NON_CODE.sub(mask, text))
     stack = []
     found = set()
     start = 0
@@ -30,7 +41,7 @@ def declarations(text, owner, *, surefire):
                 continue
             # Gradle can emit only display strings or invocation labels.
             if surefire or (test[1] == "Test" and not re.search(r"@(?:\w+\.)*DisplayName\b", prefix)):
-                found.add((parent, method[1].strip("`")))
+                found.add((parent, quoted.get(method[1], method[1])))
         if token[0] == "}" and stack:
             stack.pop()
         if token[0] == "{":
@@ -56,13 +67,8 @@ def integration_test_owners(text, suite_name):
 
 
 def additions(before, after, owner, report):
-    """Yield exact owners, safe display labels and acceptable logical inventory names."""
+    """New test declarations whose owner and method should be present in the report."""
     surefire = "/surefire-reports/" in report or "/failsafe-reports/" in report
     old = declarations(before, owner, surefire=surefire)
     current = declarations(after, owner, surefire=surefire)
-    for declaring, name in sorted(current - old):
-        # MethodId keeps non-identifier backtick names verbatim, including Gradle's parentheses.
-        if re.fullmatch(r"[A-Za-z_][\w$]*", name):
-            yield declaring, name, (name,)
-        else:
-            yield declaring, "<backtick method>", (name, name + "()")
+    return sorted(current - old)

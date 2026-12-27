@@ -353,6 +353,110 @@ class PriceTest {
         self.extra["second"].append((OWNER, "missing()"))
         self.run_green(2)
 
+    def test_filtered_kotlin_method_must_have_its_own_report_even_with_punctuation(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        for name in ("not-run", "sone - 1", "sone + 1", "he said 'yes' {twice}"):
+            with self.subTest(name=name):
+                self.files({path: """package demo
+class PriceTest {
+    @Test fun visible() {}
+    @Tag("slow") @Test fun `%s`() {}
+}
+""" % name})
+                self.extra["second"] = [(OWNER, "visible"), (OWNER, "other + 1")]
+                self.reject("backtick method")
+        self.extra["second"].append((OWNER, name + "()"))
+        record = self.run_green(2)
+        self.assertEqual(self.run_green(2), record)
+
+    def test_unicode_java_method_requires_exact_identity_in_existing_file_even_on_replay(self):
+        from verrun.checkpoints import evidence_manifest
+        import json
+
+        self.order_methods()
+        self.flow.data["edits"][FIRST] = self.flow.data["edits"][FIRST].replace("rejectsInvalidOrder", "øvreGrense")
+        self.extra["second"].append((OWNER, "ovreGrense"))
+        self.reject("øvreGrense")
+        self.extra["second"].append((OWNER, "øvreGrense"))
+        record = self.run_green(2)
+        self.assertEqual(self.run_green(2), record)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        folder = self.flow.state.directory / record["evidence"]
+        proof = folder / class_evidence.PROOF
+        data = json.loads(proof.read_text())
+        data["methods-v1"].remove(class_evidence.method_key("CHECK-second", "payments", OWNER, "øvreGrense"))
+        proof.write_text(json.dumps(data))
+        checkpoint["evidence"] = evidence_manifest(self.flow.state.directory, folder)
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*øvreGrense"):
+            self.run_green(2)
+
+    def test_kotlin_reported_names_with_punctuation_are_not_conflated(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test fun `sone - 1`() {}
+    @Test fun `sone + 1`() {}
+    @Test fun `sone + 2`() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "sone - 1"), (OWNER, "sone + 2")]
+        self.reject("backtick method")
+        self.extra["second"].append((OWNER, "sone + 1"))
+        self.assertEqual(self.run_green(2)["baseline_inventory"]["new_test_methods"], 3)
+
+    def test_literal_kotlin_parameter_suffix_requires_exact_evidence_even_on_reuse(self):
+        from verrun.checkpoints import evidence_manifest
+        import json
+
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test fun visible() {}
+    @Test fun `øvreGrense(år)`() {}
+}
+"""})
+        for wrong in ("øvreGrense", "øvreGrense()", "øvreGrense(int)[1]", "øvreGrense(måned)"):
+            with self.subTest(wrong=wrong):
+                self.extra["second"] = [(OWNER, "visible"), (OWNER, wrong)]
+                self.reject("backtick method")
+        self.extra["second"] = [(OWNER, "visible"), (OWNER, "øvreGrense(år)")]
+        record = self.run_green(2)
+        self.assertEqual(self.run_green(2), record)
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        folder = self.flow.state.directory / record["evidence"]
+        proof = folder / class_evidence.PROOF
+        data = json.loads(proof.read_text())
+        self.assertNotIn("øvreGrense", json.dumps(data, ensure_ascii=False))
+        del data["spellings-v1"]
+        proof.write_text(json.dumps(data))
+        checkpoint["evidence"] = evidence_manifest(self.flow.state.directory, folder)
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*backtick method"):
+            self.run_green(2)
+
+    def test_kotlin_literal_and_parameterized_method_cannot_share_a_logical_proof(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @ParameterizedTest fun value(n: Int) {}
+    @Test fun `value(int)`() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "value(int)")]
+        self.reject("backtick method")
+
+    def test_literal_kotlin_parentheses_and_a_runner_suffix_cannot_reuse_one_method_proof(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test fun `sone + 1`() {}
+    @Test fun `sone + 1()`() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "sone + 1()")]
+        self.reject("backtick method")
+        self.extra["second"].append((OWNER, "sone + 1()()"))
+        self.assertEqual(self.run_green(2)["baseline_inventory"]["new_test_methods"], 2)
+
     def test_approved_jvm_update_only_requires_no_new_method(self):
         self.order_methods()
         del self.flow.data["edits"][FIRST]

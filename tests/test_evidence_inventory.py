@@ -35,6 +35,11 @@ class InventoryTest(unittest.TestCase):
         current["new"] = inventory(cases("added[1]", "added[2]", classname="shop.CalcTest$Nested"))
         self.assertEqual(new_test_methods(task, baseline, current), 1)
 
+    def test_unicode_identifiers_share_invocations_but_display_names_stay_exact(self):
+        methods = inventory(cases("øvreGrense(int)[1]", "øvreGrense(int)[2]", "$base()", "sone + 1()"))
+        self.assertEqual({identity.method: n for identity, n in methods.items()},
+                         {"øvreGrense": 2, "$base": 1, "sone + 1()": 1})
+
     def test_one_removed_method_is_not_hidden_by_new_tests(self):
         previous = inventory(cases("first", "second"))
         current = inventory(cases("first", "new"))

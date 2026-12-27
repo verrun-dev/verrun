@@ -28,6 +28,7 @@ Nothing but the report is written in the project. A package that chooses its own
 not split: its folder runs in one process, and the run says so.
 """
 import argparse
+import inspect
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 import os
@@ -89,6 +90,42 @@ def origin(test, home):
     return f"{shown}::{kind.__qualname__}.{method}"
 
 
+class UnexecutedTest(RuntimeError):
+    """The standard test runner returned without executing a test body."""
+
+
+def unexecuted_test(test):
+    """Check only standard dispatch. A custom runner can await or consume the test itself."""
+    if not isinstance(test, unittest.TestCase):
+        return None
+    # A custom run() may dispatch the body on its own. A wrapper calling
+    # super().run(result) still has unittest's active outcome at addSuccess.
+    if type(test).run is not unittest.TestCase.run and getattr(test, "_outcome", None) is None:
+        return None
+    for name, hook in ((test._testMethodName, "_callTestMethod"), ("setUp", "_callSetUp"),
+                       ("tearDown", "_callTearDown")):
+        # Don't invoke descriptors again or look through a synchronous async adapter.
+        method = inspect.getattr_static(test, name, None)
+        if isinstance(method, (staticmethod, classmethod)):
+            method = method.__func__
+        coroutine = inspect.iscoroutinefunction(method)
+        if not (coroutine or inspect.isgeneratorfunction(method) or inspect.isasyncgenfunction(method)):
+            continue
+        dispatch = inspect.getattr_static(test, hook, None)
+        if dispatch is not getattr(unittest.TestCase, hook):
+            if dispatch is not getattr(unittest.IsolatedAsyncioTestCase, hook):
+                continue  # custom dispatch can await or consume this method
+            if coroutine and hook == "_callTestMethod":
+                continue  # isolated dispatch awaits the test but not setUp or tearDown
+        if not coroutine:
+            return UnexecutedTest(f"unittest does not iterate {name}. Replace yield with assertions or subTest")
+        if hook == "_callTestMethod":
+            return UnexecutedTest("An async test needs unittest.IsolatedAsyncioTestCase to await its body")
+        return UnexecutedTest(f"unittest calls {name} synchronously. Use async{name[0].upper() + name[1:]} "
+                              "on unittest.IsolatedAsyncioTestCase")
+    return None
+
+
 class Recorder(unittest.TestResult):
     def __init__(self):
         super().__init__()
@@ -117,6 +154,9 @@ class Recorder(unittest.TestResult):
         self.cases.append(case)
 
     def addSuccess(self, test):
+        if error := unexecuted_test(test):
+            self.addError(test, (type(error), error, None))
+            return
         super().addSuccess(test)
         self.record(test, "passed")
 

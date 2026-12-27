@@ -80,19 +80,31 @@ def confirmed(required, baseline, candidate):
     original = {method for group in baseline.values() for method in group}
     wanted = {item.identity for item in required}
     jvm = {item.identity for item in required if item.path.endswith((".java", ".kt"))}
-    matches, methods = {}, set()
+    matches, methods, spellings = {}, set(), set()
     for group in sorted({item.group for item in required}):
-        for method, count in candidate.get(group, {}).items():
+        inventory = candidate.get(group, {})
+        exact = getattr(inventory, "spellings", {})
+        for method, count in inventory.items():
             if count > 0 and method not in original:
                 key = group, method.module, method.owner.split("$", 1)[0]
                 if key in wanted and key not in matches:
                     matches[key] = json_sha([method.module, method.owner, method.method])
                 if key in jvm:
                     methods.add(method_key(group, method.module, method.owner, method.method))
+                    for spelling in exact.get(method, ()):
+                        spellings.add(method_key(group, method.module, method.owner, spelling))
     proof = {json_sha(item): matches[item.identity] for item in required if item.identity in matches}
     if methods:
         proof["methods-v1"] = sorted(methods)
+    if spellings:
+        proof["spellings-v1"] = sorted(spellings)
     return proof
+
+
+def saved_hashes(proof, key):
+    saved = proof.get(key)
+    valid = isinstance(saved, list) and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in saved)
+    return set(saved) if valid else set()
 
 
 def record(evidence, required, baseline, candidate):
@@ -117,19 +129,32 @@ def verify(evidence, required, edits, *, options, sources):
 
     if not sources or options.get("red", {}).get("report_identity", "default") != "default":
         return
+    from .evidence.inventory import IDENTIFIER, logical_name
     from .technologies._jvm_methods import additions as method_additions
 
     patterns = {report_key(check["name"], label): pattern for check in options["checks"]
                 if check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
                 for label, pattern in check.get("reports", {}).items()}
-    saved = proof.get("methods-v1")
-    valid = isinstance(saved, list) and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in saved)
-    hashes = set(saved) if valid else set()
+    hashes = saved_hashes(proof, "methods-v1")
+    spellings = saved_hashes(proof, "spellings-v1")
     for item in sorted(required):
         if item.path not in sources or item.group not in patterns:
             continue
         before, after = sources[item.path]
-        for owner, label, names in method_additions(before, after, item.owner, patterns[item.group]):
-            require(any(method_key(item.group, item.module, owner, n) in hashes for n in names),
+        for owner, name in method_additions(before, after, item.owner, patterns[item.group]):
+            label, names = (name, (name,)) if IDENTIFIER.fullmatch(name) else ("<backtick method>", (name, name + "()"))
+            # A quoted literal may look like a parameter suffix. Its full spelling
+            # must then be present AND the logical method can still only be used once.
+            match = None
+            for spelling in names:
+                logical = logical_name(spelling)
+                if logical != spelling and method_key(item.group, item.module, owner, spelling) not in spellings:
+                    continue
+                key = method_key(item.group, item.module, owner, logical)
+                if key in hashes:
+                    match = key
+                    break
+            require(match is not None,
                     f"MISSING_EVIDENCE: GREEN did not confirm the new test method {owner}.{label} "
                     f"in module {item.module or '<root>'}, report group {item.group} ({item.path}).")
+            hashes.remove(match)

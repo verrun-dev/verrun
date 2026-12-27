@@ -70,6 +70,146 @@ class RunnerTest(Project):
         self.assertEqual((result.returncode, counts, failures),
                          (0, {"tests": 1, "failures": 0, "errors": 0, "skipped": 0}, []))
 
+    def test_unexecuted_coroutines_and_generators_are_errors_even_among_passing_tests(self):
+        self.write_tests(HEAD + KEPT + body("""
+            async def test_async(self):
+                self.fail("not reached")
+
+            def test_generator(self):
+                self.fail("not reached")
+                yield 1
+
+            async def test_async_generator(self):
+                yield 1
+
+            @unittest.skip("skip keeps its meaning")
+            async def test_skip(self):
+                self.fail("skipped")
+        """) + """
+class Isolated(unittest.IsolatedAsyncioTestCase):
+    def test_still_a_generator(self):
+        yield 2
+""")
+        for args in (("tests/test_calc.py",), ("--discover", "tests", "--jobs", "2")):
+            with self.subTest(args=args):
+                result, (counts, failures) = self.run_runner(*args)
+                self.assertEqual((result.returncode, counts),
+                                 (1, {"tests": 6, "failures": 0, "errors": 4, "skipped": 1}))
+                self.assertEqual({item["type"] for item in failures}, {"UnexecutedTest"})
+                messages = {item["test"]: item["message"] for item in failures}
+                self.assertIn("IsolatedAsyncioTestCase", messages.pop("CalcTest.test_async"))
+                self.assertTrue(all("yield" in message for message in messages.values()))
+
+    def test_delegating_run_cannot_hide_unawaited_tests_or_fixtures(self):
+        self.write_tests(HEAD + """
+    def run(self, result=None):
+        return super().run(result)
+
+    async def test_never_awaited(self):
+        self.fail("not reached")
+
+class Setup(unittest.TestCase):
+    async def setUp(self):
+        self.fail("not reached")
+
+    def test_setup(self):
+        pass
+
+class Teardown(unittest.TestCase):
+    async def tearDown(self):
+        self.fail("not reached")
+
+    def test_teardown(self):
+        pass
+
+class BadIsolated(unittest.IsolatedAsyncioTestCase):
+    async def setUp(self):
+        self.fail("not reached")
+
+    async def test_isolated(self):
+        pass
+""")
+        result, (counts, failures) = self.run_runner("tests/test_calc.py")
+        self.assertEqual((result.returncode, counts),
+                         (1, {"tests": 4, "failures": 0, "errors": 4, "skipped": 0}))
+        messages = {item["test"]: item["message"] for item in failures}
+        self.assertIn("IsolatedAsyncioTestCase", messages["CalcTest.test_never_awaited"])
+        self.assertIn("asyncSetUp", messages["Setup.test_setup"])
+        self.assertIn("asyncTearDown", messages["Teardown.test_teardown"])
+        self.assertIn("asyncSetUp", messages["BadIsolated.test_isolated"])
+
+    def test_custom_run_and_fixture_dispatch_that_await_work_are_valid(self):
+        self.write_tests("""import asyncio
+import unittest
+
+class CustomRun(unittest.TestCase):
+    def run(self, result=None):
+        result.startTest(self)
+        asyncio.run(self.test_custom())
+        result.addSuccess(self)
+        result.stopTest(self)
+        return result
+
+    async def test_custom(self):
+        await asyncio.sleep(0)
+
+class CustomSetup(unittest.TestCase):
+    def _callSetUp(self):
+        asyncio.run(self.setUp())
+
+    async def setUp(self):
+        self.ready = True
+
+    def test_setup(self):
+        self.assertTrue(self.ready)
+
+class Isolated(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.ready = True
+
+    async def test_setup(self):
+        self.assertTrue(self.ready)
+""")
+        result, (counts, failures) = self.run_runner("tests/test_calc.py")
+        self.assertEqual((result.returncode, counts, failures),
+                         (0, {"tests": 3, "failures": 0, "errors": 0, "skipped": 0}, []))
+
+    def test_async_dispatch_and_wrappers_that_run_the_body_keep_their_verdicts(self):
+        self.write_tests("""import asyncio
+import functools
+import unittest
+
+class Isolated(unittest.IsolatedAsyncioTestCase):
+    async def test_ok(self):
+        await asyncio.sleep(0)
+
+    async def test_fails(self):
+        self.fail("body ran")
+
+class Custom(unittest.TestCase):
+    def _callTestMethod(self, method):
+        asyncio.run(method())
+
+    async def test_awaited(self):
+        await asyncio.sleep(0)
+
+def run_async(function):
+    @functools.wraps(function)
+    def run(case):
+        asyncio.run(function(case))
+    return run
+
+class Adapted(unittest.TestCase):
+    @run_async
+    async def test_awaited(self):
+        await asyncio.sleep(0)
+""")
+        result, (counts, failures) = self.run_runner("tests/test_calc.py")
+        self.assertEqual((result.returncode, counts),
+                         (1, {"tests": 4, "failures": 1, "errors": 0, "skipped": 0}))
+        self.assertEqual([(item["test"], item["message"]) for item in failures],
+                         [("Isolated.test_fails", "body ran")])
+
     def test_an_assertion_is_a_failure_and_an_exception_is_an_error_each_with_its_test_and_message(self):
         self.write_tests(HEAD + KEPT + REGRESSION + body('''
             def test_explodes(self):

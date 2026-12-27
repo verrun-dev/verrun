@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Require matching test evidence for JVM methods with Unicode names and Kotlin backticks, including when reusing a verified build.
+- Reject unexecuted async and generator tests in the bundled unittest runner. Open tasks on the previous engine need fresh approval.
+- Recognize blank Maven log headers when routing a test compilation error and flag missing or removed .mvn/maven.config during setup and review.
+- Coordinate .NET builds that share a writable dependency cache to avoid intermittent restore failures.
+- Allow an explicitly provisioned offline JDK and Maven repository in isolated queues and check dependencies before model calls.
+- Suggest file groups when a scope needs splitting. Creating and approving the tasks remains an owner decision.
+
 - Keep the last consistent checkpoint if an automatic local rebuild is interrupted, including while announcing the rebuild. Interrupted model calls still require human confirmation.
 
 - Keep queue ordering and readiness separate from disk reads. A saved baseline that cannot be checked now blocks the preview with `source_prerequisite_unverified`.

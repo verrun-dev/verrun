@@ -7,6 +7,10 @@ import re
 from . import CaseId, SuiteEvidence
 
 
+IDENTIFIER = re.compile(r"(?!\d)[\w$]+")
+_METHOD = re.compile(rf"({IDENTIFIER.pattern})(?:\([^)]*\))?(?:\[.*\])?")
+
+
 @dataclass(frozen=True, order=True, slots=True)
 class MethodId:
     module: str
@@ -27,23 +31,42 @@ class InventoryDifference:
     reduced: tuple[Reduction, ...]
 
 
+def logical_name(name: str) -> str:
+    # Only strip parameter suffixes from identifier-shaped names.
+    match = _METHOD.fullmatch(name)
+    return match[1] if match else name
+
+
 def method_id(case: CaseId) -> MethodId:
     # unittest provides an origin independent of subTest's argument and outcome.
     if case.origin:
         file, separator, method = case.origin.partition("::")
         if separator and file and method:
             return MethodId(case.module, file, method)
-    # Only strip parameter suffixes from an identifier-shaped method. Unknown
-    # display names remain exact identities rather than silently merging them.
-    match = re.fullmatch(r"([A-Za-z_][\w$]*)(?:\([^)]*\))?(?:\[.*\])?", case.name)
     owner = case.classname or case.suite
     if case.suite.startswith("@["):
         owner = json.dumps([case.suite, owner], ensure_ascii=False)
-    return MethodId(case.module, owner, match[1] if match else case.name)
+    return MethodId(case.module, owner, logical_name(case.name))
 
 
-def inventory(suites: tuple[SuiteEvidence, ...]) -> Counter[MethodId]:
-    return Counter(method_id(case.identity) for suite in suites for case in suite.cases)
+class Inventory(Counter[MethodId]):
+    """Count logical methods. Keep exact suffixes only for fresh declaration evidence."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.spellings: dict[MethodId, set[str]] = {}
+
+
+def inventory(suites: tuple[SuiteEvidence, ...]) -> Inventory:
+    result = Inventory()
+    for suite in suites:
+        for case in suite.cases:
+            identity = case.identity
+            method = method_id(identity)
+            result[method] += 1
+            if not identity.origin and method.method != identity.name:
+                result.spellings.setdefault(method, set()).add(identity.name)
+    return result
 
 
 def compare(baseline: Counter[MethodId], candidate: Counter[MethodId]) -> InventoryDifference:
