@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the first refusal as correction context when a call limit pauses refinement. The same two-attempt limit still applies.
+
 - Explain known automatic stops before requesting build access and show how to request a fresh refinement when the saved answer lacks a title.
 
 - Require matching test evidence for JVM methods with Unicode names and Kotlin backticks, including when reusing a verified build.

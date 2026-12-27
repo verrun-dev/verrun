@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -173,6 +174,112 @@ class TitleRetryTest(unittest.TestCase):
         self.assertEqual(self.refines(), 1, "no call starts past the limit")
         self.assertNotIn("refine_refusals", flow.data)
         self.assertNotEqual(flow.data["stage"], "REFINED")
+
+    def paused(self, answer="long"):
+        flow = self.flow(answer)
+        if answer == "empty":
+            self.providers.detail["implementation_files"] = []
+        flow.call_limit = 1
+        error, _ = self.refine(flow)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual(flow.calls_made(), 1)
+        self.assertEqual(self.saved_results(flow), [])
+        flow.state.move("PAUSED", str(error))
+        return flow.task["id"]
+
+    def resumed(self, key, *answers, limit=2):
+        flow = self.flow(*answers, key=key)
+        flow.state.move("REFINING", "Explicit resume")
+        flow.call_limit = limit
+        return flow
+
+    def test_limit_pause_keeps_the_correction_and_draft_but_never_accepts_the_refusal(self):
+        key = self.paused()
+        paused = self.resumed(key, limit=1)
+        error, _ = self.refine(paused)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual(self.refines(), 0)
+        paused.state.move("PAUSED", str(error))
+        resumed = self.resumed(key, "valid")
+        error, _ = self.refine(resumed)
+        self.assertIsNone(error)
+        self.assertEqual(resumed.calls_made(), 2)
+        retry, = self.providers.refine_prompts
+        self.assertIn("Previous specification refused", retry)
+        self.assertIn(TITLE_ERROR, retry)
+        self.assertIn(DRAFT_MARKER, retry)
+        self.assertEqual(resumed.data["refinement"]["title"], VALID)
+        self.assertEqual([r["refinement"]["title"] for r in self.saved_results(resumed)], [VALID])
+
+    def test_a_second_refusal_after_the_pause_exhausts_the_one_retry(self):
+        key = self.paused("joined")
+        resumed = self.resumed(key, "long", "valid", limit=3)
+        error, _ = self.refine(resumed)
+        self.assertIsInstance(error, Blocked)
+        self.assertEqual(resumed.data["refine_refusals"], [MISSING_FIRST, TITLE_ERROR])
+        self.assertEqual(resumed.calls_made(), 2)
+        self.assertEqual(self.saved_results(resumed), [])
+        resumed.state.move("BLOCKED", str(error))
+        again = self.resumed(key, "valid", limit=3)
+        error, _ = self.refine(again)
+        self.assertIsNone(error)
+        self.assertNotIn("Previous specification refused", self.providers.refine_prompts[0])
+
+    def test_empty_scope_is_corrected_after_the_limit_pause(self):
+        resumed = self.resumed(self.paused("empty"), "valid")
+        error, _ = self.refine(resumed)
+        self.assertIsNone(error)
+        retry, = self.providers.refine_prompts
+        self.assertIn("A ready specification requires concrete implementation scope", retry)
+        self.assertEqual(resumed.calls_made(), 2)
+
+    def test_first_refusal_is_out_of_the_cache_before_the_second_call_starts(self):
+        flow = self.flow("long", "valid")
+        invoke = self.providers.invoke
+
+        def checked(*args, **kwargs):
+            if self.refines():
+                self.assertEqual(self.saved_results(flow), [])
+            return invoke(*args, **kwargs)
+
+        with patch.object(self.providers, "invoke", side_effect=checked):
+            error, _ = self.refine(flow)
+        self.assertIsNone(error)
+        self.assertEqual(self.refines(), 2)
+
+    def assert_fresh(self, resumed):
+        error, _ = self.refine(resumed)
+        self.assertIsNone(error)
+        first, = self.providers.refine_prompts
+        self.assertNotIn("Previous specification refused", first)
+        self.assertNotIn(DRAFT_MARKER, first)
+
+    def test_retry_agent_starts_fresh_after_the_pause(self):
+        resumed = self.resumed(self.paused(), "valid")
+        self.providers.retry_agent = True
+        self.assert_fresh(resumed)
+
+    def test_a_different_model_starts_fresh_after_the_pause(self):
+        resumed = self.resumed(self.paused(), "valid")
+        model = {**resumed.model_for("refiner"), "model": "another-refiner"}
+        with patch.object(resumed, "model_for", return_value=model):
+            self.assert_fresh(resumed)
+
+    def test_a_changed_prompt_starts_fresh_after_the_pause(self):
+        resumed = self.resumed(self.paused(), "valid")
+        with patch.object(resumed, "refine_wording", return_value=resumed.refine_wording() + "\nNew instruction"):
+            self.assert_fresh(resumed)
+
+    def test_paused_correction_cannot_restart_a_call_with_an_unknown_outcome(self):
+        resumed = self.resumed(self.paused(), "valid", limit=3)
+        run = resumed.state.directory / "refine-refiner-crash"
+        run.mkdir()
+        (run / "result.json").write_text('{"stage":"refine", "unfinished":true}')
+        error, _ = self.refine(resumed)
+        self.assertIn("unknown outcome", str(error))
+        self.assertEqual(self.refines(), 0)
+        self.assertEqual(resumed.calls_made(), 2)
+        self.assertNotIn("clarified_unfinished", resumed.data)
 
     def test_a_resume_after_two_title_refusals_asks_again_and_reuses_no_refused_answer(self):
         flow = self.flow("long", "long")

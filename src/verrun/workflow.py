@@ -71,6 +71,21 @@ def refinement_checkpoint(artifact, detail, requested):
     return pending
 
 
+@contextmanager
+def refinement_attempt(previous):
+    """Keep a first refusal outside the result cache until its one correction can run."""
+    if previous is not None and previous.is_file():
+        previous = previous.replace(previous.with_suffix(".refused"))
+    try:
+        yield
+    except LimitReached:
+        previous = None  # no correction started, even if this is another pause at the same limit
+        raise
+    finally:
+        if previous is not None:
+            previous.unlink(missing_ok=True)
+
+
 def refused_title_length(item, saved):
     """The length of the title that was refused, as clean_title judged it (without surrounding space and a final
     period). It is read from the raw answer: the answer in hand, or else the deliverable saved before it was judged."""
@@ -619,7 +634,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             item = content = None
             try:
                 # invoke judges the specification too (check_delivery), so its refusal is caught here as well.
-                item = self.invoke("refine", "refiner", context=context, provider=provider)
+                with refinement_attempt(self.last_deliverable if refused else None):
+                    item = self.invoke("refine", "refiner", context=context, provider=provider)
                 require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
                 content = self.read_artifact(item["artifact"])
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
@@ -632,11 +648,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 length = refused_title_length(item, self.last_deliverable) if titled else None
                 # Read before the refused deliverable is deleted: the new call must see the draft it keeps.
                 draft = refused_specification(item, content, self.last_deliverable) if titled else None
-                # A refused answer is never reused: a resume must ask the refiner again.
-                if self.last_deliverable is not None:
-                    self.last_deliverable.unlink(missing_ok=True)
                 refused.append(str(error))
                 if len(refused) == 2:
+                    if self.last_deliverable is not None:
+                        self.last_deliverable.unlink(missing_ok=True)
                     self.data["refine_refusals"] = refused
                     self.state.save()
                     raise Blocked(f"The refiner was asked twice and both specifications were refused. "
@@ -848,14 +863,25 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         lessons_used = {}
         prompt, schema_definition, cached, reuse = self.saved_call(
             stage, role, model, binding, allowed, context, lessons_used=lessons_used)
+        # The exact same task, source, model, prompt and schema can recover a paused correction.
+        # Revalidate the refusal as usual to reconstruct its reason. It can never become a result.
+        correction = False
+        if stage == "refine" and not reuse and cached is not None:
+            refused = safe_path(self.state.directory, f"deliverables/{cached.stem}.refused")
+            if getattr(self.providers, "retry_agent", False):
+                refused.unlink(missing_ok=True)
+            elif refused.is_file():
+                cached, correction = refused, True
         self.last_deliverable = cached
-        if reuse:
+        if reuse or correction:
             saved = json.loads(cached.read_text())
             require(saved["digest"] == json_sha(saved["result"]), "Cached deliverable digest differs")
             payload = saved["result"]
             artifact = saved["artifact"]
             report = self.read_artifact(artifact)
-            return self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=True, role=role)
+            item = self.check_delivery(payload, report, binding, stage, allowed, artifact, cached=reuse, role=role)
+            require(not correction, "Saved refusal no longer applies. Use --retry-agent for a new refinement")
+            return item
         if self.progress_tests() and stage in {"tests", "correct"}:
             # A resume can lower the limit after the batch was reserved.
             mixed = stage == "tests" and bool(self.data.get(PENDING_IMPLEMENTATION))
