@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from ..build_execution import BuildPermit, IsolatedExecution, setup_digest
 from ..cli import cli
+from ..scope_advice import SCOPE_REVIEW_FILES as SCOPE_LIMIT_FILES
 from ..commands import (DEFAULT_BUDGET, FAST_CALLS, FAST_EXTENDED, LARGE_SCOPE, STANDARD_CALLS,
                         STANDARD_EXTENDED)
 from ..core import Blocked, require
@@ -15,7 +16,6 @@ from .. import budget_hint, progress, readiness
 from . import approval_rules
 from .approval_rules import PERSON_RISKS, calls_ahead
 
-SCOPE_LIMIT_FILES = 15
 SUBSCRIPTION_REASON = ("This project has no saved confirmation that your subscriptions may be used, with paid "
                        "overages and additional API spending disabled.")
 

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from . import module_red, openapi
+from . import module_red, openapi, scope_advice
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
@@ -185,6 +185,33 @@ def unplanned_refusal(cfg, task, detail):
             f"low risk only, and {risk_source(task, detail)}.{onward}")
 
 
+class OversizedScope(Blocked):
+    """The proposed file lists cannot be approved together."""
+
+
+def scope_suggestion(root, cfg, detail):
+    """Show all proposed writer names or none. Never echo an unsafe path from a rejected answer."""
+    hidden = ("File list withheld. Check the requested paths and divide the work into independently "
+              "testable tasks for separate approval")
+    implementation = detail.get("implementation_files", [])
+    tests = detail.get("test_files", [])
+    if (not isinstance(implementation, list) or not isinstance(tests, list)
+            or len(implementation) + len(tests) > 64 or not cfg.get("file_rules") or not cfg.get("workspace")):
+        return hidden
+    paths = implementation + tests
+    if (not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
+                and not INVISIBLE.search(p) and redact(p) == p for p in paths)
+            or len(set(paths)) != len(paths) or sum(map(len, paths)) > 4096):
+        return hidden
+    try:
+        # Only check proposed writer paths. Do not read or interpret unapproved test updates or context paths.
+        validate_scope(root, cfg, dict(paths=[], implementation_files=implementation, test_files=tests,
+                                       verification="green"))
+    except (Blocked, OSError, ValueError):
+        return hidden
+    return scope_advice.suggestion(implementation, tests)
+
+
 def validate_refinement(root, cfg, task, detail, spec):
     require(isinstance(detail, dict), "Invalid refinement metadata")
     title = clean_title(detail.get("title"))
@@ -211,10 +238,17 @@ def validate_refinement(root, cfg, task, detail, spec):
     # A change of existing test lines needs them too: they judge whether the new lines still check what stays.
     require(risk == "low" and not updates or cfg["pipelines"][pipeline].get("plan", True),
             unplanned_refusal(cfg, task, detail))
+    limit = scope_advice.FILE_LIST_LIMIT
+    excess = [f"{key} has {len(detail[key])}" for key in ("implementation_files", "test_files")
+              if isinstance(detail[key], list) and len(detail[key]) > limit]
+    if excess:
+        raise OversizedScope(f"{scope_advice.OVER_LIMIT}. {', '.join(excess)}. Maximum {limit} files per list.\n"
+                             + scope_suggestion(root, cfg, detail))
     for key in ("paths", "test_files", "implementation_files", "findings"):
         values = detail[key]
-        require(isinstance(values, list) and len(values) <= 16 and len(set(values)) == len(values)
-                and all(isinstance(v, str) and v and len(v) <= 500 for v in values), f"Invalid refinement {key}")
+        require(isinstance(values, list) and len(values) <= limit
+                and all(isinstance(v, str) and v and len(v) <= 500 for v in values)
+                and len(set(values)) == len(values), f"Invalid refinement {key}")
     # A file to read may be named by a detour through a folder (a/b/../c/X.kt): that names one file inside the
     # repository, so it is read under its plain name. Every check below sees the plain name, a path that
     # leaves the repository stays refused, and files to write are never rewritten: those must be exact.
@@ -236,7 +270,7 @@ def validate_refinement(root, cfg, task, detail, spec):
     require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
     if (detail["outcome"] == "ready" and any(production(cfg, p) for p in prod)
             and CHANGELOG not in prod
-            and len(prod) < 16 and selected(cfg, CHANGELOG) and cfg["file_rules"].writable_documentation(CHANGELOG)
+            and len(prod) < limit and selected(cfg, CHANGELOG) and cfg["file_rules"].writable_documentation(CHANGELOG)
             and safe_path(root, CHANGELOG).is_file()):
         # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
         # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of

@@ -9,7 +9,7 @@ reporting, suggestion or workflow modules. `metrics.py` re-exports every name he
 STATIC_STOPS = (
     ("refinement_format", ("Invalid refinement title:", "Refined specification is missing required sections (")),
     ("refinement_scope", ("A ready specification requires concrete implementation scope",
-                          "Test and production scope must be separate")),
+                          "Test and production scope must be separate", "Scope exceeds the file limit.")),
     ("writer_no_changes", ("The writer proposed no file changes;",
                            "The implementation writer changed nothing and its report names ")),
     ("review_evidence", ("Independent review requires more evidence", "Final review requires more evidence",

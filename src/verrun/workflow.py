@@ -19,6 +19,7 @@ from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import scope_requests
+from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
@@ -26,8 +27,9 @@ from .finding_routing import (edits_route, edits_test_writer, findings_summary, 
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
-from .intake import (CHANGELOG, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT, apply_edit_contract,
-                     discovery, plan_reason, planned_instead, production, PLAN_FILES, validate_plan_files, validate_refinement)
+from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
+                     apply_edit_contract, discovery, plan_reason, planned_instead, production, PLAN_FILES,
+                     scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
 from .core import derived_owner
@@ -128,9 +130,6 @@ def clean_native_log(path):
 
 
 AGENTS_READ = 64 * 1024  # bytes of it that are read at all: far above the limit, and a bound on the search
-# Writable files in one scope above which the engine advises a split and an automatic run leaves the scope
-# approval to a person. Documents count too: the changelog the engine adds itself, a README, a guide.
-SCOPE_REVIEW_FILES = 15
 
 
 def runtime_labels(record, build_tool=False):
@@ -420,7 +419,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if count > SCOPE_REVIEW_FILES:
             size = (f"Large scope · {count} files. Consider splitting the task before approving more than "
                     f"{SCOPE_REVIEW_FILES} files")
-            return f"{size}. {warning}" if warning else size
+            signal = f"{size}. {warning}" if warning else size
+            return signal + ".\n" + scope_suggestion(self.root, self.cfg, self.task)
         return warning
 
     def configure_scope(self, detail):
@@ -1085,7 +1085,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if stage == "refine":
             try:
                 validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
-            except RefusedTestUpdate as error:
+            except (RefusedTestUpdate, OversizedScope) as error:
                 raise Blocked(f"{error}. A resume replays this saved answer: add --retry-agent to ask again") from None
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.

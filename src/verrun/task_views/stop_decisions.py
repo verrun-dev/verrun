@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 import shlex
 
 from ..kernel import INTERRUPTED
+from ..scope_advice import OVER_LIMIT
 from ..stop_notes import exhausted, stop_reason
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
@@ -132,7 +133,8 @@ def asks_again(note, task_id, before, after):
 def replayed_answer(stop):
     """Which saved answer a plain resume would only replay, read from the engine's own stop note, or None.
 
-    "refinement": a refused change of existing test lines. "writer": a writer that proposed no change, and
+    "refinement": a refused change of existing test lines. "oversized_scope": the owner should split the task.
+    "writer": a writer that proposed no change, and
     "writer_or_recheck" where the note also offers to build the same candidate again. "approved_lines": the
     writer calls lines approved with the scope wrong. "refused_again": a refused proposal was sent again.
     The stop is recognised by its exact wording and stage. A command in the note is checked, never used.
@@ -142,7 +144,9 @@ def replayed_answer(stop):
         return None
     reason = stop.reason or ""
     if stage == "REFINING":
-        return "refinement" if reason.endswith(". " + REPLAYS) else None
+        if not reason.endswith(". " + REPLAYS):
+            return None
+        return "oversized_scope" if reason.startswith(OVER_LIMIT + ". ") else "refinement"
     if stop_reason({"note": reason}) == "writer_no_changes" and REPLAYS in reason:
         return "writer_or_recheck" if stage == "IMPLEMENTATION" and RECHECK in reason else "writer"
     if (stage == "IMPLEMENTATION" and reason.startswith(WRONG_LINES) and reason.endswith(WRONG_LINES_END)
@@ -374,6 +378,8 @@ def continuation_decision(
     # Recognised replayed-answer stops: at most one retry per stage/candidate.
     if step == "fresh_answer":
         kind = replayed_answer(stop)
+        if kind == "oversized_scope":
+            return decide("owner_required", None, "scope_split_requires_owner")
         if kind == "approved_lines":
             return decide("owner_required", None, "approved_lines_conflict")
         if kind == "writer_or_recheck" and calls_needed == 0 and stage_retries_used == 0:

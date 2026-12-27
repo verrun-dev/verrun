@@ -20,6 +20,8 @@ NO_NEW_CORRECTION = "Going on from the checkpoint or a higher --max-calls gives 
 WORKING_STEP_TEXT = "Verrun is working. Refresh this view to follow the running task."
 
 FRESH_ANSWER = {
+    "oversized_scope": ("Review the split and register smaller tasks for separate approval. To retry the same "
+                        "request instead, ask for a fresh refinement with a new model call."),
     "refinement": ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
                    "refinement with a new model call."),
     "writer": "Read the writer's report, then request a fresh answer with a new model call.",

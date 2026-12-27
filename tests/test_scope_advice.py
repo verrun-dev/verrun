@@ -1,0 +1,142 @@
+"""Size advice is a read-only result, including when the provider's answer is replayed."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun import intake, scope_advice, stop_notes, views
+from verrun.cli_commands import task_stops
+from verrun.core import Blocked, State, load_config
+from verrun.providers import AgentResult, ProcessResult
+from verrun.task_views import stop_decisions
+from verrun.workflow import Workflow
+
+
+class Refiner:
+    retry_agent = False
+    calls = 0
+
+    def __init__(self, detail):
+        self.detail = detail
+
+    def invoke(self, role, model, prompt, cwd, schema):
+        self.calls += 1
+        report = "# F001\n" + "".join(f"## {name}\nExample.\n" for name in intake.HEADINGS)
+        result = dict(verdict="DELIVERED", report=report, changes=[], refinement=self.detail)
+        return AgentResult(ProcessResult(["fake"], 0, 1, json.dumps(result), ""), result, model["model"], {}, "fake")
+
+
+class ScopeAdviceTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "calc"
+        shutil.copytree(Path(__file__).parent / "fixtures/python-project", self.root,
+                        ignore=shutil.ignore_patterns("local", "build", "__pycache__"))
+        self.cfg = load_config(self.root / ".verrun/verrun.toml")
+        self.prod = [f"src/zone{i}.py" for i in range(20)]
+        self.tests = [f"tests/test_zone{i}.py" for i in range(17)]
+        self.detail = dict(title="Refactor prices", risk="normal", outcome="ready", pipeline="standard",
+                           verification="green", red_suite=None, paths=[], findings=[],
+                           implementation_files=self.prod, test_files=[])
+        self.spec = "# F001\n" + "".join(f"## {name}\nExample.\n" for name in intake.HEADINGS)
+
+    def validate(self, **changes):
+        return intake.validate_refinement(self.root, self.cfg, dict(id="F001", kind="refactor"),
+                                          {**self.detail, **changes}, self.spec)
+
+    def test_twenty_files_produce_two_suggestions_with_an_unchanged_limit(self):
+        with self.assertRaises(intake.OversizedScope) as refusal:
+            self.validate()
+        note = str(refusal.exception)
+        self.assertIn("implementation_files has 20", note)
+        self.assertIn("Maximum 16 files per list", note)
+        for name in self.prod:
+            self.assertIn(name, note)
+        self.assertEqual(note.count("Part "), 2)
+        self.assertIn("No tasks created", note)
+        self.assertEqual(self.validate(implementation_files=self.prod[:16])["implementation_files"], self.prod[:16])
+
+    def test_excess_tests_are_explained_even_when_context_is_large(self):
+        with self.assertRaisesRegex(intake.OversizedScope, "test_files has 17") as refusal:
+            self.validate(paths=self.prod, implementation_files=self.prod[:3], test_files=self.tests)
+        self.assertIn("tests/test_zone16.py", str(refusal.exception))
+        with self.assertRaisesRegex(Blocked, "Invalid refinement paths"):
+            self.validate(paths=self.prod, implementation_files=self.prod[:3])
+
+    def test_a_part_with_only_tests_needs_a_source_and_huge_responses_are_bounded(self):
+        with self.assertRaisesRegex(intake.OversizedScope, "needs an implementation file"):
+            self.validate(implementation_files=self.prod[:1], test_files=self.tests)
+        with self.assertRaisesRegex(intake.OversizedScope, "File list withheld"):
+            self.validate(implementation_files=[f"src/price{i}.py" for i in range(65)])
+
+    def test_pair_common_test_names_and_cover_each_path_exactly_once(self):
+        for test in ("tests/test_Zone.py", "tests/ZoneTest.kt", "tests/ZoneTests.cs"):
+            prod = [*self.prod, "src/Zone.java"]
+            tests = [*self.tests, test]
+            groups = scope_advice.file_groups(prod, tests)
+            self.assertEqual(groups, scope_advice.file_groups(prod[::-1], tests[::-1]))
+            self.assertEqual(sorted(sum(groups, [])), sorted(prod + tests))
+            self.assertTrue(all(0 < len(g) < scope_advice.SCOPE_REVIEW_FILES for g in groups))
+            self.assertTrue(any("src/Zone.java" in g and test in g for g in groups))
+
+    def test_no_partial_or_untrusted_file_list(self):
+        (self.root / "src/link").symlink_to(self.root / "tests")
+        for bad in ("../x.py", "src/link/escape.py", "src/build/x.py", "src/.env.py",
+                    "src/\x1b[31m.py", "src/a\nb.py", "src/ghp_A123456789123456.py", "tests/t.py",
+                    "src/.GIT/special.py", "src/zone0.py", {}, []):
+            with self.subTest(bad=bad), self.assertRaises(intake.OversizedScope) as refusal:
+                self.validate(implementation_files=self.prod + [bad])
+            self.assertIn("File list withheld", str(refusal.exception))
+            self.assertNotIn("/", str(refusal.exception))
+
+    def test_replay_is_free_and_only_an_explicit_retry_can_replace_the_refinement(self):
+        for cmd in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=Test",
+                            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *cmd],
+                           cwd=self.root, check=True, capture_output=True)
+        key, _ = intake.register(self.root, self.cfg, "Refactor prices", "refactor", "P2", [])
+        intake.load_tasks(self.root, self.cfg)
+        providers = Refiner(self.detail)
+
+        def flow():
+            task = self.cfg["tasks"][key]
+            state = State(self.root / ".verrun/local" / key, task)
+            return Workflow(self.root, self.cfg, task, state, providers, None)
+
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            for attempt in range(2):
+                current = flow()
+                if attempt:
+                    current.state.move(current.data["resume_stage"], "Explicit resume")
+                with self.assertRaisesRegex(Blocked, "--retry-agent") as refusal:
+                    current.refine()
+                self.assertEqual(providers.calls, 1)
+                self.assertEqual(current.data["stage"], "REFINING")
+                self.assertFalse(current.data["approvals"])
+                self.assertNotIn("pending_refinement", current.data)
+                self.assertTrue(task_stops.record_failure(current, "refine", refusal.exception))
+                self.assertEqual(stop_notes.stop_reason(current.data["events"][-1]), "refinement_scope")
+                stop = stop_decisions.Stop("BLOCKED", "REFINING", str(refusal.exception), key)
+                advice = views.following(current, None)
+                self.assertIn("smaller tasks", advice["text"])
+                self.assertIn("resume F001 --retry-agent", advice["commands"][0])
+                plan = stop_decisions.continuation_decision(stop, calls_remaining_in_allowance=3)
+                self.assertEqual((plan.category, plan.action), ("owner_required", None))
+            providers.retry_agent = True
+            providers.detail = {**self.detail, "implementation_files": self.prod[:16]}
+            current = flow()
+            current.state.move(current.data["resume_stage"], "Explicit retry")
+            current.refine()
+        self.assertEqual(providers.calls, 2)
+        self.assertEqual(current.data["stage"], "REFINED")
+        self.assertFalse(current.data["approvals"])
+        self.assertIn("Part 2", current.scope_warning())
+        self.assertEqual(list(self.cfg["tasks"]), [key])
