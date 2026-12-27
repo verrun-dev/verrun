@@ -6,7 +6,6 @@ from pathlib import Path
 import time
 
 from .kernel import Blocked, require
-from .technologies._build_cache import EXCLUSIVE_CACHES
 
 
 @contextmanager
@@ -52,6 +51,7 @@ def cache_environment(cache, cfg, execution, cancel):
     if execution.isolated:
         require(base == getattr(execution, "cache", None) and base.resolve() == base and base.is_dir(),
                 "Isolated checks require a private dependency cache")
+    from .technologies._build_cache import EXCLUSIVE_CACHES
     keys = variables.keys() if isinstance(variables, dict) else (variables,)
     exclusive = EXCLUSIVE_CACHES.intersection(keys)
     with _exclusive_lock(base, cancel, cfg["verrun"]["timeout_seconds"]) if exclusive else nullcontext():

@@ -199,6 +199,7 @@ class IsolatedExecution(BuildExecution):
 
     isolated = True
     mode = "isolated"
+    tools = None  # Only an explicitly provisioned executor has private launchers.
 
     @staticmethod
     def available():
@@ -222,7 +223,6 @@ class IsolatedExecution(BuildExecution):
         super().__init__(Path(self._private.name).resolve())
         self.cache = self.scratch_root / "cache"
         self.cache.mkdir(mode=0o700)
-        self.tools = None
         self.javas = {}
         self.java_checked = False
 
