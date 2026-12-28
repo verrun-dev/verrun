@@ -312,7 +312,8 @@ source = path.read_bytes()
 path.write_bytes(bytes([source[0] ^ 1]) + source[1:])
 os.utime(path, ns=(timestamps.st_atime_ns, timestamps.st_mtime_ns))
 """,
-            "Path('src').chmod(0o700)\n",
+            # A fixed 0700 can already be the current mode under a private umask.
+            "folder = Path('src')\nfolder.chmod((folder.stat().st_mode & 0o777) ^ 0o040)\n",
         ):
             with self.subTest(operation=operation):
                 self.setUp()

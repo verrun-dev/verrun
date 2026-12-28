@@ -565,7 +565,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         context = {}
         if index := snapshot_index(self.cfg, baseline):
             context["Source files by directory (untrusted, no write approval)"] = index
-        if CHANGELOG not in baseline["manifest"] or baseline["manifest"][CHANGELOG]["kind"] == "M":
+        manifest = baseline.get("manifest")
+        if manifest is not None and (CHANGELOG not in manifest or manifest[CHANGELOG]["kind"] == "M"):
             context["Absent from this snapshot"] = CHANGELOG
         context["Targeted discovery"] = evidence
         if kind := self.task.get("kind"):

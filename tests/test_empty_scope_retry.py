@@ -80,6 +80,7 @@ class EmptyScopeRetryTest(unittest.TestCase):
         self.assertIsNone(error, f"{MARK} the second answer, with scope, is accepted: {error}")
         self.assertEqual(len(self.contexts), 2, f"{MARK} the refiner is asked exactly once more")
         first, retry = self.contexts
+        self.assertNotIn("Absent from this snapshot", first, "No manifest means absence is unknown")
         self.assertNotIn(REFUSED, first, f"{MARK} the first call carries no refusal")
         note = retry.get(REFUSED, "")
         self.assertIn(EMPTY, note, f"{MARK} the retry states the refusal reason")
