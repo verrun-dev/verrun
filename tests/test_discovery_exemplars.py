@@ -29,6 +29,30 @@ LAYERS = {
 }
 
 
+class SnapshotIndexTest(unittest.TestCase):
+    def index(self, paths, *, extra=(), kind="F"):
+        from verrun.discovery import snapshot_index
+        cfg = {"file_rules": RULES, "workspace": {"prefixes": ["src/", "tests/"], "files": ["openapi.yaml"]},
+               "quality": {"build_directories": []}}
+        return snapshot_index(cfg, {"manifest": {p: {"kind": kind} for p in paths}, "untracked": extra})
+
+    def test_small_source_index_is_sorted_and_excludes_documentation(self):
+        paths = ["src/Z.java", "src/A.java", "tests/ZTest.java", "readme.md"]
+        expected = '{"src":["A.java","Z.java"],"tests":["ZTest.java"]}'
+        self.assertEqual(self.index(paths), expected)
+        self.assertEqual(self.index(reversed(paths)), expected)
+
+    def test_no_partial_index_or_contract_input_names(self):
+        paths = ["src/A.java"]
+        for other in ["src/line\nbreak.java", "src/a · b.java", "openapi.yaml"]:
+            self.assertIsNone(self.index(paths + [other]))
+        for kind in ("L", "M"):
+            self.assertIsNone(self.index(paths, kind=kind))
+        self.assertIsNone(self.index(paths, extra=paths))
+        self.assertIsNone(self.index([f"src/A{i}.java" for i in range(33)]))
+        self.assertIsNone(self.index([f"src/{'X' * 60}{i}.java" for i in range(20)]))
+
+
 class VerticalDiscoveryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

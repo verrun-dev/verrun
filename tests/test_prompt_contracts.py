@@ -93,6 +93,11 @@ class RefineWordingTest(unittest.TestCase):
         self.assertIn("This also holds for a refactor.", text)
         self.assertIn("Extracting an internal helper alone does not require naming it in tests", text)
 
+    def test_refinement_checks_paths_without_narrowing_the_symbol_search(self):
+        self.assertIn("Do not request absent or proposed files", section(2))
+        self.assertIn("Search the whole snapshot", section(2))
+        self.assertIn("existing writable CHANGELOG.md", section(5))
+
     def test_the_limits_are_the_ones_the_engine_enforces(self):
         self.assertIn(f"At most {intake.MAX_TEST_UPDATES} entries, each text at most {intake.MAX_TEST_UPDATE_LINES} "
                       f"lines and {intake.MAX_TEST_UPDATE_CHARS:,} characters", section(6))

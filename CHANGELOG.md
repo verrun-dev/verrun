@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give refinement a bounded source directory listing for small snapshots and flag an absent changelog. Existing scope limits still apply.
+
 - Prefer existing APIs for refactoring tests. Explain unresolved Kotlin references and skipped tests in optional previews. Open tasks require fresh approval.
 
 - Explain automatic pipeline selection and show one recovery command when forced Fast conflicts with a required plan.

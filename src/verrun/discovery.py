@@ -9,6 +9,7 @@ the request words in the folders above them (a module the request names), then b
 name, then by the links. The work after the first search is bounded by constants, whatever the size of the
 project.
 """
+import json
 import math
 import os
 import posixpath
@@ -251,6 +252,25 @@ def listed_paths(evidence):
             found += [line.split(": ", 1)[1].split(" · ", 1)[0] for line in lines[1:]
                       if ": " in line and not line.startswith("No eligible")]
     return list(dict.fromkeys(found))
+
+
+def snapshot_index(cfg, baseline):
+    """Small tracked source trees only. Do not infer scope or lesson relevance from this directory listing."""
+    manifest = baseline.get("manifest", {})
+    if (not manifest or len(manifest) > 64 or baseline.get("untracked")
+            or openapi.roots(cfg, manifest)):
+        return None  # no partial lists or potential contract inputs
+    folders = {}
+    sources = sorted(path for path in manifest if cfg["file_rules"].is_source(path))
+    if not 1 <= len(sources) <= 32:
+        return None
+    for path in sources:
+        if manifest[path].get("kind") not in ("F", "X") or not _shown(path):
+            return None
+        directory, _, name = path.rpartition("/")
+        folders.setdefault(directory or ".", []).append(name)
+    index = json.dumps(folders, ensure_ascii=False, separators=(",", ":"))
+    return index if len(index.encode()) <= 1024 else None
 
 
 def discovery(root, cfg, task, spec):

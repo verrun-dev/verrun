@@ -23,6 +23,7 @@ from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
+from .discovery import snapshot_index
 from .finding_routing import (edits_route, edits_test_writer, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
@@ -560,7 +561,13 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             self.state.move("REFINING", "Checking targeted repository evidence")
         # Discovery offers evidence only. The refiner must justify any write access separately.
         tests = [path for path in suggestions if self.cfg["file_rules"].category(path) == "test"]
-        context = {"Targeted discovery": evidence}
+        baseline = self.data["baseline"]
+        context = {}
+        if index := snapshot_index(self.cfg, baseline):
+            context["Source files by directory (untrusted, no write approval)"] = index
+        if CHANGELOG not in baseline["manifest"] or baseline["manifest"][CHANGELOG]["kind"] == "M":
+            context["Absent from this snapshot"] = CHANGELOG
+        context["Targeted discovery"] = evidence
         if kind := self.task.get("kind"):
             context["Registered task kind"] = kind
         if tests:
