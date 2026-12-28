@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shorten the refinement instructions while keeping full source search, test selection and approval limits. Open tasks require fresh approval.
+
 - Give refinement a bounded source directory listing for small snapshots and flag an absent changelog. Existing scope limits still apply.
 
 - Prefer existing APIs for refactoring tests. Explain unresolved Kotlin references and skipped tests in optional previews. Open tasks require fresh approval.
