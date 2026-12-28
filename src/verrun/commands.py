@@ -202,7 +202,9 @@ def build_parser():
             sub.add_argument("task", nargs="?" if name == "report" else None)
         else:
             sub.add_argument("--priority", choices=sorted(PRIORITIES))
-        sub.add_argument("--pipeline")
+        pipeline_help = ("leave unset to let Verrun select the pipeline from the task risk. "
+                         "Forcing Fast stops tasks that require a plan")
+        sub.add_argument("--pipeline", help=pipeline_help if name in {"refine", "run-all"} else None)
         if name in {"show", "report", "approve", "run", "resume", "refine"}:
             sub.add_argument("--verbose", action="store_true", help=technical)
         if name in {"show", "diff", "report", "reverify", "run-all"}:

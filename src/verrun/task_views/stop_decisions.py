@@ -84,6 +84,10 @@ def after_stop(stop):
         return "quota"
     if stage == "BLOCKED" and stop.resume_stage == "BACKLOG":
         return "refine"  # stopped before the request was refined: there is no checkpoint to resume from
+    if (stage == "BLOCKED" and stop.resume_stage == "REFINING"
+            and (stop.reason or "").startswith("Selected pipeline does not satisfy the task risk:")
+            and not stop.unknown_outcome):
+        return "planned_refinement"
     if stage == "PAUSED" and stop.budget:
         return "raise_limit"
     if stop.limit:

@@ -18,6 +18,7 @@ from . import budget_hint, call_budget, chosen, commit, delivery
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
+from .intake import planned_pipeline
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, cut_command, printable
 from . import scope_mentions, ui
 from .providers import effort_of, redact
@@ -479,6 +480,7 @@ def following(flow, attention, *, changes=None):
     return next_steps.following_step(
         stop,
         cmd=lambda *args, **kw: command(flow, *args, **kw),
+        planned_fn=lambda: planned_pipeline(flow.cfg),
         baseline_fn=lambda: baseline_step(flow, changes),
         quota_fn=lambda: quota_advice(flow),
         raise_fn=lambda hint: raise_limit(flow, hint),

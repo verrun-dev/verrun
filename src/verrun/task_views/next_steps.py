@@ -296,7 +296,7 @@ def raise_limit_step(stop_hint, *, cmd):
             "commands": [cmd("resume", "--auto", "--max-calls", "N")]}
 
 
-def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retry_fn, stage_fn):
+def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retry_fn, stage_fn, planned_fn):
     """The next step as every client shows it, dispatched from stop_decisions.advised_step."""
     step = stop_decisions.advised_step(stop)
     if step == "finished_by_hand":
@@ -313,6 +313,12 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
     if step == "refine":
         return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
                 "commands": [cmd("refine", live=True)]}
+    if step == "planned_refinement":
+        planned = planned_fn()
+        if not planned:
+            return {"text": "This task needs a plan. Check the configured pipelines.", "commands": [cmd("models")]}
+        return {"text": "Recheck the saved specification with a plan and independent reviews.",
+                "commands": [cmd("refine", "--pipeline", planned, live=True)]}
     if step == "raise_limit":
         return raise_fn(stop.budget)
     if step == "limit":

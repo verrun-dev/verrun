@@ -1217,6 +1217,18 @@ class FastPipelineTest(Fixture):
                          output)
         self.assertEqual(len(self.providers.seen), calls, "the saved answer is judged again: no second model call")
 
+    def test_forced_fast_has_one_consistent_next_step_for_a_security_task(self):
+        self.providers.detail.update(risk="security", pipeline="standard")
+        self.assertEqual(self.cli("new", "improvement", "Reject direction markers")[0], 0)
+        self.assertEqual(self.cli("refine", "F001", "--pipeline", "fast")[0], 1)
+        calls = len(self.providers.seen)
+        status = json.loads(self.cli("status", "F001", "--json")[1])["tasks"][0]
+        self.assertEqual(status["next"]["commands"], ["./verrun setup", "./verrun refine F001 --pipeline standard"])
+        self.assertIn("plan", status["next"]["text"])
+        self.assertEqual(self.cli("refine", "F001", "--pipeline", "standard")[0], 0)
+        self.assertEqual(len(self.providers.seen), calls)
+        self.assertTrue(self.flow().security_review())
+
     def test_a_task_registered_as_security_takes_the_plan_whatever_was_recommended(self):
         self.providers.detail.update(risk="low", pipeline="fast")
         self.assertEqual(self.cli("new", "security", "Tighten the token handling")[0], 0)

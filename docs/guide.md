@@ -1015,7 +1015,7 @@ These are two separate settings. A **pipeline** is the steps a task goes through
 | Security or deep risk | Not accepted | Adds an independent security review of the plan and of the final candidate (8 calls) |
 | Build checks, final review, final approval | The same | The same |
 
-The refinement recommends one per task from the risk it finds, and `verrun refine ID --pipeline fast|standard` is your choice. The scope approval shows the pipeline and every model call it plans. The security review follows the task's risk, which that approval binds, so there is no security pipeline to choose.
+For everyday use, leave `--pipeline` out. Verrun uses the recommendation and selects a pipeline with a plan when risk or changes to existing test lines require it. An explicit choice overrides the recommendation. If you forced Fast and the task needs a plan, follow the `refine` command in `status` to recheck the saved answer with the planned pipeline. The scope approval shows the pipeline and every model call it plans. The security review follows the task's risk, which that approval binds, so there is no security pipeline to choose.
 
 ### Provider, model and effort per role
 
