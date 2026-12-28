@@ -24,7 +24,7 @@ from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
 from .discovery import snapshot_index
-from .finding_routing import (edits_route, edits_test_writer, findings_summary, implementation_findings, outside_scope,
+from .finding_routing import (edits_route, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
@@ -45,7 +45,7 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import build_recheck, model_roles, quality_evidence, suggestion_reuse
+from .workflow_steps import build_recheck, model_roles, quality_evidence, review_progress, suggestion_reuse
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
 from .workflow_plan import PlanRound
@@ -1454,7 +1454,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         )
 
     def review_evidence(self):
-        return corrections.review_evidence(self)
+        return review_progress.evidence(self.data)
 
     def history_wording(self):
         return self.history_summary()[0]
@@ -1506,39 +1506,28 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return "\n".join(parts), len(kept) == len(lines)
 
     def progress_tests(self):
-        return corrections.progress_tests(self)
+        return review_progress.progress_tests(self.data)
 
     def progress_field(self):
-        return corrections.progress_field(self)
+        field = review_progress.requested_field(
+            self.data, self.cfg["verrun"]["max_correction_iterations"], has_tests=self.test_route())
+        # A reviewer can only attest to earlier findings when all fit in the redacted prompt.
+        if field == review_progress.RESOLVED and not self.history_summary()[1]:
+            return None
+        return field
 
     def can_extend_review(self, item):
-        """One extra round for new, actionable findings only. Unknown provenance is not progress."""
+        """One extra round only after a complete review of a genuinely different candidate."""
         if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
-                and item.get("previous_findings_resolved") is True
-                and self.progress_field() == "previous_findings_resolved"):
-            return False
-        # A restored candidate cannot demonstrate progress, even if a reviewer rephrases the finding.
-        current = self.data.get("verified_candidate")
-        evidence = self.review_evidence()
-        earlier = [e.get("candidate") for e in evidence]
-        if not all(earlier) or current != self.candidate_hash() or current in earlier:
+                and item.get(review_progress.RESOLVED) is True and self.progress_field() == review_progress.RESOLVED):
             return False
         found = blocking_findings(item)
-        if not 1 <= len(found) <= 2 or any_cut(found):
-            return False
-        writable = scope_of(self.task) - self.updated_paths()
-        seen = {text.casefold() for entry in evidence for text in entry["findings"]}
-        for finding in found:
-            edits = finding.get("edits")
-            text = finding["text"].casefold()
-            if (finding.get("origin") not in ("introduced", "missed") or not edits
-                    or not set(edits) <= writable or text in seen):
-                return False
-            seen.add(text)
-        return any(edits_test_writer(self.task, finding) for finding in found)
+        return (not any_cut(found)
+                and review_progress.fresh_regression(self.data, self.task, found, updated=self.updated_paths())
+                and self.data["verified_candidate"] == self.candidate_hash())
 
     def review_corrections(self):
-        return corrections.review_corrections(self)
+        return review_progress.corrections(self.data)
 
     def updates_may_suffice(self):
         """Whether the test writer may answer without a test: the approved changes of existing lines can be all that a
@@ -1568,23 +1557,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 f"{cli()} approve {self.task['id']} --baseline" if self.test_updates() else "")
 
     def review_at_limit(self):
-        """The saved review for which the terminal can offer a single additional correction."""
-        if (self.data["stage"] != "BLOCKED" or self.data.get("resume_stage") != "FINAL_REVIEW"
-                or self.review_corrections() != self.cfg["verrun"]["max_correction_iterations"]
-                or self.progress_tests()):
-            return None
-        saved = self.data.get("blocking_review")
-        if not saved:
-            # Earlier versions retained the code review but only approved security reviews.
-            events = self.data.get("events") or []
-            if not events or not events[-1]["note"].startswith("Correction limit reached"):
-                return None
-            saved = {"review": self.data.get("final_review"), "security": False, "at_limit": True,
-                     "candidate": self.data.get("verified_candidate")}
-        item = saved["review"]
-        if not saved["at_limit"] or not item or item["verdict"] != "CHANGES_REQUIRED":
-            return None
-        return saved
+        return review_progress.at_limit(self.data, self.cfg["verrun"]["max_correction_iterations"])
 
     def resume_review(self, confirm):
         """A declined offer leaves the checkpoint and both budgets alone."""

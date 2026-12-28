@@ -13,40 +13,6 @@ NO_CORRECTION = "no correction is left"
 WRITERS = {"developer": "the developer", "documentation": "the documentation writer"}
 
 
-def review_evidence(flow):
-    """Blocking findings and candidate identities survive eviction of the full reports."""
-    history = flow.data.get("correction_history") or []
-    if not history:
-        return []
-    rounds = history[0].get("earlier_reviews", []) + history
-    return [entry for entry in rounds if entry.get("findings")]
-
-
-def progress_tests(flow):
-    """The test files and their pre-round digests. The marker lives and resets with correction history."""
-    history = flow.data.get("correction_history")
-    return history[-1].get("progress_tests") if history else None
-
-
-def progress_field(flow):
-    """Ask only the code reviewer, and only with complete evidence at the review limit."""
-    if flow.progress_tests():
-        return "regressions_verified"
-    limit = flow.review_corrections()
-    if not limit or limit != flow.cfg["verrun"]["max_correction_iterations"] or not flow.test_route():
-        return None
-    if len(flow.review_evidence()) == limit and flow.history_summary()[1]:
-        return "previous_findings_resolved"
-    return None
-
-
-def review_corrections(flow):
-    """Corrections a final review asked for; 0 when correction_history is gone (new baseline or refinement)."""
-    if "correction_history" not in flow.data:
-        return 0
-    return flow.data.get("review_corrections", 0)
-
-
 def new_test_syntax(flow, records):
     """A single failed GREEN check, before reports, on a candidate whose baseline built successfully."""
     record = syntax_failure(records, flow.task.get("verification"))
