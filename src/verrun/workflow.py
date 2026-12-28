@@ -27,7 +27,7 @@ from .finding_routing import (edits_route, edits_test_writer, findings_summary, 
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
-from .intake import (CHANGELOG, MissingTitle, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
+from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production, PLAN_FILES,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
@@ -45,6 +45,8 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
 from .workflow_steps import build_recheck, model_roles, quality_evidence, suggestion_reuse
+from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
+                                                refinement_attempt, refused_specification, refused_title_length)
 from .workflow_plan import PlanRound
 from .workflow_verification import Verification, TESTS_FIRST, snapshot_mode, failure_text, first_failure, printable
 from . import log_safety
@@ -56,72 +58,12 @@ from .log_safety import (LOG_DEPTH, OMITTED, WITHHELD, QUOTED, PARTLY, ESCAPE, E
 engine_identity()  # computed now, so it names the code this process loaded, not a later edit
 
 
-# The refusal of a refined specification that lacks required sections, as validate_refinement words it.
-MISSING_SECTIONS = re.compile(r"Refined specification is missing required sections \((.+)\)")
-# The refusal of a refined title, as intake.clean_title words it. A missing title ("a title is required") is another kind.
-TITLE_REFUSED = re.compile(re.escape("Invalid refinement title: at most 60 characters on one line"))
-EMPTY_IMPLEMENTATION = "A ready specification requires concrete implementation scope"
-
-
 def refinement_checkpoint(artifact, detail, requested):
     """Only the controller can add this fact, after validating the original model scope."""
     pending = {"artifact": artifact, "detail": detail}
     if CHANGELOG in detail["implementation_files"] and CHANGELOG not in requested:
         pending["automatic_changelog"] = True
     return pending
-
-
-@contextmanager
-def refinement_attempt(previous):
-    """Keep a first refusal outside the result cache until its one correction can run."""
-    if previous is not None and previous.is_file():
-        previous = previous.replace(previous.with_suffix(".refused"))
-    try:
-        yield
-    except LimitReached:
-        previous = None  # no correction started, even if this is another pause at the same limit
-        raise
-    finally:
-        if previous is not None:
-            previous.unlink(missing_ok=True)
-
-
-def refused_title_length(item, saved):
-    """The length of the title that was refused, as clean_title judged it (without surrounding space and a final
-    period). It is read from the raw answer: the answer in hand, or else the deliverable saved before it was judged."""
-    title = None
-    if isinstance(item, dict) and isinstance(item.get("refinement"), dict):
-        title = item["refinement"].get("title")
-    if not isinstance(title, str) and saved is not None:
-        try:
-            title = json.loads(saved.read_text())["result"]["refinement"]["title"]
-        except (OSError, ValueError, KeyError, TypeError):
-            title = None
-    if not isinstance(title, str):
-        return None
-    return len(title.strip().rstrip(".").rstrip())
-
-
-def refused_specification(item, content, saved):
-    """The refused answer as text for the next attempt: its refinement fields and its specification. It is read from
-    the answer in hand, or else from the deliverable saved before it was judged."""
-    refinement = item.get("refinement") if isinstance(item, dict) else None
-    if saved is not None and (content is None or refinement is None):
-        try:
-            result = json.loads(saved.read_text())["result"]
-        except (OSError, ValueError, KeyError, TypeError):
-            result = None
-        if isinstance(result, dict):
-            if content is None:
-                content = result.get("report")
-            if refinement is None:
-                refinement = result.get("refinement")
-    parts = []
-    if isinstance(refinement, dict):
-        parts.append("Refinement fields (JSON):\n" + json.dumps(refinement, indent=2, ensure_ascii=False))
-    if isinstance(content, str):
-        parts.append("Specification text:\n" + content)
-    return "\n\n".join(parts) or None
 
 
 # Saved log handling lives in log_safety. These three read the names of this module at the time of the call, so that
@@ -640,14 +582,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 content = self.read_artifact(item["artifact"])
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
             except Blocked as error:
-                found = MISSING_SECTIONS.fullmatch(str(error))
-                titled = TITLE_REFUSED.fullmatch(str(error)) or (isinstance(error, MissingTitle) and self.auto)
-                missing_files = str(error) == EMPTY_IMPLEMENTATION
-                if not (found or titled or missing_files):
+                issue = refusal(error, automatic=getattr(self, "auto", False))
+                if issue is None:
                     raise
-                length = refused_title_length(item, self.last_deliverable) if titled else None
-                # Read before the refused deliverable is deleted: the new call must see the draft it keeps.
-                draft = refused_specification(item, content, self.last_deliverable) if titled else None
                 refused.append(str(error))
                 if len(refused) == 2:
                     if self.last_deliverable is not None:
@@ -658,20 +595,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                                   f"First: {refused[0]}. Second: {refused[1]}. "
                                   f"{cli()} resume {self.task['id']} asks the refiner again") from None
                 progress.say(f"[VERRUN] REFINING · specification refused, asked again: {error}")
-                if found:
-                    note = (f"{error}. Missing sections: {found.group(1)}. Write the whole specification again, "
-                            "with each missing section as its own ## heading.")
-                elif missing_files:
-                    note = (f"{error}. Write the whole specification again. For ready, list the files the change "
-                            "requires in implementation_files. If the scope is unclear, use needs_clarification "
-                            "and ask what is missing. Do not invent a file to make the list nonempty.")
-                else:
-                    note = (f"{error}. "
-                            + (f"The refused title was {length} characters long. " if length is not None else "")
-                            + "A title is at most 60 characters on one line, with no final period. "
-                            "Write the whole specification again: everything else of it must stay as it is, "
-                            "only the title changes.")
-                context = {**context, "Previous specification refused": note}
+                length = draft = None
+                if issue.keep_draft:
+                    length = refused_title_length(item, self.last_deliverable)
+                    draft = refused_specification(item, content, self.last_deliverable)
+                context = {**context, "Previous specification refused": issue.advice(length)}
                 if draft:
                     context["Refused specification"] = draft
                 continue

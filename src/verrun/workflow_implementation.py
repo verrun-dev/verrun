@@ -11,7 +11,7 @@ from .workflow_steps import build_recheck
 from .call_budget import PENDING_IMPLEMENTATION
 from .cli import cli
 from .core import Blocked, require, sha
-from .quality import red_file_new
+from .workflow_steps.red_feedback import feedback
 from .workflow_verification import printable
 
 
@@ -128,24 +128,8 @@ def verify_red(flow):
             "RED could not run: build environment or dependency resolution is blocked; inspect local evidence")
     if not all(r["passed"] for r in records):
         record = next(r for r in records if not r["passed"])
-        counted = all(type(record.get(k)) is int for k in ("tests", "failures", "errors"))
-        no_gap = (counted and record.get("exit_code") == 0 and record["tests"] > 0
-                  and record["failures"] == record["errors"] == 0)
-        reason = ("Every test passed before the fix, so the new tests did not reproduce the behavior gap."
-                  if no_gap else
-                  f"The RED check did not see the expected failure: {json.dumps({k: record.get(k) for k in ('exit_code', 'tests', 'failures', 'errors', 'skipped', 'failure_details')})}. "
-                  "Every new test of what the change adds or fixes must fail on an assertion in "
-                  f"{flow.task.get('red_suite')} whose failure message contains {flow.task.get('red_marker')}, "
-                  "and at least one must. A test of behavior that stays may pass. No test may be skipped or end "
-                  "in an error, and every existing test must pass. "
-                  + ("The RED file is new in this task, so every test in it may fail."
-                     if red_file_new(flow.task, flow.data["baseline"]["manifest"]) else
-                     "The RED file exists in the baseline, so at least one of its tests must pass."))
-        if counted and record["tests"] == 0:
-            advice = record.get("test_diagnostic") or "Check compilation and test discovery."
-            reason = f"No tests ran. {advice} {reason}"
-        # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
-        flow.retry_tests(reason, limit=1 if no_gap else None, failed=records)
+        reason, limit = feedback(record, flow.task, flow.data["baseline"]["manifest"])
+        flow.retry_tests(reason, limit=limit, failed=records)
         return
     flow.data.pop("red_feedback", None)
     flow.data.pop("dropped_tests", None)
