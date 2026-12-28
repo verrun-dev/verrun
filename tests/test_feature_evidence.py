@@ -79,6 +79,64 @@ class FeatureEvidenceTest(unittest.TestCase):
     def scope(self, **changes):
         validate_scope(self.flow.root, self.flow.cfg, {**self.flow.task, **changes})
 
+    def preserve_modules(self):
+        self.cross_module()
+        self.flow.task.update(kind="refactor", verification="preserve", red_suite=None)
+        self.flow.data.pop("red_tests")
+        self.scope()
+
+    def test_preserve_across_modules_accepts_trailing_integration_and_rechecks_both_proofs(self):
+        self.preserve_modules()
+        before = self.flow.quality_run("green", characterisation=True)
+        self.flow.data["edits"][SOURCE] = "package demo; final class Price {}\n"
+        after = self.flow.quality_run("green")
+        self.assertEqual(after[-1]["integration_status"], "VERIFIED")
+        self.flow.require_preserved_tests(after, before)
+        self.assertEqual(len(self.flow.preserved_inventory(before)), 2)
+        self.assertEqual({item.identity for item in self.flow.required_test_classes()},
+                         {("CHECK-integration", "orders", "demo.PriceIT"), ("CHECK-second", "payments", OWNER)})
+        builds = len(self.calls)
+        replay = self.flow.quality_run("green", characterisation=True)
+        self.flow.require_preserved_tests(self.flow.quality_run("green"), replay)
+        self.assertEqual(len(self.calls), builds)
+        self.assertIn("red_suite", self.flow.scope_wording()["test_scope"])
+
+    def test_preserve_rejects_a_missing_module_even_when_another_runs_more_tests(self):
+        self.preserve_modules()
+        self.extra["second"] = []
+        self.extra["first"] = [(OWNER, "correctPrice"), (OWNER, "otherPrice")]
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*PriceTest.java"):
+            self.flow.quality_run("green", characterisation=True)
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+
+    def test_preserve_final_checks_each_method_even_if_the_total_count_increases(self):
+        self.preserve_modules()
+        self.flow.data["edits"][IT] = source("PriceIT").replace("} }", "} @Test void checkError() {} }")
+        self.extra["integration"].append(("demo.PriceIT", "checkError"))
+        self.flow.quality_run("green", characterisation=True)
+        self.extra["integration"][-1] = ("demo.PriceIT", "correctPrice[2]")
+        self.extra["second"].append((OWNER, "another"))
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*PriceIT.checkError"):
+            self.run_green(1)
+
+    def test_preserve_replay_cannot_lose_the_proof_of_discovery(self):
+        self.preserve_modules()
+        record = self.flow.quality_run("green", characterisation=True)[0]
+        proof = self.flow.state.directory / record["evidence"] / class_evidence.PROOF
+        proof.unlink()
+        with self.assertRaisesRegex(Blocked, "manifest is incomplete"):
+            self.flow.quality_run("green", characterisation=True)
+
+    def test_preserve_inventory_must_be_unambiguous_and_complete(self):
+        self.preserve_modules()
+        before = self.flow.quality_run("green", characterisation=True)
+        gate = before[-1]
+        for invalid in (None, {"reduced": [], "added": {"x": 0}}, {"reduced": [], "added": {"x": True}}):
+            with self.subTest(invalid=invalid), self.assertRaises(Blocked):
+                self.flow.preserved_inventory([{**gate, "baseline_inventory": invalid}])
+        with self.assertRaises(Blocked):
+            self.flow.preserved_inventory([gate, gate])
+
     def test_cross_module_red_selects_the_unit_file_even_when_listed_last(self):
         self.cross_module()
         self.scope()
@@ -570,7 +628,9 @@ class PriceTest {
                 self.reject(FIRST)
 
     def test_preexisting_files_and_other_routes_keep_their_contract(self):
-        for kind, verification in [("feature", "red"), ("bug", "red"), ("refactor", "preserve")]:
+        self.flow.task.update(kind="refactor", verification="preserve")
+        self.assertEqual({item.path for item in self.flow.required_test_classes()}, {FIRST})
+        for kind, verification in [("feature", "red"), ("bug", "red")]:
             self.flow.task.update(kind=kind, verification=verification)
             self.assertFalse(self.flow.required_test_classes())
         self.flow.task.update(kind="feature", verification="green")

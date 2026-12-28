@@ -151,6 +151,9 @@ class PromptContext:
         test_scope = f"{source} files {listed(locations)}"
         if not allows_multiple_test_folders(self.cfg["quality"]):
             test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
+            if len(modules) > 1:
+                test_scope += (". For preserve across listed modules set red_suite to null and exercise "
+                               "each affected service through its existing API")
             if module_red.available(self.cfg["quality"]):
                 test_scope += (". With a reviewed plan RED can instead select one unit test class and add "
                                "integration tests in other listed modules with a dedicated integration report. "

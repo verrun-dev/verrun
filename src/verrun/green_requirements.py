@@ -5,6 +5,7 @@ These decisions neither read the working tree nor change the task or its evidenc
 """
 from . import class_evidence, feature_evidence
 from .core import require
+from .verification_coverage import INTEGRATION_GATE
 
 
 def required_classes(options, task, manifest, edits, added_classes, records):
@@ -18,6 +19,19 @@ def new_method_scope(task, manifest, additions, needs_method):
     """Count writer additions only, falling back to the declared files for a new file without edits."""
     if needs_method(task, manifest, additions):
         return {**task, "test_files": list(additions) or task["test_files"]}
+
+
+def preserved_additions(records):
+    """A build owns the inventory. A separate integration check may follow it."""
+    found = [record for record in records if "baseline_inventory" in record]
+    require(len(found) == 1 and found[0].get("gate") != INTEGRATION_GATE,
+            "Preserve requires exactly one complete baseline test inventory from a build")
+    inventory = found[0]["baseline_inventory"]
+    added = inventory.get("added") if isinstance(inventory, dict) else None
+    require(isinstance(added, dict) and inventory.get("reduced") == []
+            and all(type(count) is int and count > 0 for count in added.values()),
+            "Preserve requires the complete baseline test inventory without reduced test counts")
+    return added
 
 
 def require_method_count(records):

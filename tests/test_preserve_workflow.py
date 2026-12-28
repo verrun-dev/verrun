@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from verrun.class_evidence import MissingTestMethod
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.intake import HEADINGS, RefusedTestUpdate, validate_refinement
 from verrun.main import Auto
@@ -139,6 +140,18 @@ class PreserveWorkflowTest(unittest.TestCase):
         self.assertEqual(self.flow.data["stage"], "TEST_IMPLEMENTATION")
         self.assertIn("Add a characterisation test", self.flow.data["red_feedback"])
         self.assertEqual(self.writers, ["tests"])
+
+    def test_missing_method_uses_existing_test_retry_budget_only(self):
+        with patch.object(self.flow, "quality_run", side_effect=MissingTestMethod("missing PriceTest.price")):
+            self.run_stage()
+            self.assertEqual(self.flow.data["stage"], "TEST_IMPLEMENTATION")
+            self.assertIn("PriceTest.price", self.flow.data["red_feedback"])
+            self.assertEqual(self.flow.data["red_corrections"], 1)
+            self.assertEqual(self.writers, ["tests"])
+        with patch.object(self.flow, "quality_run", side_effect=Blocked("configuration issue")):
+            with self.assertRaisesRegex(Blocked, "configuration issue"):
+                self.run_stage()
+        self.assertEqual(self.flow.data["red_corrections"], 1)
 
     def test_a_named_characterisation_suite_cannot_be_substituted(self):
         other = "tests/test_other.py"

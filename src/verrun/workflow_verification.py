@@ -230,7 +230,7 @@ class Verification:
 
     def green_test_additions(self):
         """The built-in inventory covers writer additions, excluding engine-owned replacements."""
-        if class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality):
+        if class_evidence.class_test_scope(self.task) and isinstance(self.quality, Quality):
             return self.tests_before_updates()
         return {}
 
@@ -610,7 +610,7 @@ class Verification:
                 records.append(run_evidence.integration_record(
                     integration, checks, records, evidence, task=self.task, options=options,
                     accepted=accepted, cases=self.quality.cases))
-            if green:
+            if green or characterisation:
                 self.check_feature_tests(records, evidence)
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 tree.verify()
@@ -644,10 +644,7 @@ class Verification:
                 all(not r.get(key) for r in records for key in ("failures", "errors", "skipped")) and
                 any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),
                 "Preserve requires passing GREEN reports with no failures, errors or skipped tests")
-        inventory = records[-1].get("baseline_inventory", {})
-        require(isinstance(inventory.get("added"), dict) and inventory.get("reduced") == [],
-                "Preserve requires the complete baseline test inventory without reduced test counts")
-        return inventory["added"]
+        return green_requirements.preserved_additions(records)
 
     def require_preserved_tests(self, records, before):
         actual = self.preserved_inventory(records)

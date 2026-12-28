@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 import re
 from typing import NamedTuple
 
-from .kernel import atomic_write, json_sha, relative_path, require, safe_path, strings
+from .kernel import Blocked, atomic_write, json_sha, relative_path, require, safe_path, strings
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 
@@ -49,10 +49,20 @@ def green_test_scope(task):
     return task.get("verification") == "green" and task.get("kind") != "docs" and bool(task.get("test_files"))
 
 
+class MissingTestMethod(Blocked):
+    """A build passed, but the proposed test was not discovered."""
+
+
+def class_test_scope(task):
+    """Class discovery applies on both sides of a refactor, even without a RED selector."""
+    return green_test_scope(task) or (task.get("kind") == "refactor" and task.get("verification") == "preserve"
+                                      and bool(task.get("test_files")))
+
+
 def expected(rules, task, manifest, additions=()):
     """Bind new files and known method additions to their configured report groups."""
     red_feature = task.get("kind") == "feature" and task.get("verification") == "red"
-    if not rules or not (green_test_scope(task) or red_feature):
+    if not rules or not (class_test_scope(task) or red_feature):
         return set()
     result, files = set(), {}
     for path in task.get("test_files", ()):
@@ -124,8 +134,9 @@ def verify(evidence, required, edits, *, options, sources):
         digest = proof.get(json_sha(item)) if isinstance(proof, dict) else None
         if item.path not in edits or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
             missing.append(f"{item.path} ({item.group})")
-    require(not missing, "MISSING_EVIDENCE: no new test method confirmed for " + ", ".join(missing)
-            + ". Check class discovery, package, module and the configured report group.")
+    if missing:
+        raise MissingTestMethod("MISSING_EVIDENCE: no new test method confirmed for " + ", ".join(missing)
+                                + ". Check class discovery, package, module and the configured report group.")
 
     if not sources or options.get("red", {}).get("report_identity", "default") != "default":
         return
@@ -154,7 +165,8 @@ def verify(evidence, required, edits, *, options, sources):
                 if key in hashes:
                     match = key
                     break
-            require(match is not None,
+            if match is None:
+                raise MissingTestMethod(
                     f"MISSING_EVIDENCE: GREEN did not confirm the new test method {owner}.{label} "
                     f"in module {item.module or '<root>'}, report group {item.group} ({item.path}).")
             hashes.remove(match)

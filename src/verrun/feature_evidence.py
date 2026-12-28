@@ -3,7 +3,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from .class_evidence import RequiredClass, green_test_scope
+from .class_evidence import RequiredClass, class_test_scope
 from .core import atomic_write, json_sha, require, safe_path, sha
 from . import module_red
 from .evidence import DEFAULT_FORMAT
@@ -267,7 +267,7 @@ def with_unit_reports(options, task, manifest, edits, explicit, records, additio
     """Explicit matches win. Infer only the report shared by the test selector and full build."""
     red = options.get("red", {})
     pattern = red.get("reports")
-    if (not green_test_scope(task) or not pattern
+    if (not class_test_scope(task) or not pattern
             or not selector_kind(red).declared_name or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default" or "{" in pattern.replace("{module}", "")):
         return explicit
@@ -301,7 +301,7 @@ def with_unit_reports(options, task, manifest, edits, explicit, records, additio
 def with_integration_reports(options, task, manifest, edits, explicit, records, additions=()):
     """Bind new or expanded JVM integration test classes to matching failsafe/integrationTest report groups."""
     red = options.get("red", {})
-    if (not green_test_scope(task) or not selector_kind(red).declared_name
+    if (not class_test_scope(task) or not selector_kind(red).declared_name
             or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default"):
         return explicit
@@ -340,7 +340,7 @@ def with_integration_reports(options, task, manifest, edits, explicit, records, 
 def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes):
     """Fail clearly when a new/expanded JVM integration test class has no mapped report group."""
     red = options.get("red", {})
-    if (not green_test_scope(task) or not selector_kind(red).declared_name
+    if (not class_test_scope(task) or not selector_kind(red).declared_name
             or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default"):
         return

@@ -9,6 +9,7 @@ import re
 from . import integration_failure, progress, verification_coverage as coverage
 from .workflow_steps import build_recheck
 from .call_budget import PENDING_IMPLEMENTATION
+from .class_evidence import MissingTestMethod
 from .cli import cli
 from .core import Blocked, require, sha
 from .workflow_steps.red_feedback import feedback
@@ -84,7 +85,11 @@ def write_tests(flow):
         return
     if flow.preserve_route():
         progress.say("[CHECK] Characterisation tests on the original production code must pass")
-        before = flow.quality_run("green", characterisation=True)
+        try:
+            before = flow.quality_run("green", characterisation=True)
+        except MissingTestMethod as error:
+            flow.retry_tests(str(error), proposal=result["changes"])
+            return
         require(not any(r.get("missing") or r.get("environment_failure") for r in before),
                 "Characterisation checks need every configured build runtime")
         if not all(r["passed"] for r in before):
