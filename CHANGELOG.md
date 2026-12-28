@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.0b1 (beta 1), 2026-12-29
+
+**Upgrading from 0.4.0.** The approval rules and model prompts changed. Run `verrun status ID` for each open task and review its next step. Renew the baseline with `verrun approve ID --baseline` only when prompted, or refine again if requested. After an interrupted model call, only the owner can authorise another call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.
+
+- Refresh Quick start, illustrate how the test strategy depends on the change and document how Verrun contributes to its own development.
+
 - Include technical plan revisions and their reviews in the automatic call budget at the terminal. Explain the limit in approval summaries and stop for any blocking owner decision.
 
 - Constrain plans to approved file operations. Allow one automatic correction or a request for precise additions before review. Sign-in checks do not spend the retry. Open tasks require fresh approval.
