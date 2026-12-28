@@ -172,7 +172,7 @@ The increases do not stack. An explicit `--max-calls N` sets the total instead. 
 The exit code is `0` when the candidate is committed, `2` when the run stopped for you with the task saved, and `1` when the command itself failed. `verrun status` shows why it stopped and the command that continues. Both end with STOPPED (YOUR DECISION when an approval waits for you), SAFE and NEXT.
 
 Refinement can suggest tests and documents from the last 100 local commits. It ranks matching tests for excerpts and supplies further paths to inspect, up to 16 matching tests in all. If ripgrep is unavailable, Verrun uses Python to find matching test paths. The refiner also searches for callers, fixtures and assertions about the old rule. Only files you approve enter scope.
-At an interactive terminal, plan revision 2 and later revisions ask before spending calls. Each follow-up final
+With `--auto`, technical plan revisions and all independent reviews use the same approved scope and call limit with or without a terminal. The full round must fit before it starts. A blocking decision for the owner stops the automatic run even when reviewers also requested technical changes. In a manual interactive run, revision 2 and later revisions ask before spending calls. Each follow-up final
 review receives the complete candidate diff and a short summary of changes since the previous review.
 If GREEN passed and a final review reached the correction limit, run `verrun resume ID` at a terminal to
 choose one additional correction. Enter leaves the task stopped. A yes counts as a personal intervention.

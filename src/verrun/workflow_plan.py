@@ -13,15 +13,16 @@ TEST_LINES_RULE = ("The test writer only adds lines to existing test files and k
 
 class PlanRound:
     def stop_for_decisions(self, reviews, what="plan review"):
-        """Stops the task for the owner when every blocking finding of the round has origin decision: no plan can
-        resolve it. Nothing is started, counted or called."""
+        """An automatic run can address technical findings only. Manual runs may revise a mixed report."""
         found = [(role, item) for role in self.review_roles() if role in reviews
                  for item in blocking_findings(reviews[role])]
-        if not found or any(item.get("origin") != "decision" for _, item in found):
+        decisions = [(role, item) for role, item in found if item.get("origin") == "decision"]
+        if not decisions:
             return
-        if any(review["verdict"] != "APPROVED" and not blocking_findings(review) for review in reviews.values()):
-            return  # a reviewer without a blocking finding still leads to a revision
-        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in found)
+        if not self.auto and (len(decisions) < len(found) or any(
+                review["verdict"] != "APPROVED" and not blocking_findings(review) for review in reviews.values())):
+            return
+        listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in decisions)
         raise Blocked(f"The {what} has blocking finding(s) that only the owner can settle: {listing}. No plan "
                       f"revision was started or counted and no model call was made.\n{self.owner_next()}")
 
@@ -174,14 +175,13 @@ class PlanRound:
                                     (), context)[3]
         self.keep_round((0 if saved else 1) + len(self.review_roles()))
         if ask and not saved:
-            # An ordinary extra-call prompt already asks the owner about the revision and its reviews.
-            # Prepaid calls and automatic approvals need an explicit question of their own.
+            # In manual mode a request for extra calls already covers the revision and its reviews.
+            # Only a prepaid revision needs its own question.
             extra = (self.beyond_approved([self.call("consolidate", "orchestrator")])[1]
                      if self.data.get("model_calls") is not None else [])
-            if not extra or (self.auto and self.extra_allowed and self.extra_allowed(len(extra))):
-                if not self.timer.confirm_extra_calls(
-                        lambda: self.confirm_revision(revision, len(self.review_roles()))):
-                    raise Unauthorized(f"Plan revision {revision} awaits your approval")
+            if not extra and not self.timer.confirm_extra_calls(
+                    lambda: self.confirm_revision(revision, len(self.review_roles()))):
+                raise Unauthorized(f"Plan revision {revision} awaits your approval")
         self.set_plan(self.invoke("consolidate", "orchestrator", context=context, because=(
             (f"Plan revision {revision} · " if revision >= 2 else "") +
             f"the plan review by {' and '.join(wanting)} did not end in APPROVED; the revised plan is "

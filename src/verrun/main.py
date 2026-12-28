@@ -1767,8 +1767,8 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         flow.extra_allowed = lambda calls: auto.allows(flow, calls)
     elif interactive:
         flow.more_calls = ask_for_more(flow)
-    if interactive and (not auto or auto.person) and at_terminal():
-        flow.confirm_revision = confirm_revision
+        if at_terminal():
+            flow.confirm_revision = confirm_revision
     if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
         show_stage()
         if not interactive:

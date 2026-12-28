@@ -29,6 +29,7 @@ def auto_stops(scope_review_files=SCOPE_LIMIT_FILES):
 
 
 AUTO_STOPS = auto_stops()
+PLAN_COVERAGE = "This run covers technical plan revisions and independent reviews within the approved scope and call limit."
 
 
 def affirmative(answer):
@@ -185,6 +186,7 @@ def build_permit_question(flow, limit, shared_path):
     return (f"\n{flow.task['id']} · Build checks in {progress.printable(str(flow.root))}\n"
             f"  {shared_path} · RED, {checks}\n"
             f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
+            f"  {PLAN_COVERAGE}\n"
             "  Project commands can run generated code with your account's permissions.\n"
             "  This covers the source, candidate, derived files and repeat checks.\n"
             "  Yes lets this run approve a local commit. No or Enter stops before the checks. No merge or push.\n"
@@ -193,7 +195,7 @@ def build_permit_question(flow, limit, shared_path):
 
 def automatic_intro_text(typed, *, first=None, scope_review_files=SCOPE_LIMIT_FILES):
     intro = f"[VERRUN] Automatic run · {progress.shorten(typed)}"
-    stops = auto_stops(scope_review_files)
+    stops = f"{PLAN_COVERAGE} {auto_stops(scope_review_files)}"
     return intro, stops, first
 
 
