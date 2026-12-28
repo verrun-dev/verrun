@@ -17,7 +17,7 @@ VARIABLE = "VERRUN_ISOLATED_TOOLS"
 PREVIEW = "Offline tool files found. The isolated VM and dependencies will be checked before model calls."
 HELP = (f"Isolated checks cannot probe host JDKs. Set {VARIABLE} to an offline tool directory "
         "outside the project with jdk-<major> and, if needed, the build tool and repository/. "
-        "For Maven, try verrun config sandbox. Or run one task in an interactive terminal.")
+        "For supported builds, try verrun config sandbox. Or run one task in an interactive terminal.")
 
 
 class UnsupportedBuild(Blocked):
@@ -83,7 +83,7 @@ def _requirements(options):
 
 def _validate(tools, project):
     if tools.sources is not None:
-        require(tools.builder == "mvn" and set(tools.sources) == set(tools.names()), offline_profile.CHANGED)
+        require(tools.build.home_variables and set(tools.sources) == set(tools.names()), offline_profile.CHANGED)
         for name, path in tools.sources.items():
             if name == "repository":
                 require(offline_profile.project_cache(project, path), offline_profile.INVALID)
@@ -122,7 +122,7 @@ def plan(project, options):
             require(offline_profile.outside(root, project), HELP)
             tools = Tools(root, versions, builder)
         else:
-            profile = offline_profile.load(project) if builder.launcher == "mvn" else None
+            profile = offline_profile.load(project) if builder.home_variables else None
             require(profile, HELP)
             tools = Tools(offline_profile.location(project).parent, versions, builder, *profile)
         _validate(tools, project)
@@ -131,7 +131,16 @@ def plan(project, options):
         raise Blocked(HELP) from error
 
 
-def configure_maven(project, options, cache, *, confirm, out=print, remove=False):
+def can_configure(options):
+    """Show the optional setting only for a build with supported local inputs."""
+    try:
+        versions, builder = _requirements(options)
+        return bool(versions and builder.home_variables)
+    except Blocked:
+        return False
+
+
+def configure_profile(project, options, cache, *, confirm, out=print, remove=False):
     """One terminal decision. No host launchers, downloads, project writes or build permission."""
     if confirm is None:
         out("Use an interactive terminal to change the offline profile.")
@@ -147,15 +156,15 @@ def configure_maven(project, options, cache, *, confirm, out=print, remove=False
             return 0
         require(VARIABLE not in os.environ, f"Unset {VARIABLE} before saving a local profile.")
         versions, builder = _requirements(options)
-        require(versions and builder.launcher == "mvn", "This setup needs a Maven check and explicit Java version.")
-        sources = offline_profile.discover(project, versions, cache)
+        require(versions and builder.home_variables, "This setup needs a supported build and explicit Java version.")
+        sources = offline_profile.discover(project, versions, cache, builder)
         digest = _validate(Tools(profile.parent, versions, builder, sources), project)
         out("Offline files for " + ascii(str(project)))
         for name, source in sources.items():
             out(f"  {name}  {ascii(str(source))}")
         out("Project code can read every copied file. Check for private settings and credentials first.")
         out("Save only paths and a fingerprint outside the checkout. Enter leaves settings unchanged.")
-        if not confirm("Trust these exact files for isolated Maven checks in this checkout? [y/N] "):
+        if not confirm(f"Trust these exact files for isolated {builder.directory} checks in this checkout? [y/N] "):
             return 1
         offline_profile.save(project, sources, digest)
         out("Saved. No build permission granted. Preview with verrun run-all --isolated --dry-run.")

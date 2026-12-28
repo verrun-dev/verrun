@@ -1385,9 +1385,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return onboarding_step("Check", offer_check)
     if command == "config":
         if args.words in (["sandbox"], ["sandbox", "off"]):
-            from .verification.isolated_java import configure_maven
+            from .verification.isolated_java import configure_profile
             confirm = (lambda prompt: affirmative(terminal_answer(prompt))) if at_terminal() else None
-            return configure_maven(root, cfg["quality"], check_cache(root, cfg), confirm=confirm,
+            return configure_profile(root, cfg["quality"], check_cache(root, cfg), confirm=confirm,
                                    remove=len(args.words) == 2)
         return configure(root, cfg, args.words)
     if command == "models":

@@ -1,4 +1,4 @@
-"""Private, per-checkout references to the exact Maven inputs an operator has inspected."""
+"""Private, per-checkout references to the exact build inputs an operator has inspected."""
 import json
 import os
 from pathlib import Path
@@ -73,16 +73,16 @@ def project_cache(project, path):
     return path == project / ".verrun/local/cache/consumers" and path.resolve() == path
 
 
-def discover(project, versions, cache):
+def discover(project, versions, cache, builder):
     require(project_cache(project, cache) and cache.is_dir() and any(cache.iterdir()),
-            "The project Maven cache is missing, linked or empty. Check the project interactively first.")
+            "The project dependency cache is missing, linked or empty. Check the project interactively first.")
     sources = {}
     for major in versions:
         homes = _candidates("java", (f"JAVA_HOME_{major}", "JAVA_HOME"))
         home = next((h for h in homes if outside(h, project) and java_major(h) == major), None)
         require(home, f"Set JAVA_HOME to a trusted JDK {major} outside this project.")
         sources[f"jdk-{major}"] = home
-    homes = _candidates("maven", ("MAVEN_HOME", "M2_HOME"))
-    maven = next((h for h in homes if outside(h, project) and (h / "bin/mvn").is_file()), None)
-    require(maven, "Set MAVEN_HOME to a trusted Maven distribution outside this project.")
-    return dict(sources, maven=maven, repository=cache)
+    homes = _candidates(builder.directory, builder.home_variables)
+    tool = next((h for h in homes if outside(h, project) and (h / "bin" / builder.launcher).is_file()), None)
+    require(tool, f"Set {builder.home_variables[0]} to a trusted {builder.directory} distribution outside this project.")
+    return {**sources, builder.directory: tool, "repository": cache}

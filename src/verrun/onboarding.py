@@ -744,8 +744,9 @@ def configure(root, cfg, words, out=print):
         out(f"  worktree     {display['worktree']} · " + (
             "each task's candidate is also written to a Git worktree you can open in your IDE"
             if display["worktree"] == "on" else "a candidate is shown only when you ask for it"))
-        if cfg.get("quality", {}).get("cache_env") == "MAVEN_REPO_LOCAL":
-            out(f"  sandbox      optional offline Maven tools for this checkout · {cli()} config sandbox [off]")
+        from .verification.isolated_java import can_configure
+        if can_configure(cfg.get("quality", {})):
+            out(f"  sandbox      optional offline tools for this checkout · {cli()} config sandbox [off]")
         pipelines = sorted(cfg["pipelines"])
         out(f"  pipelines    {', '.join(pipelines)} · the steps a task goes through, chosen per task")
         out(f"  models       provider, model and effort per role, the same in every pipeline · {cli()} models")

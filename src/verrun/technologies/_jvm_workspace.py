@@ -41,6 +41,9 @@ class OfflineBuild:
     # Each source is a separate directory directly under the operator's tool root.
     copies: tuple[tuple[str, str], ...] = ()
 
+    # Only a direct launcher with an approved project cache can opt into local discovery.
+    home_variables: tuple[str, ...] = ()
+
     def offline_command(self, argv):
         """Add client options only to a recognized Gradle launcher, before the first task."""
         if not self.copies or not (prefix := gradle_prefix(argv)):
@@ -65,7 +68,7 @@ def offline_builder(programs, options):
     if "mvn" in programs:
         if cache_env != "MAVEN_REPO_LOCAL":
             raise ValueError("Isolated Maven needs the MAVEN_REPO_LOCAL cache setting")
-        return OfflineBuild("maven", "mvn")
+        return OfflineBuild("maven", "mvn", home_variables=("MAVEN_HOME", "M2_HOME"))
     return OfflineBuild()
 
 

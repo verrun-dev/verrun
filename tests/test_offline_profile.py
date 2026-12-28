@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.kernel import Blocked
-from verrun.verification.isolated_java import VARIABLE, configure_maven, plan, stage
+from verrun.verification.isolated_java import VARIABLE, configure_profile, plan, stage
 
 
 class OfflineProfileTest(unittest.TestCase):
@@ -37,7 +37,7 @@ class OfflineProfileTest(unittest.TestCase):
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("unexpected host process")))
 
     def configure(self, confirm, *, remove=False):
-        return configure_maven(self.project, self.options, self.cache, confirm=confirm,
+        return configure_profile(self.project, self.options, self.cache, confirm=confirm,
                                out=lambda message: None, remove=remove)
 
     def approve(self):

@@ -162,7 +162,7 @@ def build_parser():
     commands.add_parser("config", help="show or change your personal settings").add_argument(
         "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
         help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
-             "worktree on|off, or sandbox [off] for offline Maven builds")
+             "worktree on|off, or sandbox [off] for supported offline builds")
     models = commands.add_parser("models")
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
