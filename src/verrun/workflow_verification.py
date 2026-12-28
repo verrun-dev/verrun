@@ -494,7 +494,7 @@ class Verification:
         self.store_derived(found)
         return ran, found
 
-    def _run_red(self, quality, work, evidence, edits, *, accepted=None):
+    def _run_red(self, quality, work, evidence, edits, *, accepted=None, runtime=None):
         manifest = self.data["baseline"]["manifest"]
         task = {**self.task, "red_file_new": red_file_new(self.task, manifest)}
         records = quality.red(task, work, evidence)
@@ -529,11 +529,19 @@ class Verification:
         else:
             # Negative RED replays the locked test on the original production code after full GREEN.
             self.require_red_tests()
-            require(accepted == [identity], "Negative RED did not reproduce the approved single test")
+            require(self.data.get("red_test_text") and accepted == [identity],
+                    "Negative RED did not reproduce the locked single test")
+            fingerprint = json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": edits})
+            key = checkpoints.key("red", self.data["baseline"]["commit"], fingerprint, self.cfg["quality"],
+                                  runtime, self.data["policy_hash"])
+            proof = self.data.get("quality_checkpoints", {}).get(key)
+            prior = self.checked_quality_records(proof, stage="red", candidate=fingerprint)
+            require(single_red.proved(identity, prior),
+                    "Negative RED lost a passing test or lacks the verified original test")
         records[0].update(passed=True, red_tests=[identity])
         return records
 
-    def _negative_red(self, directory, evidence, edits, accepted):
+    def _negative_red(self, directory, evidence, edits, accepted, runtime):
         manifest = self.data["baseline"]["manifest"]
         tests = self.negative_red_edits(edits)
         with build_workspace.negative_copy(
@@ -541,7 +549,7 @@ class Verification:
                 self.cfg["quality"]["build_directories"], self.make_snapshot) as (work, output):
             quality = self.quality.subrun()
             self.require_build(quality, "red")
-            records = self._run_red(quality, work, output, tests, accepted=accepted)
+            records = self._run_red(quality, work, output, tests, accepted=accepted, runtime=runtime)
             return run_evidence.negative_red_record(accepted, records)
 
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
@@ -657,7 +665,7 @@ class Verification:
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 tree.verify()
             if run_decisions.needs_negative_red(stage, accepted, records, engine=engine):
-                records[-1]["negative_red"] = self._negative_red(directory, evidence, edits, accepted)
+                records[-1]["negative_red"] = self._negative_red(directory, evidence, edits, accepted, runtime_identity)
         whitespace = [item for item in records if item["gate"].startswith("DIFF-")]
         if whitespace:
             contents_for_display = edits if characterisation else self.data["edits"]

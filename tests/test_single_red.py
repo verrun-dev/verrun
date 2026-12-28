@@ -88,3 +88,12 @@ class SingleRedEvidence(unittest.TestCase):
             self.assertIsNone(single_red.candidate(task, failures, [(case, "error")]))
             self.assertIsNone(single_red.candidate({"test_updates": [update, update]}, failures, cases))
             self.assertIsNone(single_red.candidate({}, failures, cases))
+
+    def test_a_missing_companion_does_not_qualify_for_single_test_replay(self):
+        identity = dict(suite="Shipping", name="limit")
+        ordinary = dict(tests=2, red_tests=[identity])
+        self.assertFalse(single_red.proved(identity, [ordinary]))
+        self.assertFalse(single_red.proved(identity, [dict(ordinary, tests=1)]))
+        proof = dict(ordinary, tests=1, original_test={"identity": identity, "evidence": "original-test"})
+        self.assertTrue(single_red.proved(identity, [proof]))
+        self.assertFalse(single_red.proved(dict(identity, name="other"), [proof]))

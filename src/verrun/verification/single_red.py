@@ -28,3 +28,9 @@ def original_passed(identity, records, cases):
     return (record.get("exit_code") == 0 and record.get("tests") == 1
             and record.get("failures") == record.get("errors") == record.get("skipped") == 0
             and not any(record.get(key) for key in ("environment_failure", "integration_status", "reason", "missing")))
+
+
+def proved(identity, records):
+    """Ordinary RED with a passing companion cannot turn into single-test RED during replay."""
+    return (len(records) == 1 and records[0].get("tests") == 1 and records[0].get("red_tests") == [identity]
+            and records[0].get("original_test") == {"identity": identity, "evidence": "original-test"})

@@ -3,7 +3,7 @@ from .build_profiles import build_profile, java_runtimes
 from .core import Blocked, json_sha
 from .evidence import DEFAULT_FORMAT, InvalidEvidence
 from .providers import ProcessFailure
-from .quality import build_said, details, expected_red, marked_assertions, red_command
+from .quality import build_said, details, expected_red, red_command
 from .test_selectors import selector_file
 
 
@@ -88,10 +88,7 @@ def failure(quality, task, workspace, evidence):
     if counts["tests"] > 0 and counts["failures"] + counts["errors"] > 0:
         # Partial progress can route a failed check, never count as GREEN evidence.
         accepted = task.get("red_tests")
-        # The accepted identity already carries the original pass for a single approved update.
-        single = (accepted and len(accepted) == 1 and counts["tests"] == 1 and task.get("test_updates")
-                  and marked_assertions(result, counts, failures, task, rule))
-        if (accepted and (single or expected_red(result, counts, failures, task, rule))
+        if (accepted and expected_red(result, counts, failures, task, rule)
                 and accounted_red(accepted, quality.cases.get("reports", []), len(failures))):
             record["red_passed"] = len(accepted) - len(failures)
         return dict(record, passed=False, targeted_evidence=EVIDENCE,
