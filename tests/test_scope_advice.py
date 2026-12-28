@@ -52,6 +52,18 @@ class ScopeAdviceTest(unittest.TestCase):
         return intake.validate_refinement(self.root, self.cfg, dict(id="F001", kind="refactor"),
                                           {**self.detail, **changes}, self.spec)
 
+    def test_only_read_paths_are_deduplicated_and_the_raw_limit_still_applies(self):
+        path = "src/calc.py"
+        detail = self.validate(paths=[path, path, "src/a/../calc.py"], implementation_files=[path])
+        self.assertEqual(detail["paths"], [path])
+        self.assertEqual(detail["implementation_files"], [path])
+        for paths in [[path] * 17, [path, "../../outside.py"], [path, None]]:
+            with self.subTest(paths=paths), self.assertRaises(Blocked):
+                self.validate(paths=paths, implementation_files=[path])
+        for key, entry in (("implementation_files", path), ("test_files", self.tests[0]), ("findings", "fact")):
+            with self.subTest(key=key), self.assertRaisesRegex(Blocked, "Invalid refinement " + key):
+                self.validate(**{"implementation_files": [path], key: [entry, entry]})
+
     def test_twenty_files_produce_two_suggestions_with_an_unchanged_limit(self):
         with self.assertRaises(intake.OversizedScope) as refusal:
             self.validate()

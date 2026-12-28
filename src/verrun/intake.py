@@ -127,11 +127,16 @@ def duplicate_part(task, text):
     return "same text" if task.get("intake_hash") == sha(text.strip().encode()) else "same first line"
 
 
+class MissingTitle(Blocked):
+    """A structured refinement with no usable title field."""
+
+
 def clean_title(title):
     """The commit title as it is stored: surrounding space and a final period are removed here, because a
     refinement call costs too much to refuse over them. English is asked for in the prompt and read by the
     owner at the scope approval; no word list can check it."""
-    require(isinstance(title, str), "Invalid refinement title: a title is required")
+    if not isinstance(title, str):
+        raise MissingTitle("Invalid refinement title: a title is required")
     title = title.strip().rstrip(".").rstrip()
     require(0 < len(title) <= 60 and title.isprintable(),
             "Invalid refinement title: at most 60 characters on one line")
@@ -248,7 +253,7 @@ def validate_refinement(root, cfg, task, detail, spec):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= limit
                 and all(isinstance(v, str) and v and len(v) <= 500 for v in values)
-                and len(set(values)) == len(values), f"Invalid refinement {key}")
+                and (key == "paths" or len(set(values)) == len(values)), f"Invalid refinement {key}")
     # A file to read may be named by a detour through a folder (a/b/../c/X.kt): that names one file inside the
     # repository, so it is read under its plain name. Every check below sees the plain name, a path that
     # leaves the repository stays refused, and files to write are never rewritten: those must be exact.

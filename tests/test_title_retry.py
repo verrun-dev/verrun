@@ -298,6 +298,35 @@ class TitleRetryTest(unittest.TestCase):
             self.assertNotEqual((result.get("refinement") or {}).get("title"), LONG,
                                 f"{MARK} no refused answer is kept for reuse")
 
+    def test_automatic_run_corrects_a_missing_title_with_the_original_draft(self):
+        flow = self.flow("no-title", "valid")
+        flow.auto, flow.call_limit = True, 2
+        error, _ = self.refine(flow)
+        self.assertIsNone(error)
+        self.assertEqual(flow.calls_made(), 2)
+        self.assertEqual(flow.data["refinement"]["title"], VALID)
+        self.assertIn("a title is required", self.providers.refine_prompts[1])
+        self.assertIn("Refused specification", self.providers.refine_prompts[1])
+        self.assertEqual([r["refinement"]["title"] for r in self.saved_results(flow)], [VALID])
+
+    def test_automatic_missing_title_shares_one_retry_and_never_raises_budget(self):
+        flow = self.flow("no-title", "long", "valid")
+        flow.auto, flow.call_limit = True, 3
+        error, _ = self.refine(flow)
+        self.assertIsInstance(error, Blocked)
+        self.assertEqual(self.refines(), 2)
+        self.assertIn("asked twice", str(error))
+        self.assertNotIn("refinement", flow.data)
+
+    def test_automatic_missing_title_at_limit_leaves_the_correction_pending(self):
+        flow = self.flow("no-title", "valid")
+        flow.auto, flow.call_limit = True, 1
+        error, _ = self.refine(flow)
+        self.assertIsInstance(error, LimitReached)
+        self.assertEqual(self.refines(), 1)
+        self.assertNotIn("refinement", flow.data)
+        self.assertEqual(self.saved_results(flow), [])
+
     def test_a_missing_title_still_stops_at_once(self):
         # Guards behavior that stays: this test passes before and after the change.
         flow = self.flow("no-title", "complete")

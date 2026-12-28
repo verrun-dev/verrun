@@ -27,7 +27,7 @@ from .finding_routing import (edits_route, edits_test_writer, findings_summary, 
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
-from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
+from .intake import (CHANGELOG, MissingTitle, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production, PLAN_FILES,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
@@ -641,7 +641,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
             except Blocked as error:
                 found = MISSING_SECTIONS.fullmatch(str(error))
-                titled = TITLE_REFUSED.fullmatch(str(error))
+                titled = TITLE_REFUSED.fullmatch(str(error)) or (isinstance(error, MissingTitle) and self.auto)
                 missing_files = str(error) == EMPTY_IMPLEMENTATION
                 if not (found or titled or missing_files):
                     raise
