@@ -94,6 +94,34 @@ class IsolatedJavaQueue(unittest.TestCase):
         self.model.assert_not_called()
         return json.loads(output)
 
+    def test_config_requires_a_terminal_and_applies_to_preview_and_dispatch(self):
+        self.install()
+        del os.environ[VARIABLE]
+        home = self.root.parent / "home"
+        home.mkdir(mode=0o700)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(home), "JAVA_HOME": str(self.tools / "jdk-21"),
+                                                 "MAVEN_HOME": str(self.tools / "maven")}))
+        cache = self.local / "cache/consumers"
+        cache.mkdir(parents=True)
+        jar = cache / "lib.jar"
+        jar.write_bytes(b"fake")
+        with redirect_stdout(StringIO()), patch.object(app, "at_terminal", return_value=False):
+            self.assertEqual(app.main(["config", "sandbox"], self.root), 1)
+        self.assertFalse(self.preview()["execution_ready"])
+        with redirect_stdout(StringIO()), patch.object(app, "at_terminal", return_value=True), \
+                patch.object(app, "terminal_answer", side_effect=["", "y", "yes"]):
+            self.assertEqual(app.main(["config", "sandbox"], self.root), 1)
+            self.assertFalse(self.preview()["execution_ready"])
+            self.assertEqual(app.main(["config", "sandbox"], self.root), 0)
+            self.assertTrue(self.preview()["execution_ready"])
+            jar.write_bytes(b"changed")
+            self.assertFalse(self.preview()["execution_ready"])
+            with self.assertRaisesRegex(Blocked, "Offline inputs changed"):
+                self.cli()
+            self.assertEqual(app.main(["config", "sandbox", "off"], self.root), 0)
+        self.runner.assert_not_called()
+        self.model.assert_not_called()
+
     def test_missing_tools_block_preview_and_dispatch(self):
         preview = self.preview()
         self.assertFalse(preview["execution_ready"])

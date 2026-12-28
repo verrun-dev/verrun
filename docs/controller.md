@@ -209,6 +209,23 @@ does not authorize any work in the receiving task, which uses current policy.
 
 ### Isolated Java and Kotlin builds
 
+For a Maven checkout that already has a working local build, you can reuse its
+offline dependencies. Run `verrun config sandbox` at a terminal. Verrun looks
+for the configured Java major in `JAVA_HOME_<major>`, `JAVA_HOME` and SDKMAN,
+Maven in `MAVEN_HOME`, `M2_HOME` or SDKMAN, and dependencies in this checkout's
+Verrun check cache. It runs no tool during discovery. If the cache is empty,
+run a trusted `verrun check` interactively first.
+
+Review all three paths. Only confirm if the files are trusted and safe for
+project code to read, including Maven's distribution settings and any cached
+artifacts. Enter declines. Approval saves the paths and a content fingerprint
+in `~/.local/share/verrun/offline/` for this checkout only. Preview and staging
+both check the fingerprint. If the inputs change, inspect them again before
+repeating setup. Use `verrun config sandbox off` to remove only this profile.
+This setting grants no permission to build or use a model. It only supplies
+inputs for `verrun run-all --isolated`. Ordinary interactive tasks are unchanged.
+
+An explicit `VERRUN_ISOLATED_TOOLS` always takes precedence, even if invalid.
 For an offline Maven project with an explicit Java version, set
 `VERRUN_ISOLATED_TOOLS` to the absolute, canonical path of a trusted directory
 outside the checkout. Keep the directory private. For a Java 21 project, supply

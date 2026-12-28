@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- Support one-time local approval of offline Maven inputs with config sandbox. Recheck the exact files before isolated builds. Open tasks require fresh approval.
+
 - Show the single-task workflow in help and clarify when Enter stops a run or declines another correction.
 
-- Give the test writer a safe source location for recognised JVM syntax errors when no RED test ran.
+- Give the test writer a safe source location for recognised JVM syntax errors when no RED test ran. Keep skipped tests out of the all-passed message.
 
 - Deduplicate repeated read paths within the original limit and let automatic runs correct a missing title once within the existing refinement budget.
 
