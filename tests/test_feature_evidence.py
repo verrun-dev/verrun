@@ -119,6 +119,43 @@ class FeatureEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*PriceIT.checkError"):
             self.run_green(1)
 
+    def test_preserve_only_needs_new_methods_in_changed_kotlin_classes_in_one_file(self):
+        path = "payments/src/integrationTest/kotlin/demo/Scenarios.kt"
+        self.options["checks"][0]["reports"]["integration"] = "payments/build/test-results/integrationTest/TEST-*.xml"
+        old = ("package demo\nclass CardIT { @Test fun debit() {}\n}\n"
+               "class WireIT { @Test fun transfer() {}\n}\n")
+        existing = self.flow.root / path
+        existing.parent.mkdir(parents=True)
+        existing.write_text(old)
+        fingerprint, manifest = read_manifest(self.flow.root, [SOURCE, path])
+        self.flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        self.original["integration"] = [("demo.CardIT", "debit"), ("demo.WireIT", "transfer")]
+        changed = old.replace("debit() {}\n", "debit() {}\n@Test fun limit() {}\n")
+        self.files({path: changed})
+        self.flow.task.update(kind="refactor", verification="preserve", red_suite=None)
+        self.extra["second"] = []
+        self.extra["integration"] = [("demo.CardIT", "limit")]
+        before = self.flow.quality_run("green", characterisation=True)
+        self.assertEqual({item.owner for item in self.flow.required_test_classes()}, {"demo.CardIT"})
+        self.run_green(1)
+        self.assertEqual(len(self.flow.preserved_inventory(before)), 1)
+        self.flow.data["edits"][path] = changed.replace("transfer() {}\n", "transfer() {}\n@Test fun limit() {}\n")
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*Scenarios.kt"):
+            self.flow.quality_run("green", characterisation=True)
+        self.extra["integration"].append(("demo.WireIT", "limit"))
+        self.assertEqual(len(self.flow.preserved_inventory(self.flow.quality_run("green", characterisation=True))), 2)
+
+    def test_preserve_replay_rejects_malformed_inventory_before_legacy_refresh(self):
+        self.preserve_modules()
+        record = self.flow.quality_run("green", characterisation=True)[0]
+        checkpoint, = self.flow.data["quality_checkpoints"].values()
+        proof = self.flow.state.directory / record["evidence"] / class_evidence.PROOF
+        proof.unlink()
+        checkpoint["evidence"].pop(proof.relative_to(self.flow.state.directory).as_posix())
+        checkpoint["records"][-1]["baseline_inventory"] = None
+        with self.assertRaisesRegex(Blocked, "baseline test inventory"):
+            self.flow.quality_run("green", characterisation=True)
+
     def test_preserve_replay_cannot_lose_the_proof_of_discovery(self):
         self.preserve_modules()
         record = self.flow.quality_run("green", characterisation=True)[0]

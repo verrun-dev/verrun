@@ -55,14 +55,19 @@ def declarations(text, owner, *, surefire):
     return found
 
 
-def integration_test_owners(text, suite_name):
+def integration_test_owners(text, suite_name, *, before=""):
     """Depart from the filename convention only when every test has a verifiable owner and name."""
     code = NON_CODE.sub(" ", text)
     names = {suite_name(name, code) or name for name in CLASS.findall(code)}
     methods = {owner: declarations(text, owner, surefire=False) for owner in names}
     count = len(TEST.findall(code))
     if count and sum(map(len, methods.values())) == count:
-        return sorted(owner for owner, found in methods.items() if found)
+        owners = sorted(owner for owner, found in methods.items() if found)
+        if before and len(owners) > 1:
+            # Unchanged sibling classes still owe the baseline tests, but no new method.
+            changed = [owner for owner in owners if methods[owner] - declarations(before, owner, surefire=False)]
+            return changed or owners
+        return owners
     return []
 
 

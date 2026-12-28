@@ -203,6 +203,8 @@ class Verification:
                                               passing=stage in {"red", "green"} if passing is None else passing)
         if stage == "green":
             evidence = safe_path(self.state.directory, records[0]["evidence"])
+            require(all(isinstance(r.get("baseline_inventory", {}), dict) for r in records),
+                    "Invalid baseline test inventory in GREEN checkpoint")
             # Only a build can replace an older, intact, count-only checkpoint. Never reuse it for review.
             if (refresh_legacy and not (evidence / class_evidence.PROOF).exists()
                     and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
@@ -214,7 +216,7 @@ class Verification:
             self.check_feature_tests(records, evidence)
         return records
 
-    def required_test_classes(self, detail=None, *, records=()):
+    def required_test_classes(self, detail=None, *, records=(), added_sources=None):
         """Check a proposed scope without applying it, or the active scope at GREEN."""
         options = self.cfg["quality"]
         task = self.task
@@ -225,8 +227,9 @@ class Verification:
             task = {"kind": task["kind"], "verification": detail["verification"], "test_files": detail["test_files"]}
             return class_evidence.expected(rules, task, self.data["baseline"]["manifest"])
         manifest = self.data["baseline"]["manifest"]
-        additions = feature_evidence.added_test_classes(self.root, manifest, self.green_test_additions())
-        return green_requirements.required_classes(options, task, manifest, writer_edits(self.data), additions, records)
+        if added_sources is None:
+            added_sources = feature_evidence.added_test_sources(self.root, manifest, self.green_test_additions())
+        return green_requirements.required_classes(options, task, manifest, writer_edits(self.data), added_sources, records)
 
     def green_test_additions(self):
         """The built-in inventory covers writer additions, excluding engine-owned replacements."""
@@ -255,15 +258,15 @@ class Verification:
         module_red.verify_primary(self.cfg["quality"], self.task, self.data.get("red_tests"), records)
         manifest = self.data["baseline"]["manifest"]
         additions = self.green_test_additions()
-        classes = self.required_test_classes(records=records)
+        originals = feature_evidence.added_test_sources(self.root, manifest, additions)
+        classes = self.required_test_classes(records=records, added_sources=originals)
         if classes:
             paths = {item.path for item in classes if item.path.endswith((".java", ".kt"))}
             sources = {path: (approved_text(self.root, manifest.get(path), path), text)
                        for path, text in additions.items() if path in paths}
             class_evidence.verify(evidence, classes, writer_edits(self.data), options=self.cfg["quality"], sources=sources)
         green_requirements.require_mapped_jvm_tests(
-            self.cfg["quality"], self.task, manifest, writer_edits(self.data),
-            feature_evidence.added_test_classes(self.root, manifest, additions), classes)
+            self.cfg["quality"], self.task, manifest, writer_edits(self.data), originals, classes)
         if self.needs_python_proof():
             feature_evidence.verify_python_proof(evidence, self.root, manifest, additions, self.test_updates())
         if self.new_method_scope():

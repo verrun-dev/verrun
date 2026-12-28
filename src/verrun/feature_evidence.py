@@ -9,7 +9,7 @@ from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .intake import declared_suite_name
-from .quality import module_of, python_report_modules, required
+from .quality import approved_text, module_of, python_report_modules, required
 from .rules import python_scopes
 from .test_selectors import selector_kind
 from .verification_coverage import INTEGRATION_PATTERN
@@ -43,20 +43,22 @@ def test_owner(path, text):
     return declared_suite_name(stem, code) or stem
 
 
-def added_test_classes(root, manifest, edits):
-    """Only additional annotations in existing test sources can trigger a new class obligation."""
+def added_test_sources(root, manifest, edits):
+    """Keep the approved text of existing JVM files that gained test annotations."""
     def annotations(source):
         from .technologies._jvm_methods import NON_CODE, TEST
 
         return len(TEST.findall(NON_CODE.sub(" ", source)))
 
-    result = set()
+    result = {}
     for path, text in edits.items():
         if not path.endswith((".java", ".kt")) or manifest.get(path, {}).get("kind") not in {"F", "X"}:
             continue
         source = safe_path(root, path)
-        if source.is_file() and annotations(text) > annotations(source.read_text()):
-            result.add(path)
+        if source.is_file():
+            original = approved_text(root, manifest[path], path)
+            if annotations(text) > annotations(original):
+                result[path] = original
     return result
 
 
@@ -239,14 +241,14 @@ def unit_owner(path, text):
     return test_owner(path, text)
 
 
-def integration_owners(path, text):
+def integration_owners(path, text, before=""):
     """A Kotlin integration source may collect several top-level classes in one file."""
     if not is_integration_path(path):
         return ()
     if path.endswith(".kt") and INTEGRATION_PATH.fullmatch(path):
         from .technologies._jvm_methods import integration_test_owners
 
-        owners = integration_test_owners(text, declared_suite_name)
+        owners = integration_test_owners(text, declared_suite_name, before=before)
         if owners:
             return owners
     owner = test_owner(path, text)
@@ -318,7 +320,8 @@ def with_integration_reports(options, task, manifest, edits, explicit, records, 
         if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
             continue
         match = INTEGRATION_PATH.fullmatch(path) or UNIT.fullmatch(path)
-        if not match or not (owners := integration_owners(path, edits.get(path) or "")):
+        before = additions.get(path, "") if isinstance(additions, dict) else ""
+        if not match or not (owners := integration_owners(path, edits.get(path) or "", before)):
             continue
         module = match[1] or ""
         groups = {
