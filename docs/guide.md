@@ -18,6 +18,13 @@ verrun check     # 2. Run the project checks if you didn't already accept the of
 verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
+**Already know what to change?** After setup, start one task with `verrun new "Add a date filter" --auto`.
+Answer `y` to allow the displayed checks and model budget for this run. Enter declines.
+Use `verrun status` if you need help, then follow the command it shows. A routine pause may allow
+`verrun resume F001 --auto`. After a model call with an unknown outcome, only you can continue with
+`verrun resume F001` at a terminal. The interrupted call still counts. Substitute your own task ID.
+Review `verrun diff F001` before integrating the branch. The automatic run never merges or pushes.
+
 **Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service in Java or Kotlin. Review the generated files and make a first commit between steps 2 and 3.
 
 **Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.

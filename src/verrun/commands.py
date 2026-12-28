@@ -12,22 +12,26 @@ from .suggest_menu import ACCEPTED as SUGGEST_MAX, SHOWN as SUGGEST_DEFAULT
 HELP = """\
 Verrun: from one sentence to a tested, reviewed change you approve. Automate the work, keep the control.
 
-Two commands to remember:
-  new "what you want"   start a task and answer its questions
-  status                where every task is, and the exact command that comes next
+Two commands to remember: new starts a task and status shows what to do next.
 
-With --auto, allow build checks once at the terminal before the first model call. Verrun can then
-approve the work through a local commit on verrun/ID. It stops when it needs your decision.
+One task from start to finish:
+  init                        set up this project once
+  new "what you want" --auto  allow checks and model calls through a local commit on verrun/ID
+  status                      see whether you need to act
+  resume ID --auto            continue if status allows it
+  diff ID                     inspect the result before you integrate it
+
+An interrupted model call needs your confirmation in a terminal with resume ID, without --auto.
+Your working branch stays in place. Verrun leaves merging and pushing to you.
 
 Everyday:
   new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
-  status [ID]           one task, or all of them
-  resume ID             continue a task that stopped
+  status [ID]           all tasks or just one
+  resume ID             continue with manual approvals
   diff ID               the change, in the terminal or with --open in your diff viewer
   commit ID             the approved change as one local commit on verrun/ID
 
 First time on this machine:
-  init                  read this repository, create your personal settings, check README.md and AGENTS.md
   setup                 check the tools and write your personal settings
   doctor                what is installed and what is missing
   config                show or change a personal setting

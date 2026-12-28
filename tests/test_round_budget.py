@@ -35,6 +35,22 @@ def _snapshot_dir(folder: Path) -> dict[str, tuple[int, int, bytes]]:
     }
 
 
+class ConsentWordingTest(unittest.TestCase):
+    def test_pausing_and_authorizing_are_distinct(self):
+        flow = SimpleNamespace(cfg={"quality": {"checks": []}}, task={"id": "F123"}, root="/local",
+                               calls_made=lambda: 3)
+        permit = ar.build_permit_question(flow, 8, "settings")
+        self.assertIn("No merge or push", permit)
+        self.assertIn("limit 8", permit)
+        interruption = ar.crash_question([{}])
+        self.assertIn("count as used", interruption)
+        for prompt in (permit, interruption, ar.correction_question("review")):
+            self.assertIn("No or Enter", prompt)
+            self.assertTrue(prompt.endswith("[y/N] "))
+        self.assertFalse(ar.affirmative(""))
+        self.assertFalse(ar.affirmative("n"))
+
+
 class CharacterizationTest(unittest.TestCase):
     """Existing contracts that must pass both before and after Task 1."""
 

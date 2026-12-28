@@ -91,11 +91,13 @@ def revision_question(number, reviews):
 
 def crash_question(crashes):
     return (f"Earlier model calls with unknown outcome: {len(crashes)}. They count as used. "
+            "No or Enter keeps the task stopped. Yes allows another call.\n"
             "Continue under the existing call budget? [y/N] ")
 
 
 def correction_question(review):
     return (f"GREEN passed. The {review} reached the correction limit. "
+            "No or Enter stops here without another correction.\n"
             "Allow one extra correction with the usual model budget, GREEN and independent review? [y/N] ")
 
 
@@ -185,6 +187,7 @@ def build_permit_question(flow, limit, shared_path):
             f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
             "  Project commands can run generated code with your account's permissions.\n"
             "  This covers the source, candidate, derived files and repeat checks.\n"
+            "  Yes lets this run approve a local commit. No or Enter stops before the checks. No merge or push.\n"
             "Allow build checks and this model budget for this command only? [y/N] ")
 
 
