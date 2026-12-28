@@ -45,6 +45,20 @@ class AutomaticPlanRevisionTest(AutoRun):
         self.assertEqual(self.state()["extra_calls_by"], {"automatic": 6, "owner": 0})
         self.assertEqual(self.state()["autonomy"]["raised_call_limit"], [])
         self.assertIn("technical plan revisions and independent reviews", output)
+        self.assertIn("Extra calls can run automatically within the approved scope and call limit.", output)
+        self.assertNotIn("Any model call beyond these asks you first.", output)
+        self.assertNotIn("You approve the plan before any code is written.", output)
+        self.assertNotIn("You approve the result before the task completes.", output)
+
+    def test_fast_summary_distinguishes_planned_calls_from_the_limit(self):
+        self.providers.detail.update(risk="low", pipeline="fast")
+        code, output = self.auto(*NEW, "--max-calls", "8")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Approving also says yes to these 3 model calls", output)
+        self.assertIn("Extra calls can run automatically within the approved scope and call limit.", output)
+        self.assertIn("Only you can raise the limit.", output)
+        self.assertNotIn("Any model call beyond these asks you first.", output)
+        self.assertNotIn("This is the only approval before you approve the verified result.", output)
 
     def test_two_rounds_at_terminal(self):
         self.terminal = True

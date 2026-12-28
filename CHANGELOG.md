@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Include technical plan revisions and their reviews in the automatic call budget at the terminal. Stop for any blocking owner decision.
+- Include technical plan revisions and their reviews in the automatic call budget at the terminal. Explain the limit in approval summaries and stop for any blocking owner decision.
 
 - Constrain plans to approved file operations. Allow one automatic correction or a request for precise additions before review. Sign-in checks do not spend the retry. Open tasks require fresh approval.
 

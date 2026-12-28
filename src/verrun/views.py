@@ -921,7 +921,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
     if calls is not None and kind in {"baseline", "new source baseline"}:
-        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls)))
+        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto))
     return approvals.render(heading, name, pairs, binding, verbose=verbose, colour=colour)
 
 

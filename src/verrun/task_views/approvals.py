@@ -16,6 +16,8 @@ from ..progress import BOLD, BOLD_YELLOW
 from ..status_views import rows, when
 from ..workflow_verification import TESTS_FIRST
 
+AUTO_RESULT = "This run can approve the verified result. No merge or push."
+
 # What each kind of verification promises, as the scope approval says it.
 PROOF = {"red": "new tests must fail before the fix (RED), then everything passes (GREEN)",
          "green": "the full build passes (GREEN)",
@@ -89,12 +91,15 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines):
     subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
                    f"({len(data['baseline']['manifest'])} files in scope)")
     subject += existing
-    after = (["The plan is drafted and reviewed independently.",
-              "You approve the plan before any code is written."] if flow.planned() else
-             [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
-              "written from this specification,",
-              "verified by the same build checks and reviewed independently.",
-              "This is the only approval before you approve the verified result."])
+    if flow.planned():
+        after = ["The plan is drafted and reviewed independently.",
+                 "This run can approve the reviewed plan. Decisions only you can make still stop the run."
+                 if flow.auto else "You approve the plan before any code is written."]
+    else:
+        after = [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
+                 "written from this specification,",
+                 "verified by the same build checks and reviewed independently.",
+                 AUTO_RESULT if flow.auto else "This is the only approval before you approve the verified result."]
     pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."), ("Then", after)]
     return "Scope approval", pairs
 
@@ -116,7 +121,7 @@ def plan(flow, binding, *, command):
                               "Reviews: " + " · ".join(verdicts), *notes]),
              ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
              ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
-                       "You approve the result before the task completes."])]
+                       AUTO_RESULT if flow.auto else "You approve the result before the task completes."])]
     return "Plan approval", pairs
 
 
@@ -145,14 +150,15 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
     return "Final approval", pairs
 
 
-def model_calls(calls, lines):
+def model_calls(calls, lines, *, automatic=False):
     """The row that says which model calls a scope approval also says yes to. `lines` words each of them."""
     count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
+    extra = ("Extra calls can run automatically within the approved scope and call limit. "
+             "Only you can raise the limit." if automatic else "Any model call beyond these asks you first.")
     return ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
                             if calls else "None are planned.",
                             *("  " + line for line in lines),
-                            "The build checks, Git, reports and cleanup call no model. Any model call beyond "
-                            "these asks you first."])
+                            "The build checks, Git, reports and cleanup call no model. " + extra])
 
 
 def render(heading, name, pairs, binding, *, verbose, colour):
