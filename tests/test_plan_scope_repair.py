@@ -12,6 +12,7 @@ from test_auto_run import AutoRun, NEW
 from test_scope_requests import CREATE, EXTRA
 from verrun import main
 from verrun.provider_adapters.local import matches
+from verrun.providers import SignInRequired
 
 PLAN = [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.TEST_PATH, "change": "add_tests"}]
 UNKNOWN = {"path": EXTRA, "change": "create"}
@@ -87,6 +88,27 @@ class PlanScopeRepair(AutoRun):
         self.assertIn("No review was started", output)
         self.assertEqual(self.auto("resume", "F001", "--auto")[0], main.STOPPED)
         self.assertEqual(self.stages(), ["refine", "plan", "plan"])
+
+    def test_sign_in_check_does_not_spend_the_only_repair(self):
+        self.respond([UNKNOWN], PLAN)
+
+        def ready(model, cwd):
+            if len(self.plans) == 1:
+                raise SignInRequired(model["provider"])
+
+        self.providers.ready = ready
+        code, output = self.auto(*NEW, "--max-calls", "8")
+        self.assertEqual(code, main.STOPPED, output)
+        self.assertIn("Authentication required", output)
+        self.assertEqual(self.stages(), ["refine", "plan"])
+        self.assertNotIn("plan_scope_repair", self.state())
+        self.providers.ready = None
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "8")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.committed())
+        self.assertEqual(self.stages()[:5], ["refine", "plan", "plan", "review", "review"])
+        self.assertEqual(self.state()["extra_calls_by"], {"automatic": 1, "owner": 0})
+        self.assertIn("plan_scope_repair", self.state())
 
     def test_no_spare_call_leaves_original_grant_intact(self):
         self.respond([UNKNOWN])

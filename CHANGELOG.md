@@ -4,7 +4,7 @@
 
 - Include technical plan revisions and their reviews in the automatic call budget at the terminal. Stop for any blocking owner decision.
 
-- Constrain plans to approved file operations and allow one automatic correction or a request for precise additions before review. Open tasks require fresh approval.
+- Constrain plans to approved file operations. Allow one automatic correction or a request for precise additions before review. Sign-in checks do not spend the retry. Open tasks require fresh approval.
 
 - Accept a single failing assertion in an existing test file after an exact owner-approved change when the same test passed before. Open tasks require fresh approval.
 

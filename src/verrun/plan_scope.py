@@ -57,10 +57,8 @@ def repair(flow, item, stage, role, context):
                                 plan=flow.read_artifact(item["artifact"]))
         progress.say("[VERRUN] The plan declared an invalid file operation. Asking for one correction "
                      "within the approved scope or a precise request for additional scope.")
-        # Persist before starting the model so an interrupted call cannot buy another repair on resume.
-        flow.data["plan_scope_repair"] = {"stage": stage, "rejected": item["artifact"]}
-        flow.state.save()
         corrected = flow._invoke(stage, role, context={**(context or {}), "Plan correction": addition},
+                                 rejected_plan=item["artifact"],
                                  because="the plan needs a valid declaration of its approved files")
         require(corrected.get("plan_files"), "A repaired plan must declare its files before review")
         item, files = corrected, corrected["plan_files"]

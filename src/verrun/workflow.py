@@ -795,7 +795,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return item
 
     def _invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
-                reserved=False):
+                reserved=False, *, rejected_plan=None):
         context = context or {}
         binding = {**self.binding(diff=edited), "stage": stage}
         assigned = assigned_role(self.cfg, self.pipeline, role)
@@ -861,6 +861,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 record["lessons"] = lessons_used
             running.enter_context(recorded_call(run_dir, record, work, model, timer,
                                                 lambda path: self.shown(path.relative_to(self.state.directory))))
+            # Persist the repair with the call charge. A failed sign-in or quota check spends neither.
+            if rejected_plan is not None:
+                self.data["plan_scope_repair"] = {"stage": stage, "rejected": rejected_plan}
             call_budget.record_start(self, stage)
             pending.pop_all()  # keep the call record once the model starts, however it ends
             self.session.append(stage)
