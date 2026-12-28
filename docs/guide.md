@@ -1,4 +1,4 @@
-# Verrun guide (preview)
+# Verrun guide
 
 Verrun turns a short change request into a tested Git commit on a dedicated local branch. It proposes which files may change, has agents write the tests and the change, runs the project's own build and test commands, and has a separate model review the result before anything is committed. You approve the scope and the final candidate, or hand those approvals to one command with `--auto`.
 
@@ -10,7 +10,7 @@ and sends no API keys. Use a trusted inference server with cloud forwarding disa
 
 ## Quick start
 
-Use Python 3.11+, Git, your project's build tools and a signed-in provider CLI. Follow [the installation instructions](../README.md#get-started) and use the version on `main` for the features in this guide. Run these commands from your Git repository or a linked worktree.
+Use Python 3.11+, Git, your project's build tools and a signed-in provider CLI. Follow [the installation instructions](../README.md#get-started) for your version of Verrun. Run these commands from your Git repository or a linked worktree.
 
 ```sh
 verrun init      # 1. Review the build settings and continue to provider setup
@@ -45,14 +45,14 @@ The refiner recommends **Fast** for small, low-risk changes or **Standard** for 
 
 ### Fast
 
-Usually **four model calls** with new tests, or **three** when the approved scope uses existing tests. For a regression, RED means the new test must fail for the expected reason before implementation. GREEN verifies the candidate.
+Usually **four model calls** with new tests, or **three** when the approved scope uses existing tests. For a regression, RED means a test must fail for the expected reason before implementation. GREEN verifies the candidate.
 
 On either pipeline a focused check can report how many original RED tests now pass. Every original case must run exactly once. If only approved RED assertions still fail, a low-risk `--auto` run with no approved test-line updates can use its first correction for the implementation when the writer and all final reviews fit the call budget. The failed check never approves a candidate. The corrected code still needs the full build, negative RED control and final review. Different failures, errors and a second focused failure still stop for inspection.
 
 ```mermaid
 flowchart TD
     R["Model · Refine request"] --> S["Approve scope"]
-    S --> N{"New tests in scope?"}
+    S --> N{"Test changes in scope?"}
     N -->|Yes| T["Model · Write tests"]
     T --> V["Verify RED if required"]
     V --> I["Model · Implement change"]
@@ -80,11 +80,12 @@ flowchart TD
     P --> T["Model · Tester reviews plan"]
     A --> D{"Both reviews approved?"}
     T --> D
-    D -->|No| C["Model · Revise plan"]
+    D -->|Technical finding within budget| C["Model · Revise plan"]
+    D -->|Owner decision required| W["Pause for your input"]
     C --> A
     C --> T
     D -->|Yes| O["Approve plan"]
-    O --> E["Continue with the Fast diagram from New tests in scope"]
+    O --> E["Continue with the test strategy in the Fast diagram"]
     classDef model fill:#eee5ff,stroke:#694594,color:#21142f;
     class R,P,A,T,C model;
 ```

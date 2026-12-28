@@ -1,8 +1,8 @@
 # Developing Verrun with Verrun
 
-Dogfooding: a task that changes Verrun runs in this repository, with two different copies of Verrun in play:
+We develop some changes to Verrun by running Verrun on its own repository. This is called dogfooding. Each task uses two copies.
 
-- **The controller** is an installed release, the one Homebrew put on your PATH. Its code, prompts, policy
+- **The controller** is a separate installation, such as the Homebrew package or a wheel installed in a virtual environment. Its code, prompts, policy
   modules and unittest runner execute the task. A task never changes it.
 - **The target** is this checkout. Its settings are in `.verrun/`, and the task changes files under `src/`,
   `tests/` and `docs/` in a copy. The result is one local commit on `verrun/ID`.
@@ -19,7 +19,7 @@ Optional maintainer helpers (full suite, JUnit freshness, worktrees, CI for
 
 ```sh
 command -v verrun                    # /opt/homebrew/bin/verrun, not a path into a checkout
-ls -l "$(command -v verrun)"         # a link into Homebrew's Cellar
+ls -l "$(command -v verrun)"         # check where the command points
 verrun --version                     # the release that will run the task
 cd ~/git/verrun
 git status --short                   # clean: an approved scope is bound to a commit
@@ -29,7 +29,7 @@ verrun doctor                        # tools and settings; no model call
 Then a task is started as in any other project, for example:
 
 ```sh
-verrun new bug "What is wrong" --auto --max-calls 7
+verrun new bug "Report a missing build tool before asking for a code change" --auto --max-calls 7
 verrun status
 ```
 
