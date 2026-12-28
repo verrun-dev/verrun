@@ -51,9 +51,17 @@ CLEAN_ENV = {
 }
 
 
+def _git_program() -> Path:
+    # Keep the runner's Git. On an isolated Mac /usr/bin/git is an Xcode launcher.
+    program = shutil.which("git")
+    if not program:
+        raise FileNotFoundError("Operator tests require Git on the test runner's PATH")
+    return Path(program).absolute()
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.check_output(
-        ["git", "-c", "core.fsmonitor=false", *args], cwd=root, env=CLEAN_ENV, text=True
+        [_git_program(), "-c", "core.fsmonitor=false", *args], cwd=root, env=CLEAN_ENV, text=True
     ).strip()
 
 
@@ -202,9 +210,7 @@ class TwoProjectsAndCleanPathTest(unittest.TestCase):
             # Hosted Linux runners may include tmux in /usr/bin. Expose only the Git used by status.
             tools = base / "bin"
             tools.mkdir()
-            git = shutil.which("git", path=CLEAN_ENV["PATH"])
-            self.assertIsNotNone(git)
-            (tools / "git").symlink_to(git)
+            (tools / "git").symlink_to(_git_program())
             env = dict(CLEAN_ENV, PATH=str(tools))
             for tool in ("warp", "aoe", "tmux", "tailscale"):
                 self.assertIsNone(shutil.which(tool, path=env["PATH"]))
