@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Constrain plans to approved file operations and allow one automatic correction or a request for precise additions before review. Open tasks require fresh approval.
+
 - Accept a single failing assertion in an existing test file after an exact owner-approved change when the same test passed before. Open tasks require fresh approval.
 
 - Verify JVM characterisation methods in their own modules before and after a refactor, including builds with a separate integration check.

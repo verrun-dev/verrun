@@ -190,6 +190,8 @@ Replace the placeholder N in a budget command with your chosen total before runn
 
 Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.
 
+The planner receives the approved file names and allowed operations. In an automatic run, a mistaken declaration can get one correction before independent review if the remaining budget covers the round. The planner must stay within the approved files or request the necessary additions together. Only the owner can approve more access. After approval, planning resumes with the new scope.
+
 When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
 
 A write scope combining an editable authoritative OpenAPI contract with a file under a registered

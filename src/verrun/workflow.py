@@ -18,7 +18,7 @@ from . import adoption, call_budget, checkpoints, cochange, correction_metrics, 
 from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
-from . import scope_requests
+from . import plan_scope, scope_requests
 from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
@@ -29,7 +29,7 @@ from .finding_routing import (edits_route, findings_summary, implementation_find
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
 from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
-                     apply_edit_contract, discovery, plan_reason, planned_instead, production, PLAN_FILES,
+                     apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, failure_kind, redact
@@ -742,7 +742,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             definition["properties"].update(fields)
         if stage in PLAN_STAGES:
             definition["required"].append("plan_files")
-            definition["properties"]["plan_files"] = deepcopy(PLAN_FILES)
+            definition["properties"]["plan_files"] = plan_scope.schema(self)
         definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts_with_scope(stage))
         if stage == "refine":
             definition["required"].append("refinement")
@@ -789,6 +789,13 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
+        item = self._invoke(stage, role, allowed, context, edited, provider, because, reserved)
+        if stage in PLAN_STAGES and self.auto:
+            return plan_scope.repair(self, item, stage, role, context)
+        return item
+
+    def _invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
+                reserved=False):
         context = context or {}
         binding = {**self.binding(diff=edited), "stage": stage}
         assigned = assigned_role(self.cfg, self.pipeline, role)

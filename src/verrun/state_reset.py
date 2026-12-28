@@ -16,7 +16,7 @@ PRIOR_REVIEW_KEYS = ("pending_implementation", "blocking_review", "review_snapsh
 # Active planning, review, candidate and budget keys cleared on return to BACKLOG.
 # auto_recheck records the task's one automatic rebuild across both refinement and baseline changes.
 REFINEMENT_DATA_KEYS = (
-    "baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "plan_files",
+    "baseline", "agents", "task_hash", "policy_hash", "refinement", "plan", "plan_files", "plan_scope_repair",
     "plan_review_round", "rereview_earlier", "consolidation_from", "final_review",
     "security_final_review", "verified_candidate", "exported_diff", "resume_stage",
     "correction_reason", "review_round", "red_feedback", "red_corrections", "green_correction",
@@ -29,7 +29,7 @@ REFINEMENT_DATA_KEYS = (
 
 # Keys cleared when the owner approves a new source baseline while keeping the current refinement.
 NEW_BASELINE_DATA_KEYS = (
-    "plan", "plan_files", "plan_review_round", "rereview_earlier", "consolidation_from",
+    "plan", "plan_files", "plan_scope_repair", "plan_review_round", "rereview_earlier", "consolidation_from",
     "final_review", "security_final_review", "verified_candidate", "exported_diff",
     "resume_stage", "role_providers", "correction_reason", "review_round", "red_feedback",
     "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
