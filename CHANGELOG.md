@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the test writer a safe source location for recognised JVM syntax errors when no RED test ran.
+
 - Deduplicate repeated read paths within the original limit and let automatic runs correct a missing title once within the existing refinement budget.
 
 - Report missing build evidence explicitly before repeating approved failing tests against baseline code.

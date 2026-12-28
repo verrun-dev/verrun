@@ -690,9 +690,14 @@ class Quality:
         record.update(counts, assertions=[f["test"] for f in failures],
                       failure_details=[details(f) for f in failures[:10]],
                       passed=expected_red(result, counts, failures, task, rule))
-        build_profile(argv, rule.get("uses", ())).after_reports(record, result)
+        profile = build_profile(argv, rule.get("uses", ()))
+        profile.after_reports(record, result)
         if self.docker_unavailable(result, failures):
             record.update(passed=False, environment_failure=True, integration_status="ENVIRONMENT_FAILURE")
+        if result.code and counts["tests"] == 0 and not record.get("environment_failure"):
+            streams = (clean_stream(text) for text in (result.stdout, result.stderr))
+            if advice := profile.red_diagnostic(streams, task.get("test_files", ())):
+                record["test_diagnostic"] = advice
         if record["passed"]:
             accepted = []
             for item, status in self.cases.get("red-xml", []):

@@ -141,6 +141,9 @@ def verify_red(flow):
                   + ("The RED file is new in this task, so every test in it may fail."
                      if red_file_new(flow.task, flow.data["baseline"]["manifest"]) else
                      "The RED file exists in the baseline, so at least one of its tests must pass."))
+        if counted and record["tests"] == 0:
+            advice = record.get("test_diagnostic") or "Check compilation and test discovery."
+            reason = f"No tests ran. {advice} {reason}"
         # A test that passes may mean there is no gap to fix: one more attempt, then the owner decides.
         flow.retry_tests(reason, limit=1 if no_gap else None, failed=records)
         return

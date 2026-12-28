@@ -241,6 +241,12 @@ class BuildProfile:
     def hint(self, output):
         return build_hint(output) if self.settings else None
 
+    def red_diagnostic(self, streams, files):
+        if self.summary_kind not in ("maven", "gradle"):
+            return None
+        from .technologies._jvm_diagnostics import red_diagnostic
+        return red_diagnostic(streams, files, location=MAVEN_LOCATION, gradle=self.summary_kind == "gradle")
+
     def complete_diagnostics(self, result, summary):
         """A short error summary may have omitted compiler output on either stream."""
         streams = [COLOR.sub("", text) for text in (result.stdout, result.stderr)]

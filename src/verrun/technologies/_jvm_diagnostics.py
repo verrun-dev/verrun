@@ -2,6 +2,37 @@
 import re
 
 
+_PARSER_HINTS = {
+    "Expecting member declaration": "expected a member declaration",
+    "Expecting a top level declaration": "expected a top-level declaration",
+    "Expecting an element": "expected an element",
+    "Expecting an expression": "expected an expression",
+    "';' expected": "missing semicolon",
+    "')' expected": "missing closing parenthesis",
+    "Expecting ')'": "missing closing parenthesis",
+    "Expecting '}'": "missing closing brace",
+    "reached end of file while parsing": "unexpected end of file",
+}
+
+
+def red_diagnostic(streams, files, *, location, gradle):
+    """Offer advice only. Never copy log prose or treat this as evidence of a test failure."""
+    for stream in streams:
+        for raw in stream.splitlines():
+            if len(raw) > 600:
+                continue
+            line = raw.strip()
+            if gradle and line.startswith("e: "):
+                line = "[ERROR] " + line[3:]
+            hit = location.fullmatch(line)
+            if not hit or hit["path"] not in files or hit["why"] not in _PARSER_HINTS:
+                continue
+            row, column = re.findall(r"\d+", hit["place"])
+            if all(re.fullmatch("[1-9][0-9]{0,6}", n) for n in (row, column)):
+                return f"Test syntax error at {hit['path']}:{row}:{column} ({_PARSER_HINTS[hit['why']]})."
+    return None
+
+
 def syntax_diagnostics(streams, *, envelope, location):
     """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
     locations = {}
