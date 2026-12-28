@@ -1,0 +1,30 @@
+"""The extra proof for an approved change to the only test in an existing RED selection."""
+from pathlib import PurePosixPath
+
+JVM_ASSERTIONS = {"org.opentest4j.AssertionFailedError", "java.lang.AssertionError"}
+
+
+def candidate(task, failures, cases):
+    """Called only for one correctly marked assertion, with every other RED condition met."""
+    updates = task.get("test_updates") or ()
+    if len(updates) != 1 or len(cases) != 1 or cases[0][1] != "failure":
+        return None
+    identity = cases[0][0]
+    name = PurePosixPath(updates[0]["path"])
+    # Require an explicit assertion type. Generic runner errors are not evidence.
+    expected = {".py": {"AssertionError"}, ".java": JVM_ASSERTIONS, ".kt": JVM_ASSERTIONS}
+    if failures[0]["type"] not in expected.get(name.suffix, ()):
+        return None
+    if not identity.get("suite") or not identity.get("name"):
+        return None
+    return identity
+
+
+def original_passed(identity, records, cases):
+    """One unambiguous, identical test passed on the original source with the original expectation."""
+    if len(records) != 1 or cases != [(identity, "passed")]:
+        return False
+    record = records[0]
+    return (record.get("exit_code") == 0 and record.get("tests") == 1
+            and record.get("failures") == record.get("errors") == record.get("skipped") == 0
+            and not any(record.get(key) for key in ("environment_failure", "integration_status", "reason", "missing")))

@@ -24,6 +24,7 @@ from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
+from .verification import single_red
 from .verification_coverage import DOCKER_UNAVAILABLE
 
 
@@ -195,11 +196,16 @@ def expected_red(result, counts, failures, task, rule):
     At least one test must have passed, unless the task says the RED test file is new (red_file_new is True):
     every test in a file that did not exist in the approved baseline is new, so all of them may fail.
     """
+    return (marked_assertions(result, counts, failures, task, rule)
+            and (counts["tests"] > counts["failures"]
+                 or (task.get("red_file_new") is True and counts["tests"] == counts["failures"])))
+
+
+def marked_assertions(result, counts, failures, task, rule):
+    """Check the failure itself. A separate passing witness is still required for existing tests."""
     # Only assertion failures count: an error, such as a test class that cannot load, is never a RED.
     types = rule.get("failure_types")
     return (result.code == rule.get("exit_code", 1) and counts["failures"] == len(failures) > 0
-            and (counts["tests"] > counts["failures"]
-                 or (task.get("red_file_new") is True and counts["tests"] == counts["failures"]))
             and counts["errors"] == counts["skipped"] == 0
             and all(f.get("kind", "failure") == "failure" for f in failures)
             and len({f["test"] for f in failures}) == len(failures)
@@ -698,6 +704,12 @@ class Quality:
             streams = (clean_stream(text) for text in (result.stdout, result.stderr))
             if advice := profile.red_diagnostic(streams, task.get("test_files", ())):
                 record["test_diagnostic"] = advice
+        if (not record["passed"] and not record.get("environment_failure")
+                and counts["tests"] == counts["failures"] == 1 and task.get("test_updates")
+                and marked_assertions(result, counts, failures, task, rule)):
+            # Remain failed until the workflow checks approval, exact edits and the unchanged test.
+            if identity := single_red.candidate(task, failures, self.cases.get("red-xml", [])):
+                record["single_assertion"] = identity
         if record["passed"]:
             accepted = []
             for item, status in self.cases.get("red-xml", []):

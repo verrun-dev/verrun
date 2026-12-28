@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept a single failing assertion in an existing test file after an exact owner-approved change when the same test passed before. Open tasks require fresh approval.
+
 - Verify JVM characterisation methods in their own modules before and after a refactor, including builds with a separate integration check.
 
 - Shorten the refinement instructions while keeping full source search, test selection and approval limits. Open tasks require fresh approval.

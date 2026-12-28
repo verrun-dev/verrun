@@ -16,7 +16,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
                       red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
-from .verification import build_workspace, run_decisions, run_evidence
+from .verification import build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
@@ -494,15 +494,55 @@ class Verification:
         self.store_derived(found)
         return ran, found
 
+    def _run_red(self, quality, work, evidence, edits, *, accepted=None):
+        manifest = self.data["baseline"]["manifest"]
+        task = {**self.task, "red_file_new": red_file_new(self.task, manifest)}
+        records = quality.red(task, work, evidence)
+        if len(records) != 1 or not (identity := records[0].pop("single_assertion", None)):
+            return records
+
+        updates = self.test_updates(before_red=True)
+        if (len(updates) != 1 or len(self.test_updates()) != 1 or task["red_file_new"]
+                or self.data["approvals"].get("baseline", {}).get("actor") != OWNER
+                or not self.has_approval("baseline")):
+            return records
+        path = updates[0]["path"]
+        source = approved_text(self.root, manifest.get(path), path)
+        if (path != red_file(task["test_files"], task["red_suite"], task.get("red_selector_kind", "legacy"))
+                or not source or task["red_marker"] in source
+                or edits != {path: self.with_updates(path, source, True)}):
+            return records
+
+        if accepted is None:
+            original = work.parent / "original-test"
+            self.make_snapshot(original)
+            tree = build_workspace.CandidateTree(original, manifest, self.cfg["quality"]["build_directories"])
+            control = quality.subrun()
+            self.require_build(control, "red")
+            output = evidence / "original-test"
+            output.mkdir()
+            before = control.red(task, original, output)
+            tree.verify()
+            require(single_red.original_passed(identity, before, control.cases.get("red-xml", [])),
+                    "RED requires the same single test to pass on the unchanged source before the approved update")
+            records[0]["original_test"] = {"identity": identity, "evidence": output.name}
+        else:
+            # Negative RED replays the locked test on the original production code after full GREEN.
+            self.require_red_tests()
+            require(accepted == [identity], "Negative RED did not reproduce the approved single test")
+        records[0].update(passed=True, red_tests=[identity])
+        return records
+
     def _negative_red(self, directory, evidence, edits, accepted):
         manifest = self.data["baseline"]["manifest"]
+        tests = self.negative_red_edits(edits)
         with build_workspace.negative_copy(
-                directory, evidence, manifest, self.negative_red_edits(edits),
+                directory, evidence, manifest, tests,
                 self.cfg["quality"]["build_directories"], self.make_snapshot) as (work, output):
-            task = {**self.task, "red_file_new": red_file_new(self.task, manifest)}
             quality = self.quality.subrun()
             self.require_build(quality, "red")
-            return run_evidence.negative_red_record(accepted, quality.red(task, work, output))
+            records = self._run_red(quality, work, output, tests, accepted=accepted)
+            return run_evidence.negative_red_record(accepted, records)
 
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         engine = isinstance(self.quality, Quality)
@@ -563,8 +603,7 @@ class Verification:
                 except Blocked as error:
                     records = [tests_first_skipped(f"the command could not run: {error}", suite, suite_source)]
             elif stage == "red":
-                new_file = red_file_new(self.task, self.data["baseline"]["manifest"])
-                records = self.quality.red({**self.task, "red_file_new": new_file}, work, evidence)
+                records = self._run_red(self.quality, work, evidence, edits)
             else:
                 for path in edits:
                     openapi.allow_edit(self.cfg, path, tests=path in self.task.get("test_files", ()))
