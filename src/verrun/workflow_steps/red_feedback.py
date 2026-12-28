@@ -8,7 +8,7 @@ def feedback(record, task, manifest):
     """A test that already passes may mean there is no gap. Permit at most one retry in that case."""
     counted = all(type(record.get(k)) is int for k in ("tests", "failures", "errors"))
     if (counted and record.get("exit_code") == 0 and record["tests"] > 0
-            and record["failures"] == record["errors"] == 0):
+            and record["failures"] == record["errors"] == 0 and not record.get("skipped")):
         return "Every test passed before the fix, so the new tests did not reproduce the behavior gap.", 1
     prefix = ""
     if counted and record["tests"] == 0:

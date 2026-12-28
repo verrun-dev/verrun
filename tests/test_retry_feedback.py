@@ -30,3 +30,7 @@ class RetryAdviceTest(unittest.TestCase):
         self.assertEqual(limit, 1)
         self.assertIn("Every test passed", note)
         self.assertIsNone(feedback(dict(record, tests=True), {}, {})[1])
+        note, limit = feedback(dict(record, tests=2, skipped=1), {}, {})
+        self.assertIsNone(limit)
+        self.assertNotIn("Every test passed", note)
+        self.assertIn("No test may be skipped", note)
