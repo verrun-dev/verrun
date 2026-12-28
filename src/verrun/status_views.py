@@ -62,6 +62,8 @@ def tests_first_text(shown):
     outcome = shown.get("outcome")
     if outcome == "passed":
         text = f"passed ({shown.get('tests')} tests)"
+    elif outcome == "failed" and shown.get("reason"):
+        text = "optional preview · " + plain(shown["reason"])
     elif outcome == "failed":
         names = [plain(name) for name in shown.get("not_passed") or []]
         if names:

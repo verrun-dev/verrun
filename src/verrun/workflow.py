@@ -102,6 +102,8 @@ def gate_line(record):
     if record["passed"]:
         return f"{record['gate']} · passed · {record.get('tests', 'see evidence')} tests"
     if record.get("reason"):
+        if record["gate"] == TESTS_FIRST and record.get("outcome") == "failed":
+            return f"{TESTS_FIRST} · optional preview · {printable(record['reason'])}"
         return f"{record['gate']} · not run · {record['reason']}"
     if "absent" in record:
         return f"{record['gate']} · failed · {len(record['absent'])} of {record['expected']} RED tests did not pass"

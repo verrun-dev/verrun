@@ -25,11 +25,17 @@ def red_diagnostic(streams, files, *, location, gradle):
             if gradle and line.startswith("e: "):
                 line = "[ERROR] " + line[3:]
             hit = location.fullmatch(line)
-            if not hit or hit["path"] not in files or hit["why"] not in _PARSER_HINTS:
+            if not hit or hit["path"] not in files:
                 continue
             row, column = re.findall(r"\d+", hit["place"])
-            if all(re.fullmatch("[1-9][0-9]{0,6}", n) for n in (row, column)):
-                return f"Test syntax error at {hit['path']}:{row}:{column} ({_PARSER_HINTS[hit['why']]})."
+            if not all(re.fullmatch("[1-9][0-9]{0,6}", n) for n in (row, column)):
+                continue
+            where = f"{hit['path']}:{row}:{column}"
+            if hit["why"] in _PARSER_HINTS:
+                return f"Test syntax error at {where} ({_PARSER_HINTS[hit['why']]})."
+            if hit["path"].endswith(".kt") and re.fullmatch(
+                    r"Unresolved reference(?: '[A-Za-z_][A-Za-z_0-9]*'|: [A-Za-z_][A-Za-z_0-9]*)", hit["why"]):
+                return f"Unresolved Kotlin reference at {where}. Check the API available before the change."
     return None
 
 

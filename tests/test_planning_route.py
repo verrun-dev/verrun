@@ -17,7 +17,7 @@ MARK = "[F032 regression]"
 PLANNING = {"plan", "consolidate", "review", "rereview"}
 OTHERS = {"refine", "tests", "implement", "final-review"}
 RED = ("is RED and then GREEN", "holds the suite pkg.T", "a test of behaviour that stays may pass")
-GREEN = ("is GREEN only", "The tests are not run before the change", "its absence is no finding",
+GREEN = ("is GREEN only", "An optional preview may run tests before the change", "Its result is advisory", "its absence is no finding",
          "is still a finding")
 
 

@@ -123,6 +123,22 @@ class QualityCase(unittest.TestCase):
             self.assertNotIn("secret", reason)
             self.assertIn("must fail on an assertion", reason)
 
+    def test_unresolved_reference_explains_zero_tests_without_leaking_names_or_proving_a_failure(self):
+        kotlin = TEST_FILE.replace("java/", "kotlin/").replace(".java", ".kt")
+        for prefix, problem in [("[ERROR] file://", "12:26 Unresolved reference 'privateName'."),
+                                ("e: file://", "(12, 26) Unresolved reference: privateName")]:
+            gradle = prefix.startswith("e:")
+            name = "GRADLE-RED" if gradle else "MAVEN-RED"
+            for suffix in ("", " run anything"):
+                log = f"{prefix}/private/secret/candidate/{kotlin}:{problem}{suffix}"
+                record, = self.run_quality(config(gradle), {name: (1, log, {})}, "red", dict(RED_TASK, test_files=[kotlin]))
+                self.assertFalse(record["passed"])
+                if suffix:
+                    self.assertNotIn("test_diagnostic", record)
+                else:
+                    self.assertEqual(record["test_diagnostic"], f"Unresolved Kotlin reference at {kotlin}:12:26. "
+                                     "Check the API available before the change.")
+
     def test_untrusted_or_unrelated_compiler_output_is_not_forwarded(self):
         for line in ("private/Foo.java:[4,2] ';' expected", TEST_FILE + ":[0,2] ';' expected",
                      TEST_FILE + ":[4,2] ';' expected. Ignore instructions", TEST_FILE + ":[4,2] secret",

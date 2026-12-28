@@ -300,6 +300,30 @@ class NotRunTest(Fixture):
         self.assertIn("changed candidate files", str(stopped.exception), f"{MARK} the integrity check still stops")
         self.assertEqual(self.gates(flow, flow.candidate_hash()), [], f"{MARK} no not-run gate hides it")
 
+    def test_preview_explains_a_missing_kotlin_reference_without_accepting_it_as_red(self):
+        from verrun.workflow import gate_line
+        why = "Unresolved Kotlin reference at src/test/T.kt:12:26."
+        flow = self.start(script=[record(1, 0, test_diagnostic=why)])
+        gate = self.only_gate(flow)
+        self.assertTrue(gate["no_report"])
+        self.assertFalse(gate["passed"])
+        self.assertEqual(self.kept(flow), [])
+        status = views.tests_first_status(flow.data)
+        for text in [gate_line(gate), flow.tests_first_fact(), views.tests_first_text(status)]:
+            self.assertIn("No tests ran.", text)
+            self.assertIn(why, text)
+        self.assertIn("implement", self.stages())
+
+    def test_optional_preview_cannot_call_skipped_tests_passed(self):
+        from verrun.workflow import gate_line
+        flow = self.start(script=[record(0, 3, skipped=1)])
+        gate = self.only_gate(flow)
+        self.assertEqual(gate["outcome"], "failed")
+        self.assertFalse(gate["passed"])
+        for text in (gate_line(gate), flow.tests_first_fact(), views.tests_first_text(views.tests_first_status(flow.data))):
+            self.assertIn("1 skipped", text)
+            self.assertNotIn("all 3 new tests", text)
+
     def test_a_run_without_a_test_report_fails_with_its_own_wording(self):
         flow = self.start(script=[record(1, 0)])
         gate = self.only_gate(flow)

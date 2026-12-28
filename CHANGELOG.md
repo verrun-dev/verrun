@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prefer existing APIs for refactoring tests. Explain unresolved Kotlin references and skipped tests in optional previews. Open tasks require fresh approval.
+
 - Explain automatic pipeline selection and show one recovery command when forced Fast conflicts with a required plan.
 
 - Support one-time local approval of offline Maven inputs with config sandbox. Recheck the exact files before isolated builds. Open tasks require fresh approval.

@@ -91,6 +91,7 @@ class RefineWordingTest(unittest.TestCase):
                                                "c. Choose RED only for a reproducible behavior gap")]
         self.assertEqual(order, sorted(order))
         self.assertIn("This also holds for a refactor.", text)
+        self.assertIn("Extracting an internal helper alone does not require naming it in tests", text)
 
     def test_the_limits_are_the_ones_the_engine_enforces(self):
         self.assertIn(f"At most {intake.MAX_TEST_UPDATES} entries, each text at most {intake.MAX_TEST_UPDATE_LINES} "

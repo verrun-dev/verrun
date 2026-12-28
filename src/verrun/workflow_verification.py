@@ -67,12 +67,17 @@ def tests_first_record(record, suite, source):
         outcome = "not run"
         result["reason"] = "a build environment failure was recognised"
     elif (record.get("exit_code") == 0 and counted and counts["tests"] > 0
-          and counts["failures"] == counts["errors"] == 0):
+          and counts["failures"] == counts["errors"] == 0 and not record.get("skipped")):
         outcome = "passed"
     else:
         outcome = "failed"
         if not counted or counts["tests"] == 0:
             result["no_report"] = True
+            if record.get("test_diagnostic"):
+                result["reason"] = "No tests ran. " + record["test_diagnostic"]
+        elif record.get("skipped"):
+            result["reason"] = (f"{record['skipped']} skipped, {counts['failures']} failed, "
+                                f"{counts['errors']} in error out of {counts['tests']} tests.")
     result.update(outcome=outcome, passed=outcome == "passed")
     return result
 
@@ -90,6 +95,8 @@ def tests_first_fact_text(gate):
     if outcome == "passed":
         return (f"all {gate.get('tests')} new tests of {suite} passed {basis} (exit {gate.get('exit_code')}); "
                 f"evidence {gate.get('evidence')}")
+    if gate.get("reason"):
+        return f"Preview {basis}. {gate['reason']} See {gate.get('evidence')}."
     if gate.get("no_report"):
         return (f"no test report from {suite} {basis} (exit {gate.get('exit_code')}); the tests may not build or "
                 f"load without the production change; evidence {gate.get('evidence')}")
