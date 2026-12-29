@@ -327,6 +327,11 @@ attempt. Verified deliveries have matching recorded GREEN, review and approval f
 report shows the overlap and counts verified `reverify` attempts separately. A recorded verification is
 historical. Use `report ID --compare-commit SHA` to check a local commit today.
 
+Plan rounds count a revision when a revised plan exists, even if its next review stops. Multiple reviewers
+can use several calls for one round. In JSON, `tasks.plan_rounds` groups revised and first-pass plans by
+the files first approved on the current baseline, before extensions. Budget starts refer to the recorded
+grant. Saved calls can include earlier attempts. Extra slots cover all stages. The same `--last` limit applies.
+
 ## Approvals
 
 Each screen says what you approve, why, what earlier approvals are kept, and what happens next:
@@ -866,6 +871,16 @@ reports or unclear diagnostics cannot trigger this correction. The existing call
 limits apply and the corrected candidate must pass a fresh full check.
 
 A combined JUnit check can report `UNIT_TEST_FAILURE` when only the RED unit group fails and every failure matches a test accepted in RED. The same check must cover all required reports, with passing integration tests, no errors and no skips. This routes the failure to the usual correction and model-call limits. The failed run earns no reusable GREEN evidence. The next candidate must pass the full build, integration checks and negative RED control before review.
+
+A failing integration test can also trigger a correction (`INTEGRATION_TEST_FAILURE`) when every required
+group ran. An existing unit regression can trigger `UNIT_TEST_FAILURE` even if the build stops before
+integration tests start. In that case every approved RED test must have run and passed. In both cases
+the original build must pass and the failed tests must be known from that build or belong to the task.
+Ambiguous failures, skipped tests and unavailable services still stop the task. Every repair must pass a
+fresh full check within the existing limits.
+
+If the build succeeds but the required test evidence is missing, the task history shows the successful build
+and the failed evidence check separately. The successful command alone cannot verify the change.
 
 - **Multiple matching proposals:** If several technologies match, `init --review-checks` selects your accepted configuration automatically only when exactly one proposal's check and preparation entries match. When matches remain ambiguous, it asks in a terminal (Enter or `n` skips without writing) and returns `choices` in `--json` without modifying the file.
 - **Switching JS package managers (Yarn, npm, pnpm):** When a single built-in install step (`YARN-INSTALL`, `NPM-INSTALL`, `PNPM-INSTALL`) is replaced by another after updating the lockfile and any `"packageManager"` field, `init --review-checks` proposes migrating that step in place alongside `build_paths`, `cache_env`, `runtime_programs` and `workspace.files`. Custom checks, custom preparation steps and comments are preserved.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show plan revisions and separate budget starts from saved planning calls in `report --stats`.
+- Retain the completed build and its logs when test class or RED confirmation evidence is missing.
+- Let verified integration regressions use the existing correction budget before a fresh full check.
+- Allow repair of an existing unit regression that stops the build early when all approved RED tests passed.
+
 - Show the delivery choices once more if you type `y` at a blocked startup check. Only `r` requests a new check.
 
 - Explain missing subscription consent immediately and let you go back with `b` before saving incomplete setup.
