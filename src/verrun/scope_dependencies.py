@@ -6,6 +6,7 @@ from . import module_red
 from .evidence import DEFAULT_FORMAT
 from .kernel.config_primitives import complete_layout, module_consumers, module_for
 from .quality import module_of
+from .verification_coverage import integration_groups
 
 
 class Unclear(ValueError):
@@ -14,7 +15,6 @@ class Unclear(ValueError):
 
 _NAME = r"[a-z][a-z0-9_-]{0,39}"
 _UNIT = re.compile(rf"- unit ({_NAME})(?: after ({_NAME}(?:, *{_NAME})*))?: (.+)")
-_INTEGRATION_REPORT = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/(?:integrationTest|intTest))/")
 
 
 def parse(spec):
@@ -48,6 +48,10 @@ def _modules(paths, options):
     return owners
 
 
+def _owner_for_test(options, path):
+    return module_for(options, path) if options.get("modules") else ""
+
+
 def _configured_report_modules(options):
     """Return (has_report_config, unit_modules, integration_modules) from mandatory JUnit checks."""
     checks = options.get("checks", ())
@@ -58,8 +62,7 @@ def _configured_report_modules(options):
         or explicit_it
         or any(row.get("unit_reports") or row.get("integration_reports") for row in layout_rows.values())
     )
-    modules = set(options.get("modules", ()))
-    if not has_config or not modules:
+    if not has_config:
         return False, set(), set()
 
     mandatory = {
@@ -68,22 +71,22 @@ def _configured_report_modules(options):
         if "when" not in check and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
         for pattern in check.get("reports", {}).values()
     }
-    it_markers = explicit_it | {
-        p for row in layout_rows.values() for p in row.get("integration_reports", ())
-    }
-    active_it = {p for p in mandatory if p in it_markers or _INTEGRATION_REPORT.search(p)}
+    active_it = mandatory & integration_groups(options, mandatory)
     active_unit = mandatory - active_it
 
+    modules = set(options.get("modules", ()))
     build_dirs = options.get("build_directories")
 
     def owner_of(pattern):
-        owner = module_of(pattern, build_dirs) if build_dirs else module_for(options, pattern)
-        return owner if owner in modules and module_for(options, pattern) == owner else ""
+        owner = module_of(pattern, build_dirs) if build_dirs else (module_for(options, pattern) if modules else "")
+        if modules:
+            return owner if owner in modules and module_for(options, pattern) == owner else None
+        return "" if owner == "" else None
 
     unit_mods = set()
     for p in active_unit:
         mod = owner_of(p)
-        if not mod:
+        if mod is None:
             continue
         allowed = layout_rows.get(mod, {}).get("unit_reports")
         if not allowed or p in allowed:
@@ -92,7 +95,7 @@ def _configured_report_modules(options):
     it_mods = set()
     for p in active_it:
         mod = owner_of(p)
-        if not mod:
+        if mod is None:
             continue
         allowed = layout_rows.get(mod, {}).get("integration_reports")
         if not allowed or p in allowed:
@@ -184,9 +187,12 @@ def _decompose_module(module_files, tests, imports, migration_prefixes=()):
             raise Unclear("Identify the first independent change, its prerequisites and its tests")
         # Ensure test never runs before any target it exercises.
         adj[t].update(targets)
-        # Co-locate test with the most downstream target(s) among its targets.
+        # Co-locate test with the most downstream target(s) using strict reachability so cycles stay intact.
         reach = {p: _reachable(p, adj) for p in targets}
-        consumers = sorted(p for p in targets if not any(p in reach[other] for other in targets if other != p))
+        consumers = sorted(
+            p for p in targets
+            if not any(p in reach[other] and other not in reach[p] for other in targets if other != p)
+        )
         for c in consumers:
             adj[c].add(t)
 
@@ -294,16 +300,16 @@ def check_integration_evidence(parts, tests, options, integration=None):
     has_config, unit_mods, it_mods = _configured_report_modules(options)
     modules = options.get("modules")
     part_of = {path: idx for idx, part in enumerate(parts) for path in part}
-    if has_config and modules:
+    if has_config:
         for path in sorted(integration):
             if path not in part_of:
                 continue
-            if module_for(options, path) not in it_mods:
+            if _owner_for_test(options, path) not in it_mods:
                 raise Unclear("Configure an integration report group for each module with integration tests")
         for path in sorted(tests - integration):
             if path not in part_of:
                 continue
-            if module_for(options, path) not in unit_mods:
+            if _owner_for_test(options, path) not in unit_mods:
                 raise Unclear("Configure a unit test report group for each module with unit tests")
     if modules:
         for path in sorted(integration):
@@ -331,5 +337,7 @@ def check_migrations(parts, options, contracts, integration):
                 if has_config:
                     allowed &= it_mods
                 candidates = {p for p in candidates if module_for(options, p) in allowed}
+            elif has_config and "" not in it_mods:
+                candidates = set()
             if not candidates:
                 raise Unclear("Keep each migration with an integration test in its module or a consumer")

@@ -12,16 +12,19 @@ _PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
 _IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$", re.M)
 _WILDCARD = re.compile(r"^[ \t]*import[ \t]+([\w.]+)\.\*[ \t]*;?[ \t]*$", re.M)
 _TOKEN = re.compile(r"[{}]|\b(?:(private)\s+)?(?:(?:open|final|abstract|sealed|data|value|enum|inner|public|internal|protected|static|strictfp)\s+)*(?:class|interface|record|object|typealias)\s+(\w+)")
+_QUALIFIED = re.compile(r"(?<![.\w:])([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)+)")
+_MEMBER = re.compile(r"(?:\?\.|\.|::)\s*[A-Za-z_]\w*")
 _IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
 
 
 def imports(sources):
-    """Resolve explicit, wildcard, and same-package references to top-level types.
+    """Resolve explicit, wildcard, qualified, and same-package references to top-level types.
 
     A missing source contributes no evidence. Cross-package bare mentions without an
-    import statement produce no edge.
+    import statement produce no edge. Member names after `.`, `?.`, or `::` are never
+    matched as free identifiers.
     """
-    declarations, explicit_uses, wildcard_uses, packages, active_idents = {}, {}, {}, {}, {}
+    declarations, explicit_uses, wildcard_uses, packages, active_idents, qualified_uses = {}, {}, {}, {}, {}, {}
     for path, text in sorted(sources.items()):
         if not text or not path.endswith((".java", ".kt")):
             continue
@@ -29,7 +32,8 @@ def imports(sources):
         explicit_uses[path] = _IMPORT.findall(code)
         wildcard_uses[path] = _WILDCARD.findall(code)
         body = _WILDCARD.sub(" ", _IMPORT.sub(" ", _PACKAGE.sub(" ", code)))
-        active_idents[path] = set(_IDENT.findall(body))
+        qualified_uses[path] = [".".join(part.strip() for part in m.split(".")) for m in _QUALIFIED.findall(body)]
+        active_idents[path] = set(_IDENT.findall(_MEMBER.sub(" ", body)))
         package = _PACKAGE.search(code)
         if not package:
             continue
@@ -59,6 +63,20 @@ def imports(sources):
         pkg = packages.get(path)
         pkg_decls = by_package.get(pkg, {}) if pkg else {}
         wildcards = sorted(set(wildcard_uses[path]))
+        for chain in sorted(set(qualified_uses[path])):
+            parts = chain.split(".")
+            for end in range(2, len(parts) + 1):
+                prefix = ".".join(parts[:end])
+                matches = declarations.get(prefix)
+                if not matches:
+                    continue
+                head = parts[0]
+                if (head in shadowed or head in pkg_decls
+                        or any(head in by_package.get(wpkg, {}) for wpkg in wildcards)):
+                    raise AmbiguousImport("Identify which module provides each imported type")
+                if len(matches) > 1:
+                    raise AmbiguousImport("Identify which module provides each imported type")
+                edges.update((path, provider) for provider in matches if provider != path)
         for simple in sorted(active_idents[path] - shadowed):
             if simple in pkg_decls:
                 matches = pkg_decls[simple]
