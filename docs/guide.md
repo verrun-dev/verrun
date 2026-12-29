@@ -267,7 +267,15 @@ A lesson's `uses` count records tasks where a model returned a validated answer 
 
 Both reviews skip repeated active rules, even under another title. They also skip a different rule with the same title as an active lesson covering a proposed file. Comparisons ignore case and extra spaces. Check the wording for other conflicts when you review the diff. Only `approve ID --lessons` can offer a previously retired rule again.
 
-Each new task takes its own snapshot of active lessons. A resumed task keeps its original snapshot. For example, an approved lesson about `orders/` can guide the next developer working in `orders/`. A task confined to `billing/` receives no such hint. Each task requires its own approvals.
+Each new task takes its own snapshot of active lessons. At scope approval you can inspect the pinned advice, including its ID and roles. Check it against the current source. A record of usage only counts saved updates to the lessons file. A missing count does not prove a lesson was never sent. A resumed task keeps its original snapshot. For example, an approved lesson about `orders/` can guide the next developer working in `orders/`. A task confined to `billing/` receives no such hint. Each task requires its own approvals.
+
+`verrun config lessons off` leaves lessons out in this checkout, in every pipeline and with or without `--auto`. It writes `lessons = false` under `[verrun]` in your `verrun.local.toml`. `verrun config lessons on` takes the line out again. Your colleagues and `.verrun/lessons.toml` are not affected.
+
+A task reads the choice once, when its refinement starts. With lessons off, a new task does not read the file, no model is shown a lesson and the final review is not asked for new ones. A resume does not read the choice again: a task that started with lessons still sends them after you turn them off, and a task that started without them gets none after you turn them on. Its prompts and approvals stay as you approved them, and `run` and `resume` say so when the task and the setting differ. If the task goes back to refinement, it reads the choice again.
+
+What Verrun asks you and writes to `.verrun/lessons.toml` follows the setting at that moment, also when you change it in another terminal. With lessons off, an automatic run asks nothing after the commit and `verrun approve ID --lessons` stops without a change. If you turn lessons off while a question about them is open, a yes saves nothing. `verrun report ID` still shows suggestions from earlier tasks. Turn lessons on to take them up with `approve ID --lessons`.
+
+The setting controls advice and suggestions. Files explicitly included as ordinary project inputs still belong to the workspace. Keep personal material out of shared project files.
 
 ### Tools
 
@@ -297,7 +305,7 @@ brew install glow git-delta bat
 | `run ID`, `resume ID` | Execute or continue the pipeline. `--provider NAME [--model NAME]` moves the remaining model stages to another signed-in provider, `--dry-run` only looks, `--non-interactive` stops at approval boundaries, `--retry-agent` asks for a fresh result. |
 | `diff ID [--side-by-side] [--stat] [--json]` | The candidate's actual changes with files and line counts. Redirected, it prints exactly the patch. |
 | `diff ID --open`, `diff ID --viewer NAME` | The same changes in your preferred diff viewer, or in the named one for this command. See [Reviewing a candidate](#reviewing-a-candidate). |
-| `config`, `config diff-viewer NAME`, `config worktree on\|off` | Show your personal settings, choose where you review a candidate, or turn the IDE worktree on. |
+| `config`, `config diff-viewer NAME`, `config worktree on\|off`, `config lessons on\|off` | Show your personal settings, choose where you review a candidate, turn the IDE worktree on, or leave [repository lessons](#repository-lessons) out of new tasks. |
 | `commit ID [--message "first line"]` | Put the approved candidate on its own branch, `verrun/ID`, as one local commit. Nothing is merged or pushed. See [Committing an approved candidate](#committing-an-approved-candidate). |
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
 | `resume ID --from-commit SHA` | Inspect a local proposal and start fresh checks under the task's approved scope and plan. |

@@ -1766,6 +1766,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
               f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
         return 1
+    lesson_review.say_if_kept(flow)
     interactive = interactive_enabled(cfg, args)
     if auto:
         # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.

@@ -22,7 +22,8 @@ from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import build_folder_problem, check_programs, enumerate_source, git_read
 from .build_profiles import INSTALL, java_runtimes
-from . import progress, setup_consent, ui
+from .intake import intake_lock
+from . import lesson_review, progress, setup_consent, ui
 from .setup_consent import CONSENTS
 
 
@@ -82,11 +83,18 @@ def untouched(root, text):
 
     Compared as settings, not as text, so a changed comment does not count and a changed value does.
     """
+    def plain(settings):
+        # Lessons say nothing about providers either, also when nothing else is left of [verrun].
+        if "verrun" in settings:
+            kept = {key: value for key, value in settings["verrun"].items() if key != "lessons"}
+            settings["verrun"] = kept or dict.fromkeys(CONSENTS, False)
+        return settings
+
     try:
         # [init] is the model init was told to remember for drafting documents. It says nothing about which
         # providers the tasks use, so a file with only that added is still the starter.
         own = {name: value for name, value in tomllib.loads(text).items() if name != "init"}
-        return own == tomllib.loads(starter_text(root))
+        return plain(own) == plain(tomllib.loads(starter_text(root)))
     except tomllib.TOMLDecodeError:
         return False
 
@@ -628,26 +636,38 @@ def with_consents(text, changes):
 
 
 def with_setting(text, section, key, value):
-    """The personal settings with one key set in one section. Every other line stays as it was."""
-    line = f"{key} = {json.dumps(value)}"  # a JSON string or list of strings is also valid TOML
-    lines = text.splitlines()
-    start = next((index for index, item in enumerate(lines) if item.strip() == f"[{section}]"), None)
-    if start is None:
-        if value is None:
-            return text
-        return "\n".join([*lines, "", f"[{section}]", line]) + "\n"
-    end = next((index for index in range(start + 1, len(lines)) if lines[index].lstrip().startswith("[")),
-               len(lines))
-    found = next((index for index in range(start + 1, end)
-                  if re.match(rf"\s*{re.escape(key)}\s*=", lines[index])), None)
+    """The personal settings with one key set in one section, or taken out for None. Every other line stays.
+
+    A line such as [verrun] can also stand inside a string, and a value can be written in ways no line search
+    sees. So each line that fits is tried, and only a text that reads back as the old settings with exactly this
+    change is returned.
+    """
+    wanted = tomllib.loads(text)
+    table = wanted
+    for name in section.split("."):
+        table = table.setdefault(name, {})
+    if table.get(key) == value:  # also None for a key that is not there
+        return text
     if value is None:
-        if found is not None:
-            del lines[found]
-    elif found is None:
-        lines.insert(start + 1, line)
+        del table[key]
     else:
-        lines[found] = line
-    return "\n".join(lines) + "\n"
+        table[key] = value
+    line = [] if value is None else [f"{key} = {json.dumps(value)}"]  # JSON text and lists of it are valid TOML
+    header, own = rf"\s*\[\s*{re.escape(section)}\s*\]\s*(#.*)?", rf"\s*{re.escape(key)}\s*="
+    lines = text.removesuffix("\n").split("\n")
+    tries = []
+    for start in (index for index, item in enumerate(lines) if re.fullmatch(header, item)):
+        tries += [[*lines[:at], *line, *lines[at + 1:]] for at in range(start + 1, len(lines)) if re.match(own, lines[at])]
+        tries.append([*lines[:start + 1], *line, *lines[start + 1:]])
+    tries.append([*lines, "", f"[{section}]", *line])
+    for proposed in ("\n".join(item) + "\n" for item in tries):
+        try:
+            if tomllib.loads(proposed) == wanted:
+                return proposed
+        except tomllib.TOMLDecodeError:
+            pass
+    raise Blocked(f"Nothing was changed. {cli()} cannot change {key} in {LOCAL_FILE} without touching something else. "
+                  + (f"Write {line[0]}" if line else f"Take {key} out") + f" under [{section}] there yourself.")
 
 
 def configure(root, cfg, words, out=print):
@@ -656,7 +676,10 @@ def configure(root, cfg, words, out=print):
     usage = [f"  {cli()} config diff-viewer " + "|".join(name for name in VIEWERS if name != "custom"),
              f"  {cli()} config diff-viewer custom <command> [{{before}} {{after}}]"]
     follow = f"  {cli()} config worktree on|off"
-    current = local.read_text() if local.is_file() else "\n".join(LOCAL_HEADER) + "\n"
+    advice = f"  {cli()} config lessons on|off"
+    # Save against the exact version being edited, including any existing consents.
+    before = local.read_text() if local.is_file() else None
+    current = before if before is not None else "\n".join(LOCAL_HEADER) + "\n"
     if not words:
         display, _ = settings(cfg.get("display"))
         viewer = display["diff_viewer"]
@@ -666,6 +689,9 @@ def configure(root, cfg, words, out=print):
         out(f"  worktree     {display['worktree']} · " + (
             "each task's candidate is also written to a Git worktree you can open in your IDE"
             if display["worktree"] == "on" else "a candidate is shown only when you ask for it"))
+        out("  lessons      " + ("on · new tasks get matching lessons from .verrun/lessons.toml and can suggest new ones"
+                                 if lesson_review.enabled(cfg) else
+                                 "off · new tasks get no lessons and suggest none"))
         from .verification.isolated_java import can_configure
         if can_configure(cfg.get("quality", {})):
             out(f"  sandbox      optional offline tools for this checkout · {cli()} config sandbox [off]")
@@ -675,11 +701,11 @@ def configure(root, cfg, words, out=print):
         out("\n".join(["", "Change where you review a candidate before the final approval:", *usage,
                        "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
                        "", "Follow a task as local changes in your IDE while Verrun works:", follow,
+                       "", "Use repository lessons in new tasks, or leave them out:", advice,
                        "", "Change who runs a role: edit [roles.NAME] (provider, model, effort) in " + LOCAL_FILE + ".",
                        f"Choose a pipeline for a task: {cli()} refine ID --pipeline " + "|".join(pipelines)]))
         return 0
     setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
-    before = local.read_text() if local.is_file() else None
     if setting == "worktree" and choice in {"on", "off"} and not command:
         save_local(root, before, with_setting(current, "display", "worktree", choice))
         out(f"IDE worktree: {choice}. Saved in {LOCAL_FILE}; no task or approval is affected."
@@ -687,8 +713,22 @@ def configure(root, cfg, words, out=print):
                "repository. Existing worktrees stay until you remove them." if choice == "on" else
                f"\nExisting worktrees stay until you remove them with {cli()} worktree ID --remove."))
         return 0
+    if setting == "lessons" and choice in {"on", "off"} and not command:
+        # Without the line lessons are on, and an engine from before the setting can still read the file.
+        text = with_setting(current, "verrun", "lessons", None if choice == "on" else False)
+        if choice == "on" and not lesson_review.enabled(validated(root, text)):  # the shared file says off
+            text = with_setting(current, "verrun", "lessons", True)
+        if text != current:
+            with intake_lock(safe_path(root, ".verrun/local")):  # never while a confirmed lesson is being written
+                save_local(root, before, text)
+        saved = f"Saved in {LOCAL_FILE}" if text != current else "No change was needed"
+        out(f"Repository lessons: {choice}. {saved}; no task or approval is affected.\n"
+            + ("Tasks you start from now on get matching lessons and can suggest new ones."
+               if choice == "on" else "Tasks you start from now on get no lessons, and you are not asked to save any.")
+            + "\nA task that has started goes on as it began, also when you resume it.")
+        return 0
     if setting != "diff-viewer" or choice not in VIEWERS or bool(command) != (choice == "custom"):
-        out("\n".join(["Nothing was changed. Use one of:", *usage, follow]))
+        out("\n".join(["Nothing was changed. Use one of:", *usage, follow, advice]))
         return 1
     text = with_setting(current, "display", "diff_viewer", choice)
     if command:

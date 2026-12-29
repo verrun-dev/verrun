@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from .core import Blocked, require, sha
 from .finding_routing import outside_scope
-from . import progress
+from . import lesson_review, progress
 from . import scope_requests
 from .providers import ProcessFailure, redact
 from .rules import LEARNING_MAX, any_cut, blocking_findings, effective_verdict, findings_record, shown_finding
@@ -299,7 +299,9 @@ class ReviewRounds:
                       if (note := self.recheck_note()) else {}),
                    **self.plan_notes(NOTES_GIVEN)}
         notes = {"Review notes": self.wording("final-review-notes")}
-        code_context = {**notes, "Learning candidates": self.wording("final-review-learning"), **context}
+        learning = {} if lesson_review.declined(self.data) else {
+            "Learning candidates": self.wording("final-review-learning")}
+        code_context = {**notes, **learning, **context}
 
         def current():
             require(self.data.get("verified_candidate") == binding["diff_hash"]

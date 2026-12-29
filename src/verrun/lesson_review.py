@@ -4,7 +4,7 @@ import json
 
 from . import lessons, progress
 from .cli import cli
-from .core import Blocked, STAGE_ROLES, json_sha, require, safe_path
+from .core import Blocked, STAGE_ROLES, json_sha, load_config, require, safe_path
 from .discovery import listed_paths
 from .intake import intake_lock
 from .providers import redact
@@ -19,6 +19,35 @@ def read(root):
         where = lessons.locate_invalid(root)
         raise Blocked(f"Cannot read valid {lessons.LESSONS_PATH}. {where + ' ' if where else ''}"
                       "Check the file before continuing.") from error
+
+
+def enabled(cfg):
+    """[verrun] lessons in the personal settings. Without the line lessons are on, as before there was one."""
+    return cfg["verrun"].get("lessons", True)
+
+
+def pin(flow):
+    """Give a task the active lessons as it starts. An empty list says that it started with lessons off."""
+    if not enabled(flow.cfg):
+        flow.data["lesson_context"] = []
+    elif found := active(flow.root):
+        flow.data["lesson_context"] = found
+    else:
+        flow.data.pop("lesson_context", None)
+
+
+def declined(data):
+    """Whether this task started with lessons off. Its reviewer is then never asked for new ones, also after a
+    resume with lessons on. A task from an engine without the setting has no empty list and goes on as it began."""
+    return data.get("lesson_context") == []
+
+
+def say_if_kept(flow):
+    """A started task goes on as it began. Say so when the owner has changed the setting since."""
+    began, now = (("on" if on else "off") for on in (not declined(flow.data), enabled(flow.cfg)))
+    if "baseline" in flow.data and began != now:
+        progress.say(f"[VERRUN] {flow.task['id']} started with repository lessons {began} and goes on that way. "
+                     f"They are {now} for new tasks.")
 
 
 def active(root):
@@ -53,7 +82,9 @@ def context(flow, role, evidence, used):
     pinned = flow.data.get("lesson_context")
     if pinned is None:
         # Older approvals never acquire instructions that were absent when given.
-        pinned = [] if "baseline" in flow.data or flow.data["approvals"] else active(flow.root)
+        if "baseline" in flow.data or flow.data["approvals"] or not enabled(getattr(flow, "cfg", {"verrun": {}})):
+            return ""
+        pinned = active(flow.root)
     if not pinned:
         return ""
     detail = flow.data.get("refinement") or flow.task
@@ -163,9 +194,19 @@ def redundant_or_conflicting(proposal, paths, entries, *, inline):
     return False
 
 
+def allowed(flow, inline):
+    """The setting as it is now. The owner can turn lessons off in another terminal, also while a question is open."""
+    on = enabled(load_config(flow.root / ".verrun/verrun.toml"))
+    require(on or inline, f"Repository lessons are off in this checkout. Nothing was changed. Turn them on with "
+                          f"{cli()} config lessons on, then run this again.")
+    return on
+
+
 def publish(flow, confirm, *, inline=False):
     """Review the exact file change, then serialize the final check and atomic write across tasks."""
     data, key = flow.data, flow.task["id"]
+    if not allowed(flow, inline):
+        return False
     require(data["stage"] == "COMPLETED", "Only a completed task can publish repository lessons")
     flow.prepare(write=False)
     require(flow.has_approval("final") and data.get("verified_candidate") == flow.candidate_hash(),
@@ -205,11 +246,15 @@ def publish(flow, confirm, *, inline=False):
     question = "Save" if inline else "Write exactly this change"
     if not confirm(f"\n{key} · Repository lessons for future model calls\n{diff}\n"
                    f"{question} to {lessons.LESSONS_PATH}? [y/N] "):
-        progress.say("[VERRUN] Repository lessons unchanged.")
+        progress.say("[VERRUN] Repository lessons unchanged."
+                     + (f" To stop these questions: {cli()} config lessons off" if inline else ""))
         return False
 
     # Other tasks can publish too. Keep the shared lock only for the write, never while waiting for input.
     with intake_lock(flow.state.directory.parent):
+        if not allowed(flow, inline):
+            progress.say("[VERRUN] Repository lessons were turned off meanwhile. Nothing was saved.")
+            return False
         require(before_state == flow.state.file.read_bytes() and before == read_source(flow.root),
                 "The task or repository lessons changed during confirmation. Review the changes again.")
         lessons.save_lessons(flow.root, draft)

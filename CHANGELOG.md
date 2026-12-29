@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Leave repository lessons out of new tasks in one checkout with `verrun config lessons off`. Started tasks and approvals keep their original choice.
+- Show the pinned lesson cards at scope approval. Distinguish a missing saved count from a card that was never sent.
 - Tell Python projects without discoverable tests which file to add before running init again.
 - Show how to stage selected files and review their names before the first commit. Avoid adding untracked environment files by default.
 - Allow reviewed JVM plans with one RED class and approved before_green replacements in existing unit tests across modules. Require full-build reports from every affected module.

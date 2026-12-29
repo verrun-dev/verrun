@@ -350,10 +350,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def prepare(self, *, write=True):
         # Other tasks can publish new guidance during this run. Each task keeps its own snapshot.
         if "baseline" not in self.data and not self.data["approvals"]:
-            if active := lesson_review.active(self.root):
-                self.data["lesson_context"] = active
-            else:
-                self.data.pop("lesson_context", None)
+            lesson_review.pin(self)
         # Keep a class conflict separate from the identity-drift handler in Rules.prepare.
         if write and (pending := self.data.get("pending_refinement")):
             self.required_test_classes(pending["detail"])
@@ -394,7 +391,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             value[PROMPT_CONTEXT] = self.data[PROMPT_CONTEXT]
             if kind != "baseline" and self.planned() and (files := self.declared_files()) is not None:
                 value["plan_files_sha256"] = json_sha(files)
-        if pinned := self.data.get("lesson_context"):
+        # An empty snapshot pins the decision to omit suggestions. Older tasks have no key.
+        if (pinned := self.data.get("lesson_context")) is not None:
             value["lesson_context_sha256"] = json_sha(pinned)
         return value
 
@@ -414,7 +412,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if approved and self.data["stage"] == "COMPLETED":
             from . import task_summary
             task_summary.save(self)
-            lesson_review.announce(self)
+            if lesson_review.enabled(self.cfg):
+                lesson_review.announce(self)
         return approved
 
     def refine(self, provider=None, pipeline=None):
@@ -648,8 +647,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def schema_for(self, stage, allowed, role=None):
         definition = deepcopy(SCHEMA)
         if stage == "final-review" and role == "code_reviewer":
-            definition["required"].append("learning_candidates")
-            definition["properties"]["learning_candidates"] = deepcopy(LEARNING_SCHEMA)
+            if not lesson_review.declined(self.data):
+                definition["required"].append("learning_candidates")
+                definition["properties"]["learning_candidates"] = deepcopy(LEARNING_SCHEMA)
             if field := self.progress_field():
                 definition["required"].append(field)
                 definition["properties"][field] = {"type": "boolean"}

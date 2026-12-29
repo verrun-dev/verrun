@@ -213,7 +213,7 @@ def load_context(root, engine=ENGINE, *, include_local=True):
             f"{LOCAL_FILE} has a section this repository cannot use yet: only [verrun], [init], [providers.NAME] "
             "and [display] apply where build verification is not supported")
     verrun = overrides.get("verrun", {})
-    require(set(verrun) <= {*CONSENTS, "interactive"} and all(type(v) is bool for v in verrun.values()),
+    require(set(verrun) <= {*CONSENTS, "interactive", "lessons"} and all(type(v) is bool for v in verrun.values()),
             "Invalid [verrun] in verrun.local.toml")
     cfg["verrun"].update(verrun)
     for name, changes in overrides.get("providers", {}).items():

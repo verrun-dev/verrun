@@ -419,7 +419,7 @@ def local_overrides(cfg, root):
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     # Presentation only, and checked leniently where it is used: a wrong value never stops the verrun.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
-    options = {"verrun": {*CONSENTS, "interactive", "context_budget_bytes", "context_budgets"},
+    options = {"verrun": {*CONSENTS, "interactive", "lessons", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
         changes = overrides.get(section, {})
@@ -526,6 +526,8 @@ def load_config(path, *, include_local=True):
             and 2048 <= settings.get("context_budget_bytes", 10240) <= 100000
             and all(type(n) is int and 2048 <= n <= 100000 for n in settings.get("context_budgets", {}).values()),
             "Invalid local consent, interactive setting or context budget")
+    require(type(settings.get("lessons", True)) is bool, "[verrun] lessons must be true or false, without quotes. "
+            "Correct or remove the line in verrun.local.toml, or in verrun.toml if it is there. Without it lessons are on.")
     require(settings["local_directory"] == ".verrun/local", "State must stay in the ignored local area")
     require(CLI_INTERFACES.keys() <= cfg["providers"].keys() <= CLI_INTERFACES.keys() | {"local"},
             "Unsupported provider set")
