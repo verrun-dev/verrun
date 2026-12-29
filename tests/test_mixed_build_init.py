@@ -141,12 +141,12 @@ class MixedBuildTest(unittest.TestCase):
         self.put("src/pricing.py", "price = 42")
         for choice in ("2", "a Python project tested with unittest"):
             with self.subTest(choice=choice):
-                answers = iter([choice, "yes"])
+                answers = iter([choice, ""])  # it is not among the choices: only the Maven build can be saved
                 self.lines.clear()
                 self.assertFalse(initialize.offer_checks(self.root, lambda _: next(answers), self.lines.append))
                 self.assertIn("cannot verify the repository", "\n".join(self.lines))
                 self.assertFalse(self.shared.exists())
-        answers = iter(["1", "yes"])
+        answers = iter(["yes"])
         self.assertTrue(initialize.offer_checks(self.root, lambda _: next(answers), self.lines.append))
         self.assertIn("-DskipITs=false", self.shared.read_text())
 

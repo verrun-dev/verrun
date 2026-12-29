@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # verrun, 
 
 from init_support import at_screen, python_repository  # noqa: E402
 from verrun import init_display, initialize, onboarding, proposal_runtime, ui  # noqa: E402
+from verrun.core import Blocked  # noqa: E402
 from verrun.init_dialog import Checks  # noqa: E402
 from verrun.initialize import settings_now  # noqa: E402
 from verrun.proposal import propose_all  # noqa: E402
@@ -527,6 +528,58 @@ class SetupQuestionTest(Repository):
         (code, goes_on), shown, _ = self.whole(self.python(), [(SAVE, "y"), (SETUP, "")])
         self.assertEqual((code, goes_on), (0, True))
         self.assertIn("(Enter = go to setup)", shown)
+
+
+class ChoiceOfBuildTest(Repository):
+    """Where several builds match, the question holds only the ones that can verify the repository."""
+
+    def mixed(self, name="shop", *, app="<project/>", files=None):
+        """A Maven module with a Kotlin test, beside Python code with tests of its own."""
+        return self.empty(name, {
+            "pom.xml": "<project><modules><module>app</module></modules></project>\n", "app/pom.xml": app + "\n",
+            "app/src/main/kotlin/Price.kt": "class Price\n", "app/src/test/kotlin/PriceTest.kt": "class PriceTest\n",
+            "src/pricing.py": "price = 42\n", "tests/test_pricing.py": "import unittest\n",
+            "README.md": "# Shop\n", "AGENTS.md": "# Shop\n", **(files or {})})
+
+    def test_a_build_that_cannot_verify_the_repository_is_named_and_not_offered(self):
+        decision, shown, before = self.offer(self.mixed(), [(SAVE, "n")])
+        self.assertIs(decision, Checks.LATER)
+        self.assertTrue(flat(before[0]).startswith(
+            "Not offered: a Python project tested with unittest. It cannot verify the repository, because it leaves out "
+            "test reports of the Maven or Gradle build. Proposed build and test checks · this looks like a Maven project"),
+            before[0])
+        self.assertNotIn("Choose a proposal", shown)
+
+    def test_a_yes_saves_the_one_that_can(self):
+        repo = self.mixed()
+        self.assertIs(self.offer(repo, [(SAVE, "y")])[0], Checks.SAVED)
+        self.assertEqual(tomllib.loads(self.shared(repo).read_text())["quality"]["modules"], ["app"])
+
+    def test_the_choice_remains_between_builds_that_all_can(self):
+        repo = self.python()
+        (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+        decision, shown, before = self.offer(repo, [("Choose a proposal (1-2 or name, Enter to skip):", "2"), (SAVE, "y")])
+        self.assertIs(decision, Checks.SAVED)
+        self.assertNotIn("Not offered", shown)
+
+    def test_no_question_is_asked_where_none_of_them_can(self):
+        failsafe = ("<project><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration>"
+                    "<skipITs>true</skipITs></configuration><executions><execution><goals><goal>integration-test</goal>"
+                    "<goal>verify</goal></goals></execution></executions></plugin></plugins></build></project>")
+        repo = self.mixed(app=failsafe, files={"app/src/test/kotlin/PriceIT.kt": "class PriceIT\n",
+                                               "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'})
+        decision, shown, _ = self.offer(repo, [])
+        self.assertIs(decision, Checks.NONE)
+        self.assertIn("These checks cannot verify the repository.", flat(shown))
+
+    def test_a_yes_in_the_command_still_needs_the_choice_to_be_made_by_hand(self):
+        repo = self.mixed()
+        with self.assertRaisesRegex(Blocked, "cannot choose between multiple proposals"):
+            initialize.offer_checks(repo, None, lambda _: None, accept=True)
+        decision, _, _ = at_screen(lambda ask: initialize.offer_checks(repo, ask, print, accept=True),
+                                   [("Choose a proposal", "")])
+        self.assertIs(decision, Checks.LATER)
+        self.assertFalse(self.shared(repo).exists())
 
 
 class InterruptedTest(Repository):

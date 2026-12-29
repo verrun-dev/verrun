@@ -357,6 +357,18 @@ def save_checks(shared, before, text):
     return None
 
 
+def coverage_problem(root, names):
+    """A function from a proposal to why its checks cannot verify the repository, or None. A Maven or Gradle build can
+    have test reports that are mandatory: checks without them would be refused by the repository gate."""
+    if not {"pom.xml", "build.gradle", "build.gradle.kts"} & set(names):
+        return lambda item: None
+    from .verification_coverage import repository
+    coverage = repository(root, names)
+    if not coverage.required:
+        return lambda item: None
+    return lambda item: coverage.setup_problem(tomllib.loads(item["text"])["quality"]["checks"])
+
+
 def offer_checks(root, ask, out, accept=False, verbose=False):
     """Before the shared settings are written: propose the project's checks, workspace and classification.
 
@@ -391,6 +403,13 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
             return Checks.EMPTY
         out(init_dialog.fitted(f"No build and test checks are proposed for this repository: {matches}.\n"))
         return Checks.NONE
+    problem_with = coverage_problem(root, names)
+    if len(matches) > 1 and ask is not None and not accept:  # a choice that could not be saved is no choice
+        able = [item for item in matches if not problem_with(item)]
+        for item in matches if able else ():
+            if item not in able:
+                out(init_dialog.fitted(init_dialog.not_offered(item["shape"])))
+        matches = able or matches[:1]
     found = matches[0]
     if len(matches) > 1:
         out(ui.heading("Multiple build and test configurations match"))
@@ -421,14 +440,9 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     load_config_text(found["text"])  # before anyone is asked
     proposed = tomllib.loads(found["text"])
     quality = proposed["quality"]
-    # A recogniser can decline a build whose integration reports are mandatory.
-    # Do not offer a different check that the repository gate would immediately reject.
-    if "pom.xml" in names or "build.gradle" in names or "build.gradle.kts" in names:
-        from .verification_coverage import repository
-        coverage = repository(root, names)
-        if coverage.required and (problem := coverage.setup_problem(quality["checks"])):
-            out(init_dialog.fitted(f"These checks cannot verify the repository. {problem}."))
-            return Checks.NONE
+    if problem := problem_with(found):
+        out(init_dialog.fitted(f"These checks cannot verify the repository. {problem}."))
+        return Checks.NONE
     out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
     for line in found["evidence"]:
         reason = "  because: " + line

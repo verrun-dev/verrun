@@ -67,6 +67,11 @@ def changed_meanwhile(shared, happened):
             + ", and the proposed build checks were not saved.")
 
 
+def not_offered(shape):
+    return (f"Not offered: {shape}. It cannot verify the repository, because it leaves out test reports of the Maven or "
+            "Gradle build.\n")
+
+
 def checks_question(integration):
     return "Enable integration tests and save these build checks?" if integration else "Save these build checks?"
 
