@@ -11,7 +11,9 @@ from .workflow_steps import build_recheck
 from .call_budget import PENDING_IMPLEMENTATION
 from .class_evidence import MissingTestMethod
 from .cli import cli
+from .commit import differing
 from .core import Blocked, require, sha, writer_edits
+from .policy.candidate import deleted_files
 from .task_views import stop_decisions as sd
 from .task_views.stop_decisions import Stop
 from .workflow_steps.red_feedback import feedback
@@ -319,9 +321,26 @@ def write_implementation(flow):
     flow.state.move("GREEN_VERIFICATION", "Candidate prepared; regression tests are fixed in place")
 
 
+def missing_production_change(flow):
+    """An approved write scope permits alternatives. Only the current plan commits to changing code."""
+    declared = flow.declared_files() if flow.planned() else None
+    production = flow.cfg["file_rules"].writable_production
+    planned = {item["path"] for item in declared or ()
+               if item["path"] in flow.task["implementation_files"] and production(item["path"])}
+    if not planned:
+        return []
+    data = flow.data
+    changed = differing(writer_edits(data), data["baseline"]["manifest"], deleted_files(data))
+    return sorted(planned) if planned.isdisjoint(changed) else []
+
+
 def verify_green(flow):
     flow.require_approved_test_lines()
     flow.require_red_tests()
+    if missing := missing_production_change(flow):
+        flow.correction(f"The planned production files ({', '.join(missing)}) still match the baseline. "
+                        "Implement the specified change within the approved scope.")
+        return
     before = None
     if flow.preserve_route() and flow.test_route() and flow.needs_characterisation():
         # The test-only checkpoint survives production corrections. A replacement test proposal,
