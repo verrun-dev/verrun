@@ -821,9 +821,12 @@ In each module under `src/main/resources/db/`, Verrun also flags unregistered Fl
 
 The workflow also stops unregistered `.sql` files under `src/main/resources/db/changelog/migrations/`
 even when no XML references them. Elsewhere under the same module's `db/changelog/`,
-this applies when that directory tree contains a supported Liquibase XML changelog in
-the approved baseline. Keep ordinary queries outside those migration folders. The check
-applies to the planned scope, writer changes and generated changes.
+this applies when the approved baseline contains a Liquibase XML changelog or a YAML
+or JSON file with a literal first key of `databaseChangeLog`. Verrun also checks
+changed files there for that key and SQL scripts for a Liquibase formatted SQL header.
+Only XML changelogs can be verified. A recognized, unregistered YAML or JSON changelog
+stops the task even if its includes are correct. Keep ordinary queries outside those
+migration folders. The check applies to the planned scope, writer changes and generated changes.
 
 For new Maven and Gradle projects, `init` can propose a Liquibase location for a literal
 `spring.liquibase.change-log=classpath:db/changelog/master.xml` setting. It checks up to

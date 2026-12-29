@@ -1,6 +1,6 @@
 """Recognize loose SQL in Spring Liquibase trees before dispatching to the registered checks."""
 from .core import Blocked, sha
-from .migration_conventions import SPRING_DB, changelog
+from .migration_conventions import CHANGELOG_FORMATS, SPRING_DB, changelog, unsupported_changelog
 from .migrations import approved_source, under
 
 
@@ -12,7 +12,7 @@ def changelog_folder(name):
 
 
 def require_registered_sql(root, options, manifest, *, planned=(), edits=None):
-    """Stop only on a migration-specific path or a supported changelog in this baseline tree.
+    """Stop only on a migration-specific path or a recognizable changelog in this baseline tree.
 
     An explicit location belongs to its configured tool. Its history and reachability checks
     still run in migrations.inspect. Ordinary SQL elsewhere follows the existing reference rules.
@@ -36,14 +36,18 @@ def require_registered_sql(root, options, manifest, *, planned=(), edits=None):
     if not pending:
         return
     for name, entry in manifest.items():
-        if entry["kind"] == "M" or not name.endswith(".xml"):
+        if entry["kind"] == "M" or not name.endswith((".xml", *CHANGELOG_FORMATS)):
             continue
         if script := pending.get(changelog_folder(name)):
             try:
                 source = approved_source(root, manifest, name)
             except (OSError, UnicodeError) as error:
                 raise Blocked(f"Cannot inspect migration resource {name}: {error}") from None
-            if changelog(source) is not None:
+            if unsupported_changelog(name, source):
+                raise Blocked(f"CONFIGURATION_REQUIRED: Liquibase migration {script} has an unsupported "
+                              f"changelog {name} (only XML is supported). Check [[quality.migrations]] "
+                              "in .verrun/verrun.toml before running this task")
+            if name.endswith(".xml") and changelog(source) is not None:
                 raise unregistered(script)
 
 

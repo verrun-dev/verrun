@@ -142,6 +142,41 @@ class MigrationEvidence(unittest.TestCase):
         self.track(f"{other}/mapping.xml", XML)
         self.assert_unregistered(names[0])
 
+    def test_unregistered_yaml_master_with_two_sql_changes_cannot_be_verified(self):
+        master = f"{ROOT}/master.yaml"
+        old = "databaseChangeLog:\n  - include:\n      file: db/changelog/001-orders.sql\n"
+        self.track(master, old)
+        first, second = f"{ROOT}/002-reservations.sql", f"{ROOT}/003-note.sql"
+        self.flow.task["implementation_files"] = [master, first, second]
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*only XML"):
+            self.flow.check_migration_setup()
+        with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*only XML"):
+            self.flow.migration_gate({master: old + "  - include:\n      file: db/changelog/002-reservations.sql\n",
+                                      first: ALTER, second: ALTER})
+        self.flow.integration_coverage.assert_not_called()
+
+    def test_yaml_in_approved_tree_flags_loose_sql_only_in_that_module(self):
+        self.track(f"{ROOT}/master.yml", "\ufeff# app\n---\ndatabaseChangeLog: []\n")
+        self.assert_unregistered(f"{ROOT}/new.sql")
+        other = f"other/{ROOT}"
+        self.track(f"{other}/master.yaml", "title: databaseChangeLog\n")
+        self.assertFalse(self.flow.migration_gate({f"{other}/lookup.sql": "SELECT 1;"}))
+
+    def test_new_yaml_changelog_and_formatted_sql_are_recognized_from_the_candidate(self):
+        for name, text in (("changes.yaml", "databaseChangeLog: []\n"),
+                           ("changes.json", '{"databaseChangeLog": []}'),
+                           ("new.sql", "--liquibase formatted sql\n--changeset app:2\n" + ALTER)):
+            with self.subTest(name=name), self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*Liquibase"):
+                self.flow.migration_gate({f"{ROOT}/{name}": text})
+        self.assertFalse(self.flow.migration_gate({f"{ROOT}/sample.sql": "SELECT 'liquibase formatted sql';"}))
+
+    def test_unregistered_formatted_sql_cannot_lose_its_header_to_escape_inspection(self):
+        path = f"{ROOT}/002-orders.sql"
+        text = "--Liquibase formatted SQL\n--changeset app:2\n" + ALTER
+        self.track(path, text)
+        self.assertFalse(self.flow.migration_gate({path: text}))
+        self.assert_unregistered(path, content=ALTER)
+
     def test_flyway_conventions_and_explicit_configuration_still_apply(self):
         folder = f"{DB}/migration"
         path = f"{folder}/V2__refund.sql"

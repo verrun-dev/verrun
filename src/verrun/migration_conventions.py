@@ -23,6 +23,25 @@ def changelog(text):
     return root if local_tag(root) == "databaseChangeLog" else None
 
 
+CHANGELOG_FORMATS = (".yaml", ".yml", ".json")
+
+
+def unsupported_changelog(name, text):
+    """A literal root is a reason to stop. Only registered XML can prove reachability."""
+    if not text or not name.endswith(CHANGELOG_FORMATS):
+        return False
+    text = text.lstrip("\ufeff \r\n\t")
+    if text.startswith("{"):
+        return bool(re.match(r'^\{\s*"databaseChangeLog"\s*:', text))
+    if name.endswith(".json"):
+        return False
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and line != "---":
+            return bool(re.match(r"""^(databaseChangeLog|'databaseChangeLog'|"databaseChangeLog")\s*:""", line))
+    return False
+
+
 def sql_references(manifest, read):
     """Find statically referenced scripts even when only the SQL is being changed."""
     for name, entry in manifest.items():
@@ -40,13 +59,20 @@ def sql_references(manifest, read):
 
 
 def spring_tool(name, relative, original, proposed, scripts):
-    """Recognize high-confidence paths before authoring and check both XML versions at GREEN."""
+    """Recognize high-confidence paths before authoring and check the original and candidate at GREEN."""
     leaf = PurePosixPath(name).name
     if relative.startswith("migration/"):
         if VERSIONED.fullmatch(leaf):
             return "Flyway"
         if re.fullmatch(r"R__.+\.sql", leaf):
             return "Flyway (repeatable migrations are unsupported)"
+    if relative.startswith("changelog/"):
+        for text in (original, proposed):
+            if unsupported_changelog(name, text):
+                return "Liquibase (only XML is supported)"
+            if name.endswith(".sql") and re.match(
+                    r"^\ufeff?\s*--[ \t]*liquibase[ \t]+formatted[ \t]+sql\b", text or "", re.I):
+                return "Liquibase"
     if relative.endswith(".sql") and name in scripts():
         return "Liquibase"
     if re.fullmatch(r"changelog/db\.changelog-master\.(?:yaml|yml|json)", relative):

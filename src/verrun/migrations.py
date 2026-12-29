@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .kernel import Blocked, relative_path, require, safe_path, sha
-from .migration_conventions import SPRING_DB, VERSIONED, local_tag, spring_tool, sql_references
+from .migration_conventions import CHANGELOG_FORMATS, SPRING_DB, VERSIONED, local_tag, spring_tool, sql_references
 
 SCHEMA_LOCATION = "{http://www.w3.org/2001/XMLSchema-instance}schemaLocation"
 DESTRUCTIVE = {"DROP", "TRUNCATE", "DELETE"}
@@ -239,7 +239,9 @@ def registered_scope(root, options, manifest, *, planned=(), edits=None):
                 raise Blocked(f"CONFIGURATION_REQUIRED: Liquibase master {master} must exist in the approved "
                               "baseline. Check [[quality.migrations]] in .verrun/verrun.toml")
             continue
-        original = read(name) if exists and name.endswith(".xml") else None
+        inspect_content = name.endswith(".xml") or (
+            resource[1].startswith("changelog/") and name.endswith((".sql", *CHANGELOG_FORMATS)))
+        original = read(name) if exists and inspect_content else None
         if tool := spring_tool(name, resource[1], original, proposed, scripts):
             raise Blocked(f"CONFIGURATION_REQUIRED: {tool} migration {name} is outside registered locations. "
                           "Check [[quality.migrations]] in .verrun/verrun.toml before running this task")
