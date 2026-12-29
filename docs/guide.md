@@ -1014,6 +1014,8 @@ claude_authorized = true        # Verrun may use your Claude subscription, until
 
 `setup` asks for each one, Claude only when a role runs on Claude, and saves only an explicit `y`. Enter never gives a consent and never takes one away. Run `setup` again to see them: for a consent that is saved it asks whether to revoke it, and `y` writes `false`. Both are `false` when missing. Only this personal file gives them: `verrun.toml`, a task, a prompt or a model's result cannot, and Verrun refuses a shared `verrun.toml` that tries.
 
+If you press Enter at the subscription question, cloud calls stay blocked even if you later authorize Claude. When setup asks whether to save roles with missing permissions, type `b` to answer the permission questions again. Your provider choices stay in place and nothing is saved yet. If you already saved, run `verrun setup` again. Press Enter at a revocation question to keep a saved permission.
+
 `--subscription-only` and `--authorize-claude` still give a missing consent for one command, and save nothing. So does your yes to the question that names Claude at the terminal, and `--provider claude` typed on a command. A provider remembered for a task from an earlier `--provider` is not a consent: once revoked, Claude is not called until you consent again.
 
 A consent is not an approval. The scope, the plan and the final candidate are still approved by you, or by `--auto` on the command you typed, and nothing is merged, pushed or released for you.

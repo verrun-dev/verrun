@@ -222,6 +222,64 @@ class OnboardingWarpConsentTest(unittest.TestCase):
                 with self.assertRaisesRegex(Blocked, "subscription"):
                     Providers(saved, subscription=False).ready(profile(saved, "refiner"), root)
 
+    def warp_setup(self, root, answers, **options):
+        machine = _synthetic_machine(providers=("codex", "claude", "gemini"), local_present=True)
+        return self._run_setup(root, answers, machine=machine, **options)
+
+    def test_warp_enter_then_claude_yes_can_be_corrected_before_saving(self):
+        root = _make_repo(self.parent, "backend")
+        starter = onboarding.starter_text(root)
+        choices = ["", "", "y", "b", "y", "y", "y", "3"]
+        code, said, prompts = self.warp_setup(root, choices, local_text=starter)
+        flat = " ".join(said.split())
+        self.assertEqual(code, 0, said)
+        self.assertLess(flat.index("Cloud calls are blocked"), flat.index("Allow Verrun to use your Claude"))
+        self.assertIn("Claude permission alone cannot enable them", flat)
+        self.assertIn("b goes back to permissions", flat)
+        self.assertEqual(sum("Providers to use" in p for p in prompts), 1)
+        self.assertEqual(sum("Use your existing subscriptions" in p for p in prompts), 2)
+        self.assertEqual(flat.count("Proposed changes"), 2)
+        saved = load_config(root / ".verrun/verrun.toml")
+        self.assertTrue(saved["verrun"]["subscription_confirmed"])
+        self.assertTrue(saved["verrun"]["claude_authorized"])
+        self.assertEqual(saved["display"]["diff_viewer"], "vscode")
+
+    def test_saving_after_enter_then_claude_yes_does_not_grant_subscription(self):
+        root = _make_repo(self.parent, "decline")
+        code, said, _ = self.warp_setup(root, ["", "", "y", "y", "3"], local_text=onboarding.starter_text(root))
+        self.assertEqual(code, 1)
+        self.assertIn("Cloud calls are blocked", " ".join(said.split()))
+        saved = load_config(root / ".verrun/verrun.toml")
+        self.assertFalse(saved["verrun"]["subscription_confirmed"])
+        self.assertTrue(saved["verrun"]["claude_authorized"])
+        self.assertEqual(saved["display"]["diff_viewer"], "vscode")
+        code, said, prompts = self.warp_setup(root, ["y", ""])
+        self.assertEqual(code, 0, said)
+        self.assertIn("Revoke", prompts[-1])
+        self.assertIn("Enter keeps your Claude permission", " ".join(said.split()))
+        saved = load_config(root / ".verrun/verrun.toml")
+        self.assertTrue(saved["verrun"]["subscription_confirmed"])
+        self.assertTrue(saved["verrun"]["claude_authorized"])
+        self.assertEqual(saved["display"]["diff_viewer"], "vscode")
+
+    def test_back_discards_unsaved_answers_and_keeps_the_provider(self):
+        root = _make_repo(self.parent, "restart")
+        code, said, prompts = self.warp_setup(root, ["n", "y", "back", "y", "n", "y", ""], provider="claude")
+        self.assertEqual(code, 1)
+        saved = load_config(root / ".verrun/verrun.toml")
+        self.assertTrue(saved["verrun"]["subscription_confirmed"])
+        self.assertFalse(saved["verrun"].get("claude_authorized", False))
+        self.assertEqual({r["provider"] for r in saved["roles"].values()}, {"claude"})
+        self.assertIn("without Claude permission", " ".join(said.split()))
+
+    def test_back_and_abort_do_not_overwrite_the_starter(self):
+        root = _make_repo(self.parent, "abort")
+        starter = onboarding.starter_text(root)
+        code, said, _ = self.warp_setup(root, ["", "", "y", "b", "y", "y", ""], local_text=starter)
+        self.assertEqual(code, 1)
+        self.assertIn("Setup aborted", said)
+        self.assertEqual((root / onboarding.LOCAL_FILE).read_text(), starter)
+
     def test_full_consent_save_matrix_and_interruption_safety(self):
         # y/y, y/n, n/y, n/n, Enter/Enter on Gemini first-time setup
         cases = (

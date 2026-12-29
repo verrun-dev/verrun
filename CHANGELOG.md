@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain missing subscription consent immediately and let you go back with `b` before saving incomplete setup.
+
 - Keep nested `.env*` paths out of task copies and delivery checks, even when Git tracks them.
 
 - Recheck a process group that macOS may still be releasing. Stop if its exit cannot be confirmed.

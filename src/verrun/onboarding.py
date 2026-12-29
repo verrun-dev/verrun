@@ -213,7 +213,8 @@ def format_setup_preview(outcome, *, sections=(), reduced=(), existing_exists=Fa
             + ", ".join(reduced) + ". Every scope approval shows this.", "  "), progress.YELLOW))
     if outcome.blocked_notice:
         lines.append(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
-    lines.append(ui.wrap(f"y saves {outcome.target_file}; n or Enter leaves it unchanged.", indent="  "))
+        lines.append(ui.wrap("b goes back to permissions and keeps your provider choices.", indent="  "))
+    lines.append(ui.wrap(f"y saves {outcome.target_file}. n or Enter leaves it unchanged.", indent="  "))
     return lines
 
 
@@ -681,7 +682,7 @@ def save_local(root, before, text, *, shared_before=None):
     atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
-def consent_changes(cfg, yes):
+def consent_changes(cfg, yes, out=print):
     """The consents to save after asking about each one: only those whose answer changes what is saved.
 
     Claude is asked about only when a role runs on Claude, or when Claude was authorized before.
@@ -694,8 +695,15 @@ def consent_changes(cfg, yes):
             continue
         if name == "claude_authorized" and not (claude or current):
             continue
+        if name == "claude_authorized" and current:
+            out(ui.wrap("Enter keeps your Claude permission. Answer y to revoke it.", indent="  "))
         if yes(take_back if current else give):
             changes[name] = not current
+        if name == "subscription_confirmed" and not changes.get(name, current) and used_providers(cfg) != ["local"]:
+            warning = "Cloud calls are blocked without subscription permission."
+            if claude:
+                warning += " Claude permission alone cannot enable them."
+            out(ui.style(ui.wrap("⚠ " + warning, indent="  "), progress.YELLOW))
     return changes
 
 
@@ -874,7 +882,33 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out("\n" + ui.heading("Consents"))
         out(ui.wrap("Verify in each account that paid overages, purchased credits and extra usage are off. "
                     "Enter always answers no.", indent="  "))
-        return consent_changes(settings, yes)
+        return consent_changes(settings, yes, out)
+
+    def save_roles(current, proposed, role_text, *, sections=(), reduced=()):
+        """Back starts with the selected roles and the original consents. Only save a confirmed preview."""
+        while True:
+            changes = consents(proposed)
+            text = with_consents(role_text, changes)
+            if provider is not None:
+                if text == existing:
+                    return True
+            elif text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
+                    starter and tomllib.loads(text) == tomllib.loads(existing)):
+                out(ui.wrap("The shared defaults fit this machine. No personal settings are needed."
+                            + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
+                return True
+            final_cfg = validated(root, text)
+            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
+            for line in format_setup_preview(outcome, sections=sections, reduced=reduced,
+                                             existing_exists=existing is not None):
+                out(line)
+            save = ui.ask_yes_no(ask, outcome.save_question, out=out, allow_back=not outcome.ready_for_calls)
+            if save is None:
+                continue
+            if save:
+                save_local(root, existing, text, shared_before=shared_before)
+                out(ui.file_status("written", LOCAL_FILE))
+            return save
 
     try:
         offer_sign_in(root, found, yes, run, out, provider=provider)
@@ -903,17 +937,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         proposed = validated(root, text)
         out(f"Proposed provider for this project: {provider}.")
         out("\n".join(ui.wrap(line, "    ") for line in models_text(proposed, sorted(proposed["pipelines"]))))
-        changes = consents(proposed)
-        text = with_consents(text, changes)
-        if text != existing:
-            final_cfg = validated(root, text)
-            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
-            for line in format_setup_preview(outcome, existing_exists=existing is not None):
-                out(line)
-            if not yes(outcome.save_question):
-                return abort()
-            save_local(root, existing, text, shared_before=shared_before)
-            out(ui.file_status("written", LOCAL_FILE))
+        if not save_roles(current, proposed, text):
+            return abort()
     elif existing is not None and not starter and ask is not None:
         before = local.read_text()
         out(ui.wrap(f"Personal settings · {ui.path(LOCAL_FILE)} (project {ui.single_line(Path(root).name or str(root))})"))
@@ -961,23 +986,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         text = "\n".join([base, *sections]) + "\n"
         proposed = validated(root, text)
         out("  " + ui.badge("ok", "Selected " + ", ".join(usable)))
-        changes = consents(proposed)
-        text = with_consents(text, changes)
-        if text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
-                starter and tomllib.loads(text) == tomllib.loads(existing)):
-            out(ui.wrap("The shared defaults fit this machine. No personal settings are needed."
-                        + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
-        else:
-            final_cfg = validated(root, text)
-            outcome = evaluate_setup_outcome(root, cfg, final_cfg, changed_consents=changes)
-            for line in format_setup_preview(outcome, sections=sections, reduced=reduced,
-                                             existing_exists=existing is not None):
-                out(line)
-            if yes(outcome.save_question):
-                save_local(root, existing, text, shared_before=shared_before)
-                out(ui.file_status("written", LOCAL_FILE))
-            else:
-                return abort()
+        if not save_roles(cfg, proposed, text, sections=sections, reduced=reduced):
+            return abort()
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]

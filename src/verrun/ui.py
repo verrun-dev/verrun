@@ -242,18 +242,24 @@ def next_steps(lines):
     return "\n".join(result)
 
 
-def ask_yes_no(ask, question, *, default=False, out=print, attempts=2):
-    """Only an explicit yes or an offered yes default can grant permission. attempts counts retries."""
+def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_back=False):
+    """Only an explicit yes or an offered yes default can grant permission. Back, when offered, returns None."""
     if ask is None:
         return False
-    prompt = wrap(f"? {question.rstrip('?')}? {'[Y/n]' if default else '[y/N]'}:", "  ")
+    options = "Y/n" if default else "y/N"
+    if allow_back:
+        options += "/b"
+    prompt = wrap(f"? {question.rstrip('?')}? [{options}]:", "  ")
     for attempt in range(attempts + 1):
         answer = ask(prompt_text(prompt, default=default) + " ").strip().lower()
         if not answer:
             return default
         if answer in {"y", "yes", "n", "no"}:
             return answer in {"y", "yes"}
-        hint = f"Answer y or n (Enter = {'yes' if default else 'no'})." if attempt < attempts else "No answer accepted."
+        if allow_back and answer in {"b", "back"}:
+            return None
+        choices = "y, n or b" if allow_back else "y or n"
+        hint = f"Answer {choices} (Enter = {'yes' if default else 'no'})." if attempt < attempts else "No answer accepted."
         out(style(f"  ↳ {hint}", progress.YELLOW))
     return False
 
