@@ -133,6 +133,19 @@ class SavedLogMaskingCharacterisationTest(unittest.TestCase):
         harmless_port = first_line + "\n" + second_line + "\n"
         self.assertEqual(workflow.saved_log(harmless_port), harmless_port.encode("utf-8"))
 
+    def test_unicode_line_breaks_hide_split_values_in_history_and_json(self):
+        for separator in ("\u0085", "\u2028", "\u2029"):
+            public = "front" + separator + "back"
+            self.assertEqual(workflow.redact_history(public), public)
+            for gap in (separator, "\t" + separator + " ", json.dumps(separator)[1:-1]):
+                for prefix in ("s" + "k-", bearer() + "\t"):
+                    with self.subTest(separator=ascii(gap), bearer=prefix.startswith("B")):
+                        value = prefix + secret(11) + gap + secret(13)
+                        for encoded in (value, json.dumps({"message": value})):
+                            for output in (workflow.redact_history(encoded), workflow.saved_log(encoded).decode()):
+                                self.assertFalse(secret(10) in output, "part of a synthetic value was exposed")
+                                self.assertIn("[redacted]", output)
+
     def test_encoding_failure_withholds_saved_log(self):
         self.assertEqual(workflow.saved_log("plain \ud800 text"), workflow.WITHHELD.encode("utf-8"))
 

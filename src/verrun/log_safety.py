@@ -24,10 +24,14 @@ ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r":
 # A break in a credential of saved text: line breaks with the blanks around them, real or as the escapes of JSON. The
 # checks that refuse an edit keep the stricter one-line pattern. Every repetition here is possessive, so that no text
 # takes more than one pass.
-GAP = (r"(?:(?:[^\S\r\n]|\\++(?:t|u0009))*+(?:[\r\n]|\\++(?:[nr]|u000[ad]))(?:\s|\\++(?:[nrt]|u000[9ad]))*+)")
+# Keep horizontal padding separate. A possessive prefix must not consume a Unicode line break.
+HORIZONTAL = r"(?:[^\S\r\n\x85\u2028\u2029]|\\++(?:t|u0009))"
+LINE_CHARS = r"[\r\n\x85\u2028\u2029]"
+LINE_ESCAPE = r"(?:[nr]|u000[ad]|u0085|u202[89])"
+GAP = rf"(?:{HORIZONTAL}*+(?:{LINE_CHARS}|\\++{LINE_ESCAPE})(?:{HORIZONTAL}|{LINE_CHARS}|\\++{LINE_ESCAPE})*+)"
 BREAK = re.compile(GAP, re.I)
-# Only whether a stretch has a line break in it: one step for each character, also in a long run of blanks.
-LINE = re.compile(r"[\r\n]|\\(?:[nr]|u000[ad])", re.I)
+# Test only one escape marker at each offset, including in long runs of backslashes.
+LINE = re.compile(rf"{LINE_CHARS}|\\{LINE_ESCAPE}", re.I)
 
 
 def broken_credential(characters, *labels, start=r"(?:\b|(?<=\\[nrt]))", after=""):
@@ -41,7 +45,7 @@ def broken_credential(characters, *labels, start=r"(?:\b|(?<=\\[nrt]))", after="
 BROKEN = ((broken_credential(r"A-Za-z0-9_\-", "sk-", "ghp_", "AIza"), 12),
           (broken_credential(r"A-Za-z0-9_.\-", "eyJ"), 22),
           (broken_credential(r"A-Za-z0-9_.~+/\-", "Bearer", start="",
-                             after=rf"{GAP}|(?:[^\S\r\n]|\\++(?:t|u0009))++"), 20))
+                             after=rf"{GAP}|{HORIZONTAL}++"), 20))
 # A quote or backslash ends an address: past it is another value of a JSON event.
 BROKEN_URL = re.compile(rf""":{GAP}?+/{GAP}?+/{GAP}?+(?P<user>[^/\s:@"\\]++(?:{GAP}[^/\s:@"\\]++)*+){GAP}?+:"""
                         rf"""(?P<rest>(?:[^/\s"\\]++|{GAP})++)""", re.I)

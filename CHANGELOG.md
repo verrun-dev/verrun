@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Redact credentials split across Unicode line and paragraph separators in saved history and JSON logs.
 - Separate read-only refinement context from writable candidates, structure prompt assembly into testable sections, and make large multi-module JVM split advice deterministic with same-package edges and integration-report checks.
 
 - Stop unregistered Spring Liquibase changes when a YAML or JSON changelog or formatted SQL identifies the migration.
