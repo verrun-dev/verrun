@@ -46,7 +46,8 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, READ_ONLY_CONTEXT_HEADING, REREVIEW_EARLIER, partition_refine_suggestions)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import build_recheck, model_roles, quality_evidence, review_progress, suggestion_reuse
+from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, review_progress,
+                             suggestion_reuse)
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
 from .workflow_plan import PlanRound
@@ -1056,8 +1057,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                          or stage == "correct" and not payload["changes"] and self.auto_recheck_due()
                          or stage == "correct" and not payload["changes"] and bool(self.data.get(PENDING_IMPLEMENTATION))
                          or stage == "tests" and self.updates_may_suffice())
-            require(payload["changes"] or hand_over, self.empty_correction_stop(artifact["path"], stage),
-                    code="writer_no_changes")
+            if not payload["changes"] and not hand_over:
+                self.stop_empty_correction(artifact["path"], stage, report)
             allowed = allowed if payload["changes"] else ()
         removals = self.approved_deletions() & set(allowed) if allowed else set()
         validate_result(payload, binding, stage, allowed, delete_files=removals)
@@ -1428,6 +1429,17 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             stage=stage,
             has_green_correction=build_recheck.marker_candidate(self.data.get("green_correction")) is not None,
         )
+
+    def stop_empty_correction(self, path, stage="correct", report=None):
+        """Stops for a writer that proposed no file changes. When its report, read from path unless it is given, names
+        a test RED accepted and nothing else failed, a fresh answer settles nothing and the owner decides."""
+        if report is None:
+            saved = safe_path(self.state.directory, path)
+            report = saved.read_text(errors="replace") if saved.is_file() else ""
+        if stage == "correct" and (said := red_in_green.diagnosis(self.data, self.candidate_hash(), report,
+                                                                  self.shown(path))):
+            raise Blocked(said, code=red_in_green.CODE)
+        raise Blocked(self.empty_correction_stop(path, stage), code="writer_no_changes")
 
     def auto_recheck_due(self):
         """An --auto run tests an empty answer to failed build checks itself, once per task and under the rules of

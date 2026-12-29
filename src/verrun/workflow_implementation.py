@@ -7,7 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
-from .workflow_steps import build_recheck
+from .workflow_steps import build_recheck, red_in_green
 from .call_budget import PENDING_IMPLEMENTATION
 from .class_evidence import MissingTestMethod
 from .cli import cli
@@ -415,14 +415,19 @@ def verify_green(flow):
             "Build environment or dependency resolution is blocked; inspect local evidence",
             code="environment_failure")
     if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):
-        names, name = [printable(item) for item in lacking["absent"]], flow.task["id"]
+        ran, name = getattr(flow.quality, "ran", None), flow.task["id"]
+        seen = None if ran is None else [test for record in records for test in ran.get(record["gate"], ())]
+        names = [printable(item) for item in
+                 red_in_green.missing(lacking["absent"], flow.data.get("red_tests") or (), seen)]
         more = f" and {len(names) - 10} more" if len(names) > 10 else ""
         raise Blocked(
             f"GREEN did not run and pass every test that failed in RED. Missing: {'; '.join(names[:10])}{more}. "
             "Each must pass in a build check under the same module, suite, class and name. No writer was asked "
             "for a correction: the owner decides. If the build left the test out, such as for a missing JDK, "
-            f"fix that and run {cli()} resume {name}: the checks run again without a model call. Otherwise "
-            f"{cli()} cancel {name}. Evidence: {flow.shown(lacking['evidence'])}", code="missing_evidence")
+            f"fix that and run {cli()} resume {name}: the checks run again without a model call. If the test or the "
+            f"code is the reason, {cli()} worktree {name} shows the candidate and how to hand in a commit that corrects "
+            f"the approved files. If the build never runs a test file of that name, {cli()} cancel {name} and approve "
+            f"another file in a new task. Evidence: {flow.shown(lacking['evidence'])}", code="missing_evidence")
     if records and all(r["passed"] for r in records):
         if flow.preserve_route():
             flow.require_preserved_tests(records, before)
@@ -443,5 +448,4 @@ def verify_green(flow):
             return  # tests_back kept the new tests, and only implementation corrections use --recheck
         if rebuild_failed:
             # The automatic rebuild failed too: stop as an empty correction does, with the same message.
-            raise Blocked(flow.empty_correction_stop(flow.data["auto_recheck"]["artifact"]),
-                          code="writer_no_changes")
+            flow.stop_empty_correction(flow.data["auto_recheck"]["artifact"])
