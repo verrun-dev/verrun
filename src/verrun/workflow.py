@@ -706,6 +706,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def answered(self, stage, role, allowed, context, *, edited=True):
         """Whether exactly this call has a saved answer: the same context, binding, model and schema. Reading it starts
         no call, so it needs no allowance."""
+        if not safe_path(self.state.directory, "deliverables").is_dir():
+            return False  # no answer was ever saved for this task, so there is no question to compare with
         return self.saved_call(stage, role, self.model_for(role), {**self.binding(diff=edited), "stage": stage},
                                allowed, context)[3]
 
