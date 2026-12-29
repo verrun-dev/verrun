@@ -37,11 +37,14 @@ CHECKS_LEFT = ("Build checks left for later. Until they are saved, Verrun can on
                "documents.")
 
 
-def fitted(text, continuation=""):
-    """Broken between words where the window is narrower. Redirected output keeps a sentence on one line."""
-    if not ui.terminal() or max(map(ui.visible_length, text.split("\n"))) <= ui.width():
-        return text
-    return ui.wrap(text, continuation)
+def fitted(text, continuation="", *, paths=()):
+    """Broken between words where the window is narrower. Redirected output keeps a sentence on one line.
+    paths: the file names in the text. They get their colour last, because it would take room in the line."""
+    if ui.terminal() and max(map(ui.visible_length, text.split("\n"))) > ui.width():
+        text = ui.wrap(text, continuation)
+    for name in paths:
+        text = text.replace(name, ui.path(name))
+    return text
 
 
 def status(kind, title, detail):

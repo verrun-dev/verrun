@@ -6,11 +6,13 @@ output as a terminal of a fixed width. No build, model, network or provider CLI 
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -799,6 +801,82 @@ class DocumentsTest(Repository):
                 self.assertIn("Nothing was written to your documents.", shown)
                 self.assertIn("settings kept", shown)
                 self.assertTrue(self.shared(repo).is_file())
+
+
+class NarrowTest(Repository):
+    """Init breaks its own sentences between words where the window is narrower. Files and commands stay whole."""
+
+    def wide(self, shown, columns, whole=()):
+        """The lines that the terminal would break in the middle of a word. whole: what is shown word for word."""
+        launcher = initialize.command(self.folder)
+        return [line for line in shown.splitlines()
+                if len(line.rstrip()) > columns and line.strip() not in whole and launcher not in line]
+
+    def draft(self, columns, *answers):
+        """The offer of a draft, from its question to the last answer. The draft comes from no model."""
+        repo = self.python(f"calc-{columns}-{len(answers)}", readme=None, agents=None)
+        names = initialize.candidates(repo)
+        checks = initialize.run_proposals(repo, names, initialize.tracked(repo))[0]["text"]
+        initialize.create_only(self.shared(repo), checks.encode())
+        profile = {"provider": "codex", "model": "fake-large", "effort": "high"}
+        with patch.object(initialize, "choose", lambda *args, **options: (profile, False)), \
+                patch.object(initialize, "draft", lambda *args: {"README.md": "# Calc\n", "AGENTS.md": "# Rules\n"}):
+            return at_screen(lambda ask: initialize.offer_documents(
+                repo, initialize.ENGINE, {}, initialize.discover(repo), ask, self.never, print,
+                SimpleNamespace(markdown=print)),
+                list(zip(("Draft now", "Run this model call?", "Save README.md and AGENTS.md"), answers)), columns=columns)
+
+    def test_the_text_a_yes_to_a_model_call_is_about(self):
+        for columns in (50, 100):
+            with self.subTest(columns=columns):
+                _, shown, before = self.draft(columns, "d", "n")
+                self.assertEqual(self.wide(shown, min(columns, 84)), [])
+                self.assertIn("This uses your Codex subscription quota. Paid overages and extra API spending must be off "
+                              "in your account; a sign-in cannot show that. Your yes covers this one call.", flat(before[1]))
+                self.assertIn("src/calc/__init__.py, .verrun/verrun.toml (", flat(before[1]))
+
+    def test_what_happened_to_the_draft(self):
+        for answer, reply in (("n", "Nothing was written. The draft stays in .verrun/local/init/draft.json; init offers it "
+                                    "again while the repository is unchanged."),
+                              ("y", "README.md and AGENTS.md added to [workspace].files and "
+                                    "[classification].documentation_files.")):
+            for columns in (50, 100):
+                with self.subTest(answer=answer, columns=columns):
+                    self.setUp()
+                    _, shown, _ = self.draft(columns, "d", "y", answer)
+                    self.assertEqual(self.wide(shown, min(columns, 84)), [])
+                    self.assertIn(reply, flat(after_last_answer(shown)))
+
+    def test_the_starter_and_the_overview_after_it(self):
+        repo = self.empty()
+        _, shown, _ = self.init(repo, [("Your choice", "1"), ("What should agents know about this project?", ""),
+                                       ("Create these files?", "y"), (SAVE, "y")], columns=50)
+        files = {line.strip() for name in self.files(repo) for line in (repo / name).read_text().splitlines()}
+        self.assertEqual(self.wide(shown, 50, files), [])
+        self.assertIn("Documents README.md (present) · AGENTS.md (present)", flat(shown))
+
+    def test_the_choice_between_builds_and_what_git_does_not_ignore(self):
+        repo = self.python()
+        (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+        commands = [line for item in initialize.run_proposals(repo, initialize.candidates(repo), initialize.tracked(repo))
+                    for line in item["commands"]]
+        _, shown, _ = self.init(repo, [("Choose a proposal", "2"), (SAVE, "n")], columns=50)
+        prompt = "› Choose a proposal (1-2 or name, Enter to skip): 2"  # one column too wide with its typed answer
+        self.assertEqual(self.wide(shown, 50, [*commands, prompt]), [])
+        self.assertIn("Git does not ignore build/, .pytest_cache/ here. Add them to .gitignore before the first task.",
+                      flat(shown))
+
+
+    def test_colours_take_no_room_in_a_line(self):
+        for answer in ("y", "n"):
+            with self.subTest(answer=answer):
+                shown = {}
+                for colours in (False, True):
+                    with patch.object(ui, "enabled", lambda: colours):
+                        _, shown[colours], _ = self.whole(self.python(f"{answer}-{colours}/calc"),
+                                                          [(SAVE, answer), (SETUP, "n")], columns=50)
+                self.assertIn("\x1b[", shown[True])
+                self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", shown[True]), shown[False])
 
 
 class DecisionTest(Repository):
