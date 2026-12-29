@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Allow reviewed JVM plans with one RED class and approved before_green replacements in existing unit tests across modules. Require full-build reports from every affected module.
 - Ask only for missing permissions in setup. Saving an unfinished setup and revoking a permission now require an explicit choice.
 - Ask for evidence from every newly planned Python test module when GREEN reports test origins, including on resume.
 - List files promised by the approved plan but missing from the verified diff at final approval. Optional files in scope stay out of the warning.

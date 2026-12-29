@@ -616,9 +616,16 @@ matching unconditional group per module is supported for each role.
 
 Use a conventional path such as `app/src/test/java/example/RefundIT.java` with
 package `example` and class `RefundIT`. The workspace and test classification must
-allow it. An ambiguous selector, a second unit module or multiple independent RED
-selectors require a narrower task. A passing count, a new parameter of an old
+allow it. An ambiguous selector or multiple independent RED selectors require a narrower task. A passing count, a new parameter of an old
 method or a method reported in another group cannot supply the missing evidence.
+
+A reviewed JVM plan can also change existing unit tests across modules when one
+class demonstrates the failure in RED. In this case every other test file must
+already exist and receive only the exact `before_green` replacements you approved.
+The controller applies those replacements. The test writer cannot add a test there.
+Keep the same classes and test methods and configure one mandatory unit report
+group for each module. GREEN must confirm the RED tests in their original group
+and a passing case for each other class in its own group, also on resume.
 
 ### Following a task in your IDE
 
@@ -1044,9 +1051,11 @@ subscription_confirmed = true   # your subscriptions may be used, with paid over
 claude_authorized = true        # Verrun may use your Claude subscription, until you revoke it
 ```
 
-`setup` asks for each one, Claude only when a role runs on Claude, and saves only an explicit `y`. Enter never gives a consent and never takes one away. Run `setup` again to see them: for a consent that is saved it asks whether to revoke it, and `y` writes `false`. Both are `false` when missing. Only this personal file gives them: `verrun.toml`, a task, a prompt or a model's result cannot, and Verrun refuses a shared `verrun.toml` that tries.
+Run `verrun setup` in a terminal. It asks only for permissions missing from the roles you chose. A Claude role needs both permissions. Enter never grants or revokes either. Both default to false and only the personal file can grant them. A shared `verrun.toml` that tries to grant them is refused.
 
-If you press Enter at the subscription question, cloud calls stay blocked even if you later authorize Claude. At the Claude question or before saving blocked roles, type `b` to return to the subscription question. Saving Claude permission alone leaves cloud calls blocked. Your provider choices stay in place and nothing is saved yet. If you already saved, run `verrun setup` again. Answer `y` to grant subscription permission if you agree. Press Enter at a revocation question to keep a saved permission.
+If you pressed Enter by mistake and then answered `y` for Claude, choose `back` at the unfinished setup question. Your provider choices and your Claude answer stay in place. Answer `y` to the subscription question only if you agree. A new file or changed roles require a final confirmation. For unchanged roles in your own settings, the last missing permission is saved as soon as you grant it.
+
+Choose `stop` to leave the file unchanged or `save` to keep an unfinished setup with the named calls blocked. Run `verrun setup` again to finish. To revoke a saved permission, run setup without `--provider` and choose the permission by name when offered. A plain `y` cannot revoke it.
 
 `--subscription-only` and `--authorize-claude` still give a missing consent for one command, and save nothing. So does your yes to the question that names Claude at the terminal, and `--provider claude` typed on a command. A provider remembered for a task from an earlier `--provider` is not a consent: once revoked, Claude is not called until you consent again.
 
