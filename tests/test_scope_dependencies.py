@@ -1,0 +1,63 @@
+"""Dependency advice is deterministic, bounded and never grants write scope."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun import scope_dependencies as split
+
+
+def layout(edges):
+    return dict(modules=list(edges), module_layout=[
+        dict(path=path, depends_on=deps) for path, deps in edges.items()
+    ])
+
+
+class DependencyOrderTest(unittest.TestCase):
+    def test_transitive_dependencies_through_untouched_module_and_nested_ownership(self):
+        cfg = layout({"a": ["bridge"], "bridge": ["z/core"], "z": [], "z/core": ["z"]})
+        files = [f"{m}/src/{kind}/{name}" for m in ("a", "z", "z/core")
+                 for kind, name in (("main", "Order.java"), ("test", "OrderTest.kt"))]
+        for paths in (files, files[::-1]):
+            parts = split.order(paths, set(files[1::2]), cfg, 14)
+            self.assertEqual(parts, [files[2:4], files[4:], files[:2]])
+
+    def test_module_order_beats_lexical_order_even_with_explicit_units(self):
+        cfg = layout({"a": ["z"], "z": []})
+        files = ["a/A.java", "z/A.java"]
+        units = split.parse("## Dependencies\n- unit api: a/A.java\n- unit core: z/A.java")
+        self.assertEqual(split.order(files, set(), cfg, 14, units), [[files[1]], [files[0]]])
+
+    def test_order_new_units_and_keep_tests_with_their_implementation(self):
+        lines = ["- unit api after ports, rules: A.kt, ApiIT.java",
+                 "- unit ports after rules: M.kt, MTest.kt",
+                 "- unit rules: Z.java, ZTest.kt, TestSupport.kt"]
+        expected = [["TestSupport.kt", "Z.java", "ZTest.kt"], ["M.kt", "MTest.kt"], ["A.kt", "ApiIT.java"]]
+        files = sum(expected, [])
+        for sequence in (lines, lines[::-1]):
+            units = split.parse("## Dependencies\n" + "\n".join(sequence) + "\n## Out of scope\nNone")
+            self.assertEqual(split.order(files[::-1], {"ZTest.kt", "TestSupport.kt", "MTest.kt", "ApiIT.java"},
+                                         {}, 14, units), expected)
+
+    def test_no_guess_for_missing_module_or_missing_dependency(self):
+        files = ["a/A.kt", "z/B.kt"]
+        for cfg in ({}, {"modules": ["a", "z"]}, layout({"a": [], "other": []})):
+            with self.assertRaises(split.Unclear):
+                split.order(files, set(), cfg, 14)
+        for dependency in ("unknown", "a", "b"):
+            units = split.parse(f"## Dependencies\n- unit a after {dependency}: a/A.kt\n- unit b after a: z/B.kt")
+            with self.assertRaises(split.Unclear):
+                split.order(files, set(), {}, 14, units)
+
+    def test_incomplete_oversize_test_only_or_duplicate_unit_cannot_be_displayed(self):
+        files = ["A.kt", "B.kt", "BTest.kt"]
+        for proposal in ("- unit a: A.kt", "- unit a: A.kt, B.kt\n- unit b: BTest.kt",
+                         "- unit a: A.kt, B.kt, BTest.kt", "- unit a: A.kt\n- unit a: B.kt, BTest.kt",
+                         "- unit a: A.kt\n- unit b: A.kt, B.kt, BTest.kt", "- unit x invalid: A.kt"):
+            with self.subTest(proposal=proposal), self.assertRaises(split.Unclear):
+                split.order(files, {"BTest.kt"}, {}, 2, split.parse("## Dependencies\n" + proposal))
+
+    def test_no_prose_as_advice(self):
+        for spec in ("## Problem\n- unit a: X.java", "## Dependencies\nA depends on B.", ""):
+            self.assertIsNone(split.parse(spec))
