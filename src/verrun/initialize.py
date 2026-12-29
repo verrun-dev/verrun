@@ -386,11 +386,11 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         out(init_dialog.fitted(init_dialog.changed_meanwhile(SHARED, happened)))
         return Checks.CHANGED
 
-    def later(message):
+    def later():
         """A no leaves the settings as init found them, also where someone else has changed them by now."""
         if happened := changed_since(shared, before):
             return changed(happened)
-        out(message)
+        out(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
         return Checks.LATER
 
     if shared.exists() and not context_only(root):
@@ -435,7 +435,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
             if attempt < 2:
                 out(ui.badge("warn", "Choose a listed proposal or press Enter to skip."))
         if answer not in choices:
-            return later("No proposal selected. No build or test commands were accepted.")
+            return later()
         found = choices[answer]
     load_config_text(found["text"])  # before anyone is asked
     proposed = tomllib.loads(found["text"])
@@ -503,7 +503,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         answers(len(text) if brief else 0)
         if not ui.ask_yes_no(ask, init_dialog.checks_question(enable_integration), out=out,
                              enter=init_dialog.NOT_NOW, view=view if brief else None):
-            return later(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
+            return later()
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     if happened := save_checks(shared, before, found["text"]):
@@ -1334,14 +1334,15 @@ def summary(root, engine, found, settings, cfg, decision, *, chain=False):
                          else init_dialog.cannot_run(decision)))
     complete = not missing or chain
     detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
+    incomplete = "warn", "Init incomplete", "documentation still missing"  # init then returns 1
     if not full:
-        kind, title, waiting, again = init_dialog.ENDINGS[decision]
-        lines += ["", init_dialog.status(kind, title, waiting), ui.wrap(again)]
+        *ending, again = init_dialog.ENDINGS[decision]
+        if ending[0] == "ok" and not complete:
+            ending = incomplete
+        lines += ["", init_dialog.status(*ending), ui.wrap(again)]
         lines += [] if chain else [ui.command(f"{cmd} init")]  # otherwise it follows the setup question
-    elif complete:
-        lines += ["", ui.footer("ok", "Init complete", detail)]
     else:
-        lines += ["", ui.footer("warn", "Init incomplete", "documentation still missing")]
+        lines += ["", ui.footer("ok", "Init complete", detail) if complete else ui.footer(*incomplete)]
     if not chain:
         lines.append(ui.next_steps([f"{cmd} check" if full and setup_done else f"{cmd} setup"]))
     return lines, complete
@@ -1357,7 +1358,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     if ask is not None and starter_wanted(root):
         try:
             outcome = offer_starter(root, ask, out, created)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             if created:
                 out("\nInterrupted while the starter was written. Created: " + ", ".join(created)
                     + ". The starter is incomplete: finish it yourself or delete these files.")
@@ -1366,7 +1367,8 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             out(ui.footer("error", "Init aborted", "interrupted", rule=True))
             return 130
         if outcome == "declined":
-            out(ui.wrap("Run init again to choose another starter, or press Enter at that question to go on without one."))
+            out(ui.wrap("Init stops here with exit code 1. Run it again to choose another starter, or press Enter at "
+                        "that question to go on without one."))
             out(ui.command(f"{command(root, engine)} init"))
             return 1
     started = bool(created)

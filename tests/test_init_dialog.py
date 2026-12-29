@@ -420,6 +420,7 @@ class EndingTest(Repository):
         self.assertEqual(self.files(repo), [])
         self.assertIn("No starter was written. Nothing in this repository was changed.", flat(end))
         self.assertEqual(self.commands(end), [f"{self.verrun} init"])
+        self.assertIn("exit code 1", flat(end), "some terminals mark that exit code as a failure")
         for alarm in ("⚠", "✗", "aborted"):
             self.assertNotIn(alarm, end)
 
@@ -432,6 +433,22 @@ class EndingTest(Repository):
         self.assertIn("Run init in a terminal to decide on the proposed build checks.", flat(text))
         self.assertNotIn("missing build files", text)
         self.assertTrue(text.endswith(f"Next\n    {self.verrun} setup"), text[-200:])
+
+    def test_an_exit_code_1_for_missing_documents_never_follows_the_word_complete(self):
+        """Without a terminal no setup question follows, so the closing line has to fit the exit code itself."""
+        for name, documents, code, closing in (
+                ("without", {}, 1, "⚠ Init incomplete · documentation still missing"),
+                ("with", {"README.md": "# New\n", "AGENTS.md": "# Rules\n"}, 0,
+                 "✓ Init complete · reading only, nothing to build yet")):
+            with self.subTest(name):
+                lines = []
+                with redirect_stdout(StringIO()):
+                    result = initialize.init(self.empty(name, documents), ask=None, run=self.never, out=lines.append)
+                text = "\n".join(lines)
+                self.assertEqual(result, code)
+                self.assertIn(closing + "\n", text)
+                self.assertEqual("Init complete" in text, code == 0)
+                self.assertIn("When you have added code and tests, run init again to configure checks.", flat(text))
 
 
 class SetupQuestionTest(Repository):
@@ -562,6 +579,17 @@ class ChoiceOfBuildTest(Repository):
         self.assertIs(decision, Checks.SAVED)
         self.assertNotIn("Not offered", shown)
 
+    def test_skipping_the_choice_is_the_same_decision_as_not_now_and_gets_the_same_reply(self):
+        repo = self.python()
+        (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+        replies = []
+        for answers in ([("Choose a proposal", "")], [("Choose a proposal", "1"), (SAVE, "")]):
+            decision, shown, _ = self.offer(repo, answers)
+            self.assertIs(decision, Checks.LATER)
+            replies.append(shown.rpartition(": " if len(answers) == 1 else "  > ")[2].strip())
+        self.assertEqual(replies[0], replies[1])
+        self.assertTrue(replies[0].startswith("Build checks left for later."), replies[0])
+
     def test_no_question_is_asked_where_none_of_them_can(self):
         failsafe = ("<project><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration>"
                     "<skipITs>true</skipITs></configuration><executions><execution><goals><goal>integration-test</goal>"
@@ -599,6 +627,16 @@ class InterruptedTest(Repository):
                     self.assertEqual({path: (repo / path).read_bytes() for path in self.files(repo)}, before)
                     self.assertIn("Interrupted. No settings were changed. Run init again to continue.", flat(shown))
                     self.assertIn("✗ Init aborted · nothing saved\n", shown)
+
+    def test_an_unanswered_question_about_the_starter_says_that_none_was_written(self):
+        for error in (KeyboardInterrupt, EOFError):
+            for answers in ([("Your choice", error)],
+                            [("Your choice", "1"), ("What should agents know", ""), ("Create these files?", error)]):
+                with self.subTest(error=error.__name__, question=answers[-1][0]):
+                    repo = self.empty(f"{error.__name__}-{len(answers)}".lower())
+                    code, shown, _ = self.init(repo, answers)
+                    self.assertEqual((code, self.files(repo)), (130, []))
+                    self.assertIn("Interrupted. No starter was written.\n", shown)
 
     def test_the_files_of_a_starter_written_just_before_are_mentioned(self):
         repo = self.empty()
