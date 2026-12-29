@@ -16,6 +16,7 @@ sys.path.insert(0, str(SRC))
 from verrun import main as app
 from verrun.core import Blocked, State, load_config
 from verrun.providers import ProcessFailure, ProcessResult
+from verrun.quality import new_test_methods
 from verrun.task_views import stop_decisions as sd
 from verrun.workflow import Workflow
 import test_auto_run as autorun
@@ -368,6 +369,31 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertEqual(self.stages().count("tests"), 2)
         self.assertEqual(len(attempts), 2)
+
+    def missing_file_build(self, *, always):
+        passing, attempts = self.gates.green, []
+
+        def green(*args):
+            attempts.append(1)
+            if always or len(attempts) == 1:
+                # Exercise the runner's actual diagnostic and the retry policy together.
+                paths = ["src/a.test.ts"]
+                new_test_methods({"test_files": paths}, {}, {}, each=paths)
+            return passing(*args)
+
+        self.gates.green = green
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((self.stages().count("tests"), len(attempts)), (2, 2), output)
+        return code, output
+
+    def test_unreported_file_returns_to_test_writer_once(self):
+        code, output = self.missing_file_build(always=False)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+
+    def test_repeatedly_unreported_file_stops_for_owner(self):
+        code, output = self.missing_file_build(always=True)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("no new test ran from src/a.test.ts", output)
 
     def test_missing_evidence_for_mandatory_integration_gate_never_retries(self):
         original_green = self.gates.green
