@@ -130,8 +130,20 @@ def transferred_methods(path, text):
         if len(keys) != 1 or keys[0] in indexed or text.count(body) != 1:
             return {}
         if path.endswith(".kt"):
-            tail = text.partition(body)[2].lstrip()
-            if not tail.startswith(("@", "}")):
+            tail = NON_CODE.sub(lambda m: " " if m[0].startswith("/") else m[0], text.partition(body)[2])
+            if not re.match(r"\s*(?:[@}]|private\s+fun\b)", tail):
                 return {}
         indexed[keys[0]] = body
-    return indexed if indexed.keys() == methods else {}
+    if indexed.keys() != methods:
+        return {}
+    # An identical test can silently change meaning if a helper, field, import or setup method changes.
+    # Retain the surrounding source independently of how many tests move to each destination.
+    fixture = text
+    for body in indexed.values():
+        before, _, after = fixture.partition(body)
+        # Splitting a class may remove whole declaration lines. Keep all non-test code verbatim.
+        start = before.rfind("\n") + 1
+        if not before[start:].strip() and after.startswith("\n"):
+            before, after = before[:start], after[1:]
+        fixture = before + after
+    return {key: (body, fixture) for key, body in indexed.items()}

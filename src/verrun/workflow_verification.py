@@ -401,7 +401,11 @@ class Verification:
                 records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
                     scope, known, self.quality.inventories, classes=classes)
         if classes:
-            class_evidence.record(evidence, classes, known, self.quality.inventories)
+            # Only destinations of the moves just reconciled above can count in a new report group.
+            from .evidence.inventory import validate_test_moves
+            verified = validate_test_moves(moves) if moves else ()
+            transferred = {location for _, targets in verified for location in targets}
+            class_evidence.record(evidence, classes, known, self.quality.inventories, transferred=transferred)
             records[-1]["baseline_inventory"]["required_classes"] = len(classes)
         if self.preserve_route():
             require(known and all(known.values()) and known.keys() == self.quality.inventories.keys(),

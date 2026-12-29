@@ -22,19 +22,19 @@ def check_tests(root, cfg, detail, edits):
         methods = transferred_methods(path, text)
         require(methods, f"Cannot identify all moved test methods in {path}")
         index = originals if prior else transferred
-        for (owner, method), body in methods.items():
+        for (owner, method), declaration in methods.items():
             identity = module, owner, method
             require(identity not in index, f"Ambiguous test move at {path} for {method}")
-            index[identity] = body
+            index[identity] = declaration
 
     for move in detail["test_moves"]:
         source = key(move["from"])
-        body = originals.pop(source, None)
-        require(body, f"Missing original test method for {source}")
+        declaration = originals.pop(source, None)
+        require(declaration, f"Missing original test method for {source}")
         for target in move["to"]:
             expected = key(target)
-            require(transferred.pop(expected, None) == body,
-                    f"Moved JVM test must keep its original annotated method and assertions at {expected}")
+            require(transferred.pop(expected, None) == declaration,
+                    f"Moved JVM test must keep its original annotated method and assertions, including the fixture at {expected}")
     require(not originals and not transferred,
             f"Undeclared moved test methods: {sorted(originals.keys() | transferred.keys())}")
     return paths

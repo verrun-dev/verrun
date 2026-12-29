@@ -90,8 +90,8 @@ def method_key(group, module, owner, name):
     return json_sha(["jvm-v1", group, module, owner, name])
 
 
-def confirmed(required, baseline, candidate):
-    """A moved report, another parameter or another module cannot supply a new method."""
+def confirmed(required, baseline, candidate, *, transferred=frozenset()):
+    """Require a new method unless this exact destination was reconciled as an approved transfer."""
     original = {method for group in baseline.values() for method in group}
     wanted = {item.identity for item in required}
     jvm = {item.identity for item in required if item.path.endswith((".java", ".kt"))}
@@ -100,7 +100,7 @@ def confirmed(required, baseline, candidate):
         inventory = candidate.get(group, {})
         exact = getattr(inventory, "spellings", {})
         for method, count in inventory.items():
-            if count > 0 and method not in original:
+            if count > 0 and (method not in original or (group, method) in transferred):
                 key = group, method.module, method.owner.split("$", 1)[0]
                 if key in wanted and key not in matches:
                     matches[key] = json_sha([method.module, method.owner, method.method])
@@ -122,9 +122,9 @@ def saved_hashes(proof, key):
     return set(saved) if valid else set()
 
 
-def record(evidence, required, baseline, candidate):
+def record(evidence, required, baseline, candidate, *, transferred=frozenset()):
     # Only hashes enter the checkpoint manifest. Never retain a report's raw method display name here.
-    proof = confirmed(required, baseline, candidate)
+    proof = confirmed(required, baseline, candidate, transferred=transferred)
     atomic_write(safe_path(evidence, PROOF), json.dumps(proof, sort_keys=True).encode())
 
 

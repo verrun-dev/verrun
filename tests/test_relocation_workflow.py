@@ -215,3 +215,54 @@ class TransferTest(unittest.TestCase):
         source = "class Example {\n @Test fun `value stays`() = assertAll { assertNotNull(price()) }\n"
         self.assertTrue(transferred_methods("Example.kt", source + "}"))
         self.assertEqual(transferred_methods("Example.kt", source + "  .also { assertEquals(42, price()) }\n}"), {})
+
+    def test_moving_a_test_cannot_drop_or_weaken_its_helper(self):
+        from verrun.policy.relocations import check_tests
+        helper = "void check(int value) { assertEquals(42, value); }"
+        source = BODY.replace("    @Test", "    " + helper + "\n    @Test").replace("assertEquals(42, new", "check(new")
+        (self.root / TEST).write_text(source)
+        moves = [{"from": location("domain"), "to": [location("web")]}]
+        detail = dict(test_moves=moves, test_files=[TEST, TARGET], verification="preserve",
+                      delete_files=[TEST], implementation_files=[OLD])
+        cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
+        check_tests(self.root, cfg, detail, {TEST: "", TARGET: source})
+        for changed in ("void check(int value) {}", helper.replace("42", "0")):
+            with self.subTest(changed=changed), self.assertRaisesRegex(Blocked, "assertions"):
+                check_tests(self.root, cfg, detail, {TEST: "", TARGET: source.replace(helper, changed)})
+
+    def test_kotlin_helper_and_comment_do_not_hide_a_continuation(self):
+        from verrun.technologies._jvm_test_rules import transferred_methods
+        test = "class RateTest {\n @Test fun net() { assertEquals(expected(), rate()) }\n // helper\n"
+        source = test + " private fun expected() = 42\n}"
+        key = ("RateTest", "net")
+        initial = transferred_methods("RateTest.kt", source)
+        self.assertIn(key, initial)
+        self.assertNotEqual(initial, transferred_methods("RateTest.kt", source.replace("42", "0")))
+        expression = "class RateTest {\n @Test fun net() = assertAll { check() }\n // then\n .also { check() }\n}"
+        self.assertEqual(transferred_methods("RateTest.kt", expression), {})
+
+    def test_same_module_move_needs_the_exact_reconciled_report_and_method(self):
+        from verrun import class_evidence
+        from verrun.evidence.inventory import MethodId, reconcile_test_moves
+        method = MethodId("web", "shop.RateTest", "net")
+        before = {"ALL-unit": {method: 1}}
+        after = {"ALL-it": {method: 1}}
+        expected = {class_evidence.RequiredClass(TARGET, "ALL-it", "web", method.owner)}
+        move = [{"from": dict(location("web"), group="ALL-unit"), "to": [dict(location("web"), group="ALL-it")]}]
+        (_, targets), = reconcile_test_moves(before, after, move)
+        self.assertFalse(class_evidence.confirmed(expected, before, after))
+        self.assertTrue(class_evidence.confirmed(expected, before, after, transferred=targets))
+        for wrong in (("ALL-unit", method), ("ALL-it", MethodId("web", "shop.RateTest", "other"))):
+            self.assertFalse(class_evidence.confirmed(expected, before, after, transferred={wrong}))
+
+    def test_direct_green_checks_the_deletion_before_replaying_a_checkpoint(self):
+        flow = transfer(self.root, {OLD: "", NEW: ORIGINAL}, self.tests,
+                        [{"from": location("domain"), "to": [location("web")]}])
+        flow.approve("baseline", lambda *_: True)
+        flow.advance()
+        flow.approve("plan", lambda *_: True)
+        flow.advance("GREEN_VERIFICATION")
+        flow.quality_run("green")
+        flow.data["approvals"].pop("baseline")
+        with self.assertRaisesRegex(Blocked, "Source deletions need a current human scope approval"):
+            flow.quality_run("green")
