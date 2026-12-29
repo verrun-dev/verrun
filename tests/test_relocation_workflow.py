@@ -57,8 +57,8 @@ ORIGINAL = "package shop;\nclass Rate { int net() { return 42; } }\n"
 BODY = "package shop;\nclass RateTest {\n    @Test void net() { assertEquals(42, new Rate().net()); }\n}\n"
 
 
-def location(module):
-    return dict(group="ALL-" + module, module=module, owner="shop.RateTest", method="net")
+def location(module, check="ALL"):
+    return dict(group=f"{check}-{module}", module=module, owner="shop.RateTest", method="net")
 
 
 class Transfer(legacy.FakeProviders):
@@ -132,19 +132,28 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((cwd / OLD).exists(), not moved)
         for module in ("domain", "web"):
             cases = '<testcase classname="shop.Keep" name="other"/>'
-            if module == ("web" if moved else "domain") and not (moved and self.missing):
+            if module == ("web" if moved else "domain") and not (moved and self.missing in (True, name)):
                 cases += '<testcase classname="shop.RateTest" name="net"/>'
             if module == "domain" and (cwd / EXTRA).exists():
                 cases += '<testcase classname="shop.AnotherTest" name="net"/>'
             report = cwd / module / "build/TEST-rate.xml"
-            report.parent.mkdir(parents=True)
+            report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text(f'<testsuite name="shop" tests="{cases.count("<testcase")}" failures="0" errors="0">'
                               f'{cases}</testsuite>')
         return legacy.answered(), dict(gate=name, exit_code=0)
 
-    def run_transfer(self):
+    def second_check(self):
+        """Run the same tests in one more check, as a project does for a second JDK. Gives one move for each."""
+        first = CONFIG[CONFIG.index("[[quality.checks]]"):CONFIG.index("[workspace]")]
+        (self.root / ".verrun/verrun.toml").write_text(
+            CONFIG.replace("[workspace]", first.replace('"ALL"', '"NEXT"') + "[workspace]"))
+        self.git("commit", "-qam", "second check")
+        self.start = self.git("rev-parse", "HEAD")
+        return [{"from": location("domain", check), "to": [location("web", check)]} for check in ("ALL", "NEXT")]
+
+    def run_transfer(self, moves=None):
         self.flow = flow = transfer(self.root, {OLD: "", NEW: ORIGINAL}, self.tests,
-                                    [{"from": location("domain"), "to": [location("web")]}])
+                                    moves or [{"from": location("domain"), "to": [location("web")]}])
         with self.assertRaisesRegex(Blocked, "person"):
             flow.approve("baseline", lambda *_: True, actor="automatic")
         flow.approve("baseline", lambda *_: True)
@@ -165,6 +174,55 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.git("show", f"{made}:{NEW}"), ORIGINAL.strip())
         self.assertFalse(self.git("ls-tree", made, "--", TEST, OLD))
         self.assertEqual((self.root / TEST).read_text(), BODY)
+
+    def test_transfer_that_two_checks_report(self):
+        made = self.run_transfer(self.second_check())
+        self.assertEqual(self.git("rev-parse", "verrun/F001"), made)
+        self.assertEqual(self.git("show", f"{made}:{TARGET}"), BODY.strip())
+        self.assertFalse(self.git("ls-tree", made, "--", TEST, OLD))
+        latest = candidate_views.latest_gates(self.flow.data, self.flow.candidate_hash())
+        self.assertTrue(latest["ALL"]["passed"] and latest["NEXT"]["passed"])
+
+    def test_each_check_must_declare_its_own_move(self):
+        with self.assertRaisesRegex(Blocked, "lost without a declared move at NEXT-domain"):
+            self.run_transfer(self.second_check()[:1])
+        self.assertNotIn("verrun/F001", self.git("branch"))
+
+    def test_moved_test_missing_from_one_of_two_checks_fails_green(self):
+        self.missing = "NEXT"
+        with self.assertRaisesRegex(Blocked, "moved but not found with the approved count at NEXT-web"):
+            self.run_transfer(self.second_check())
+        self.assertNotIn("verrun/F001", self.git("branch"))
+
+    def test_two_checks_cannot_hide_a_swapped_or_weakened_test(self):
+        from verrun.policy.relocations import check_tests
+        second, other = TEST.replace("RateTest", "PriceTest"), TARGET.replace("RateTest", "PriceTest")
+        price = BODY.replace("RateTest", "PriceTest").replace("42", "99")
+        (self.root / second).write_text(price)
+
+        def move(check, source, target):
+            return {"from": dict(location("domain", check), owner="shop." + source),
+                    "to": [dict(location("web", check), owner="shop." + target)]}
+
+        self.second_check()
+        cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
+        straight = [move(check, name, name) for check in ("ALL", "NEXT") for name in ("RateTest", "PriceTest")]
+        swapped = straight[:2] + [move("NEXT", "RateTest", "PriceTest"), move("NEXT", "PriceTest", "RateTest")]
+        good = {TEST: "", second: "", TARGET: BODY, other: price}
+        for name, moves, edits, refusal in (
+                ("intact", straight, good, None),
+                ("weakened", straight, {**good, other: price.replace("99", "0")}, "assertions"),
+                ("swapped in one check", swapped, good, "assertions"),
+                ("undeclared", straight, {**good, other: price.replace("@Test", "@Test void more() {}\n    @Test")},
+                 "assertions|Undeclared")):
+            detail = dict(test_moves=moves, test_files=list(good), verification="preserve",
+                          delete_files=[TEST, second], implementation_files=[OLD])
+            with self.subTest(name):
+                if refusal:
+                    with self.assertRaisesRegex(Blocked, refusal):
+                        check_tests(self.root, cfg, detail, edits)
+                else:
+                    self.assertEqual(check_tests(self.root, cfg, detail, edits), set(good))
 
     def test_added_characterisation_runs_before_and_after(self):
         self.tests[EXTRA] = BODY.replace("RateTest", "AnotherTest")

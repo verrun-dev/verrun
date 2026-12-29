@@ -27,12 +27,15 @@ def check_tests(root, cfg, detail, edits):
             require(identity not in index, f"Ambiguous test move at {path} for {method}")
             index[identity] = declaration
 
+    # Several checks can report one method, and each report group then declares its own move. GREEN reconciles
+    # every group. In the source it is one method, and all its declared destinations must be intact copies.
+    destinations = {}
     for move in detail["test_moves"]:
-        source = key(move["from"])
+        destinations.setdefault(key(move["from"]), set()).update(map(key, move["to"]))
+    for source, targets in destinations.items():
         declaration = originals.pop(source, None)
         require(declaration, f"Missing original test method for {source}")
-        for target in move["to"]:
-            expected = key(target)
+        for expected in sorted(targets):
             require(transferred.pop(expected, None) == declaration,
                     f"Moved JVM test must keep its original annotated method and assertions, including the fixture at {expected}")
     require(not originals and not transferred,
