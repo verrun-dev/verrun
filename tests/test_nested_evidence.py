@@ -64,6 +64,16 @@ class NestedReportTest(unittest.TestCase):
         with self.assertRaises(InvalidEvidence):
             parse('shop::order', 'shop::another')
 
+    def test_binary_name_cannot_be_a_literal_path_or_come_from_two_packages(self):
+        def binary(name):
+            return suite(name, TEST.replace("OrderTest", name))
+        parser = JUnitParser(report_identity="binary_name")
+        for body in (binary("tests/order.rs"), binary("shop::sub::order"), binary("shop::order") + binary("other::order")):
+            with self.subTest(body=body), self.assertRaises(InvalidEvidence):
+                parser.parse(f"<testsuites>{body}</testsuites>".encode())
+        other = parser.parse(binary("shop::bin/cli").encode())
+        self.assertIsNone(other.suites[0].cases[0].identity.origin)
+
     def test_depth_overflow_is_a_controlled_rejection(self):
         body = TEST
         for i in range(1200):

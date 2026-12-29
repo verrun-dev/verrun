@@ -90,6 +90,17 @@ def selector_file(selector, path, kind="legacy"):
     return belongs(selector, path)
 
 
+# These report readers normalise the owner to the source path, relative to the module.
+PATH_IDENTITIES = frozenset({"classname_path", "binary_name"})
+
+
+def reports_path(identity, path):
+    """A nextest binary maps to a direct integration target. Nested helpers have no binary."""
+    if identity == "binary_name":
+        return bool(re.fullmatch(r"(?:.+/)?tests/[\w-]+\.rs", path))
+    return identity == "classname_path"
+
+
 def method_in_scope(task, method):
     """Only the JVM class selector guarantees the inventory owner names a class in a matching file.
 

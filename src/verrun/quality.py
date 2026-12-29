@@ -19,7 +19,7 @@ from .dependency_cache import cache_environment
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
-from .test_selectors import (belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure,
+from .test_selectors import (PATH_IDENTITIES, belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure,
                              selector_file, source_module)
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
@@ -310,17 +310,16 @@ def python_report_modules(path):
     return tuple(".".join(parts[start:]) for start in range(len(parts)))
 
 
-def new_test_methods(task, baseline, candidate, *, classes=(), each=()):
-    """Count distinct logical methods, never extra parameters or a repeat in another report group."""
+def new_test_method_files(task, baseline, candidate, *, classes=(), each=(), report_identity=None):
+    """Count distinct logical methods and return their normalized source paths."""
     declared = {item.identity for item in classes if item.path in task.get("test_files", ())}
 
     def matches(group, method):
+        paths = task.get("test_files", ())
+        if report_identity in PATH_IDENTITIES or method.owner.endswith(".py"):
+            return "/".join(filter(None, (method.module, method.owner))) in paths
         if (group, method.module, method.owner.split("$", 1)[0]) in declared:
             return True
-        # An origin from the Python runner survives inventory normalization as the exact source path.
-        paths = task.get("test_files", ())
-        if method.owner.endswith(".py"):
-            return "/".join(filter(None, (method.module, method.owner))) in paths
         kind = task.get("red_selector_kind")
         if kind == "python_module" or (kind == "file_path" and paths and all(p.endswith(".py") for p in paths)):
             prefix = method.module + "/" if method.module else ""
@@ -332,12 +331,20 @@ def new_test_methods(task, baseline, candidate, *, classes=(), each=()):
     original = {method for group in baseline.values() for method in group}
     found = {method for group, inventory in candidate.items() for method, count in inventory.items()
              if count > 0 and method not in original and matches(group, method)}
+    files = []
+    if each or report_identity in PATH_IDENTITIES:
+        files = sorted({"/".join(filter(None, (method.module, method.owner))) for method in found})
     if each:
-        paths = {"/".join(filter(None, (method.module, method.owner))) for method in found}
-        missing = sorted(set(each) - paths)
+        missing = sorted(set(each) - set(files))
         require(not missing, "MISSING_EVIDENCE: no new test ran from " + ", ".join(missing)
                 + ". Check the runner's include patterns and file names.", code="missing_evidence")
-    return len(found)
+    return len(found), files
+
+
+def new_test_methods(task, baseline, candidate, *, classes=(), each=(), report_identity=None):
+    """Count distinct logical methods, never extra parameters or a repeat in another report group."""
+    return new_test_method_files(task, baseline, candidate, classes=classes, each=each,
+                                 report_identity=report_identity)[0]
 
 
 def report_paths(directory, pattern):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Count only methods reported in the changed test files for path-based runners and nextest. Require evidence for new targets after RED and on preserve and replay.
+- Accept an approved edit when a writer spells its exact path from the root of its own temporary snapshot.
+
 - Save a short local `SUMMARY.md` after final approval and update it when the local commit is created.
 - Include the completed refinement call and its duration in the immediate command summary.
 

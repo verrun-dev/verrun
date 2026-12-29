@@ -50,3 +50,55 @@ class ReportedFilesTest(unittest.TestCase):
                 green_requirements.require_method_count([{"baseline_inventory": inventory}], each=self.paths)
         inventory = {"new_test_methods": 2, "reported_test_files": self.paths}
         green_requirements.require_method_count([{"baseline_inventory": inventory}], each=self.paths)
+
+
+class TargetEvidenceTest(unittest.TestCase):
+    def test_nextest_maps_top_level_binaries_only_and_preserves_the_module(self):
+        files = ["tests/new-price.rs", "tests/common/mod.rs", "module/tests/other.rs", "tests/existing.rs"]
+        manifest = {"tests/existing.rs": {"kind": "F"}}
+        paths = green_requirements.reported_files({"test_files": files}, manifest, "binary_name", lambda name: True)
+        self.assertEqual(paths, ["module/tests/other.rs", "tests/new-price.rs"])
+        output = {MethodId("", "tests/new-price.rs", "ok"): 1, MethodId("module", "tests/other.rs", "ok"): 1}
+        self.assertEqual(quality.new_test_methods({"test_files": files}, {}, {"x": output}, each=paths), 2)
+
+    def test_existing_files_also_need_a_new_method_within_scope(self):
+        for identity, ours, theirs in [("binary_name", "tests/a.rs", "tests/b.rs"),
+                                       ("classname_path", "src/a.test.ts", "src/b.test.ts")]:
+            task = {"test_files": [ours]}
+            sibling = MethodId("", theirs, "new")
+            current = MethodId("", ours, "new")
+            with self.subTest(identity=identity):
+                result = quality.new_test_method_files(task, {}, {"x": {sibling: 1}}, report_identity=identity)
+                self.assertEqual(result, (0, []))
+                result = quality.new_test_method_files(task, {}, {"x": {sibling: 1, current: 2}}, report_identity=identity)
+                self.assertEqual(result, (1, [ours]))
+
+    def test_replay_requires_matching_files_even_when_no_new_file_was_created(self):
+        record = {"new_test_methods": 1}
+        for files in (None, [], ["tests/b.rs"], ["tests/a.rs", "tests/a.rs"], [{}], "tests/a.rs"):
+            record["method_files"] = files
+            with self.subTest(files=files), self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
+                green_requirements.require_method_count([{"baseline_inventory": record}], scoped_files=["tests/a.rs"])
+        record["method_files"] = ["tests/a.rs"]
+        green_requirements.require_method_count([{"baseline_inventory": record}], scoped_files=["tests/a.rs"])
+
+    def test_new_files_require_evidence_also_on_red_and_preserve(self):
+        from verrun.workflow_verification import Verification
+        from verrun.quality import Quality
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        for route in ("red", "preserve"):
+            with self.subTest(route=route):
+                flow = Verification()
+                flow.task = {"kind": "feature" if route == "red" else "refactor", "verification": route,
+                             "test_files": ["tests/a.rs", "tests/b.rs"]}
+                flow.cfg = {"quality": {"red": {"report_identity": "binary_name"},
+                                        "checks": [{"reports": {"test": "report.xml"}}]},
+                            "file_rules": SimpleNamespace(test_patterns=[], writable_test=lambda _: True)}
+                flow.quality = Mock(spec=Quality)
+                flow.data = {"baseline": {"manifest": {"tests/a.rs": {"kind": "F"}}},
+                             "edits": {"tests/b.rs": "#[test] fn b() {}"}}
+                flow.tests_before_updates = lambda: flow.data["edits"]
+                self.assertEqual(flow.new_method_scope()["test_files"], ["tests/b.rs"])
+                flow.cfg["quality"]["checks"] = []
+                self.assertIsNone(flow.new_method_scope())

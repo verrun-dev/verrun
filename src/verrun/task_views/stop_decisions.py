@@ -44,6 +44,7 @@ INVALID_ANSWER_RETRY_STAGES = frozenset({
     "PLANNING", "CHANGES_REQUIRED", "PLAN_READY", "PLAN_REVIEW", "FINAL_REVIEW",
 })
 NEW_TEST_MISSING_EVIDENCE_PREFIXES = (
+    "MISSING_EVIDENCE: no new test ran from ",
     "MISSING_EVIDENCE: no new test method confirmed for ",
     "MISSING_EVIDENCE: GREEN did not confirm the new test method ",
     "MISSING_EVIDENCE: GREEN did not confirm a new test method in ",

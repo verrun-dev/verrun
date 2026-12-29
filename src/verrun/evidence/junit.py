@@ -61,7 +61,8 @@ def case_origin(case, suite, report_identity):
     if report_identity == "binary_name":
         # An integration-test binary is named after its direct tests/*.rs file.
         owner = case.get("classname")
-        if owner != suite.get("name") or case.get("origin"):
+        if (not owner or owner != suite.get("name") or case.get("origin")
+                or owner.endswith(".rs") or owner.count("::") > 1):
             raise InvalidEvidence("Ambiguous test binary")
         if match := re.fullmatch(r"[\w-]+::([\w-]+)", owner):
             return f"tests/{match[1]}.rs::{case.get('name') or ''}"
@@ -156,6 +157,11 @@ class JUnitParser:
         for element in ([root] if root.tag == "testsuite" else root.findall("testsuite")):
             children, _ = read_suites(element, module, self.failure_text, self.report_identity)
             suites.extend(children)
+        if self.report_identity == "binary_name":
+            # One report is for one package. Two crates can otherwise claim the same tests/name.rs.
+            packages = {c.identity.classname.partition("::")[0] for s in suites for c in s.cases if c.identity.origin}
+            if len(packages) > 1:
+                raise InvalidEvidence("Ambiguous test binary")
         report = ReportEvidence(hashlib.sha256(data).hexdigest(), tuple(suites))
         if root.tag == "testsuites":
             check_counters(root, report.counts, required=COUNTERS if not suites else ())

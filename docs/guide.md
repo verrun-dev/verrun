@@ -467,7 +467,13 @@ With `report_identity = "classname_path"`, each new file matching the project's
 a result for `src/cart.spec.ts` cannot cover an omitted `src/fee.spec.ts`. A helper file that
 does not match a test name pattern needs no result of its own. If the adapter uses
 only test directories without name patterns, every new test source in those directories
-needs a result. With the default JUnit identity, a class name alone cannot generally
+needs a result. For `binary_name`, each new direct Rust target in `tests/NAME.rs`
+needs a result from its own binary. These checks apply after RED and during preserve
+as well. When a GREEN-only change requires a new method in existing files, these
+two readers count methods only from the files in scope. Saved counts alone cannot
+replace that evidence on replay.
+
+With the default JUnit identity, a class name alone cannot generally
 prove which file ran. Use path identity only when the runner reports those exact paths.
 
 The `jvm_class` selector checks the class name and reported module. Python reports with exact source
