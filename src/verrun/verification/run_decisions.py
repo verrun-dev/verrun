@@ -28,9 +28,10 @@ def needs_new_build(checkpoint, proofs):
 
 
 def needs_inventory(records, inventories):
-    """A full comparison or confirmation that an early compilation error is new."""
+    """A full comparison or confirmation that a candidate failure is new."""
     return bool(records and ((all(row["passed"] for row in records) and inventories)
-                             or integration_failure.needs_compile_baseline(records)))
+                             or integration_failure.needs_compile_baseline(records)
+                             or any(row.get("test_failure") for row in records)))
 
 
 def compile_sources(implementation_files, edits, manifest, *, green, integration, check_count):

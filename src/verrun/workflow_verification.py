@@ -19,7 +19,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
 from .providers import redact
 from .log_safety import printable
 from .rules import OWNER
-from .task_views.stop_decisions import Stop, is_new_test_missing_evidence
+from .task_views.stop_decisions import Stop
 from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -332,9 +332,9 @@ class Verification:
         try:
             yield
         except Blocked as error:
-            # Some discovery checks still signal a missing new test by their diagnostic alone.
+            # Some checks name missing evidence by their diagnostic alone. What a writer may correct is decided later.
             if error.code != "missing_evidence" and not (
-                    error.code is None and is_new_test_missing_evidence(str(error))):
+                    error.code is None and str(error).startswith("MISSING_EVIDENCE:")):
                 raise
             # The command passed but the report comparison did not. Never checkpoint this run.
             failed = {"gate": "TEST INVENTORY", "passed": False}
@@ -404,6 +404,13 @@ class Verification:
             # No candidate tests ran. Never present the original reports as a passed comparison.
             next(r for r in records if not r["passed"])["compile_baseline"] = "baseline-inventory"
             return records
+        failing = next((r for r in records if r.get("test_failure")), None)
+        if failing:
+            if integration_failure.explained_by_candidate(self.task, failing, known, self.quality.cases):
+                failing["tests_baseline"] = "baseline-inventory"
+            if failing["test_failure"] == integration_failure.UNIT_FAILURE:
+                # A failed unit check may never reach later reports. It cannot prove a full inventory.
+                return records
         with self._inventory_check(records, evidence, fingerprint):
             reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
                        else self.quality.compare_baseline_inventory(known))
@@ -412,9 +419,9 @@ class Verification:
             "reduced": reduced,
             **({"moves": json_sha(moves)} if moves else {}),
         }
-        classes = self.required_test_classes(records=records)
-        if all(record["passed"] for record in records):
-            with self._inventory_check(records, evidence, fingerprint):
+        with self._inventory_check(records, evidence, fingerprint):
+            classes = self.required_test_classes(records=records)
+            if all(record["passed"] for record in records):
                 module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                           records[-1]["baseline_inventory"])
                 if inputs := self.python_proof_inputs():
@@ -732,6 +739,9 @@ class Verification:
                     task = {**self.task, "red_tests": accepted} if accepted else self.task
                     contents = edits if characterisation else self.data["edits"]
                     results = self.quality.green(task, work, evidence, original, {} if native else contents, *made)
+                    if green and integration and native:
+                        integration_failure.mark_test_failure(
+                            task, options, integration, checks, results, self.quality.cases, evidence)
                     tree.verify()
                     return results
 

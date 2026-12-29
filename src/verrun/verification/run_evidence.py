@@ -21,6 +21,10 @@ def integration_record(integration, checks, records, evidence, *, task, options,
     if status == "MISSING_EVIDENCE" and integration_failure.known_compile_failure(integration, checks, records):
         status = integration_failure.COMPILE_FAILURE
         problem = "Candidate compilation failed before tests ran. A full passing build is still required"
+    elif status == "MISSING_EVIDENCE" and (failure := integration_failure.known_test_failure(records)):
+        status = failure
+        group = "Integration" if failure == integration_failure.TEST_FAILURE else "Unit"
+        problem = f"{group} tests ran and failed. A full passing build is still required"
     elif status == "MISSING_EVIDENCE" and accepted:
         unit = integration_failure.known_unit_failure(
             task, options, accepted, integration, checks, records, cases, evidence)

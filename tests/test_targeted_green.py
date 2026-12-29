@@ -253,10 +253,10 @@ class TargetedGreenTest(unittest.TestCase):
 
     def test_identical_red_case_in_an_integration_report_is_not_a_unit_correction(self):
         self.mixed_build(red_is_integration=True)
-        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE"):
-            self.flow.implement("GREEN_VERIFICATION")
-        self.assertNotIn("green_correction", self.flow.data)
-        self.assertEqual(self.flow.data["corrections"], 0)
+        self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 1)
+        self.assertEqual(self.flow.data["gates"][-1]["integration_status"], "INTEGRATION_TEST_FAILURE")
+        self.assertNotIn("verified_candidate", self.flow.data)
 
     def test_failed_precheck_does_not_diagnose_integration_before_the_build_runs(self):
         self.mixed_build()
