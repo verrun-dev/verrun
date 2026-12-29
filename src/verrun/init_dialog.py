@@ -2,6 +2,7 @@
 
 Text only. Nothing here reads the repository, writes a file, runs a command or calls a model."""
 from enum import Enum
+from typing import NamedTuple
 
 from . import ui
 
@@ -108,3 +109,28 @@ def documents_rows(documents, count):
     return ui.wrap(f"{absent(documents)}. You can add {them} now or later:") + "\n" + rows([
         ("d", f"Let a model draft {both}. You approve the call first, and then the text."),
         ("w, Enter", f"Write {them} yourself, now or later. No model is called.")])
+
+
+class SetupOffer(NamedTuple):
+    """The setup question where init ends: what setup does there, what Enter does and what follows a no."""
+    about: str
+    default: bool
+    enter: str
+    declined: str
+    following: str  # the command that fits after a no
+
+
+def setup_offer(reading_only, needed):
+    """needed: a consent is missing. After a no the command then ends with exit code 1, so that a chained command
+    waits. Some terminals mark that as a failure, so the text names it."""
+    unchanged = "Your saved setup is unchanged."
+    if reading_only:
+        return SetupOffer("Without build checks, setup only saves a provider, a model and your consents for drafts.",
+                          False, "stop here", "Setup was not started. No task can run here yet, so init ends with exit "
+                                              "code 1." if needed else unchanged, "init")
+    if needed:
+        return SetupOffer("Setup is personal: it checks sign-in, chooses your models and saves your consents. "
+                          "No model is called.", True, "go to setup",
+                          "Setup left for later. A task needs it first, so init ends with exit code 1.", "setup")
+    return SetupOffer("Your consents are saved already. Setup can change them, your providers and your models.",
+                      False, "finish", unchanged, "check")

@@ -680,7 +680,7 @@ On an interactive terminal, yellow marks questions, magenta identifies file path
 
 Use `verrun init --verbose` to see the file lists and where command examples came from. Before init saves build checks at a terminal, it sums up what you would approve: every command, the files each copy gets, and what counts as source, tests and documents. Answer `v` to read the whole proposed `.verrun/verrun.toml` and be asked again. With `--verbose`, with `--accept-proposal`, in CI and without a terminal, init prints the whole file at once.
 
-In a terminal, the lines above `Save these build checks?` say what each answer does, and the question names what Enter does. There Enter means not now: the checks are not saved, and the repository gets a reading-only setup. At the later setup question, Enter starts setup.
+In a terminal, the lines above `Save these build checks?` say what each answer does, and the question names what Enter does. There Enter means not now: the checks are not saved, and the repository gets a reading-only setup. At `Continue to setup now?`, Enter goes on to setup where the build checks are saved and a consent is missing. Without build checks, or with your consents saved already, Enter ends init. While a consent is missing, init ends with exit code 1 after a no, so that a chained command such as `verrun init && verrun check` waits. Warp shows such a block in red, though nothing failed.
 
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
 
@@ -750,7 +750,7 @@ Once HEAD exists, a passing check can record readiness for this source and setup
 
 When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself or request one model call to draft both missing documents. Init shows the provider, model, files to send and subscription use before asking for that call. In a repository with no source or test file yet, init first asks up to five short questions that the files cannot answer: what the project should solve and for whom, how it will be used, its language and build tool, its database or external services, and what a coding agent must always or never do. Press Enter to skip one. A question is left out when its document already exists or a build file answers it. The answers go into that one call, marked as the owner's statements, and are saved nowhere; one that looks like a credential is left out. Review the drafts before saving. A document written in the meantime is kept. An unsaved draft can be reused while the repository is unchanged. Ctrl-C during the call stops the provider. A later call needs a fresh yes.
 
-You can continue to setup with documents outstanding. Press Enter at `Continue to setup now?` or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
+You can continue to setup with documents outstanding: answer `y` at `Continue to setup now?`, or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
 
 In setup, enter provider names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Subscription use, Claude access and writing the proposed settings each have their own questions.
 

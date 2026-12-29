@@ -24,6 +24,7 @@ from verrun.proposal import propose_all  # noqa: E402
 from verrun.technologies import discover  # noqa: E402
 
 SAVE = "Save these build checks?"
+SETUP = "Continue to setup now?"
 
 
 def flat(text):
@@ -74,7 +75,25 @@ class Repository(unittest.TestCase):
     def init(self, repo, answers, **options):
         """init as a terminal runs it, up to the setup question. Returns the exit code, everything shown and the text
         before each question."""
-        return at_screen(lambda ask: initialize.init(repo, ask=ask, run=self.never, chain=True), answers, **options)
+        return at_screen(self.handled(lambda ask: initialize.init(repo, ask=ask, run=self.never, chain=True)),
+                         answers, **options)
+
+    def whole(self, repo, answers, **options):
+        """init and then the setup question, as main goes from one to the other. The result is the exit code of init
+        and whether setup would start."""
+        def typed(ask):
+            code = initialize.init(repo, ask=ask, run=self.never, chain=True)
+            return code, initialize.continue_to_setup(repo, initialize.ENGINE, ask)
+        return at_screen(self.handled(typed), answers, **options)
+
+    def handled(self, action):
+        """action, where an interrupted question that init leaves to its caller fails the test and not the test run."""
+        def run(ask):
+            try:
+                return action(ask)
+            except (KeyboardInterrupt, EOFError) as error:
+                self.fail(f"{type(error).__name__} left init without a word about what was saved")
+        return run
 
     def offer(self, repo, answers, **options):
         """The build checks question alone. Returns the decision, everything shown and the text before each question."""
@@ -304,15 +323,16 @@ class EndingTest(Repository):
     def test_not_now_ends_calmly_with_what_waits_and_how_to_come_back(self):
         for answer in ("", "n"):
             with self.subTest(answer=answer):
-                code, shown, _ = self.init(self.python(f"calc-{answer or 'enter'}"), [(SAVE, answer)])
-                end = after_last_answer(shown)
-                self.assertEqual(code, 0)
+                result, shown, _ = self.whole(self.python(f"calc-{answer or 'enter'}"), [(SAVE, answer), (SETUP, answer)])
+                end = shown.rpartition(SAVE)[2]
+                self.assertEqual(result, (0, False))
                 self.assertIn("Documentation and personal settings are ready.", end)
                 self.assertIn("It needs the build checks you left for later.", flat(end))
                 self.assertIn("✓ Init complete · reading only, build checks left for later\n", end)
-                self.assertIn(f"Run init again when you want to save them.\n    {self.verrun} init\n", end)
+                self.assertIn("Run init again when you want to save them.\n", end)
+                self.assertEqual(self.commands(end), [f"{self.verrun} init"], "once, after the last answer")
                 self.assertIn(".verrun/verrun.toml        ·  reading only · no build checks", end)
-                for alarm in ("⚠", "✗", "missing", "Context only", "aborted", "Not accepted"):
+                for alarm in ("⚠", "✗", "missing", "incomplete", "Context only", "aborted", "Not accepted"):
                     self.assertNotIn(alarm, end)
 
     def test_the_way_back_works_and_replaces_the_reading_only_setup(self):
@@ -335,9 +355,10 @@ class EndingTest(Repository):
 
     def test_one_command_covers_the_checks_and_the_documents_left_for_later(self):
         repo = self.python(readme=None, agents=None)
-        code, shown, _ = self.init(repo, [(SAVE, ""), ("Draft now or write yourself?", "")])
-        end = after_last_answer(shown)
-        self.assertEqual(code, 0)
+        result, shown, _ = self.whole(repo, [(SAVE, ""), ("Draft now or write yourself?", ""), (SETUP, "")])
+        end = shown.rpartition("Draft now or write yourself?")[2]
+        self.assertEqual(result, (0, False), "Enter at every question ends init without setup")
+        self.assertTrue(initialize.context_only(repo))
         self.assertEqual(self.commands(end), [f"{self.verrun} init"])
         self.assertIn("Write README.md and AGENTS.md yourself, or run init again for a draft.", flat(end))
 
@@ -410,6 +431,130 @@ class EndingTest(Repository):
         self.assertIn("Run init in a terminal to decide on the proposed build checks.", flat(text))
         self.assertNotIn("missing build files", text)
         self.assertTrue(text.endswith(f"Next\n    {self.verrun} setup"), text[-200:])
+
+
+class SetupQuestionTest(Repository):
+    """The last question: what setup does here, what Enter does, and the one command that fits after a no."""
+
+    def state(self, name):
+        """A repository as init leaves it. checks: saved, consents missing. ready: both saved. reading: no checks."""
+        repo = self.python(name)
+        if name != "reading":
+            found = initialize.run_proposals(repo, initialize.candidates(repo), initialize.tracked(repo))
+            initialize.create_only(self.shared(repo), found[0]["text"].encode())
+        with redirect_stdout(StringIO()):
+            initialize.prepare_settings(repo, initialize.ENGINE, print)
+        if name == "ready":
+            (repo / onboarding.LOCAL_FILE).write_text(
+                "[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
+        return repo
+
+    def ask(self, repo, *answers, **options):
+        return at_screen(lambda ask: initialize.continue_to_setup(repo, initialize.ENGINE, ask),
+                         [(SETUP, answer) for answer in answers], **options)
+
+    def commands(self, text):
+        return [line.strip() for line in text.splitlines() if line.startswith("    ")]
+
+    def test_the_question_says_what_setup_does_here_and_what_enter_does(self):
+        for name, about, question in (
+                ("checks", "Setup is personal: it checks sign-in, chooses your models and saves your consents. "
+                           "No model is called.", "? Continue to setup now? [Y/n]:  (Enter = go to setup)  >"),
+                ("ready", "Your consents are saved already. Setup can change them, your providers and your models.",
+                 "? Continue to setup now? [y/N]:  (Enter = finish)  >"),
+                ("reading", "Without build checks, setup only saves a provider, a model and your consents for drafts.",
+                 "? Continue to setup now? [y/N]:  (Enter = stop here)  >")):
+            with self.subTest(name):
+                _, shown, before = self.ask(self.state(name), "n")
+                self.assertEqual(flat(before[0]), about)
+                self.assertIn(question, shown)
+
+    def test_enter_goes_on_only_where_setup_is_what_comes_next(self):
+        for name, goes_on in (("checks", True), ("ready", False), ("reading", False)):
+            with self.subTest(name):
+                self.assertIs(self.ask(self.state(name), "")[0], goes_on)
+
+    def test_yes_reaches_setup_from_every_state(self):
+        for name in ("checks", "ready", "reading"):
+            with self.subTest(name):
+                self.assertIs(self.ask(self.state(name), "y")[0], True)
+
+    def test_a_no_ends_calmly_with_the_one_command_that_fits(self):
+        for name, said, command in (
+                ("checks", "Setup left for later. A task needs it first, so init ends with exit code 1.", "setup"),
+                ("ready", "Your saved setup is unchanged.", "check"),
+                ("reading", "Setup was not started. No task can run here yet, so init ends with exit code 1.", "init")):
+            with self.subTest(name):
+                repo = self.state(name)
+                went_on, shown, _ = self.ask(repo, "n")
+                end = after_last_answer(shown)
+                self.assertIs(went_on, False)
+                self.assertTrue(flat(end).startswith(said), end)
+                self.assertEqual(self.commands(end), [f"{initialize.command(repo)} {command}"])
+                for alarm in ("⚠", "✗", "incomplete", "aborted"):
+                    self.assertNotIn(alarm, end)
+                self.assertEqual("exit code 1" in end, initialize.setup_needed(repo, initialize.ENGINE),
+                                 "main ends with 1 exactly where a consent is missing")
+
+    def test_saved_consents_without_build_checks_end_well_and_lead_back_to_init(self):
+        repo = self.state("reading")
+        (repo / onboarding.LOCAL_FILE).write_text(
+            "[init]\nprovider = \"codex\"\nmodel = \"m\"\n[verrun]\nsubscription_confirmed = true\n")
+        self.assertFalse(initialize.setup_needed(repo, initialize.ENGINE))
+        _, shown, _ = self.ask(repo, "")
+        self.assertTrue(flat(after_last_answer(shown)).startswith("Your saved setup is unchanged."), shown)
+        self.assertEqual(self.commands(after_last_answer(shown)), [f"{initialize.command(repo)} init"])
+
+    def test_ctrl_c_and_ctrl_d_keep_what_init_saved_and_say_so(self):
+        for name, command in (("checks", "setup"), ("ready", "check"), ("reading", "init")):
+            repo = self.state(name)
+            before = {path: (repo / path).read_bytes() for path in self.files(repo)}
+            for error in (KeyboardInterrupt, EOFError):
+                with self.subTest(name, error=error.__name__):
+                    def stopped(ask):
+                        with self.assertRaises(SystemExit) as ended:
+                            initialize.continue_to_setup(repo, initialize.ENGINE, ask)
+                        return ended.exception.code
+
+                    code, shown, _ = at_screen(self.handled(stopped), [(SETUP, error)])
+                    self.assertEqual(code, 130, "the shell still sees an interrupted command")
+                    self.assertIn("Setup was not started. What init saved is kept.", flat(shown))
+                    self.assertEqual(self.commands(shown), [f"{initialize.command(repo)} {command}"])
+                    self.assertNotIn("aborted", shown)
+                    self.assertEqual({path: (repo / path).read_bytes() for path in self.files(repo)}, before)
+
+    def test_saved_checks_lead_on_to_setup_with_enter(self):
+        (code, goes_on), shown, _ = self.whole(self.python(), [(SAVE, "y"), (SETUP, "")])
+        self.assertEqual((code, goes_on), (0, True))
+        self.assertIn("(Enter = go to setup)", shown)
+
+
+class InterruptedTest(Repository):
+    """Ctrl-C or Ctrl-D at the build checks question: nothing was saved, and init says so."""
+
+    def test_a_fresh_repository_and_a_reading_only_one_are_left_as_they_were(self):
+        for reading_only in (False, True):
+            for error in (KeyboardInterrupt, EOFError):
+                with self.subTest(reading_only=reading_only, error=error.__name__):
+                    repo = self.python(f"calc-{reading_only}-{error.__name__}".lower())
+                    if reading_only:
+                        with redirect_stdout(StringIO()):
+                            initialize.prepare_settings(repo, initialize.ENGINE, print)
+                    before = {path: (repo / path).read_bytes() for path in self.files(repo)}
+                    code, shown, _ = self.init(repo, [(SAVE, "v"), (SAVE, error)])
+                    self.assertEqual(code, 130)
+                    self.assertEqual({path: (repo / path).read_bytes() for path in self.files(repo)}, before)
+                    self.assertIn("Interrupted. No settings were changed. Run init again to continue.", flat(shown))
+                    self.assertIn("✗ Init aborted · nothing saved\n", shown)
+
+    def test_the_files_of_a_starter_written_just_before_are_mentioned(self):
+        repo = self.empty()
+        code, shown, _ = self.init(repo, [("Your choice", "1"), ("What should agents know", ""),
+                                          ("Create these files?", "y"), (SAVE, KeyboardInterrupt)])
+        self.assertEqual(code, 130)
+        self.assertIn("Interrupted. The starter files are kept. No settings were changed.", flat(shown))
+        self.assertTrue((repo / "README.md").is_file())
+        self.assertFalse(self.shared(repo).exists())
 
 
 class MeanwhileTest(Repository):

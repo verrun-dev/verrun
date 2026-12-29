@@ -87,7 +87,7 @@ class InteractiveStyleTest(unittest.TestCase):
                                      timeout=20)
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
                 self.assertIn("(Enter = not now)", plain)
-                self.assertIn("(Enter = Yes)", plain)
+                self.assertIn("(Enter = go to setup)", plain)
                 self.assertEqual(plain.count(f"{VERRUN} setup"), 1)
                 self.assertIn(progress.BOLD_CYAN + str(VERRUN) + " setup", raw)
                 self.assertNotIn(progress.BOLD_CYAN + "verrun check", raw)

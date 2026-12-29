@@ -1322,7 +1322,8 @@ def summary(root, engine, found, settings, cfg, decision, *, chain=False):
     detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
     if not full:
         kind, title, waiting, again = init_dialog.ENDINGS[decision]
-        lines += ["", init_dialog.status(kind, title, waiting), ui.wrap(again), ui.command(f"{cmd} init")]
+        lines += ["", init_dialog.status(kind, title, waiting), ui.wrap(again)]
+        lines += [] if chain else [ui.command(f"{cmd} init")]  # otherwise it follows the setup question
     elif complete:
         lines += ["", ui.footer("ok", "Init complete", detail)]
     else:
@@ -1360,7 +1361,13 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
         else overview_text(found))
     out("")
     warn_on_restart(root, out)
-    decision = offer_checks(root, ask, out, accept, verbose)
+    try:
+        decision = offer_checks(root, ask, out, accept, verbose)
+    except (KeyboardInterrupt, EOFError):
+        out(ui.wrap("\nInterrupted. " + "The starter files are kept. " * started
+                    + "No settings were changed. Run init again to continue."))
+        out(ui.footer("error", "Init aborted", "nothing saved", rule=True))
+        return 130
     if decision is Checks.CHANGED:  # what was shown and answered is no longer what is there: write nothing more
         out(ui.wrap("Run init again to start from what is there now."))
         out(ui.command(f"{command(root, engine)} init"))
@@ -1386,14 +1393,21 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
 
 
 def continue_to_setup(root, engine, ask, out=print):
-    """Offer setup in a terminal even when the owner chose to write documentation later."""
-    out("")
-    if ui.ask_yes_no(ask, "Continue to setup now?", default=True, out=out):
-        out("")
-        return True
-    out(ui.footer("warn", "Setup incomplete", "setup was not started") if setup_needed(root, engine)
-        else "Setup was not started. Your saved consents are unchanged.")
-    out(ui.next_steps([f"{command(root, engine)} setup"]))
+    """Offer setup in a terminal, also when the owner writes the documents or saves the build checks later. An
+    interrupted question ends the command here: init has saved what it was told to, so nothing was aborted."""
+    offer = init_dialog.setup_offer(context_only(root), setup_needed(root, engine))
+    following = ui.next_steps([f"{command(root, engine)} {offer.following}"])
+    out("\n" + ui.wrap(offer.about))
+    try:
+        if ui.ask_yes_no(ask, "Continue to setup now?", default=offer.default, enter=offer.enter, out=out):
+            out("")
+            return True
+    except (KeyboardInterrupt, EOFError):
+        out("\nSetup was not started. What init saved is kept.")
+        out(following)
+        raise SystemExit(130) from None
+    out(ui.wrap(offer.declined))
+    out(following)
     return False
 
 

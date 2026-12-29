@@ -671,10 +671,10 @@ class InitToSetupTest(Repositories):
         self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists())
         self.assertEqual(calls(self.bin, "model"), [])
 
-    def test_enter_goes_on_to_setup_where_no_task_can_run_yet(self):
+    def test_yes_goes_on_to_setup_where_no_task_can_run_yet(self):
         repo = self.ready()
         code, out = converse([str(VERRUN), "init"], repo, self.env, [
-            ("Continue to setup now? [Y/n]", ""), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
+            ("Continue to setup now? [y/N]", "y"), ("Model: ", "2"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
         self.assertLess(out.index("Documentation and personal settings are ready."), out.index(f"Verrun setup · {repo.name}"))
@@ -719,7 +719,7 @@ class InitToSetupTest(Repositories):
     def test_skip_after_a_completed_setup_keeps_the_saved_consent_and_succeeds(self):
         repo = self.ready()
         code, out = converse([str(VERRUN), "init"], repo, self.env, [
-            ("Continue to setup now?", ""), ("Model: ", "1"), ("Use your existing subscriptions", "y"),
+            ("Continue to setup now?", "y"), ("Model: ", "1"), ("Use your existing subscriptions", "y"),
             (f"Write {onboarding.LOCAL_FILE}?", "y")])
         self.assertEqual(code, 0, out)
         code, out = converse([str(VERRUN), "init"], repo, self.env, [STOP])
@@ -733,8 +733,8 @@ class InitToSetupTest(Repositories):
                 code, out = converse([str(VERRUN), "init"], repo, {**self.env, "NO_COLOR": "1"},
                                      [("Continue to setup now?", answer)] * (3 if answer == "later" else 1))
                 self.assertEqual(code, 1, out)
-                self.assertIn(f"Next\n    {VERRUN} setup", out)
-                self.assertIn("⚠ Setup incomplete · setup was not started", out)
+                self.assertIn(f"Next\n    {VERRUN} init", out)
+                self.assertIn("Setup was not started. No task can run here yet, so init ends with exit code 1.", out)
                 self.assertNotIn("Verrun setup ·", out)
         self.assertEqual(calls(self.bin), [], "no sign-in check, no model")
 
@@ -752,7 +752,7 @@ class InitToSetupTest(Repositories):
         local = repo / onboarding.LOCAL_FILE
         before = local.read_bytes()
         for answers in ([("Continue to setup now?", INTERRUPT)],
-                        [("Continue to setup now?", ""), ("Model: ", INTERRUPT)]):
+                        [("Continue to setup now?", "y"), ("Model: ", INTERRUPT)]):
             with self.subTest(at=answers[-1][0]):
                 code, out = converse([str(VERRUN), "init"], repo, self.env, answers)
                 self.assertEqual(code, 130, out)

@@ -94,7 +94,7 @@ class ShownTest(Repositories):
 
     def test_init_that_goes_on_to_setup_shows_the_wordmark_only_once(self):
         repo = self.ready()
-        code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now? [Y/n]", ""), *SETUP])
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now? [y/N]", "y"), *SETUP])
         self.assertEqual(code, 0, out)
         self.assertIn(f"Verrun setup · {repo.name}", out, "init went on to setup")
         self.assertShownFirstOnce(out)
