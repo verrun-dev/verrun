@@ -335,10 +335,10 @@ def offer_checks(root, ask, out, accept=False):
                 raise Blocked("--accept-proposal cannot choose between multiple proposals. " + message)
             out(message)
             return False
-        names = [item["shape"].casefold() for item in matches]
+        labels = [item["shape"].casefold() for item in matches]
         choices = {str(i): item for i, item in enumerate(matches, 1)}
-        choices.update({name: item for name, item in zip(names, matches)
-                        if names.count(name) == 1 and not name.isdigit()})
+        choices.update({name: item for name, item in zip(labels, matches)
+                        if labels.count(name) == 1 and not name.isdigit()})
         for attempt in range(3):
             answer = ask(ui.prompt_text(f"› Choose a proposal (1-{len(matches)} or name, Enter to skip):") + " ")
             answer = answer.strip().casefold()

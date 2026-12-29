@@ -137,6 +137,19 @@ class MixedBuildTest(unittest.TestCase):
         self.assertIn("gradle", found.lower())
         self.assertIn("scripts/", found)
 
+    def test_choosing_python_cannot_omit_required_jvm_reports(self):
+        self.put("src/pricing.py", "price = 42")
+        for choice in ("2", "a Python project tested with unittest"):
+            with self.subTest(choice=choice):
+                answers = iter([choice, "yes"])
+                self.lines.clear()
+                self.assertFalse(initialize.offer_checks(self.root, lambda _: next(answers), self.lines.append))
+                self.assertIn("cannot verify the repository", "\n".join(self.lines))
+                self.assertFalse(self.shared.exists())
+        answers = iter(["1", "yes"])
+        self.assertTrue(initialize.offer_checks(self.root, lambda _: next(answers), self.lines.append))
+        self.assertIn("-DskipITs=false", self.shared.read_text())
+
     def test_declined_jvm_build_still_requires_its_reports_alongside_real_python_code(self):
         self.put("src/pricing.py", "price = 42")
         self.put("app/pom.xml", "<project>" + FAILSAFE.replace("${skipITs}", "true") + "</project>")

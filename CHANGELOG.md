@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check required JVM reports even when you select one of several setup proposals.
+
 - Keep Python tooling tests from masking JVM applications and ask before enabling Maven integration tests during setup.
 
 - Tell the developer which tests were created by the task so a correction can avoid requesting an edit to a nonexistent original.
