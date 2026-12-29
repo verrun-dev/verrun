@@ -16,7 +16,7 @@ from .core import Blocked, require, sha, writer_edits
 from .policy.candidate import deleted_files
 from .task_views import stop_decisions as sd
 from .task_views.stop_decisions import Stop
-from .workflow_steps.red_feedback import feedback
+from .workflow_steps.red_feedback import feedback, lost_feedback, lost_tests
 from .workflow_verification import printable
 
 
@@ -156,11 +156,15 @@ def verify_red(flow):
         reason, limit = feedback(record, flow.task, flow.data["baseline"]["manifest"])
         flow.retry_tests(reason, limit=limit, failed=records)
         return
+    tests = [item for record in records for item in record.get("red_tests") or []]
+    # After a correction of the tests the earlier list is still here: what was proved once is never lost unseen.
+    if lost := lost_tests(flow.data.get("red_tests") or (), tests):
+        flow.retry_tests(lost_feedback(lost))
+        return
     flow.data.pop("red_feedback", None)
     flow.data.pop("dropped_tests", None)
     flow.lock_red_tests()  # the proof belongs to this exact test text, and GREEN is held to it
-    # What GREEN must show again: each test that failed in the accepted RED.
-    if tests := [item for record in records for item in record.get("red_tests") or []]:
+    if tests:  # what GREEN must show again: each test that failed in the accepted RED
         flow.data["red_tests"] = tests
     else:
         flow.data.pop("red_tests", None)
