@@ -1,11 +1,43 @@
 """The words around init's questions: what each answer does, what Enter means and what follows from it.
 
 Text only. Nothing here reads the repository, writes a file, runs a command or calls a model."""
+from enum import Enum
+
 from . import ui
 
+
+class Checks(Enum):
+    """What became of the build checks in this run. Only SAVED counts as true: the proposal was written."""
+    SAVED = "saved"      # a yes at the question or in the command
+    KEPT = "kept"        # the repository has build checks already, so none were proposed
+    LATER = "later"      # proposed, and the owner did not say yes
+    UNASKED = "unasked"  # proposed where nobody could answer
+    EMPTY = "empty"      # nothing to build or test yet
+    NONE = "none"        # no checks that could be proposed, or none that can verify this repository
+
+    def __bool__(self):
+        return self is Checks.SAVED
+
+
+# How init ends without build checks: the kind of status, its title and detail, and when to run init again.
+ENDINGS = {
+    Checks.LATER: ("ok", "Init complete", "reading only, build checks left for later",
+                   "Run init again when you want to save them."),
+    Checks.EMPTY: ("ok", "Init complete", "reading only, nothing to build yet",
+                   "When you have added code and tests, run init again to configure checks."),
+    Checks.UNASKED: ("warn", "Context only", "build checks missing",
+                     "Run init in a terminal to decide on the proposed build checks."),
+    Checks.NONE: ("warn", "Context only", "build checks missing",
+                  "When the reason given above is solved, run init again to configure checks."),
+}
 NOT_NOW = "not now"
 CHECKS_LEFT = ("Build checks left for later. Until they are saved, Verrun can only read this repository and draft "
                "documents.")
+
+
+def fitted(text, continuation=""):
+    """Wrapped to the window at a terminal. Redirected output keeps a sentence on one line."""
+    return ui.wrap(text, continuation) if ui.terminal() else text
 
 
 def rows(choices):
@@ -31,3 +63,14 @@ def checks_rows(shared, *, reading_only, unread=0):
     if unread:
         choices.append(("v", f"View the whole file first, {unread} lines."))
     return rows(choices)
+
+
+def can_run(setup_done):
+    return "Verrun can run complete tasks in this repository" + (
+        "." if setup_done else " once setup has checked your providers and saved your consents.")
+
+
+def cannot_run(decision):
+    return "Verrun cannot run a complete task in this repository yet. " + (
+        "It needs the build checks you left for later." if decision is Checks.LATER else
+        "Build and test verification is not configured.")

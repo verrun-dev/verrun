@@ -26,6 +26,7 @@ from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, git_environment, init_choice, load_config, require,
                    safe_path, write_json)
 from .display import Display
+from .init_dialog import Checks
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
                          override_lines, starter_text, untouched, used_providers, with_setting)
@@ -183,7 +184,7 @@ def shared_text(root):
         "schema_version = 2",
         f'project = "{name}"',
         "# Verrun can read this repository, draft README.md and AGENTS.md, and keep your personal settings.",
-        "# It cannot run a complete task here yet: build and test verification is not supported for this project.",
+        "# It cannot run a complete task here yet: no build checks are saved. verrun init proposes them.",
         f'build_verification = "{CONTEXT_ONLY}"',
     ]) + "\n"
 
@@ -334,18 +335,21 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
 
     The proposal names commands Verrun would run in every task, so only a yes at a terminal makes it the
     project's settings. It is offered where there are no shared settings yet, or only the ones init wrote for
-    reading. Nothing is run here. Returns True when the proposal was written.
+    reading. Nothing is run here. Returns what became of the proposal, which is true only when it was written.
     At a terminal the question follows a summary, and v shows the whole file before the answer. The file is
     printed in full first with verbose, in a log, and with accept: the command was typed with --accept-proposal.
     That is the owner's yes, given in the command, for where no question can be asked."""
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
-        return False
-    names = candidates(root)
-    matches = run_proposals(root, names, tracked(root))
+        return Checks.KEPT
+    names, listed = candidates(root), tracked(root)
+    matches = run_proposals(root, names, listed)
     if isinstance(matches, str):
-        out(f"No build and test checks are proposed for this repository: {matches}.\n")
-        return False
+        if only_documents(listed):
+            out(init_dialog.fitted("There is nothing to build or test here yet, so no build checks are proposed.\n"))
+            return Checks.EMPTY
+        out(init_dialog.fitted(f"No build and test checks are proposed for this repository: {matches}.\n"))
+        return Checks.NONE
     found = matches[0]
     if len(matches) > 1:
         out(ui.heading("Multiple build and test configurations match"))
@@ -358,7 +362,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
             if accept:
                 raise Blocked("--accept-proposal cannot choose between multiple proposals. " + message)
             out(message)
-            return False
+            return Checks.UNASKED
         labels = [item["shape"].casefold() for item in matches]
         choices = {str(i): item for i, item in enumerate(matches, 1)}
         choices.update({name: item for name, item in zip(labels, matches)
@@ -372,7 +376,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
                 out(ui.badge("warn", "Choose a listed proposal or press Enter to skip."))
         if answer not in choices:
             out("No proposal selected. No build or test commands were accepted.")
-            return False
+            return Checks.LATER
         found = choices[answer]
     load_config_text(found["text"])  # before anyone is asked
     proposed = tomllib.loads(found["text"])
@@ -383,8 +387,8 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         from .verification_coverage import repository
         coverage = repository(root, names)
         if coverage.required and (problem := coverage.setup_problem(quality["checks"])):
-            out(f"These checks cannot verify the repository. {problem}.")
-            return False
+            out(init_dialog.fitted(f"These checks cannot verify the repository. {problem}."))
+            return Checks.NONE
     out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
     for line in found["evidence"]:
         reason = "  because: " + line
@@ -415,11 +419,11 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         out(ui.badge("warn", override))
         if accept or ask is None:
             out("Run verrun init interactively to approve this override. Nothing was accepted.")
-            return False
+            return Checks.UNASKED
     if ask is None and not accept:
         out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it, or "
             f"{command(root)} init --accept-proposal to accept it as shown.\n")
-        return False
+        return Checks.UNASKED
     if ui.terminal():
         summary = init_display.checks(SHARED, quality, workspace=proposed.get("workspace"),
                                       classification=proposed.get("classification"))
@@ -446,7 +450,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         if not ui.ask_yes_no(ask, init_dialog.checks_question(enable_integration), out=out,
                              enter=init_dialog.NOT_NOW, view=view if brief else None):
             out(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
-            return False
+            return Checks.LATER
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)
@@ -454,7 +458,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.path(SHARED) + "  ·  Review and commit this file.")
     else:
         out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
-    return True
+    return Checks.SAVED
 
 
 # ---------------------------------------------------------------- discovery
@@ -1087,9 +1091,13 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
 
 # ---------------------------------------------------------------- a starter for an empty repository
 
+def only_documents(names):
+    return all(name in STARTER_ALLOWED or name.startswith(".verrun/") for name in names)
+
+
 def starter_wanted(root):
     """True when Git tracks or would track nothing but the allowed documents and files under .verrun/."""
-    return all(name in STARTER_ALLOWED or name.startswith(".verrun/") for name in tracked(root))
+    return only_documents(tracked(root))
 
 
 def present(root, name):
@@ -1202,7 +1210,7 @@ def offer_starter(root, ask, out, written):
         out(text.rstrip("\n"))
     out("")
     if not ui.ask_yes_no(ask, "Create these files?", out=out):
-        out("No starter was written.\n")
+        out("No starter was written. Nothing in this repository was changed.")
         return "declined"
     clash = starter_clash(root, own)  # something may have appeared while the files were shown
     if clash:
@@ -1240,47 +1248,45 @@ def report_commit(root, engine, started, out):
 
 # ---------------------------------------------------------------- the command
 
-def summary(root, engine, found, settings, cfg, *, chain=False):
+def summary(root, engine, found, settings, cfg, decision, *, chain=False):
+    """The files, what Verrun can do here now, and what comes next. decision: what became of the build checks."""
     cmd = command(root, engine)
+    full = not cfg.get("context_only")
+    setup_done = not setup_needed(root, engine)
     lines = ["", ui.heading("Status")]
     descriptions = {SHARED: "shared settings, belongs in version control",
                     IGNORE_FILE: "ignore rules for personal settings and local state",
                     LOCAL_FILE: "your personal settings, ignored by Git"}
     if ui.terminal():
         files = init_display.files(found["documents"], settings, {
-            SHARED: "shared · version control", IGNORE_FILE: "Git rules", LOCAL_FILE: "personal · Git ignored"})
+            SHARED: "shared · version control" if full else "reading only · no build checks",
+            IGNORE_FILE: "Git rules", LOCAL_FILE: "personal · Git ignored"})
         lines[1:] = [ui.panel("\n".join(files))]
     else:
         lines += [f"  {name.ljust(10)} {state}" for name, state in found["documents"].items()]
         lines += [f"  {name}: {state} · {descriptions[name]}" for name, state in settings.items()]
     missing = [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
-    full = not cfg.get("context_only")
     if missing:
         names = " and ".join(missing)
         status = "missing or empty" if len(missing) > 1 else found["documents"][missing[0]]
         lines += ["", ui.wrap(f"{names} {'is' if len(missing) == 1 else 'are'} {status}. "
-                             "You can continue to setup and add the documents later."),
-                  ui.wrap(f"Write {names} yourself or request a draft with"), ui.command(f"{cmd} init")]
+                             "You can continue to setup and add the documents later.")]
+        lines += ([ui.wrap(f"Write {names} yourself or request a draft with"), ui.command(f"{cmd} init")] if full
+                  else [ui.wrap(f"Write {names} yourself, or run init again for a draft.")])  # the command comes below
     else:
         lines += ["", ui.style("Documentation and personal settings are ready.", progress.GREEN_BOLD)]
-    if full:
-        lines.append(ui.wrap("Verrun can run complete tasks in this repository once setup has checked your providers "
-                             "and saved your consents."))
-    else:
-        lines.append(ui.wrap("Verrun cannot run a complete task in this repository yet. "
-                             "Build and test verification is not configured."))
+    lines.append(ui.wrap(init_dialog.can_run(setup_done) if full else init_dialog.cannot_run(decision)))
     complete = not missing or chain
     detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
     if not full:
-        lines += ["", ui.footer("warn", "Context only", "build checks missing"),
-                  ui.wrap("After adding the missing build files, run init again to configure checks."),
-                  ui.command(f"{cmd} init")]
+        kind, title, waiting, again = init_dialog.ENDINGS[decision]
+        lines += ["", ui.footer(kind, title, waiting), ui.wrap(again), ui.command(f"{cmd} init")]
     elif complete:
         lines += ["", ui.footer("ok", "Init complete", detail)]
     else:
         lines += ["", ui.footer("warn", "Init incomplete", "documentation still missing")]
     if not chain:
-        lines.append(ui.next_steps([f"{cmd} setup"]))
+        lines.append(ui.next_steps([f"{cmd} check" if full and setup_done else f"{cmd} setup"]))
     return lines, complete
 
 
@@ -1303,7 +1309,8 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             out(ui.footer("error", "Init aborted", "interrupted", rule=True))
             return 130
         if outcome == "declined":
-            out(ui.footer("error", "Init aborted", "nothing was written", rule=True))
+            out(ui.wrap("Run init again to choose another starter, or press Enter at that question to go on without one."))
+            out(ui.command(f"{command(root, engine)} init"))
             return 1
     started = bool(created)
     found = discover(root)
@@ -1311,9 +1318,9 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
         else overview_text(found))
     out("")
     warn_on_restart(root, out)
-    proposed = offer_checks(root, ask, out, accept, verbose)
+    decision = offer_checks(root, ask, out, accept, verbose)
     settings = prepare_settings(root, engine, out)
-    if proposed:
+    if decision is Checks.SAVED:
         settings[SHARED] = "written from the proposal you accepted"
     cfg = load_project(root, engine)
     for name, state in found["documents"].items():
@@ -1327,7 +1334,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             out(ui.footer("error", "Init aborted", "settings kept", rule=True))
             return 130
     report_commit(root, engine, started, out)
-    lines, complete = summary(root, engine, found, settings, cfg, chain=chain and ask is not None)
+    lines, complete = summary(root, engine, found, settings, cfg, decision, chain=chain and ask is not None)
     out("\n".join(lines))
     return 0 if complete else 1
 

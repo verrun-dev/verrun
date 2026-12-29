@@ -127,7 +127,7 @@ verrun new "Describe a small change" --auto
 
 - **First commit matters:** `verrun check` can run on a starter before the first commit, but it saves `.verrun/local/check/readiness.json` and the reusable baseline test inventory only after `HEAD` exists.
 - **Multiple matches:** When more than one technology matches (for example `unittest` and `pytest`, or a built-in plus an allowlisted `VERRUN_TECHNOLOGIES` entry), `verrun init` lists each shape and command and asks you to choose (`--accept-proposal` refuses to guess).
-- **Saying no & recovery (`Context only`):** Declining a proposal (or missing a prerequisite such as a lockfile or `.config/nextest.toml`) leaves build commands unset. **Context only** means `.verrun/verrun.toml` records `build_verification = "unsupported"` for reading and document drafting only. Add the missing file or pass `VERRUN_TECHNOLOGIES=distribution:entry`, then run `verrun init` again to upgrade `.verrun/verrun.toml` in place.
+- **Saying no & recovery (`Context only`):** Declining a proposal (or missing a prerequisite such as a lockfile or `.config/nextest.toml`) leaves build commands unset. **Context only** means `.verrun/verrun.toml` records `build_verification = "unsupported"` for reading and document drafting only. After a no, run `verrun init` again and answer `y`. When a prerequisite is missing, first add the file or pass `VERRUN_TECHNOLOGIES=distribution:entry`. Both ways `verrun init` upgrades `.verrun/verrun.toml` in place.
 
 ---
 

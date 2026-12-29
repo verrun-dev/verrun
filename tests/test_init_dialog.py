@@ -3,6 +3,8 @@
 The tests run init's steps in this process, in temporary Git repositories with synthetic content and with standard
 output as a terminal of a fixed width. No build, model, network or provider CLI is started: run= fails when called.
 """
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import shlex
 import subprocess
@@ -14,7 +16,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # verrun, as init_support puts it
 
 from init_support import at_screen, python_repository  # noqa: E402
-from verrun import init_display, initialize, proposal_runtime, ui  # noqa: E402
+from verrun import init_display, initialize, onboarding, proposal_runtime, ui  # noqa: E402
+from verrun.init_dialog import Checks  # noqa: E402
 
 SAVE = "Save these build checks?"
 
@@ -40,6 +43,27 @@ class Repository(unittest.TestCase):
 
     def shared(self, repo):
         return repo / initialize.SHARED
+
+    def empty(self, name="empty", files=None):
+        repo = self.folder / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        for path, content in (files or {}).items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(content)
+        return repo
+
+    def files(self, repo):
+        return sorted(path.relative_to(repo).as_posix() for path in repo.rglob("*")
+                      if path.is_file() and ".git" not in path.relative_to(repo).parts[:1])
+
+    def never(self, *args, **options):
+        self.fail(f"init started a command: {args!r}")
+
+    def init(self, repo, answers, **options):
+        """init as a terminal runs it, up to the setup question. Returns the exit code, everything shown and the text
+        before each question."""
+        return at_screen(lambda ask: initialize.init(repo, ask=ask, run=self.never, chain=True), answers, **options)
 
     def offer(self, repo, answers, **options):
         """The build checks question alone. Returns the decision, everything shown and the text before each question."""
@@ -254,6 +278,130 @@ class SummaryFirstTest(Repository):
                                 columns=50)
         self.assertIn(shlex.join(argv), flat(shown))
         self.assertLessEqual(max(map(len, shown.splitlines())), 50, shown)
+
+
+class EndingTest(Repository):
+    """The end of init follows the answer: a no is no error, and the next command fits what is saved."""
+
+    def setUp(self):
+        super().setUp()
+        self.verrun = initialize.command(self.folder)
+
+    def commands(self, text):
+        return [line.strip() for line in text.splitlines() if line.startswith(f"    {self.verrun} ")]
+
+    def test_not_now_ends_calmly_with_what_waits_and_how_to_come_back(self):
+        for answer in ("", "n"):
+            with self.subTest(answer=answer):
+                code, shown, _ = self.init(self.python(f"calc-{answer or 'enter'}"), [(SAVE, answer)])
+                end = after_last_answer(shown)
+                self.assertEqual(code, 0)
+                self.assertIn("Documentation and personal settings are ready.", end)
+                self.assertIn("It needs the build checks you left for later.", flat(end))
+                self.assertIn("✓ Init complete · reading only, build checks left for later\n", end)
+                self.assertIn(f"Run init again when you want to save them.\n    {self.verrun} init\n", end)
+                self.assertIn(".verrun/verrun.toml        ·  reading only · no build checks", end)
+                for alarm in ("⚠", "✗", "missing", "Context only", "aborted", "Not accepted"):
+                    self.assertNotIn(alarm, end)
+
+    def test_the_way_back_works_and_replaces_the_reading_only_setup(self):
+        repo = self.python()
+        self.init(repo, [(SAVE, "")])
+        self.assertTrue(initialize.context_only(repo))
+        code, shown, before = self.init(repo, [(SAVE, "y")])
+        self.assertEqual(code, 0)
+        self.assertIn("Your reading-only setup stays as it is.", before[0])
+        self.assertFalse(initialize.context_only(repo))
+        self.assertIn("✓ Init complete · .verrun/verrun.toml written\n", after_last_answer(shown))
+
+    def test_the_reading_only_file_says_what_is_missing_and_blames_no_project(self):
+        repo = self.python()
+        self.init(repo, [(SAVE, "")])
+        saved = self.shared(repo).read_text()
+        self.assertIn("# It cannot run a complete task here yet: no build checks are saved. verrun init proposes them.\n",
+                      saved)
+        self.assertNotIn("not supported", saved)
+
+    def test_one_command_covers_the_checks_and_the_documents_left_for_later(self):
+        repo = self.python(readme=None, agents=None)
+        code, shown, _ = self.init(repo, [(SAVE, ""), ("Draft now or write yourself?", "")])
+        end = after_last_answer(shown)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.commands(end), [f"{self.verrun} init"])
+        self.assertIn("Write README.md and AGENTS.md yourself, or run init again for a draft.", flat(end))
+
+    def test_an_unrecognised_build_gets_the_reason_and_not_an_answer_nobody_gave(self):
+        repo = self.empty(files={"main.c": "int main(void) { return 0; }\n", "README.md": "# C\n", "AGENTS.md": "# C\n"})
+        code, shown, _ = self.init(repo, [])
+        self.assertEqual(code, 0)
+        self.assertIn("No build and test checks are proposed for this repository: no installed technology", flat(shown))
+        self.assertIn("⚠ Context only · build checks missing\n", shown)
+        self.assertIn("When the reason given above is solved, run init again to configure checks.", flat(shown))
+        self.assertNotIn("for later", shown)
+
+    def test_an_empty_repository_is_told_what_comes_first(self):
+        repo = self.empty()
+        code, shown, _ = self.init(repo, [("Your choice", ""), ("Draft now or write yourself?", "")])
+        self.assertEqual(code, 0)
+        self.assertIn("There is nothing to build or test here yet, so no build checks are proposed.", flat(shown))
+        self.assertIn("✓ Init complete · reading only, nothing to build yet\n", shown)
+        self.assertIn("When you have added code and tests, run init again to configure checks.", flat(shown))
+        self.assertNotIn("recognises", shown)
+        self.assertNotIn("⚠", shown)
+
+    def test_saved_checks_wait_for_setup_only_until_setup_is_done(self):
+        repo = self.python()
+        _, shown, _ = self.init(repo, [(SAVE, "y")])
+        self.assertIn("Verrun can run complete tasks in this repository once setup has checked your providers",
+                      flat(shown))
+        local = repo / onboarding.LOCAL_FILE
+        local.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
+        self.assertFalse(initialize.setup_needed(repo, initialize.ENGINE))
+        _, shown, _ = self.init(repo, [])
+        self.assertIn("Verrun can run complete tasks in this repository.\n", shown)
+        self.assertNotIn("once setup", shown)
+
+    def test_a_no_to_the_starter_changes_nothing_and_is_no_failure(self):
+        repo = self.empty()
+        code, shown, _ = self.init(repo, [("Your choice", "1"), ("What should agents know", ""), ("Create these files?", "")])
+        end = after_last_answer(shown)
+        self.assertEqual(code, 1, "a chained command still stops: nothing is set up")
+        self.assertEqual(self.files(repo), [])
+        self.assertIn("No starter was written. Nothing in this repository was changed.", flat(end))
+        self.assertEqual(self.commands(end), [f"{self.verrun} init"])
+        for alarm in ("⚠", "✗", "aborted"):
+            self.assertNotIn(alarm, end)
+
+    def test_where_nobody_can_answer_the_advice_is_to_decide_and_not_to_add_files(self):
+        lines = []
+        with redirect_stdout(StringIO()):
+            code = initialize.init(self.python(), ask=None, run=self.never, out=lines.append)
+        text = "\n".join(lines)
+        self.assertEqual(code, 0)
+        self.assertIn("Run init in a terminal to decide on the proposed build checks.", flat(text))
+        self.assertNotIn("missing build files", text)
+        self.assertTrue(text.endswith(f"Next\n    {self.verrun} setup"), text[-200:])
+
+
+class DecisionTest(Repository):
+    """offer_checks says what became of the proposal. Only a saved one counts as true."""
+
+    def decide(self, repo, *answers, **options):
+        given = iter(answers)
+        with redirect_stdout(StringIO()):
+            return initialize.offer_checks(repo, (lambda _: next(given)) if answers else None, lambda _: None, **options)
+
+    def test_every_way_out_has_its_name(self):
+        code = self.empty("code", {"main.c": "int main(void) { return 0; }\n"})
+        self.assertIs(self.decide(self.python("yes"), "y"), Checks.SAVED)
+        self.assertIs(self.decide(self.folder / "yes"), Checks.KEPT)
+        self.assertIs(self.decide(self.python("no"), "n"), Checks.LATER)
+        self.assertIs(self.decide(self.folder / "no"), Checks.UNASKED)
+        self.assertIs(self.decide(code, "y"), Checks.NONE)
+        self.assertIs(self.decide(self.empty(files={"README.md": "# Plans\n"}), "y"), Checks.EMPTY)
+
+    def test_only_saved_counts_as_true(self):
+        self.assertEqual([item for item in Checks if item], [Checks.SAVED])
 
 
 def found_commands(value):
