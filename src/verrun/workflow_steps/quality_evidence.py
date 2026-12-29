@@ -14,9 +14,9 @@ Every function takes the workflow as `flow` and changes nothing in it. The lines
 import json
 
 from .. import checkpoints
-from .. import verification_coverage as coverage
-from ..core import json_sha, require, safe_path
-from ..quality import Quality, required
+from ..core import json_sha, require
+from ..green_approval import checked_green
+from ..quality import Quality
 
 
 class RecordedRuns:
@@ -77,27 +77,7 @@ def verified_green(flow, runs, candidate):
     green = runs.passed("green", candidate, candidate)
     require(green, "The final review needs the GREEN evidence of the verified candidate; inspect the local evidence")
     (_, folder), records = green
-    names = [record["gate"] for record in records]
-    diffs = sum(name.startswith("DIFF-") for name in names)
-    directory = safe_path(flow.state.directory, folder)
-    edits = flow.data["edits"]
-    migration = flow.migration_gate(edits)
-    if integration := flow.integration_coverage(edits, migration=migration):
-        checks = [check for check in flow.cfg["quality"]["checks"] if required(check, flow.task)]
-        require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
-        status, problem = coverage.task_evidence(integration, checks, records, directory)
-        require(coverage.INTEGRATION_GATE in names and status == "VERIFIED",
-                f"MISSING_EVIDENCE: {problem or 'integration verification gate is missing'}")
-    complete = len(names) == len(set(names)) and directory.is_dir()
-    if runs.real:
-        options = flow.cfg["quality"]
-        expected = {check["name"] for check in options["checks"] if required(check, flow.task)}
-        expected.update(entry["name"] for entry in options.get("derived", []))
-        complete = complete and expected <= set(names) and diffs == len(flow.data["edits"]) and all(
-            (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
-    require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "
-                      "inspect the local evidence")
-    return folder, records, diffs
+    return checked_green(flow, folder, records, runs.real)
 
 
 def green_lines(flow, candidate, folder, records, diffs, real):

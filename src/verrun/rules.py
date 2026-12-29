@@ -30,6 +30,7 @@ from .intake import (apply_edit_contract, marked_update, marker_in_message, only
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from .quality import belongs, selector_file
+from .green_approval import require_approved_green
 from . import progress
 
 
@@ -1093,6 +1094,7 @@ class Rules:
             require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
             self.require_approved_test_lines()
             self.require_red_tests()
+            require_approved_green(self)
         binding = self.approval_value(kind)
         if not confirm(kind, binding):
             return False
@@ -1103,6 +1105,8 @@ class Rules:
             # A task returned to BACKLOG by an older engine can still carry the previous plan's findings.
             for key in state_reset.PRIOR_REVIEW_KEYS:
                 self.data.pop(key, None)
+        if kind == "final":
+            require_approved_green(self)  # evidence can disappear while the owner inspects the diff
         self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
         if kind == "plan":
             self.state.move("TEST_IMPLEMENTATION", f"{by} approved the source and exact reviewed plan")

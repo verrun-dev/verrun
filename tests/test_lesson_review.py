@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import lesson_review, lessons, main as app
+from verrun import checkpoints, lesson_review, lessons, main as app
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.intake import load_tasks
 from verrun.providers import AgentResult, ProcessResult
@@ -69,13 +69,23 @@ class LessonReviewTest(unittest.TestCase):
         flow = self.flow()
         flow.prepare()
         flow.approve("baseline", lambda *_: True)
-        flow.data["edits"] = {"README.md": "Calculator example\n"}
-        flow.data.update(stage="FINAL_REVIEW", verified_candidate=flow.candidate_hash(),
-                         exported_diff=flow.artifact("candidate.diff", flow.diff_text()),
-                         gates=[{"gate": "UNITTEST", "passed": True, "tests": 2, "candidate": flow.candidate_hash(),
-                                 "evidence": "green-evidence-1"}])
-        with patch.object(flow, "quality_summary", return_value="passed"):
-            flow.implement("FINAL_REVIEW")
+        data = flow.data
+        data["edits"] = {"README.md": "Calculator example\n"}
+        data.update(stage="FINAL_REVIEW", verified_candidate=flow.candidate_hash(),
+                    exported_diff=flow.artifact("candidate.diff", flow.diff_text()),
+                    gates=[dict(gate="DIFF-1", passed=True),
+                           dict(gate="UNITTEST", passed=True, tests=2, reports={"tests": {"tests": 2}},
+                                command=["python3"])])
+        folder = self.directory / "green-evidence-1"
+        folder.mkdir()
+        (folder / "UNITTEST.stdout.log").write_text("synthetic build log\n")
+        for record in data["gates"]:
+            record.update(candidate=flow.candidate_hash(), evidence=folder.name)
+        parent, policy = data["baseline"]["commit"], data["policy_hash"]
+        key = checkpoints.key("green", parent, flow.candidate_hash(), flow.cfg["quality"], None, policy)
+        data["quality_checkpoints"] = {key: dict(baseline_commit=parent, policy_hash=policy, records=data["gates"],
+                                                evidence=checkpoints.evidence_manifest(self.directory, folder))}
+        flow.implement("FINAL_REVIEW")
         if not approve:
             flow.grant(flow.planned_calls())
             return flow
