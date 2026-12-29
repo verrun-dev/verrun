@@ -1110,6 +1110,8 @@ Provider scope and availability are verified with their official CLI capabilitie
 - **Tokens:** usage grouped by provider (`benchmark.tokens`) and by role (`benchmark.tokens_by_role`). Both views cover the same calls. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each row shows how many calls reported usage.
 - **Files:** the unique files of the final candidate diff, by production, tests, documentation and other.
 
+Verrun also writes `.verrun/local/ID/SUMMARY.md` on final approval. It lists the actual changes, saved verification and an excerpt from the approved review when available. A later `verrun commit ID` updates the receipt with the local branch and commit. This uses existing evidence and makes no model call. If the file cannot be written, the approval and any commit still stand.
+
 A value that was never recorded is `null` in JSON and "not measured" in the text. Active time is never rebuilt from timestamps or from the summed model time. `report` saves `REPORT.md` and checks the task first. For a historical task, read its `state.json` and `*/result.json` instead.
 
 ### Comparing two versions (M1B, not run yet)
@@ -1251,7 +1253,7 @@ Add one Python module to the installed engine's `src/verrun/technologies/` packa
 | `.verrun/verrun.local.toml` | Your personal settings | no |
 | `.verrun/lessons.toml` | Shared project lessons, selected by role and file path | yes |
 | `.verrun/local/tasks/ID/SPEC.md` | The one canonical specification of a task | no |
-| `.verrun/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `REPORT.md` | no |
+| `.verrun/local/ID/` | State, agent reports, build evidence, `candidate.diff`, `SUMMARY.md`, `REPORT.md` | no |
 | `.verrun/local/cache/consumers/` | Dependencies a check downloads, kept between tasks when `cache_env` names the variable. Safe to delete | no |
 | `.verrun/local/cache/baseline/` | Reusable baseline test inventories and evidence. Safe to delete | no |
 | `../<repository>-verrun/ID/` | The task's IDE worktree, when you turned it on. Outside the repository | no |

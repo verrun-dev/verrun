@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Save a short local `SUMMARY.md` after final approval and update it when the local commit is created.
+- Include the completed refinement call and its duration in the immediate command summary.
+
 - Suggest a dependency order for large Java and Kotlin changes, keeping declared groups and their tests together. See the advice again with `verrun show` before approving any work.
 - Recognise custom Gradle test tasks in nested modules under their Java and Kotlin source roots. A contract test alone does not certify integration.
 - Verify each new test file when JUnit identifies source paths, including when a successful build is reused.

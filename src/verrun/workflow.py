@@ -411,6 +411,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             self.collect_runs()  # include the last review's lesson usage when COMPLETED is saved
         approved = super().approve(*args, **kwargs)
         if approved and self.data["stage"] == "COMPLETED":
+            from . import task_summary
+            task_summary.save(self)
             lesson_review.announce(self)
         return approved
 

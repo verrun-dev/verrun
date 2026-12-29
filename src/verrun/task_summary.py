@@ -1,0 +1,77 @@
+"""A local, human-readable receipt. Never an input to approval, delivery or replay."""
+import sys
+from textwrap import wrap
+
+from . import commit
+from .kernel.errors import VerrunError
+from .log_safety import printable, redact_saved
+from .policy.candidate import candidate_digest, deleted_files
+
+
+def literal(value):
+    """Keep a value on one line and inert even when the repository uses Markdown in filenames."""
+    text = printable(redact_saved(value))
+    fence = "`"
+    while fence in text:
+        fence += "`"
+    return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
+
+
+def excerpt(data, read_artifact):
+    """Use only the approved review. Its prose is a quote, never executable Markdown."""
+    info = data["final_review"].get("artifact")
+    if not info or info.get("sha256") != data["approvals"]["final"]["binding"].get("final_review"):
+        return []
+    try:
+        review = redact_saved(read_artifact(info)).strip()
+    except (OSError, VerrunError, UnicodeError):
+        return []
+    if not review:
+        return []
+    text = review if len(review) <= 1200 else review[:1199] + "…"
+    return ["", "## From the final review", ""] + [
+        "    " + row for line in text.splitlines() for row in wrap(printable(line), width=92)
+    ]
+
+
+def render(data, read_artifact):
+    """Summarise one approved candidate using only saved evidence, including on a later commit."""
+    if data.get("stage") != "COMPLETED":
+        return None
+    digest = candidate_digest(data)
+    evidence = commit.candidate_evidence(data, digest)
+    if evidence["final_approval"] != "recorded" or data.get("verified_candidate") != digest:
+        return None
+    key = data["task_id"]
+    title = (data.get("refinement") or {}).get("title") or "Approved change"
+    lines = [f"# {literal(key)} · {literal(title)}", "", f"Approved candidate `{digest[:12]}`"]
+    if sha := (data.get("engine_commit") or {}).get("sha"):
+        lines.extend(["", f"Local commit {literal(sha)} on {literal(commit.branch(key))}."])
+    else:
+        lines.extend(["", "Approved patch in `candidate.diff`. No local commit recorded."])
+    lines.extend(["", f"Inspect the change with {literal('verrun diff ' + key)}.", "", "## Changed files", ""])
+    removed = deleted_files(data)
+    manifest = data["baseline"]["manifest"]
+    for name in commit.differing(data["edits"], manifest, removed):
+        new = manifest.get(name, {}).get("kind", "M") == "M"
+        action = "Deleted" if name in removed else "Added" if new else "Updated"
+        lines.append(f"- {action} {literal(name)}")
+    lines.extend(["", "## Verification", ""])
+    if evidence["green"] == "recorded":
+        count = evidence["tests"]
+        lines.append(f"- GREEN passed · {count} tests" if count else "- GREEN passed · test count unavailable")
+    else:
+        lines.append("- No matching GREEN records available")
+    if evidence["final_review"] == "APPROVED":
+        lines.append("- Final review approved")
+        lines.extend(excerpt(data, read_artifact))
+    return "\n".join(lines) + "\n"
+
+
+def save(flow):
+    """The approval or commit already succeeded. A missing receipt must never prompt a retry."""
+    try:
+        if text := render(flow.data, flow.read_artifact):
+            flow.artifact("SUMMARY.md", text)
+    except (VerrunError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("[VERRUN] Could not update SUMMARY.md. Approval and delivery are unchanged.", file=sys.stderr)

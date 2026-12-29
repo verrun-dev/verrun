@@ -43,6 +43,8 @@ verrun status F001
 verrun diff F001
 ```
 
+After final approval, open `.verrun/local/F001/SUMMARY.md` for the changed files, test results and a short excerpt from the review.
+
 A successful automatic run normally leaves one local commit on `verrun/F001`. Inspect it with `git show verrun/F001` and merge it when you are ready.
 
 <details>

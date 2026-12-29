@@ -447,6 +447,8 @@ def commit_command(flow, first=None, *, approved=False):
         commit.record(flow, made)  # outside the try above: a state that cannot be saved is not "Not committed"
     except (VerrunError, OSError):
         progress.say("[VERRUN] The commit exists, but it could not be noted in the task state.")
+    from . import task_summary
+    task_summary.save(flow)
     retire_worktree(flow)
     return 0
 
