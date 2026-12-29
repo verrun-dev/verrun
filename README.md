@@ -16,36 +16,83 @@ Verrun (Verified Run) is a command-line tool for making changes in a Git reposit
 >
 > **Upgrading with open tasks?** The approval rules changed. Run `verrun status ID` for each task and review the requested approval before continuing. After an interrupted model call, only you can authorise the next call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.
 
+[Quick start](#quick-start) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
+
 ## Quick start
 
-[Install Verrun](#get-started), then open a terminal at the root of a Git repository you trust. For an existing project, commit pending changes first.
+Start at the root of a Git repository you trust. You need Git, Python 3.11+ and a signed-in provider CLI or a [local model](docs/local-models.md). See [installation and sign-in](#get-started) for alternatives to Homebrew.
+
+**1. Set up the project once.** Run each command separately so you can review the proposed build before it runs.
 
 ```sh
-verrun init     # Review the detected build and choose a model provider
-verrun check    # Run the project checks without calling a model
+brew install verrun-dev/tap/verrun
+verrun --version
+cd ~/git/my-project
+verrun init
 ```
 
-Skip `verrun check` if you accepted the same check during setup. If you started in an empty folder, run `git init` before setup, choose a [starter](docs/guide.md#starting-from-an-empty-repository), then review and commit the generated files before your first task.
+Check the detected build, modules and test commands. Type `y` to save a correct proposal. Continue to setup to choose providers and permissions. If you left setup early, run `verrun setup`. For cloud models, Enter at the subscription question declines access. Authorising Claude separately still requires subscription permission.
 
-**Describe one change.** For example, both Python starters already have a word counter. Give the new function a name and specify the two edge cases that matter.
+**2. Verify the starting point.** Skip this check if you just ran it during setup. It runs the project's checks in a copy without calling a model.
 
 ```sh
-verrun new feature \
-  "Add line_count(text). Empty input gives 0. A final newline adds no extra line." --auto
+verrun check
+git status --short
 ```
 
-Answer `y` to allow the displayed build checks and model budget for this run. Press Enter to decline. Prefer to approve each step yourself? Leave off `--auto`. For ideas in an existing project, run `verrun suggest`.
+Review and commit the shared setup files before asking for a local task branch. Keep personal settings out of Git. Starting without code? Choose a [starter project](docs/guide.md#starting-from-an-empty-repository) in `verrun init`.
 
-**Read the result.** Replace `F001` with the ID Verrun printed. If the task paused, `status` shows what it needs. When the task has a candidate, `diff` shows the changes.
+**3. Run a change from the CLI.** This example targets a Kotlin service with a greeting endpoint. Replace the request with a rule and an edge case from your project.
+
+```sh
+verrun new bug \
+  "On GET /hello/formal, reject two name parameters with HTTP 400. Keep a comma inside a single name." \
+  --auto
+```
+
+Review the build permissions and model call limit before answering `y`. For step-by-step approval, omit `--auto`. For a task whose scope you already approved manually, start implementation with `verrun run F001`.
+
+**4. Inspect the result.** Use the task ID printed by Verrun in place of `F001`.
 
 ```sh
 verrun status F001
 verrun diff F001
+verrun report F001
+git show verrun/F001
 ```
 
-After final approval, open `.verrun/local/F001/SUMMARY.md` for the changed files, test results and a short excerpt from the review.
+Run `diff` once a candidate exists and `git show` after the local commit. You choose when to merge. If the task paused, follow the next command in `status`. After an interrupted model call, confirm with `verrun resume F001` at a terminal.
 
-A successful automatic run normally leaves one local commit on `verrun/F001`. Inspect it with `git show verrun/F001` and merge it when you are ready.
+## Architecture
+
+The CLI starts or resumes a task. The workflow checks permissions and coordinates the model calls, build and review. You can inspect saved evidence while the task is paused.
+
+```mermaid
+flowchart TD
+    CLI["CLI · init, check, new, run, resume"] --> CONFIG["Project settings and build discovery"]
+    CONFIG --> FLOW["Task workflow"]
+    FLOW --> RULES["Approved files, permissions and call limit"]
+    RULES -->|Allowed role| ADAPTER["Provider adapters"]
+    ADAPTER <--> MODELS["Provider CLI or local model"]
+    ADAPTER -->|Proposed edits| COPY["Working copy"]
+    CONFIG -->|check| COPY
+    COPY --> BUILD["Project build and tests"]
+    BUILD --> PROOF["Verify test reports and changed files"]
+    PROOF -->|Correction allowed| FLOW
+    PROOF -->|Verified task| REVIEW["Independent review and final approval"]
+    REVIEW -->|Approved| GIT["Local task branch or patch"]
+    FLOW --> STATE["Local task records and evidence"]
+    PROOF --> STATE
+    STATE --> READ["CLI · status, diff, report"]
+    classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16
+    classDef entry fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d
+    classDef external fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class CLI,READ entry
+    class CONFIG,FLOW,RULES,ADAPTER,COPY,PROOF,REVIEW engine
+    class MODELS,BUILD,GIT,STATE external
+```
+
+Shared settings live in `.verrun/verrun.toml`. Personal choices stay in `.verrun/verrun.local.toml`. Each task keeps its records under `.verrun/local/`, including a summary after final approval. See [how the checks work](#how-it-works) for the Fast and Standard pipelines.
 
 <details>
 <summary>Existing projects, build tools and test reports</summary>
@@ -103,7 +150,7 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**1. Install Verrun 0.5.0 beta 1**
+**Install Verrun 0.5.0 beta 1**
 
 ```sh
 brew install verrun-dev/tap/verrun
@@ -115,37 +162,7 @@ Run `verrun --version` to confirm you are using **0.5.0b1**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
-**2. Set up your project.** Run the command at the root of your Git repository.
-
-```sh
-cd ~/git/my-project
-verrun init
-```
-
-`init` shows the build and test commands it found. Type `y` to accept them, then press Enter to go on to setup, where you choose your provider. Accepted an older proposal? `verrun init --review-checks` shows how it differs from today's and changes it only with a yes.
-
-**3. Check that your build works in Verrun.** Accept the offer after setup or run the command below. This calls no model and changes no source file.
-
-```sh
-verrun check
-```
-
-**4. Start with something small**
-
-```sh
-verrun new bug "Describe a small bug and how to reproduce it"
-```
-
-Verrun asks before it calls a model, shows the scope for you to approve, and asks again before the change is final. At that last question, `y` approves and `c` approves and commits at once. Lost track? `verrun status` shows your open tasks and the exact command that comes next.
-
-**5. Read the change and commit it.** Use the task ID Verrun printed. If you answered `c`, it is committed already.
-
-```sh
-verrun diff F001
-verrun commit F001
-```
-
-The commit is on the branch `verrun/F001`. Merge it when you are happy with it.
+Return to the [quick start](#quick-start) to run a change or follow the [manual workflow](docs/guide.md#the-whole-flow). For an existing setup, `verrun init --review-checks` compares the saved checks with a fresh proposal and asks before writing.
 
 <details>
 <summary>Good to know the first time</summary>
@@ -289,32 +306,6 @@ inspect the stop. A skipped build provides no evidence that tests passed.
 | Model calls when nothing has to be redone | Usually 4 | Usually 7 |
 
 Verrun recommends one and you decide. Security work always runs on Standard, with a security review as well.
-
-### The parts
-
-```mermaid
-flowchart TD
-    YOU["You"] --> CLI["Verrun CLI"]
-    CLI --> FLOW["Task workflow"]
-    CLI --> VIEW["Read-only status and reports"]
-    FLOW --> POLICY["Scope, approvals and call limit"]
-    POLICY --> PROVIDER["Provider adapter"]
-    PROVIDER --> MODEL["Signed-in CLI or local model"]
-    POLICY --> COPY["Apply approved edits in a copy"]
-    COPY --> BUILD["Your build and test reports"]
-    BUILD --> VERIFY["Verify evidence and request review"]
-    VERIFY -->|Approved| GIT["Local branch or patch"]
-    FLOW --> STATE[".verrun/local · Task records and evidence"]
-    VIEW -->|Reads| STATE
-    classDef you fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d;
-    classDef engine fill:#dcfce7,stroke:#15803d,color:#052e16;
-    classDef outside fill:#f3f4f6,stroke:#4b5563,color:#111827;
-    class YOU you;
-    class CLI,FLOW,VIEW,POLICY,PROVIDER,COPY,VERIFY engine;
-    class MODEL,BUILD,GIT,STATE outside;
-```
-
-**Green is Verrun. Grey shows the tools and data it works with.** Setup saves shared build settings in `.verrun/verrun.toml`. Run `verrun status F001 --json` to inspect one task or `verrun report F001 --debug` to diagnose a stop. Both read saved records without starting a model call or a build.
 
 One subscription is enough. Run `verrun setup --provider codex` (or use `claude` or `gemini`) to use it for every role. The reviewer gets a separate session. You can also choose a different provider for the review.
 
