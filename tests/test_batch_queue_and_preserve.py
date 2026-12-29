@@ -450,6 +450,10 @@ class BatchQueueSelectionTest(unittest.TestCase):
             st_g1 = State(root_gates / ".verrun/local/F001", cfg_g["tasks"]["F001"])
             flow_g1 = Workflow(root_gates, cfg_g, cfg_g["tasks"]["F001"], st_g1, None, None)
             flow_g1.prepare()
+            # A complete record: the preview asks the check that lets F002 start, which reads all of it.
+            st_g1.data["pipeline"] = flow_g1.pipeline = "fast"
+            st_g1.data["refinement"] = {"outcome": "ready", "risk": "low", "verification": "green", "test_files": [],
+                                        "implementation_files": ["src/calc.py"], "red_suite": None}
             st_g1.data["edits"] = {"src/calc.py": "def add(a, b):\n    return a + b\n\ndef extra():\n    return 7\n"}
             cand_g1 = flow_g1.candidate_hash()
             st_g1.data.update(
@@ -458,9 +462,10 @@ class BatchQueueSelectionTest(unittest.TestCase):
                 exported_diff=flow_g1.artifact("candidate.diff", flow_g1.diff_text()),
                 gates=[{"gate": "UNITTEST", "passed": True, "candidate": cand_g1, "evidence": "green-evidence-1",
                         "tests": 2, "failures": 0, "errors": 0, "skipped": 0}],
-                final_review={"verdict": "APPROVED", "binding": {**flow_g1.binding(diff=True), "stage": "final-review"}},
-                approvals={"final": {"at": "t1", "binding": {"diff_hash": cand_g1, "scope": {"automatic_changelog": False}}}},
+                final_review={"verdict": "APPROVED", "binding": flow_g1.binding(diff=True),
+                              "artifact": flow_g1.artifact("final-review.json", "{}")},
             )
+            st_g1.data["approvals"] = {"final": {"at": "t1", "binding": flow_g1.approval_value("final")}}
             st_g1.save()
 
             # F001 is COMPLETED so F002's `dependencies` are satisfied (`first_eligible_id == "F002"`),
