@@ -288,6 +288,9 @@ class ModuleDiscovery(unittest.TestCase):
                 sibling_prod = "services/billing/src/main/java/shop/Bill.java"
                 self.assertEqual(rules.category(test_file), "test")
                 self.assertTrue(rules.writable_test(test_file))
+                if task == "contractTest":
+                    self.assertFalse(rules.writable_test(test_file.replace("/java/", "/")))
+                    self.assertFalse(rules.writable_test(test_file.replace("/java/", "/resources/")))
                 self.assertEqual(rules.category(sibling_prod), "production")
                 self.assertTrue(rules.writable_production(sibling_prod))
                 sibling_task_file = f"services/billing/src/{task}/java/shop/BillContract.java"
@@ -318,12 +321,14 @@ class ModuleDiscovery(unittest.TestCase):
                         "verification": "green",
                     })
 
-        main_task = self.propose({
-            **base,
-            "services/orders/build.gradle.kts": 'tasks.register<Test>("main") {}\n',
-        })
-        self.assertIsInstance(main_task, str)
-        self.assertRegex(main_task, r"(?i)src/main|main")
+        for alias in ("main", "Main", "MAIN"):
+            with self.subTest(alias=alias):
+                main_task = self.propose({
+                    **base,
+                    "services/orders/build.gradle.kts": f'tasks.register<Test>("{alias}") {{}}\n',
+                })
+                self.assertIsInstance(main_task, str)
+                self.assertIn("src/main", main_task)
 
     def test_review_checks_shows_new_gradle_contract_test_directory_without_writing_until_confirmed(self):
         import subprocess
@@ -389,4 +394,6 @@ class ModuleDiscovery(unittest.TestCase):
             lines_yes = []
             self.assertEqual(review_checks.run(root, ENGINE, ask=lambda _: "y", out=lines_yes.append), 0)
             updated = tomllib.loads(settings.read_text())
-            self.assertIn("services/orders/src/contractTest", updated["classification"]["test_directories"])
+            for language in ("java", "kotlin"):
+                self.assertIn(f"services/orders/src/contractTest/{language}",
+                              updated["classification"]["test_directories"])

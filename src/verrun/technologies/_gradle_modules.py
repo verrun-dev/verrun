@@ -23,6 +23,14 @@ def _nested(root, names, read, project, inventory, modules, settings, scripts, t
     reports = gradle_reports(sources[2], tasks)
     runner = ["./gradlew", "--no-daemon", "--console=plain", "--no-build-cache"]
     extra = [":" + module.replace("/", ":") + ":" + task for module, task in tasks]
+    # Custom tasks need a conventional language directory for class-to-report matching.
+    test_roots = []
+    for module, task in tasks:
+        source = f"{module}/src/{task}"
+        if task in {"integrationTest", "intTest"}:
+            test_roots.append(source)
+        else:
+            test_roots.extend([source + "/java", source + "/kotlin"])
     parent_files = [name for name in scripts if name.rpartition("/")[0] in parents]
     return propose(JvmProject(
         tool="Gradle", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
@@ -30,7 +38,7 @@ def _nested(root, names, read, project, inventory, modules, settings, scripts, t
         build_directories=["build", ".gradle", ".kotlin"], cache_env="GRADLE_USER_HOME",
         red=[*runner, ":{module}:test", "--tests", "{suite}"], verify=[*runner, "clean", "build", *extra],
         report=GRADLE_REPORTS, reports=reports,
-        test_roots=[m + "/src/" + t for m, t in tasks],
+        test_roots=test_roots,
         prefixes=["gradle/", *(m + ("/src/" if m in parents else "/") for m in modules)],
         summary="Nested Gradle projects: " + ", ".join(modules),
         evidence=["Review nested project settings and migration locations before running checks"]), rules)
@@ -69,7 +77,7 @@ def gradle_proposal(root, names, read, project, tracked, ordinary, rules, wrappe
                 scripts[name] = descriptor(build, name)
         graph = project_edges(modules, scripts)
         tasks, _ = gradle_layout(modules, script, scripts, inventory)
-        if any(task == "main" for _, task in tasks):
+        if any(task.casefold() == "main" for _, task in tasks):
             raise ValueError("a Gradle Test task cannot use src/main")
         if any("/" in path for path in modules):
             result = _nested(root, names, read, project, inventory, modules, settings, scripts, tasks, rules, wrapper)

@@ -461,7 +461,10 @@ require a new method. Repeating an old method in another report or adding a para
 With `report_identity = "classname_path"`, each new file matching the project's
 `classification.test_patterns` must appear in the reports, including on replay. For example,
 a result for `src/cart.spec.ts` cannot cover an omitted `src/fee.spec.ts`. A helper file that
-does not match a test name pattern needs no result of its own.
+does not match a test name pattern needs no result of its own. If the adapter uses
+only test directories without name patterns, every new test source in those directories
+needs a result. With the default JUnit identity, a class name alone cannot generally
+prove which file ran. Use path identity only when the runner reports those exact paths.
 
 The `jvm_class` selector checks the class name and reported module. Python reports with exact source
 origins also let Verrun check each direct new test definition in a reported class. For top-level classes
@@ -823,6 +826,11 @@ master = "src/main/resources/db/changelog/master.xml"
 Use one Flyway registration for locations that share a version history. Verrun discovers standard `V1__name.sql` files in those locations and requires new versions to follow the approved history. For Liquibase, add a new XML changelog with a changeSet and make it reachable from the master through static includes. XML changelogs can reference UTF-8 SQL through `sqlFile`. XML include paths can be relative to the changelog when explicitly marked. Historical files are immutable, and the master can only extend its existing entries. Ambiguous metadata and SQL requiring dynamic interpretation are refused. Custom Flyway naming, repeatable migrations, custom Liquibase executors, and non-XML changelog formats are outside the supported layouts.
 
 Register the JUnit report patterns in the checks that run the integration tests. Verrun also uses the report requirements it discovers for Maven Failsafe and Gradle `integrationTest`. Integration-sensitive changes need a fresh run with at least one test and zero skips, failures, and errors in each required report group. A destructive change such as `DROP TABLE` or `TRUNCATE` requires the deep route and a separate terminal approval of the exact migration diff before GREEN. The task stops for the owner with `MISSING_EVIDENCE` when reports are absent or invalid, `CONFIGURATION_REQUIRED` when a required group lacks a configured JUnit check, and `ENVIRONMENT_FAILURE` when the build reports that Docker or Testcontainers is unavailable.
+
+For nested Gradle modules, review the discovered tasks with `verrun init --review-checks`.
+A declared `contractTest` task in `services/orders` adds test roots under
+`services/orders/src/contractTest/java` and `services/orders/src/contractTest/kotlin`.
+Its report proves tests in that module. It does not by itself establish integration coverage.
 
 In a Maven reactor, include a Surefire group for each discovered module with unit test
 sources, even when the modules are all at the same level. Integration reports must
