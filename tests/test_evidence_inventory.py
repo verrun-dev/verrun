@@ -63,8 +63,9 @@ class InventoryTest(unittest.TestCase):
         quality = Quality({"quality": {}})
         quality.inventories["GREEN-tests"] = inventory(cases("keeps", "new"))
         baseline = {"GREEN-tests": inventory(cases("keeps", "removed"))}
-        with self.assertRaisesRegex(Blocked, "lost methods.*removed"):
+        with self.assertRaisesRegex(Blocked, "lost methods.*removed") as lost:
             quality.compare_baseline_inventory(baseline)
+        self.assertEqual(lost.exception.code, "missing_evidence")
 
     def test_quality_gate_reports_reduced_multiplicity_without_claiming_it_is_missing(self):
         quality = Quality({"quality": {}})

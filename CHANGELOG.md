@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the completed build and its evidence folder when GREEN stops because a baseline test is missing, including after a module transfer.
+
 - Propose per-module sources, reports and local dependencies for supported multi-module projects.
 - Discover literal nested Maven and Gradle modules and show changes to the dependency graph during setup review.
 - Transfer intact Java and Kotlin tests across modules with explicit human approval of source removals and method destinations, full report comparison and local Git delivery.

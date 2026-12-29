@@ -1,4 +1,5 @@
 """One approved preserve transfer, through two report groups and an actual local Git commit."""
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -10,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import test_verrun as legacy
-from verrun import commit
+from verrun import candidate_views, commit
 from verrun.core import Blocked, State, load_config
 from verrun.intake import register, load_tasks
 from verrun.quality import Quality
@@ -171,9 +172,29 @@ class TransferTest(unittest.TestCase):
 
     def test_lost_target_fails_green(self):
         self.missing = True
-        with self.assertRaisesRegex(Blocked, "moved but not found"):
+        with self.assertRaisesRegex(Blocked, "moved but not found") as lost:
             self.run_transfer()
         self.assertNotIn("verrun/F001", self.git("branch"))
+        self.assertEqual(lost.exception.code, "missing_evidence")
+        flow = self.flow
+        saved = json.loads((flow.state.directory / "state.json").read_text())
+        failure = saved["gates"][-1]
+        self.assertFalse(failure["passed"])
+        self.assertEqual(failure["gate"], "TEST INVENTORY")
+        evidence = failure["evidence"]
+        self.assertIn(flow.shown(evidence), str(lost.exception))
+        self.assertTrue((flow.state.directory / evidence / "baseline-inventory").is_dir())
+        self.assertTrue(any(g["gate"] == "ALL" and g["passed"] and g["evidence"] == evidence
+                            for g in saved["gates"]))
+        self.assertFalse(any(g["evidence"] == evidence for point in saved.get("quality_checkpoints", {}).values()
+                             for g in point["records"]))
+        self.assertEqual(saved["corrections"], 0)
+        self.missing = False
+        flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        latest = candidate_views.latest_gates(flow.data, failure["candidate"])
+        self.assertNotIn("TEST INVENTORY", latest)
+        self.assertNotEqual(latest["ALL"]["evidence"], evidence)
 
     def test_method_identity_does_not_let_two_test_classes_swap_assertions(self):
         from verrun.policy.relocations import check_tests

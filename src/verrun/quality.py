@@ -882,7 +882,7 @@ class Quality:
                                         "class": item.identity.owner, "name": item.identity.method})
                          for item in difference.missing]
                 raise Blocked("Baseline test inventory lost methods in " + plain(group) + ": " +
-                              "; ".join(plain(name) for name in names[:10]))
+                              "; ".join(plain(name) for name in names[:10]), code="missing_evidence")
             reductions.extend({"group": plain(group),
                                "identity": {key: plain(value) for key, value in asdict(item.identity).items()},
                                "baseline": item.baseline, "candidate": item.candidate}

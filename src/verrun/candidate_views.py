@@ -135,9 +135,10 @@ def latest_gates(data, candidate_hash):
     latest = {}
     for gate in data.get("gates", []):
         if gate.get("candidate") == candidate_hash:
-            # Only a GREEN that lacks a RED test has this record, so a later run of the checks replaces it.
-            if gate.get("evidence") != latest.get("RED-IN-GREEN", {}).get("evidence"):
-                latest.pop("RED-IN-GREEN", None)
+            # Failure-only checks disappear when this candidate earns new evidence.
+            for name in ("RED-IN-GREEN", "TEST INVENTORY"):
+                if gate.get("evidence") != latest.get(name, {}).get("evidence"):
+                    latest.pop(name, None)
             latest[gate["gate"]] = gate
     return latest
 

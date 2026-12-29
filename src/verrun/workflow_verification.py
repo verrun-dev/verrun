@@ -296,7 +296,19 @@ class Verification:
             attended = quality.attended
         require(attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
 
-    def green_with_inventory(self, candidate, directory, evidence, runtime, *, moves=None):
+    def _record_checks(self, records, evidence, candidate):
+        """Record completed checks, independently of whether the run qualifies for replay."""
+        for item in records:
+            item.update(candidate=candidate, evidence=evidence.name, at=now())
+            self.clean_build_output(item)
+            self.data["gates"].append(item)
+            if item["gate"].startswith("DIFF-"):
+                continue
+            progress.say(f"[CHECK] {self.check_line(item)} · {self.shown(evidence.name)}")
+            if not item["passed"] and (first := first_failure(item)):
+                progress.say(f"  first failure: {first}")
+
+    def green_with_inventory(self, candidate, directory, evidence, runtime, *, fingerprint, moves=None):
         """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
         options = self.cfg["quality"]
         checks = [item for item in options["checks"] if required(item, self.task)]
@@ -358,10 +370,20 @@ class Verification:
             require(known, "No baseline test inventory was reported")
             baseline_cache.store(cache, key, destination, known)
         shutil.move(destination, evidence / "baseline-inventory")
+        try:
+            reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
+                       else self.quality.compare_baseline_inventory(known))
+        except Blocked as error:
+            if error.code != "missing_evidence":
+                raise
+            # The command passed but the report comparison did not. Never checkpoint this run.
+            failed = {"gate": "TEST INVENTORY", "passed": False}
+            self._record_checks([*records, failed], evidence, fingerprint())
+            self.state.save()
+            raise Blocked(f"{error}. Evidence: {self.shown(evidence.name)}", code=error.code) from error
         records[-1]["baseline_inventory"] = {
             "evidence": "baseline-inventory",
-            "reduced": (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
-                        else self.quality.compare_baseline_inventory(known)),
+            "reduced": reduced,
             **({"moves": json_sha(moves)} if moves else {}),
         }
         classes = self.required_test_classes(records=records)
@@ -685,7 +707,7 @@ class Verification:
                         tree.verify()
                     records = ([*made[0], focused_stop] if focused_stop
                                else self.green_with_inventory(candidate, directory, evidence, runtime_identity,
-                                                              moves=moves))
+                                                              fingerprint=fingerprint, moves=moves))
             if characterisation:
                 require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
                         "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
@@ -706,15 +728,7 @@ class Verification:
             contents_for_display = edits if characterisation else self.data["edits"]
             progress.say(f"[CHECK] {whitespace_line(whitespace, diff_names if native else sorted(contents_for_display))} · "
                          f"{self.shown(evidence.name)}")
-        for item in records:
-            item.update(candidate=fingerprint(), evidence=evidence.name, at=now())
-            self.clean_build_output(item)
-            self.data["gates"].append(item)
-            if item in whitespace:
-                continue
-            progress.say(f"[CHECK] {self.check_line(item)} · {self.shown(evidence.name)}")
-            if not item["passed"] and (first := first_failure(item)):
-                progress.say(f"  first failure: {first}")
+        self._record_checks(records, evidence, fingerprint())
         # Save unavailable optional checks for the live review only. They never qualify for replay.
         checkpoint = {"policy_hash": policy, "baseline_commit": self.data["baseline"]["commit"], "records": records}
         if run_decisions.keep_for_review(records, stage, engine=engine):
