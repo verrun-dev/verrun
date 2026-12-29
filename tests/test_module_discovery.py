@@ -241,3 +241,152 @@ class ModuleDiscovery(unittest.TestCase):
             with self.subTest(files=list(files)):
                 coverage = verification_coverage.repository(None, files, read=files.__getitem__)
                 self.assertTrue(coverage.problem)
+
+    def test_nested_gradle_discovered_test_tasks_match_classification_and_integration_boundaries(self):
+        from verrun import classification, intake, verification_coverage
+        from verrun.core import load_config
+
+        base = {
+            **WRAPPER,
+            "settings.gradle.kts": 'rootProject.name = "shop"\ninclude(":services:orders", ":services:billing")\n',
+            "services/billing/build.gradle.kts": "",
+            "services/orders/src/main/java/shop/Order.java": "package shop; public class Order {}\n",
+            "services/orders/src/test/java/shop/OrderTest.java": TEST.replace("RateTest", "OrderTest"),
+            "services/billing/src/main/java/shop/Bill.java": "package shop; public class Bill {}\n",
+            "services/billing/src/test/java/shop/BillTest.java": TEST.replace("RateTest", "BillTest"),
+        }
+        for task in ("contractTest", "intTest", "integrationTest"):
+            with self.subTest(task=task):
+                files = {
+                    **base,
+                    "services/orders/build.gradle.kts": f'tasks.register<Test>("{task}") {{}}\n',
+                }
+                cfg = self.propose(files)
+                table = self.table(cfg)
+                row = table["services/orders"]
+                report = f"services/orders/build/test-results/{task}/TEST-*.xml"
+                declared = cfg["quality"]["checks"][0]["reports"].values()
+                if task == "contractTest":
+                    self.assertEqual(row["unit_sources"], ["src/test", "src/contractTest"])
+                    self.assertEqual(row["integration_sources"], [])
+                    self.assertEqual(row["integration_reports"], [])
+                    self.assertIn(report, row["unit_reports"])
+                    self.assertEqual(verification_coverage.integration_groups(cfg["quality"], declared), set())
+                    cov = verification_coverage.repository(None, files, read=files.__getitem__)
+                    self.assertFalse(verification_coverage.integration_requirements(cov, cfg["quality"]))
+                    cov_mig = verification_coverage.repository(None, files, read=files.__getitem__)
+                    self.assertTrue(verification_coverage.integration_requirements(cov_mig, cfg["quality"], migration=True))
+                    self.assertIn("integration_reports", cov_mig.problem)
+                else:
+                    self.assertEqual(row["unit_sources"], ["src/test"])
+                    self.assertEqual(row["integration_sources"], [f"src/{task}"])
+                    self.assertEqual(row["integration_reports"], [report])
+                    self.assertEqual(verification_coverage.integration_groups(cfg["quality"], declared), {report})
+
+                rules = classification.file_rules(cfg["classification"])
+                test_file = f"services/orders/src/{task}/java/shop/OrderContract.java"
+                sibling_prod = "services/billing/src/main/java/shop/Bill.java"
+                self.assertEqual(rules.category(test_file), "test")
+                self.assertTrue(rules.writable_test(test_file))
+                self.assertEqual(rules.category(sibling_prod), "production")
+                self.assertTrue(rules.writable_production(sibling_prod))
+                sibling_task_file = f"services/billing/src/{task}/java/shop/BillContract.java"
+                self.assertEqual(rules.category(sibling_task_file), "other")
+                self.assertFalse(rules.writable_test(sibling_task_file))
+                self.assertEqual(rules.category("services/orders/src/arbitrary/java/shop/ArbitraryTest.java"), "other")
+                self.assertEqual(rules.category(f"services/unknown/src/{task}/java/shop/UnknownTest.java"), "other")
+
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for name, text in files.items():
+                        path = root / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(text)
+                        if name == "gradlew":
+                            path.chmod(0o755)
+                    # Write the proposed TOML and validate scope through intake.validate_scope.
+                    proposal_result = gradle.recognise(root, sorted(files), files.__getitem__, "shop", set(files))
+                    self.assertIsInstance(proposal_result, dict)
+                    settings = root / ".verrun/verrun.toml"
+                    settings.parent.mkdir(parents=True, exist_ok=True)
+                    settings.write_text(proposal_result["text"])
+                    loaded_cfg = load_config(settings, include_local=False)
+                    intake.validate_scope(root, loaded_cfg, {
+                        "paths": [],
+                        "test_files": [test_file],
+                        "implementation_files": [sibling_prod],
+                        "verification": "green",
+                    })
+
+        main_task = self.propose({
+            **base,
+            "services/orders/build.gradle.kts": 'tasks.register<Test>("main") {}\n',
+        })
+        self.assertIsInstance(main_task, str)
+        self.assertRegex(main_task, r"(?i)src/main|main")
+
+    def test_review_checks_shows_new_gradle_contract_test_directory_without_writing_until_confirmed(self):
+        import subprocess
+        from verrun import initialize, review_checks
+        from verrun.core import ENGINE
+
+        files = {
+            **WRAPPER,
+            "settings.gradle.kts": 'rootProject.name = "shop"\ninclude(":services:orders", ":services:billing")\n',
+            "services/orders/build.gradle.kts": "",
+            "services/billing/build.gradle.kts": "",
+            "services/orders/src/main/java/shop/Order.java": "package shop; public class Order {}\n",
+            "services/orders/src/test/java/shop/OrderTest.java": TEST.replace("RateTest", "OrderTest"),
+            "services/billing/src/main/java/shop/Bill.java": "package shop; public class Bill {}\n",
+            "services/billing/src/test/java/shop/BillTest.java": TEST.replace("RateTest", "BillTest"),
+            "README.md": "# Shop\n",
+            "AGENTS.md": "# Agents\n",
+            ".gitignore": "build/\n.gradle/\n.verrun/local/\n",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                if name == "gradlew":
+                    path.chmod(0o755)
+            for cmd in (
+                ["git", "init", "-q"],
+                ["git", "config", "user.name", "Fixture"],
+                ["git", "config", "user.email", "f@example.invalid"],
+                ["git", "add", "."],
+                ["git", "commit", "-qm", "base"],
+            ):
+                subprocess.run(cmd, cwd=root, check=True)
+            self.assertEqual(initialize.init(root, ENGINE, accept=True, out=lambda _: None), 0)
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "setup"], cwd=root, check=True)
+
+            (root / "services/orders/build.gradle.kts").write_text('tasks.register<Test>("contractTest") {}\n')
+            subprocess.run(["git", "add", "services/orders/build.gradle.kts"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "add contractTest"], cwd=root, check=True)
+
+            settings = root / ".verrun/verrun.toml"
+            before = settings.read_bytes()
+
+            lines_none = []
+            self.assertEqual(review_checks.run(root, ENGINE, ask=None, out=lines_none.append), 0)
+            output_none = "\n".join(lines_none)
+            self.assertEqual(settings.read_bytes(), before)
+            self.assertIn("services/orders/src/contractTest", output_none)
+            self.assertIn("Nothing was written", output_none)
+
+            lines_no = []
+            self.assertEqual(review_checks.run(root, ENGINE, ask=lambda _: "n", out=lines_no.append), 0)
+            self.assertEqual(settings.read_bytes(), before)
+            self.assertIn("Nothing was written.", "\n".join(lines_no))
+
+            lines_json = []
+            self.assertEqual(review_checks.run(root, ENGINE, ask=lambda _: "y", as_json=True, out=lines_json.append), 0)
+            self.assertEqual(settings.read_bytes(), before)
+
+            lines_yes = []
+            self.assertEqual(review_checks.run(root, ENGINE, ask=lambda _: "y", out=lines_yes.append), 0)
+            updated = tomllib.loads(settings.read_text())
+            self.assertIn("services/orders/src/contractTest", updated["classification"]["test_directories"])
