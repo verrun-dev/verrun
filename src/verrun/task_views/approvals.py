@@ -10,7 +10,7 @@ Nothing here checks a binding or decides an approval. The functions take what th
 """
 import json
 
-from ..candidate_views import (candidate_text, gate_lines, latest_gates, note_lines, returned_text, review_lines,
+from ..candidate_views import (candidate_text, changes, gate_lines, latest_gates, note_lines, returned_text, review_lines,
                                source_changes)
 from ..progress import BOLD, BOLD_YELLOW
 from ..status_views import rows, when
@@ -136,6 +136,22 @@ def plan(flow, binding, *, command):
     return "Plan approval", pairs
 
 
+def planned_but_unchanged(data, binding, diff, file_name):
+    """Only the current plan can promise edits. Permission alone is not a promise."""
+    record = data.get("plan_files") or {}
+    if not binding.get("plan_hash") or record.get("plan_sha256") != binding["plan_hash"]:
+        return []
+    declared = {item["path"] for item in record["files"]}
+    changed = {item["path"] for item in changes(diff)}
+    scope = binding["scope"]
+    missing = [path for key in ("implementation_files", "test_files") for path in scope[key]
+               if path in declared and path not in changed]
+    if not missing:
+        return []
+    return ["Planned but unchanged: " + ", ".join(map(file_name, missing)),
+            "Check that the requested behavior is covered before you use this change."]
+
+
 def final(flow, binding, diff, updates, *, command, file_name, colour):
     """The verified candidate: what changed, which checks and reviews it passed, and what approving does.
 
@@ -153,6 +169,7 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
                               *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),
                               *(["Existing test lines changed as approved with the scope: "
                                  + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
+                              *planned_but_unchanged(data, binding, diff, file_name),
                               "Checks:", *("  " + line for line in checks or ["see the report"]),
                               *review_lines(data, binding),
                               f"See the diff: {command(flow, 'diff')}  (in your diff viewer: add --open)"]),

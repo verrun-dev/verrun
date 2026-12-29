@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- List files promised by the approved plan but missing from the verified diff at final approval. Optional files in scope stay out of the warning.
 - Return a missing new test file promised in the plan to the test writer within the correction limit. Recheck the plan at verification, import and approval.
 - Offer only lessons from the final code review of the approved candidate after a correction.
 - Tell the developer to cover untested acceptance criteria and preserve public contracts. Corrections now explain how to edit newly created files in the current candidate.
