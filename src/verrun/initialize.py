@@ -358,8 +358,8 @@ def save_checks(shared, before, text):
 
 
 def coverage_problem(root, names):
-    """A function from a proposal to why its checks cannot verify the repository, or None. A Maven or Gradle build can
-    have test reports that are mandatory: checks without them would be refused by the repository gate."""
+    """A function from a proposal to why its checks cannot verify the repository, or None. A build can have test
+    reports that are mandatory: checks without them would be refused by the repository gate."""
     if not {"pom.xml", "build.gradle", "build.gradle.kts"} & set(names):
         return lambda item: None
     from .verification_coverage import repository
