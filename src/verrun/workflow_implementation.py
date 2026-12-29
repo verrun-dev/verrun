@@ -25,6 +25,18 @@ class Rejected(Blocked):
     proposal = None  # the refused edits, to see whether the writer sends the same again
 
 
+def require_planned_tests(flow):
+    """A plan can use a subset of the approved scope. Hold it to each promised new test file."""
+    declared = flow.declared_files() if flow.planned() else None
+    if not declared:
+        return
+    edits = writer_edits(flow.data)
+    missing = [entry["path"] for entry in declared if entry["change"] == "create"
+               and flow.new_test(entry["path"]) and entry["path"] not in edits]
+    require(not missing, f"Create the missing test files promised in the approved plan: {', '.join(missing)}.",
+            code="missing_evidence")
+
+
 def write_tests(flow):
     if not flow.task["test_files"]:
         flow.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
@@ -93,6 +105,7 @@ def write_tests(flow):
         if result["changes"] or not flow.updates_may_suffice():
             flow.apply(result, tests=True)
             flow.remember_provider("test_writer")
+        require_planned_tests(flow)
         flow.require_green_test_syntax()
         if flow.preserve_route():
             flow.characterisation_edits()  # an explicitly named suite must be among the edited tests

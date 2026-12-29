@@ -1187,6 +1187,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         entry = self.data["baseline"]["manifest"].get(path) or {}
         return path in (self.task.get("test_files") or []) and entry.get("kind", "M") == "M"
 
+    def require_approved_test_lines(self):
+        """Check the complete candidate again at GREEN, adoption, final approval and evidence reuse."""
+        super().require_approved_test_lines()
+        workflow_implementation.require_planned_tests(self)
+
     def keep_new_tests(self):
         """Drops the proposed lines of every test file that was there before the task. A test file the task creates
         stays, so that its writer can correct it with small edits. Returns the edits that stay for such files."""
