@@ -161,7 +161,8 @@ def read_agents(root):
     return {"text": data[:AGENTS_LIMIT].decode("utf-8", errors="ignore") if cut else text, "cut": cut}
 
 
-from .task_views.stop_decisions import requires_cross_provider
+from .task_views.stop_decisions import (Stop, continuation_decision, requires_cross_provider,
+                                        unclarified_unknown_outcome)
 
 
 def require_quota(local, model):
@@ -594,6 +595,13 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 issue = refusal(error, automatic=getattr(self, "auto", False))
                 if issue is None:
                     raise
+                if issue.general_validation and not self.allow_auto_continuation(
+                    Stop("BLOCKED", resume_stage="REFINING", reason=str(error),
+                         task_id=self.task["id"], event_code=getattr(error, "code", None) or "refinement_format"),
+                    key=f"refine_validation:{self.data['baseline']['fingerprint']}",
+                    calls_needed=1,
+                ):
+                    raise
                 refused.append(str(error))
                 if len(refused) == 2:
                     if self.last_deliverable is not None:
@@ -789,7 +797,31 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
-        item = self._invoke(stage, role, allowed, context, edited, provider, because, reserved)
+        try:
+            item = self._invoke(stage, role, allowed, context, edited, provider, because, reserved)
+        except Blocked as error:
+            if (self.auto and error.code == "invalid_model_answer"
+                    and stage in {"plan", "consolidate"}):
+                resume_stage = "CHANGES_REQUIRED" if stage == "consolidate" else "PLANNING"
+                key = f"invalid_answer:{stage}:{role}:{self.data.get('plan_revisions', 0)}"
+                needed = 1 + len(self.review_roles())
+                stop = Stop("BLOCKED", resume_stage=resume_stage, reason=str(error),
+                            task_id=self.task["id"], event_code="invalid_model_answer")
+                if self.allow_auto_continuation(stop, key=key, calls_needed=needed):
+                    progress.say(f"[VERRUN] {stage} · invalid completed model answer ({error}); asking once more")
+                    retry_context = {
+                        **(context or {}),
+                        "Previous response rejected": (
+                            f"Your previous response was rejected ({error}). Return a complete, valid "
+                            "deliverable and report matching the required schema."
+                        ),
+                    }
+                    item = self._invoke(stage, role, allowed, retry_context, edited, provider,
+                                        because="previous completed answer was invalid", reserved=False)
+                else:
+                    raise
+            else:
+                raise
         if stage in PLAN_STAGES and self.auto:
             return plan_scope.repair(self, item, stage, role, context)
         return item
@@ -898,6 +930,42 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             with progress.emphasis("verdict"):
                 progress.say(f"[MODEL] {stage} · {' · '.join(facts)} · {self.shown(artifact['path'])}")
             return item
+
+    def allow_auto_continuation(self, stop, *, key, calls_needed=1, stage_retries_used=0):
+        """Consult continuation_decision once for a bounded --auto self-repair and record its use."""
+        if not self.auto:
+            return False
+        if unclarified_unknown_outcome(self.data):
+            return False
+        used = self.data.get("auto_continuations")
+        used = used if isinstance(used, dict) else {}
+        if key in used:
+            stage_retries_used = max(stage_retries_used, 1)
+        allowance = self.data.get("model_calls")
+        if isinstance(allowance, dict):
+            unstarted = call_budget.unstarted(allowance)
+            remaining = unstarted
+        else:
+            remaining = 0
+        if self.call_limit is not None:
+            headroom = max(0, self.call_limit - self.calls_made())
+            remaining = min(remaining, headroom)
+            preapproved = max(0, headroom - remaining)
+        else:
+            preapproved = 0
+        decision = continuation_decision(
+            stop,
+            calls_remaining_in_allowance=remaining,
+            preapproved_extra_calls=preapproved,
+            calls_needed=calls_needed,
+            auto_continuations_used=len(used),
+            stage_retries_used=stage_retries_used,
+        )
+        if decision.category in {"autonomous", "preapproved_budget"} and decision.action is not None:
+            self.data.setdefault("auto_continuations", {})[key] = decision.action
+            self.state.save()
+            return True
+        return False
 
     def calls_made(self):
         return call_budget.calls_made(self)

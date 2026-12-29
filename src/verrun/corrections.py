@@ -155,8 +155,12 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
             both = f"the test writer and {WRITERS[flow.implementation_role()]} correct {{them}}"
             flow.say_findings(found, both if left else "the test writer corrects {them}", "tests", "test_writer",
                               mixed=bool(left))
-        flow.tests_back("The final review requires test changes.\n\n" + reason,
-                        f"Test correction {count}/{budget}: final review requires test changes"
+        tests_heading = (source if not review and not failed and source
+                         else "The final review requires test changes.")
+        flow.tests_back(f"{tests_heading}\n\n{reason}",
+                        f"Test correction {count}/{budget}: "
+                        + (source.rstrip(".") if not review and not failed and source
+                           else "final review requires test changes")
                         + (" (one extra round after verified progress)" if extend else ""))
         return
     # Not on the RED route: those tests have failed before the fix, so a failure after it is the fix's.

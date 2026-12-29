@@ -16,6 +16,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
                       red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
+from .task_views.stop_decisions import Stop, continuation_decision
 from .verification import build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -438,17 +439,26 @@ class Verification:
         return failure
 
     def can_correct_focused(self, failure):
-        """One ordinary implementation correction, only within an existing automatic budget."""
+        """One ordinary implementation correction across risk levels when covered by the automatic budget."""
         if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
                 and failure["gate"] == targeted_green.GATE and "red_passed" in failure
                 and not failure.get("environment_failure") and self.red_route()
-                and self.data["refinement"].get("risk") == "low" and not self.security_review()
                 and not self.task.get("test_updates") and self.data["corrections"] == 0
                 and self.cfg["verrun"]["max_correction_iterations"] > 0
                 and self.calls_made() + 1 + self.final_reviews() <= self.call_limit):
             return False
         _, extra = self.beyond_approved([self.call("correct", self.implementation_role())])
-        return not extra or bool(self.extra_allowed and self.extra_allowed(len(extra)))
+        if extra and not bool(self.extra_allowed and self.extra_allowed(len(extra))):
+            return False
+        reason = (f"{failure['gate']} reported {failure['failures']} failures and "
+                  f"{failure['errors']} errors in the approved RED selection on the candidate.")
+        decision = continuation_decision(
+            Stop("BLOCKED", resume_stage="GREEN_VERIFICATION", reason=reason, task_id=self.task["id"]),
+            calls_remaining_in_allowance=0 if extra else 1 + self.final_reviews(),
+            preapproved_extra_calls=(1 + self.final_reviews()) if extra else 0,
+            calls_needed=1 + self.final_reviews(),
+        )
+        return decision.action in {"correct_targeted_green_once", "correct_targeted_green_with_preapproved_calls"}
 
     def handle_focused_failure(self, records, failure):
         if self.can_correct_focused(failure):

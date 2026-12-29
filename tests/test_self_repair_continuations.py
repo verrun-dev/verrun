@@ -1,0 +1,312 @@
+"""Negative and positive regression tests for Stage C bounded self-repair via continuation_decision."""
+from contextlib import redirect_stdout
+from dataclasses import replace
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+from verrun import main as app
+from verrun.core import Blocked, State, load_config
+from verrun.providers import ProcessFailure, ProcessResult
+from verrun.task_views import stop_decisions as sd
+from verrun.workflow import Workflow
+import test_auto_run as autorun
+import test_fast_flow as fast
+import test_verrun as legacy
+
+
+class HardInterruptionBarrierTest(unittest.TestCase):
+    def test_timeouts_process_errors_and_unknown_outcome_never_retry(self):
+        cases = (
+            (sd.Stop("FAILED", "IMPLEMENTATION", "CODEX/developer: timeout", failure_origin="provider"),
+             "provider_timeout_requires_owner"),
+            (sd.Stop("FAILED", "PLAN_REVIEW",
+                     "Independent reviews failed: architect, tester: CLAUDE/architect: timeout",
+                     failure_origin="provider"),
+             "provider_timeout_requires_owner"),
+            (sd.Stop("FAILED", "GREEN_VERIFICATION", "UNITTEST: timeout", failure_origin="build"),
+             "build_timeout_requires_owner"),
+            (sd.Stop("FAILED", "IMPLEMENTATION", "timeout", failure_origin="unknown"),
+             "unidentified_timeout_requires_owner"),
+            (sd.Stop("FAILED", "IMPLEMENTATION", "CODEX/developer: process_error"),
+             "process_error_requires_owner"),
+            (sd.Stop("PAUSED", "IMPLEMENTATION", "Interrupted", unknown_outcome=True),
+             "unknown_outcome_requires_owner"),
+            (sd.Stop("BLOCKED", "PLANNING", "Missing agent report",
+                     event_code="invalid_model_answer", unknown_outcome=True),
+             "unknown_outcome_requires_owner"),
+        )
+        for stop, expected in cases:
+            with self.subTest(stop=stop):
+                d = sd.continuation_decision(
+                    stop,
+                    calls_remaining_in_allowance=10,
+                    preapproved_extra_calls=10,
+                    calls_needed=1,
+                )
+                self.assertEqual((d.category, d.action, d.condition), ("owner_required", None, expected))
+
+    def test_environment_config_baseline_and_mandatory_integration_never_retry(self):
+        cases = (
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION", "ENVIRONMENT_FAILURE: Docker unavailable",
+                    event_code="environment_failure"),
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION", "CONFIGURATION_REQUIRED: missing failsafe report",
+                    event_code="configuration_required"),
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION", "UNITTEST also fails without this task's changes: ...",
+                    event_code="baseline_failed"),
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION",
+                    "MISSING_EVIDENCE: integration report was missing for V2__x.sql",
+                    event_code="missing_evidence"),
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION",
+                    "GREEN did not run and pass every test that failed in RED. Missing: test_a",
+                    event_code="missing_evidence"),
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION",
+                    "MISSING_EVIDENCE: GREEN did not run the updated test in tests/t.py: T.test_old",
+                    event_code="missing_evidence"),
+        )
+        for stop in cases:
+            with self.subTest(reason=stop.reason):
+                self.assertFalse(sd.is_new_test_missing_evidence(stop.reason))
+                d = sd.continuation_decision(
+                    stop,
+                    calls_remaining_in_allowance=10,
+                    preapproved_extra_calls=10,
+                    calls_needed=2,
+                )
+                self.assertEqual((d.category, d.action), ("owner_required", None))
+
+    def test_new_test_missing_evidence_is_recognised_specifically(self):
+        for note in (
+            "MISSING_EVIDENCE: no new test method confirmed for src/test/java/A.java (IT-unit). Check class discovery.",
+            "MISSING_EVIDENCE: GREEN did not confirm the new test method demo.A.check in module m, report group g (A.java).",
+            "MISSING_EVIDENCE: GREEN did not confirm a new test method in tests/test_a.py: T.test_new",
+            "MISSING_EVIDENCE: GREEN did not confirm any executed new test in tests/test_a.py. Check test discovery.",
+            "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests. Check test discovery.",
+        ):
+            with self.subTest(note=note):
+                self.assertTrue(sd.is_new_test_missing_evidence(note))
+                d = sd.continuation_decision(
+                    sd.Stop("BLOCKED", "GREEN_VERIFICATION", note, event_code="missing_evidence"),
+                    calls_remaining_in_allowance=0,
+                    preapproved_extra_calls=2,
+                    calls_needed=2,
+                )
+                self.assertEqual((d.category, d.action),
+                                 ("preapproved_budget", "correct_new_test_evidence_with_preapproved_calls"))
+
+    def test_invalid_model_answer_only_retries_planner_and_reviewer_stages(self):
+        for stage in ("PLANNING", "CHANGES_REQUIRED", "PLAN_READY", "PLAN_REVIEW", "FINAL_REVIEW"):
+            with self.subTest(stage=stage):
+                d = sd.continuation_decision(
+                    sd.Stop("BLOCKED", stage, "Missing agent report", event_code="invalid_model_answer"),
+                    calls_remaining_in_allowance=1,
+                    calls_needed=1,
+                )
+                self.assertEqual((d.category, d.action), ("autonomous", "retry_invalid_answer_once"))
+        # Writers already have 1 + max_correction_iterations rejected-edit attempts.
+        for stage in ("IMPLEMENTATION", "TEST_IMPLEMENTATION"):
+            with self.subTest(stage=stage):
+                d = sd.continuation_decision(
+                    sd.Stop("BLOCKED", stage, "Missing agent report", event_code="invalid_model_answer"),
+                    calls_remaining_in_allowance=5,
+                    preapproved_extra_calls=5,
+                    calls_needed=1,
+                )
+                self.assertEqual((d.category, d.action), ("owner_required", None))
+
+    def test_targeted_green_first_failure_classified_for_retry(self):
+        stop = sd.Stop(
+            "BLOCKED", "GREEN_VERIFICATION",
+            "TARGETED-GREEN reported 1 failures and 0 errors in the approved RED selection on the candidate.",
+        )
+        d = sd.continuation_decision(stop, preapproved_extra_calls=2, calls_needed=2)
+        self.assertEqual((d.category, d.action),
+                         ("preapproved_budget", "correct_targeted_green_with_preapproved_calls"))
+        d_env = sd.continuation_decision(
+            sd.Stop("BLOCKED", "GREEN_VERIFICATION",
+                    "Build environment or dependency resolution is blocked at TARGETED-GREEN.",
+                    event_code="environment_failure"),
+            preapproved_extra_calls=5, calls_needed=2,
+        )
+        self.assertEqual((d_env.category, d_env.action), ("owner_required", None))
+
+
+class AutoSelfRepairIntegrationTest(autorun.AutoRun):
+    def test_invalid_completed_planner_answer_retries_once_and_stops_on_second(self):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        original = self.providers.invoke
+        plans = []
+
+        def flaky_plan(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "planner":
+                plans.append(1)
+                if len(plans) == 1:
+                    data = dict(res.data)
+                    data.pop("report", None)
+                    return replace(res, data=data)
+            return res
+
+        self.providers.invoke = flaky_plan
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(self.stages().count("plan"), 2)
+
+    def test_invalid_completed_planner_answer_stops_on_second_failure(self):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        original = self.providers.invoke
+        plans = []
+
+        def always_bad(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "planner":
+                plans.append(1)
+                data = dict(res.data)
+                data.pop("report", None)
+                return replace(res, data=data)
+            return res
+
+        self.providers.invoke = always_bad
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(self.state()["events"][-1].get("code"), "invalid_model_answer")
+
+    def test_invalid_completed_reviewer_answer_retries_once(self):
+        self.providers.detail.update(risk="low", pipeline="fast")
+        original = self.providers.invoke
+        reviews = []
+
+        def flaky_review(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "code_reviewer":
+                reviews.append(1)
+                if len(reviews) == 1:
+                    data = dict(res.data)
+                    data.pop("report", None)
+                    return replace(res, data=data)
+            return res
+
+        self.providers.invoke = flaky_review
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual(self.stages().count("final-review"), 2)
+
+    def test_writer_no_changes_in_tests_retries_once_and_completes(self):
+        original = self.providers.invoke
+        calls = []
+
+        def flaky_tests(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "test_writer":
+                calls.append(1)
+                if len(calls) == 1:
+                    return replace(res, data={**res.data, "changes": []})
+            return res
+
+        self.providers.invoke = flaky_tests
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.stages().count("tests"), 2)
+
+    def test_writer_no_changes_in_implement_retries_once_and_stops_on_second(self):
+        original = self.providers.invoke
+        calls = []
+
+        def always_empty_impl(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "developer":
+                calls.append(1)
+                return replace(res, data={**res.data, "changes": []})
+            return res
+
+        self.providers.invoke = always_empty_impl
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.state()["events"][-1].get("code"), "writer_no_changes")
+
+    def test_extra_refinement_validation_refusal_retries_once_in_auto(self):
+        original = self.providers.invoke
+        refines = []
+
+        def bad_refusal_once(role, model, prompt, cwd, schema):
+            res = original(role, model, prompt, cwd, schema)
+            if role == "refiner":
+                refines.append(1)
+                if len(refines) == 1:
+                    data = dict(res.data)
+                    data["refinement"] = {**data["refinement"], "paths": ["../escape.py"]}
+                    return replace(res, data=data)
+            return res
+
+        self.providers.invoke = bad_refusal_once
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(len(refines), 2)
+
+    def test_oversized_scope_and_generic_refiner_block_never_retry_in_auto(self):
+        from verrun.intake import OversizedScope
+        from verrun.scope_advice import OVER_LIMIT
+        from verrun.workflow_steps.refinement_retry import refusal
+
+        self.assertIsNone(refusal(OversizedScope(f"{OVER_LIMIT}. too many files"), automatic=True))
+        self.assertIsNone(refusal(Blocked("fake refiner"), automatic=True))
+        self.assertIsNone(refusal(Blocked("a title is required"), automatic=True))
+        self.assertIsNotNone(refusal(Blocked("bad update", code="refinement_scope"), automatic=True))
+        self.assertIsNotNone(refusal(Blocked("Invalid context input: ../escape.py"), automatic=True))
+
+    def test_missing_evidence_for_new_tests_routes_to_test_writer_once(self):
+        original_green = self.gates.green
+        attempts = []
+
+        def missing_once(task, workspace, evidence, before, edited):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise Blocked(
+                    "MISSING_EVIDENCE: GREEN did not confirm a new test method in shop-dsl/src/test/kotlin/T.kt: T.testNew",
+                    code="missing_evidence",
+                )
+            return original_green(task, workspace, evidence, before, edited)
+
+        self.gates.green = missing_once
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertEqual(self.stages().count("tests"), 2)
+        self.assertEqual(len(attempts), 2)
+
+    def test_missing_evidence_for_mandatory_integration_gate_never_retries(self):
+        original_green = self.gates.green
+        attempts = []
+
+        def missing_integration(task, workspace, evidence, before, edited):
+            attempts.append(1)
+            return [{
+                "gate": "INTEGRATION-EVIDENCE",
+                "passed": False,
+                "integration_status": "MISSING_EVIDENCE",
+                "reason": "integration report missing",
+                "evidence": "green-evidence",
+            }]
+
+        self.gates.green = missing_integration
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(self.stages().count("tests"), 1)
+        self.assertEqual(self.state()["events"][-1].get("code"), "missing_evidence")
+
+
+if __name__ == "__main__":
+    unittest.main()

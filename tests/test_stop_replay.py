@@ -50,19 +50,29 @@ print(json.dumps(loaded))
         self.assertIs(metrics.STATIC_STOPS, stop_notes.STATIC_STOPS)
         self.assertIs(metrics.BASELINE_FAILED, stop_notes.BASELINE_FAILED)
 
-    def test_no_execution_module_imports_continuation_decision_or_stop_replay(self):
-        for rel in ("workflow.py", "main.py", "cli_commands/automatic_run.py", "call_budget.py"):
+    def test_stop_replay_stays_isolated_while_continuation_decision_wires_workflow(self):
+        # Task 2 Deliverable 7: `continuation_decision` is the single shared decision rule for bounded
+        # self-repair inside the workflow execution modules, while `stop_replay` remains strictly offline.
+        allowed_for_continuation = {
+            "workflow.py", "workflow_implementation.py", "workflow_verification.py",
+            "workflow_reviews.py", "workflow_steps/refinement_retry.py",
+        }
+        for rel in ("workflow.py", "main.py", "cli_commands/automatic_run.py", "call_budget.py",
+                    "workflow_implementation.py", "workflow_verification.py", "workflow_reviews.py",
+                    "workflow_steps/refinement_retry.py"):
             text = (SOURCE / "verrun" / rel).read_text(encoding="utf-8")
             tree = ast.parse(text)
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):
                     names = {a.name for a in node.names}
-                    self.assertNotIn("continuation_decision", names, rel)
+                    if rel not in allowed_for_continuation:
+                        self.assertNotIn("continuation_decision", names, rel)
                     self.assertNotIn("stop_replay", node.module or "", rel)
                     self.assertNotIn("stop_replay", names, rel)
                 elif isinstance(node, ast.Import):
                     for a in node.names:
                         self.assertNotEqual(a.name, "verrun.stop_replay", rel)
+        self.assertIn("continuation_decision", (SOURCE / "verrun/workflow.py").read_text(encoding="utf-8"))
 
 
 class StopReplayEdgesTest(unittest.TestCase):

@@ -321,11 +321,22 @@ class TargetedGreenTest(unittest.TestCase):
         for change in (patch.object(self.flow, "call_limit", 1),
                        patch.object(self.flow, "extra_allowed", lambda _: False),
                        patch.object(self.flow, "auto", False),
-                       patch.dict(self.flow.task, test_updates=[{"path": TEST}]),
-                       patch.object(self.flow, "security_review", return_value=True)):
+                       patch.dict(self.flow.task, test_updates=[{"path": TEST}])):
             with change, self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
                 self.flow.implement("GREEN_VERIFICATION")
             self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_auto_allows_first_focused_correction_above_low_risk_when_budgeted(self):
+        self.flow.data["refinement"]["risk"] = "security"
+        self.approve()
+        self.automatic_regression()
+        self.flow.call_limit = 10
+        self.flow.extra_allowed = lambda calls: calls <= 2
+        self.flow.data["model_calls"] = {"planned": {"final-review": 2}, "started": {}, "extra": 0}
+        with patch.object(self.flow, "security_review", return_value=True):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual((self.flow.data["stage"], self.flow.data["corrections"]), ("IMPLEMENTATION", 1))
+        self.assertIn("test_sum", self.flow.data["correction_reason"])
 
     def test_auto_error_and_inconsistent_exit_still_stop(self):
         self.automatic_regression()

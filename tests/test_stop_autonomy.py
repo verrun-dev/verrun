@@ -68,15 +68,14 @@ class StopAutonomyDecisionTest(unittest.TestCase):
         self.assertEqual((result["failure_origin"], result["category"]), ("unknown", "owner_required"))
 
     def test_parallel_review_timeout_needs_allowance_for_all_failed_reviewers(self):
+        # Provider timeout never receives an automatic retry (hard M6 / interruption rule).
         stop = Stop("FAILED", "PLAN_REVIEW",
                     "Independent reviews failed: architect, tester: CLAUDE/architect: timeout",
                     failure_origin="provider")
         for estimate in (None, 1, 2):
-            decision = continuation_decision(stop, calls_remaining_in_allowance=1, calls_needed=estimate)
-            self.assertEqual((decision.category, decision.action), ("owner_required", None))
-        self.assertEqual(continuation_decision(stop, calls_remaining_in_allowance=2).action,
-                         "retry_after_timeout")
-        self.assertIsNone(continuation_decision(stop, calls_remaining_in_allowance=2, calls_needed=3).action)
+            decision = continuation_decision(stop, calls_remaining_in_allowance=5, calls_needed=estimate)
+            self.assertEqual((decision.category, decision.action, decision.condition),
+                             ("owner_required", None, "provider_timeout_requires_owner"))
 
     def test_approvals_drift_scope_attention_limits_and_cancellations_always_require_owner(self):
         cases = (
@@ -240,25 +239,14 @@ class StopAutonomyDecisionTest(unittest.TestCase):
                 self.assertEqual((d.category, d.action, d.condition),
                                  ("owner_required", None, "build_timeout_requires_owner"))
 
-        # Unambiguous provider timeout advises at most one retry within explicit remaining allowance.
+        # Confirmed provider timeout ALWAYS requires owner decision (hard M6 / interruption rule).
         prov_to = Stop("FAILED", resume_stage="IMPLEMENTATION",
                        reason="CODEX/developer: timeout", failure_origin="provider")
-        self.assertEqual(
-            continuation_decision(prov_to, calls_remaining_in_allowance=1).action,
-            "retry_after_timeout",
-        )
-        self.assertEqual(
-            continuation_decision(prov_to, calls_remaining_in_allowance=0, preapproved_extra_calls=1).category,
-            "preapproved_budget",
-        )
-        self.assertEqual(
-            continuation_decision(prov_to, calls_remaining_in_allowance=0, preapproved_extra_calls=0).condition,
-            "call_ceiling_exceeded",
-        )
-        self.assertEqual(
-            continuation_decision(prov_to, calls_remaining_in_allowance=1, stage_retries_used=1).condition,
-            "retry_already_used_for_stage",
-        )
+        for remaining, preapproved in ((1, 0), (0, 1), (0, 0), (5, 5)):
+            d = continuation_decision(prov_to, calls_remaining_in_allowance=remaining,
+                                      preapproved_extra_calls=preapproved)
+            self.assertEqual((d.category, d.action, d.condition),
+                             ("owner_required", None, "provider_timeout_requires_owner"))
 
         # Other process failures and unclassified BLOCKED stops stay owner_required.
         pe = Stop("FAILED", resume_stage="IMPLEMENTATION", reason="Model call failed: process_error")
@@ -349,7 +337,8 @@ class StopAutonomyDecisionTest(unittest.TestCase):
         }
         facts = views.StopFacts(data, flow=flow)
         self.assertEqual((facts.failure_origin, facts.unknown_outcome), ("provider", False))
-        self.assertEqual(continuation_decision(facts, calls_remaining_in_allowance=1).action, "retry_after_timeout")
+        self.assertEqual(continuation_decision(facts, calls_remaining_in_allowance=1).condition,
+                         "provider_timeout_requires_owner")
 
         data_build = {
             "stage": "FAILED",
@@ -518,7 +507,8 @@ class StopAutonomyDecisionTest(unittest.TestCase):
         self.assertEqual(by_name["build_timeout_green"]["condition"], "build_timeout_requires_owner")
         self.assertEqual(by_name["unidentified_timeout_bare_string"]["condition"], "unidentified_timeout_requires_owner")
         self.assertEqual(by_name["unknown_outcome_unclarified"]["condition"], "unknown_outcome_requires_owner")
-        self.assertEqual(by_name["parallel_review_confirmed_provider_timeout"]["action"], "retry_after_timeout")
+        self.assertEqual(by_name["parallel_review_confirmed_provider_timeout"]["condition"],
+                         "provider_timeout_requires_owner")
         self.assertEqual(by_name["parallel_review_mixed_failure"]["category"], "owner_required")
         self.assertEqual(by_name["separate_budget_approval_within_ceiling"]["category"], "preapproved_budget")
 
