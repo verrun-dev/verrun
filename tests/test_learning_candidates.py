@@ -444,6 +444,37 @@ class LearningReviewTest(unittest.TestCase):
         self.assertEqual(saved["stage"], "FINAL_APPROVAL_REQUIRED")
         self.assertEqual([c["title"] for c in saved["learning_candidates"]], ["Fixture"])
 
+    def after_correction(self, approved):
+        flow = self.flow
+        flow.providers.forced_verdicts["final-review"] = "CHANGES_REQUIRED"
+        original = flow.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "correct":
+                path = flow.task["implementation_files"][0]
+                result.data["changes"] = [{"path": path, "before": "implemented\n", "after": "corrected\n"}]
+            elif result.data["stage"] == "final-review" and result.data["verdict"] == "APPROVED":
+                result.data["learning_candidates"] = approved
+            return result
+
+        flow.providers.invoke = invoke
+        with redirect_stdout(StringIO()):
+            flow.advance()
+        saved = json.loads(flow.state.file.read_text())
+        self.assertEqual(saved["stage"], "FINAL_APPROVAL_REQUIRED")
+        self.assertEqual(len(saved["correction_history"]), 1)
+        return saved
+
+    def test_approved_advice_replaces_same_title_from_rejected_candidate(self):
+        advice = {"title": "Fixture", "rule": "Use a fresh fixture for each request."}
+        saved = self.after_correction([advice])
+        self.assertEqual(saved["learning_candidates"],
+                         [{**advice, "task_id": self.flow.task["id"], "status": "pending"}])
+
+    def test_approval_without_advice_clears_rejected_candidates(self):
+        self.assertNotIn("learning_candidates", self.after_correction([]))
+
     def test_revised_scope_archives_learning_instead_of_reusing_it(self):
         flow = self.flow
         flow.providers.forced_verdicts["final-review"] = "CHANGES_REQUIRED"
