@@ -76,8 +76,11 @@ def context(flow, role, evidence, used):
 
 
 def usage(data, entries):
-    """Count an active rule once per completed task, even if several roles or retries received it."""
-    seen = {(key, value) for run in data["runs"] for key, value in run.get("lessons", {}).items()}
+    """Count a lesson once per task with a validated response. This measures exposure, not benefit."""
+    # A run records the selected lessons before the provider starts, even for a quota refusal.
+    seen = {pair for run in data["runs"] if run.get("verdict") and not run.get("unfinished")
+            and not run.get("failure_kind") and not run.get("failure")
+            for pair in run.get("lessons", {}).items()}
     return [entry["id"] for entry in entries if entry["status"] == "active"
             and (entry["id"], fingerprint(entry)) in seen and entry["id"] not in data.get("lessons_counted", [])]
 

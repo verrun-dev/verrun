@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import lessons, main as app
+from verrun import lesson_review, lessons, main as app
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.intake import load_tasks
 from verrun.providers import AgentResult, ProcessResult
@@ -256,6 +256,18 @@ class LessonReviewTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "final approval"):
             self.approve()
         self.assertEqual(self.file.read_bytes(), before)
+
+    def test_only_validated_replies_count_as_lesson_use_even_after_retries(self):
+        entry = self.add("Retry", ["code_reviewer"])
+        sent = {"lessons": {entry["id"]: lesson_review.fingerprint(entry)}}
+        attempts = [dict(sent, unfinished=True), dict(sent, failure_kind="quota"),
+                    dict(sent, failure="could not validate answer"), sent]
+        data = {"runs": attempts}
+        self.assertEqual(lesson_review.usage(data, [entry]), [])
+        attempts.extend([dict(sent, verdict="CHANGES_REQUIRED"), dict(sent, verdict="APPROVED")])
+        self.assertEqual(lesson_review.usage(data, [entry]), [entry["id"]])
+        data["lessons_counted"] = [entry["id"]]
+        self.assertEqual(lesson_review.usage(data, [entry]), [])
 
     def test_usage_and_retirement_share_one_confirmed_write_and_never_double_count(self):
         self.add("Used", ["code_reviewer"])

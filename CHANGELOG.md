@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count a repository lesson once per task with a validated reply, excluding interrupted or refused calls.
+- Accept a test transfer reported by several checks, such as one check per JDK. Each report group still needs its own declared move.
 - Send a plan outside the approved scope back to the planner once in every run, ask once about a file it needs, and let `resume` continue a task that stopped there.
 - Give a new plan from `resume --retry-agent` its own correction when its text or declared files differ, and the same plan none.
 - Keep the automatic retry of an empty implementation answer when sign-in or quota refuses the call, and use its saved answer after an interruption without a new call.

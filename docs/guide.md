@@ -251,6 +251,8 @@ For a transfer larger than 16,000 characters, the writer can use `op = "move_blo
 
 ### Repository lessons
 
+A lesson is advice for future tasks in this repository. For example, after fixing a rounding error in checkout, a reviewer might suggest a rule to round the order total once. If you accept it, a developer working on checkout can see the rule in a later task. The model itself is unchanged. Verrun never adds these suggestions to `AGENTS.md`.
+
 The refiner, planner, tester, developer and reviewers receive relevant lessons from `.verrun/lessons.toml` by role and file path. Each selection is limited to five lessons and 1,024 bytes.
 
 Lessons about the files of the task come first. For the refiner, which has no approved files yet, the files refinement discovery suggests count as the task, and the files it only names as leads (layer examples, linked files, other matching tests and Git co-change hints) come next.
@@ -260,6 +262,8 @@ Verrun then looks for nearby lessons. For production and test files it considers
 After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
 To review later, run `verrun approve ID --lessons` at a terminal. The review groups proposals and usage updates from that task in one diff. You can include retirement of lessons unused for 30 tasks or lessons whose paths were all absent from the task's starting sources. Verrun checks for files added by the task and excludes lessons used by the task or changed since it began. Confirm the final diff to write the file. Commit it separately to share it with others.
+
+A lesson's `uses` count records tasks where a model returned a validated answer to a prompt containing that lesson. A quota refusal or an interrupted call alone does not count. Several roles and retries count once per task. The count changes when you accept the lesson diff. It cannot tell you whether the advice helped.
 
 Both reviews skip repeated active rules, even under another title. They also skip a different rule with the same title as an active lesson covering a proposed file. Comparisons ignore case and extra spaces. Check the wording for other conflicts when you review the diff. Only `approve ID --lessons` can offer a previously retired rule again.
 
