@@ -1,4 +1,7 @@
 """Decide which controls apply without opening a workspace, running commands or updating a task."""
+from collections.abc import Callable
+from dataclasses import dataclass
+
 from .. import baseline_cache, checkpoints, integration_failure
 from ..kernel import require, sha
 
@@ -7,6 +10,21 @@ def may_replay(checkpoint, stage, policy, *, engine, runtime):
     """A replay still requires a matching key and a full check of the saved files."""
     return (checkpoints.current(checkpoint, policy) and checkpoints.reusable(checkpoint, stage)
             and (stage != "green" or not engine or baseline_cache.runtime_valid(runtime)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProofRequirement:
+    """Check the task's obligation lazily, only if no part of the proof was saved."""
+    required: Callable[[], object]
+    file: str | None = None
+    field: str | None = None
+
+
+def needs_new_build(checkpoint, proofs):
+    """Only an intact, older checkpoint may be rebuilt. Partial proofs go to normal validation."""
+    files = {name.partition("/")[2] for name in checkpoint["evidence"]}
+    fields = {key for record in checkpoint["records"] for key in record.get("baseline_inventory", {})}
+    return any(proof.file not in files and proof.field not in fields and proof.required() for proof in proofs)
 
 
 def needs_inventory(records, inventories):

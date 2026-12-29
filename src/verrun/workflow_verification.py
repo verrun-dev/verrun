@@ -204,19 +204,19 @@ class Verification:
             require(all(isinstance(r.get("baseline_inventory", {}), dict) for r in records),
                     "Invalid baseline test inventory in GREEN checkpoint")
             # Only a build can replace an older, intact, count-only checkpoint. Never reuse it for review.
-            if (refresh_legacy and not (evidence / class_evidence.PROOF).exists()
-                    and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
-                    and self.required_test_classes(records=records)):
-                return None
-            if (refresh_legacy and self.python_proof_inputs()
-                    and not (evidence / feature_evidence.PYTHON_PROOF).exists()):
-                return None
-            if (refresh_legacy and (proof := self.new_method_scope())
-                    and proof.scoped_files is not None
-                    and not any("method_files" in r.get("baseline_inventory", {}) for r in records)):
+            if refresh_legacy and run_decisions.needs_new_build(checkpoint, (
+                    run_decisions.ProofRequirement(file=class_evidence.PROOF, field="required_classes",
+                                                   required=lambda: self.required_test_classes(records=records)),
+                    run_decisions.ProofRequirement(file=feature_evidence.PYTHON_PROOF,
+                                                   required=self.python_proof_inputs),
+                    run_decisions.ProofRequirement(field="method_files", required=self.needs_method_files))):
                 return None
             self.check_feature_tests(records, evidence)
         return records
+
+    def needs_method_files(self):
+        proof = self.new_method_scope()
+        return bool(proof and proof.scoped_files is not None)
 
     def required_test_classes(self, detail=None, *, records=(), added_sources=None):
         """Check a proposed scope without applying it, or the active scope at GREEN."""
