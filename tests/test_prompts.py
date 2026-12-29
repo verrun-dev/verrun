@@ -579,7 +579,7 @@ class AgentsGuidanceTest(PromptFixture):
         # (f) Redaction runs on the whole text before the cut, so a secret is never half-cut.
         synthetic = "SYNTH-MARK-ALPHA-BETA"
         self.agents(("a" * 4090 + synthetic + "z" * 100).encode())
-        with patch("verrun.workflow.redact", side_effect=lambda text: text.replace(synthetic, "[R]")):
+        with patch("verrun.model_call.redact", side_effect=lambda text: text.replace(synthetic, "[R]")):
             prompt = self.render("plan").decode()
         self.assertIn("a" * 4090 + "[R]", prompt, "[F001 regression] the redacted text is what gets included")
         self.assertNotIn("SYNTH", prompt)
@@ -592,7 +592,7 @@ class AgentsReadTest(PromptFixture):
         self.assertGreaterEqual(workflow.AGENTS_READ, 8 * workflow.AGENTS_LIMIT)
         (self.root / "AGENTS.md").write_bytes(b"Start of the guidance.\n" + b"x" * (workflow.AGENTS_READ * 3))
         seen = []
-        with patch("verrun.workflow.redact", side_effect=lambda text: seen.append(len(text)) or text):
+        with patch("verrun.model_call.redact", side_effect=lambda text: seen.append(len(text)) or text):
             found = self.flow().read_agents()
         self.assertEqual(seen, [workflow.AGENTS_READ], "the search for credentials sees the bounded read only")
         self.assertEqual((len(found["text"].encode()), found["cut"]), (workflow.AGENTS_LIMIT, True))

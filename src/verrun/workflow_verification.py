@@ -320,7 +320,11 @@ class Verification:
                 raise
             # The command passed but the report comparison did not. Never checkpoint this run.
             failed = {"gate": "TEST INVENTORY", "passed": False}
-            self._record_checks([*records, failed], evidence, fingerprint())
+            # Do not publish a partial inventory or an integration verdict before discovery passes.
+            builds = [dict(record) for record in records if record["gate"] != coverage.INTEGRATION_GATE]
+            for build in builds:
+                build.pop("baseline_inventory", None)
+            self._record_checks([*builds, failed], evidence, fingerprint())
             self.state.save()
             kind = class_evidence.MissingTestMethod if isinstance(error, class_evidence.MissingTestMethod) else Blocked
             raise kind(f"{error}. Evidence: {self.shown(evidence.name)}", code=error.code) from error

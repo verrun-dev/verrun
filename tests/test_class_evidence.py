@@ -45,6 +45,7 @@ class ClassEvidenceTest(unittest.TestCase):
         self.assertEqual(failed.exception.code, "missing_evidence")
         build, inventory = self.flow.data["gates"][-2:]
         self.assertTrue(build["passed"])
+        self.assertNotIn("baseline_inventory", build)
         self.assertEqual(inventory["gate"], "TEST INVENTORY")
         self.assertFalse(inventory["passed"])
         self.assertIn(inventory["evidence"], str(failed.exception))
