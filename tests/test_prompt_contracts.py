@@ -177,8 +177,8 @@ class StageWordingTest(test_prompts.PromptFixture):
                       prompts.read("plan-review-notes"))
         self.assertNotIn("up to two", text)
         self.assertIn(f"at most {intake.MAX_EDIT_HUNKS} changes", text)
-        for name in ("planning", "implement", "correct"):
-            self.assertIn(f"{intake.MAX_EDIT_CHARS:,} characters", prompts.read(name), name)
+        for name in ("plan", "implement", "implement-correction"):  # a correction carries the implementation wording
+            self.assertEqual(self.render(name).decode().count(f"{intake.MAX_EDIT_CHARS:,} characters"), 1, name)
 
     def test_a_note_cannot_change_what_the_two_writers_share(self):
         self.assertIn("a change of a public name, signature, error behavior or requirement is never a note",
