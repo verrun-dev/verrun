@@ -152,3 +152,84 @@ class ScopeAdviceTest(unittest.TestCase):
         self.assertFalse(current.data["approvals"])
         self.assertIn("Part 2", current.scope_warning())
         self.assertEqual(list(self.cfg["tasks"]), [key])
+
+
+class JvmAdviceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "shop"
+        shutil.copytree(Path(__file__).parent / "fixtures/python-project", self.root,
+                        ignore=shutil.ignore_patterns("local", "build", "__pycache__"))
+        settings = self.root / ".verrun/verrun.toml"
+        settings.write_text(settings.read_text().replace('[".py"]', '[".kt", ".java"]'))
+        self.cfg = load_config(settings)
+        self.prod = [f"src/Rule{i}.kt" for i in range(17)]
+        self.tests = ["tests/DomainTest.kt", "tests/RestIT.java"]
+        self.detail = dict(title="Add return policy", risk="normal", outcome="ready", pipeline="standard",
+                           verification="green", red_suite=None, paths=[], findings=[],
+                           implementation_files=self.prod, test_files=self.tests)
+        self.units = ("- unit api after domain: " + ", ".join([*self.prod[8:], self.tests[1]])
+                      + "\n- unit domain: " + ", ".join([*self.prod[:8], self.tests[0]]))
+        self.spec = "# F001\n" + "".join(f"## {name}\nExample.\n" for name in intake.HEADINGS)
+        self.proposal = self.spec.replace("## Dependencies\nExample.", "## Dependencies\n" + self.units)
+
+    def test_overflow_uses_exact_paths_without_approving_or_splitting_moves(self):
+        with self.assertRaises(intake.OversizedScope) as caught:
+            intake.validate_refinement(self.root, self.cfg, dict(id="F001", kind="feature"),
+                                       self.detail, self.proposal)
+        note = str(caught.exception)
+        self.assertIn("No tasks created", note)
+        self.assertLess(note.index("DomainTest.kt"), note.index("RestIT.java"))
+        for path in self.prod + self.tests:
+            self.assertEqual(note.count(path), 1)
+        self.assertNotIn("Part 1", intake.scope_suggestion(self.root, self.cfg, self.detail))
+        for meta in (dict(delete_files=self.prod[:1]), dict(test_moves=[{}])):
+            note = intake.scope_suggestion(self.root, self.cfg, {**self.detail, **meta}, self.proposal)
+            self.assertNotIn("Part 1", note)
+            self.assertIn("together", note)
+
+    def test_incomplete_or_unsafe_advice_never_leaks_a_partial_list(self):
+        empty = {**self.detail, "implementation_files": [], "test_files": [], "outcome": "needs_clarification"}
+        self.assertIsNone(intake.scope_suggestion(self.root, self.cfg, empty, self.spec))
+        for bad in ("../Escape.kt", "src/missing.env", "src/Rule2.kt", "src/\x1b[31m.kt", "src/build/O.kt"):
+            with self.subTest(bad=bad):
+                spec = self.proposal.replace(self.prod[0], bad)
+                note = intake.scope_suggestion(self.root, self.cfg, empty, spec)
+                self.assertNotIn("/", note)
+                self.assertNotIn("Part 1", note)
+        missing = self.proposal.replace(self.prod[1] + ", ", "")
+        note = intake.scope_suggestion(self.root, self.cfg, self.detail, missing)
+        self.assertNotIn("/", note)
+
+    def test_compliant_clarification_reaches_operator_with_no_writers_or_extra_calls(self):
+        for cmd in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=Test",
+                            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *cmd],
+                           cwd=self.root, check=True, capture_output=True)
+        key, _ = intake.register(self.root, self.cfg, "Register returns", "feature", "P2", [])
+        intake.load_tasks(self.root, self.cfg)
+        task = self.cfg["tasks"][key]
+        state = State(self.root / ".verrun/local" / key, task)
+        spec = self.proposal
+
+        class Clarify(Refiner):
+            def invoke(self, *args):
+                result = super().invoke(*args)
+                result.data["report"] = spec
+                return result
+
+        providers = Clarify({**self.detail, "test_files": [], "implementation_files": [],
+                             "outcome": "needs_clarification"})
+        flow = Workflow(self.root, self.cfg, task, state, providers, None)
+        self.assertIn("- unit ", flow.refine_wording())
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            flow.refine()
+        self.assertIn("Part 1", out.getvalue())
+        self.assertIn("DomainTest.kt", flow.scope_warning())
+        self.assertEqual(flow.data["refinement"]["outcome"], "needs_clarification")
+        self.assertEqual(task["implementation_files"] + task["test_files"], [])
+        self.assertEqual(list(self.cfg["tasks"]), [key])
+        self.assertFalse(flow.data["approvals"])
+        self.assertEqual(providers.calls, 1)

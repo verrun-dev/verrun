@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from . import module_red, openapi, scope_advice
+from . import module_red, openapi, scope_advice, scope_dependencies
 from .classification import build_descriptor
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
@@ -206,7 +206,7 @@ class OversizedScope(Blocked):
     """The proposed file lists cannot be approved together."""
 
 
-def scope_suggestion(root, cfg, detail):
+def scope_suggestion(root, cfg, detail, spec=None):
     """Show all proposed writer names or none. Never echo an unsafe path from a rejected answer."""
     hidden = ("File list withheld. Check the requested paths and divide the work into independently "
               "testable tasks for separate approval")
@@ -215,18 +215,40 @@ def scope_suggestion(root, cfg, detail):
     if (not isinstance(implementation, list) or not isinstance(tests, list)
             or len(implementation) + len(tests) > 64 or not cfg.get("file_rules") or not cfg.get("workspace")):
         return hidden
+    jvm = {".java", ".kt"}.intersection(cfg["file_rules"].source_extensions)
+    try:
+        units = scope_dependencies.parse(spec) if jvm else None
+    except scope_dependencies.Unclear as error:
+        return f"No split suggested. {error}"
     paths = implementation + tests
-    if (not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
+    advisory_only = not paths and detail.get("outcome") == "needs_clarification"
+    if advisory_only:
+        if not units:
+            return None
+        # No file proposed here ever enters the task's writer lists.
+        paths = [p for group, _ in units.values() for p in group]
+    if (len(paths) > 64 or not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
                 and not INVISIBLE.search(p) and redact(p) == p for p in paths)
             or len(set(paths)) != len(paths) or sum(map(len, paths)) > 4096):
         return hidden
+    if advisory_only:
+        tests = [p for p in paths if cfg["file_rules"].writable_test(p)]
+        implementation = [p for p in paths if p not in tests]
     try:
         # Only check proposed writer paths. Do not read or interpret unapproved test updates or context paths.
         validate_scope(root, cfg, dict(paths=[], implementation_files=implementation, test_files=tests,
                                        verification="green"))
     except (Blocked, OSError, ValueError):
         return hidden
-    return scope_advice.suggestion(implementation, tests)
+    if detail.get("delete_files") or detail.get("test_moves"):
+        return "Keep deletions, destinations and all transferred tests together for owner approval"
+    if not jvm:
+        return scope_advice.suggestion(implementation, tests)
+    try:
+        parts = scope_dependencies.order(paths, set(tests), cfg["quality"], scope_advice.PART_SIZE, units)
+    except scope_dependencies.Unclear as error:
+        return f"No split suggested. {error}"
+    return scope_advice.suggestion(implementation, tests, parts=parts)
 
 
 def validate_refinement(root, cfg, task, detail, spec):
@@ -265,7 +287,7 @@ def validate_refinement(root, cfg, task, detail, spec):
               if isinstance(detail[key], list) and len(detail[key]) > limit]
     if excess:
         raise OversizedScope(f"{scope_advice.OVER_LIMIT}. {', '.join(excess)}. Maximum {limit} files per list.\n"
-                             + scope_suggestion(root, cfg, detail))
+                             + scope_suggestion(root, cfg, detail, spec))
     for key in ("paths", "test_files", "implementation_files", "findings"):
         values = detail[key]
         require(isinstance(values, list) and len(values) <= limit

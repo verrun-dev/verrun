@@ -54,3 +54,8 @@ Recommend one pipeline. Pipelines: fast, standard. fast has no plan stage and ne
 
 8. Other outcomes
 Leave test_files, implementation_files and test_updates empty, set verification to green and red_suite to null. Keep paths and findings within limits. Explain exceeded limits in Uncertainties and propose ordered, independently verifiable tasks. Never mark partial scope ready.
+
+Over 15 proposed writes, if dependencies are known, add lines under ## Dependencies using actual paths once each, even for new files:
+- unit rules: path, testPath
+- unit api after rules: path, testPath
+Group indivisible changes with their tests. Keep moves intact and migrations with integration tests. Use lowercase unit names and list direct prerequisites after "after", comma separated. Above 16 in either writer list, use needs_clarification with empty writer lists. Never invent dependencies or mark a part ready.

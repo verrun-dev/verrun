@@ -34,10 +34,14 @@ def file_groups(implementation, tests):
     return groups
 
 
-def suggestion(implementation, tests):
+def suggestion(implementation, tests, *, parts=None):
     """An owner must check dependencies and preserve the original review requirements in each part."""
-    lines = ["Suggested split by filename only. No tasks created."]
-    for i, files in enumerate(file_groups(implementation, tests), 1):
+    if parts is None:
+        lines = ["Suggested split by filename only. No tasks created."]
+        parts = file_groups(implementation, tests)
+    else:
+        lines = ["Suggested dependency order (unverified). No tasks created."]
+    for i, files in enumerate(parts, 1):
         needs_source = "" if any(path in implementation for path in files) else ", needs an implementation file"
         lines.append(f"  Part {i} ({len(files)} files{needs_source}) · " + ", ".join(files))
     lines.append("Check dependencies and order. Specify the implementation and required tests per part. "

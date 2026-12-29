@@ -236,11 +236,21 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def scope_warning(self):
         count = len(scope_of(self.task))
         warning = self.contract_migration_warning(self.task)
-        if count > SCOPE_REVIEW_FILES:
+        clarification = self.data.get("refinement", {}).get("outcome") == "needs_clarification"
+        if count > SCOPE_REVIEW_FILES or clarification:
+            detail = self.data.get("refinement") or self.task
+            spec = None
+            if self.data.get("task_hash") and self.spec_path.is_file():
+                content = self.spec_path.read_bytes()
+                if sha(content) == self.data["task_hash"]:
+                    spec = content.decode()
+            advice = scope_suggestion(self.root, self.cfg, detail, spec)
+            if count <= SCOPE_REVIEW_FILES:
+                return advice or warning
             size = (f"Large scope · {count} files. Consider splitting the task before approving more than "
                     f"{SCOPE_REVIEW_FILES} files")
             signal = f"{size}. {warning}" if warning else size
-            return signal + ".\n" + scope_suggestion(self.root, self.cfg, self.task)
+            return signal + ".\n" + advice
         return warning
 
     def configure_scope(self, detail):
