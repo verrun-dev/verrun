@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Fast task can ask to start again with a reviewed plan when existing tests must change. You approve the switch and the exact replacements together.
 - Show the same source requirement and next step in the terminal and JSON previews of run-all when the first eligible task needs an earlier change.
 - Keep and show the original lessons when rechecking a test edit. A manual resume after interrupted refinement also reports a later change in the lessons setting.
 - Choosing lessons on or off before the first setup keeps provider selection available even when the project supplies a custom settings example.

@@ -208,7 +208,15 @@ Describe the full use case, including error handling, existing contracts and aff
 
 The planner receives the approved file names and allowed operations. Before independent review, a plan outside the approved scope can get one correction in manual and automatic runs if the remaining budget covers the round. An automatic run also checks the operation on each file. Check `verrun status ID` for the next step. Use `verrun resume ID` for a pending correction or `verrun resume ID --retry-agent` for a fresh plan if the correction failed. The planner must stay within the approved files or request the necessary additions together. Only the owner can approve more access. After approval, planning resumes with the new scope.
 
-When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
+When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. For an ordinary addition, answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
+
+If a Fast task needs to replace existing test lines, check the old expectation against your request.
+Verrun shows the exact lines, work to be set aside and estimated calls. Approve the switch only if
+your request makes the old expectation wrong. Verrun archives the earlier attempt in the task's
+`history` folder, starts a fresh plan and repeats independent reviews and checks. If the old lines
+are correct, decline the switch and confirm that you want to keep them. Enter leaves the request
+pending. Even with `--auto`, only you can choose. Without a terminal, use `verrun approve ID` later.
+The route needs the providers and permissions for the new reviews.
 
 A write scope combining an editable authoritative OpenAPI contract with a file under a registered
 migration location needs your approval, even for additive changes. An interactive run asks once for
