@@ -4,24 +4,51 @@ import shlex
 from . import progress, ui
 
 
-def checks(shared, quality):
-    lines = [ui.heading("Proposed checks") + "  ·  run later in a copy of the repository"]
+def commands(quality):
+    """Every command of [quality] with its label: all that Verrun would run in this project."""
+    found = [("Prepare", item["argv"]) for item in quality.get("prepare", [])]
+    found += [("Full check", item["argv"]) for item in quality["checks"]]
+    if quality.get("red", {}).get("argv"):
+        found.append(("Single test", quality["red"]["argv"]))
+    found += [("Derived files", item["argv"]) for item in quality.get("derived", [])]
+    if quality.get("diff"):
+        found.append(("Diff check", quality["diff"]))
+    return [(label, ui.single_line(shlex.join(argv))) for label, argv in found]
+
+
+def checks(shared, quality, *, workspace=None, classification=None):
+    """What a yes saves, in short: every command, the files each copy gets, and what counts as source, tests and
+    documents. A long value is wrapped between words and never cut."""
+    columns = ui.width(110) - 1
+    title = "Proposed checks"
+    lines = [ui.heading(title) + ui.wrap(f"{title}  ·  run later in a copy of the repository", "  ")[len(title):]]
 
     def row(label, value):
-        prefix = f"  {label:<14}"
-        if len(prefix) + ui.visible_length(value) > ui.width(120):
+        prefix, size = f"  {label:<14}", ui.visible_length(value)
+        if len(prefix) + size <= columns:
+            lines.append(prefix + value)
+        elif 4 + size <= columns:
             lines.extend([prefix.rstrip(), "    " + value])
         else:
-            lines.append(prefix + value)
+            lines.extend([prefix.rstrip(), ui.wrap(value, indent="    ", subsequent_indent="      ", width=columns)])
 
-    row("File", ui.path(shared))
+    def names(values):
+        return " · ".join(ui.single_line(value) for value in values)
+
+    row("File", ui.path(shared) + "  ·  shared through Git")
     if quality.get("modules"):
-        row("Modules", " · ".join(ui.single_line(name) for name in quality["modules"]))
-    for check in quality["checks"]:
-        row("Full check", ui.single_line(shlex.join(check["argv"])))
-    if quality.get("red", {}).get("argv"):
-        row("RED template", ui.single_line(shlex.join(quality["red"]["argv"])))
-    lines.append("  Saving these settings does not start a build.")
+        row("Modules", names(quality["modules"]))
+    for label, command in commands(quality):
+        row(label, command)
+    if workspace:
+        row("Copied", names([*workspace["files"], *workspace["prefixes"]]))
+    if classification:
+        row("Source", names([*classification["production_directories"], *classification.get("production_files", [])])
+            + f"  ({' '.join(classification['source_extensions'])})")
+        row("Tests", names([*classification["test_directories"], *classification.get("test_patterns", [])]))
+        row("Documents", names([*classification["documentation_files"], *classification["documentation_directories"]]))
+    lines.append(ui.wrap("Saving these settings does not start a build."
+                         + (" Files named .env* are never copied." if workspace else ""), indent="  ", width=columns))
     return "\n".join(lines)
 
 

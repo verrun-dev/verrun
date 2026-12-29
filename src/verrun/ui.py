@@ -243,16 +243,18 @@ def next_steps(lines):
     return "\n".join(result)
 
 
-def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_back=False, enter=None):
+def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_back=False, enter=None, view=None):
     """Only an explicit yes or an offered yes default can grant permission. Back, when offered, returns None.
-    enter: what Enter does here in a few words. It names the default and never changes it."""
+    enter: what Enter does here in a few words. It names the default and never changes it.
+    view: shows more about what is asked. v calls it and asks again, and is neither an answer nor a mistake."""
     if ask is None:
         return False
-    options = "Y/n" if default else "y/N"
-    if allow_back:
-        options += "/b"
-    prompt = wrap(f"? {question.rstrip('?')}? [{options}]:", "  ")
-    for attempt in range(attempts + 1):
+    more = ["v"] * (view is not None) + ["b"] * allow_back
+    prompt = wrap(f"? {question.rstrip('?')}? [{'/'.join(['Y/n' if default else 'y/N', *more])}]:", "  ")
+    names = ["y", "n", *more]
+    choices = ", ".join(names[:-1]) + " or " + names[-1]
+    mistakes = 0
+    while mistakes <= attempts:
         answer = ask(prompt_text(prompt, default=default, enter=enter) + " ").strip().lower()
         if not answer:
             return default
@@ -260,8 +262,11 @@ def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_bac
             return answer in {"y", "yes"}
         if allow_back and answer in {"b", "back"}:
             return None
-        choices = "y, n or b" if allow_back else "y or n"
-        hint = (f"Answer {choices} (Enter = {enter or ('yes' if default else 'no')})." if attempt < attempts
+        if view is not None and answer in {"v", "view"}:
+            view()
+            continue
+        mistakes += 1
+        hint = (f"Answer {choices} (Enter = {enter or ('yes' if default else 'no')})." if mistakes <= attempts
                 else "No answer accepted.")
         out(style(f"  ↳ {hint}", progress.YELLOW))
     return False

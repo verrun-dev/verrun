@@ -329,14 +329,15 @@ def prepare_settings(root, engine, out):
     return done
 
 
-def offer_checks(root, ask, out, accept=False):
+def offer_checks(root, ask, out, accept=False, verbose=False):
     """Before the shared settings are written: propose the project's checks, workspace and classification.
 
     The proposal names commands Verrun would run in every task, so only a yes at a terminal makes it the
     project's settings. It is offered where there are no shared settings yet, or only the ones init wrote for
     reading. Nothing is run here. Returns True when the proposal was written.
-    accept: the command was typed with --accept-proposal. That is the owner's yes, given in the command, for
-    where no question can be asked; the proposal is printed in full first, as at a terminal."""
+    At a terminal the question follows a summary, and v shows the whole file before the answer. The file is
+    printed in full first with verbose, in a log, and with accept: the command was typed with --accept-proposal.
+    That is the owner's yes, given in the command, for where no question can be asked."""
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
@@ -388,10 +389,13 @@ def offer_checks(root, ask, out, accept=False):
     for line in found["evidence"]:
         reason = "  because: " + line
         out(ui.wrap(reason, "           ") if ui.terminal() else reason)
-    out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
-        else f"Proposed {SHARED}, nothing written yet:\n")
-    out("\n".join("    " + (ui.heading(line) if line.startswith("[") else line)
-                  for line in found["text"].splitlines()))
+    text = found["text"].splitlines()
+    whole = "\n".join("    " + (ui.heading(line) if line.startswith("[") else line) for line in text)
+    brief = ui.terminal() and not ui.in_ci() and ask is not None and not accept and not verbose
+    if not brief:
+        out(f"Proposed {ui.path(SHARED)} · nothing written yet\n" if ui.terminal()
+            else f"Proposed {SHARED}, nothing written yet:\n")
+        out(whole)
     from .technologies._jvm_workspace import options_warning
     if warning := options_warning(root, proposed):
         out(ui.badge("warn", warning))
@@ -404,10 +408,11 @@ def offer_checks(root, ask, out, accept=False):
             f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.")
     from .technologies._jvm_coverage import keeps_integration_enabled
     enable_integration = any(keeps_integration_enabled(check) for check in quality["checks"])
-    if enable_integration:
-        out(ui.badge("warn", "Maven Failsafe has skipITs=true. The proposed full check enables integration tests "
-                     "with -DskipITs=false. They may start containers or use external services. "
-                     "Saving the settings runs no tests and leaves the POM unchanged."))
+    override = ("Maven Failsafe has skipITs=true. The proposed full check enables integration tests "
+                "with -DskipITs=false. They may start containers or use external services. "
+                "Saving the settings runs no tests and leaves the POM unchanged.")
+    if enable_integration and (accept or ask is None or not ui.terminal()):
+        out(ui.badge("warn", override))
         if accept or ask is None:
             out("Run verrun init interactively to approve this override. Nothing was accepted.")
             return False
@@ -416,7 +421,11 @@ def offer_checks(root, ask, out, accept=False):
             f"{command(root)} init --accept-proposal to accept it as shown.\n")
         return False
     if ui.terminal():
-        out("\n" + ui.panel(init_display.checks(SHARED, quality), rules_only=True) + "\n")
+        summary = init_display.checks(SHARED, quality, workspace=proposed.get("workspace"),
+                                      classification=proposed.get("classification"))
+        out("\n" + ui.panel(summary, rules_only=True) + "\n")
+        if enable_integration:  # beside the question it belongs to
+            out(ui.badge("warn", ui.wrap(override, "  ", width=ui.width() - 2)) + "\n")
     else:
         out("\n" + ui.heading("Commands for each task in a copy of the repository"))
         for line in found["commands"]:
@@ -425,10 +434,17 @@ def offer_checks(root, ask, out, accept=False):
     if accept:
         out("Accepted with --accept-proposal.")
     else:
-        if ui.terminal():
-            out(init_dialog.checks_rows(SHARED, reading_only=shared.exists()) + "\n")
+        def answers(unread=0):
+            if ui.terminal():
+                out(init_dialog.checks_rows(SHARED, reading_only=shared.exists(), unread=unread) + "\n")
+
+        def view():
+            out("\n" + whole + "\n")
+            answers()
+
+        answers(len(text) if brief else 0)
         if not ui.ask_yes_no(ask, init_dialog.checks_question(enable_integration), out=out,
-                             enter=init_dialog.NOT_NOW):
+                             enter=init_dialog.NOT_NOW, view=view if brief else None):
             out(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
             return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
@@ -1295,7 +1311,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
         else overview_text(found))
     out("")
     warn_on_restart(root, out)
-    proposed = offer_checks(root, ask, out, accept)
+    proposed = offer_checks(root, ask, out, accept, verbose)
     settings = prepare_settings(root, engine, out)
     if proposed:
         settings[SHARED] = "written from the proposal you accepted"

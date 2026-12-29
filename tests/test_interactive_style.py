@@ -82,7 +82,9 @@ class InteractiveStyleTest(unittest.TestCase):
                 self.assertNotIn("\x1b", evidence)
                 args = [str(VERRUN), "init"] + (["--verbose"] if mode == "verbose" else [])
                 question = "Save these build checks?"
-                code, raw = converse(args, repo, env, [(question, "y"), ("Continue to setup now?", "n")], timeout=20)
+                read = [(question, "v")] if mode == "compact" else []  # verbose shows the whole file at once
+                code, raw = converse(args, repo, env, [*read, (question, "y"), ("Continue to setup now?", "n")],
+                                     timeout=20)
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
                 self.assertIn("(Enter = not now)", plain)
                 self.assertIn("(Enter = Yes)", plain)
@@ -96,7 +98,9 @@ class InteractiveStyleTest(unittest.TestCase):
                     self.assertIn("verrun check", plain)
                     self.assertIn("src/calc/__init__.py", plain)
                 saved = (repo / initialize.SHARED).read_text()
-                self.assertIn("\n".join("    " + line for line in saved.splitlines()), plain.split(question)[0])
+                whole = "\n".join("    " + line for line in saved.splitlines())
+                self.assertIn(whole, plain.rsplit(question, 1)[0])
+                self.assertEqual(whole in plain.split(question)[0], mode == "verbose")
                 self.assertNotIn("\x1b", saved)
                 texts.append(saved)
             self.assertEqual(*texts)

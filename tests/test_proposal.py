@@ -438,12 +438,12 @@ class InitTest(Folder):
         self.assertEqual(calls(self.bin, "model"), [])
 
     def test_an_invalid_answer_repeats_the_build_consent_before_setup(self):
-        question = "? Save these build checks? [y/N]:"
+        question = "? Save these build checks? [y/N/v]:"
         code, out = converse([str(VERRUN), "init"], self.repo, {**self.env, "NO_COLOR": "1"},
                              [(question, "maybe"), (question, "yes"), STOP])
         self.assertEqual(code, 1, out)
         self.assertEqual(out.count(question), 2)
-        self.assertIn("↳ Answer y or n (Enter = not now).", out)
+        self.assertIn("↳ Answer y, n or v (Enter = not now).", out)
         self.assertLess(out.index("✓ Init complete"), out.index("Continue to setup now?"))
         self.assertEqual(load_config(self.repo / SHARED)["quality"]["checks"][0]["name"], "UNITTEST")
         self.assertEqual(calls(self.bin), [])

@@ -22,9 +22,12 @@ def checks_question(integration):
     return "Enable integration tests and save these build checks?" if integration else "Save these build checks?"
 
 
-def checks_rows(shared, *, reading_only):
-    """reading_only: the repository already has the settings a no leaves it with."""
-    return rows([
-        ("y", f"Save them in {shared}. No build starts now."),
-        ("n, Enter", "Not now. Your reading-only setup stays as it is." if reading_only else
-         "Not now. Saves a reading-only setup there instead, without build checks.")])
+def checks_rows(shared, *, reading_only, unread=0):
+    """reading_only: the repository already has the settings a no leaves it with.
+    unread: the lines of the proposed file, where the reader has only seen its summary."""
+    choices = [("y", f"Save them in {shared}. No build starts now."),
+               ("n, Enter", "Not now. Your reading-only setup stays as it is." if reading_only else
+                "Not now. Saves a reading-only setup there instead, without build checks.")]
+    if unread:
+        choices.append(("v", f"View the whole file first, {unread} lines."))
+    return rows(choices)
