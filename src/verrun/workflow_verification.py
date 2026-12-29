@@ -357,16 +357,8 @@ class Verification:
                     return records
             else:
                 results = baseline()
-            if self.quality.integration_patterns is not None:
-                require(not any(r.get("environment_failure") for r in results),
-                        "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable",
-                        code="environment_failure")
-            # An early compiler failure needs this same proof before a correction can be offered.
-            require(checkpoints.reusable({"records": results}, "green") and
-                    all(not r.get(k) for r in results for k in ("failures", "errors", "skipped")),
-                    "Cannot establish baseline test inventory: baseline checks did not pass")
             known = quality.inventories
-            require(known, "No baseline test inventory was reported")
+            run_evidence.require_baseline(results, known, integration=self.quality.integration_patterns is not None)
             baseline_cache.store(cache, key, destination, known)
         shutil.move(destination, evidence / "baseline-inventory")
         if integration_failure.needs_compile_baseline(records):
@@ -630,12 +622,9 @@ class Verification:
                     code="missing_evidence")
         if engine:
             self.quality.integration_patterns = set(integration.required.values()) if integration else None
-            self.quality.integration_sources = frozenset()
-            if green and integration and not integration.skip_override and len(checks) == 1:
-                manifest = self.data["baseline"]["manifest"]
-                self.quality.integration_sources = frozenset(
-                    path for path in self.task.get("implementation_files", ()) if edits.get(path)
-                    and sha(edits[path].encode()) != manifest.get(path, {}).get("sha256"))
+            self.quality.integration_sources = run_decisions.compile_sources(
+                self.task.get("implementation_files", ()), edits, self.data["baseline"]["manifest"],
+                green=green, integration=integration, check_count=len(checks))
         runtime_identity = self.quality.runtime_identity(self.root) if engine else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.

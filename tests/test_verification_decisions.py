@@ -5,7 +5,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun.kernel import Blocked
+from verrun.kernel import Blocked, sha
+from verrun.verification.run_decisions import compile_sources
+from verrun.verification.run_evidence import require_baseline
+from verrun.verification_coverage import Coverage
 from verrun.verification.run_decisions import keep_for_review, may_replay, needs_negative_red
 
 
@@ -14,6 +17,31 @@ class VerificationDecisionsTest(unittest.TestCase):
         self.passing = [{"gate": "TEST", "passed": True, "tests": 3}]
         self.checkpoint = {"policy_hash": "current", "records": self.passing}
         self.runtime = [{"python3": ["/bin/python3", 123]}, {}]
+
+    def test_compiler_may_only_name_current_changes_in_the_approved_single_build(self):
+        edits = {"changed": "new", "same": "old", "new": "created", "gone": None, "other": "new"}
+        manifest = {key: {"sha256": sha(b"old")} for key in ("changed", "same", "gone")}
+
+        def sources(green=True, coverage=Coverage(), checks=1):
+            return compile_sources(["changed", "same", "new", "gone"], edits, manifest,
+                                   green=green, integration=coverage, check_count=checks)
+
+        self.assertEqual(sources(), {"changed", "new"})
+        self.assertFalse(sources(green=False))
+        self.assertFalse(sources(checks=2))
+        self.assertFalse(sources(coverage=None))
+        self.assertFalse(sources(coverage=Coverage(skip_override=["it"])))
+
+    def test_only_a_complete_baseline_can_justify_a_correction_or_comparison(self):
+        inventory = {"TEST": {"method": 1}}
+        require_baseline(self.passing, inventory, integration=True)
+        with self.assertRaisesRegex(Blocked, "No baseline"):
+            require_baseline(self.passing, {}, integration=True)
+        for key in ("errors", "skipped", "failures", "environment_failure"):
+            with self.subTest(key=key), self.assertRaises(Blocked) as caught:
+                require_baseline([dict(self.passing[0], **{key: 1})], inventory, integration=True)
+            if key == "environment_failure":
+                self.assertEqual(caught.exception.code, key)
 
     def test_replay_requires_a_current_policy_and_reusable_records(self):
         for checkpoint, policy in ((None, "current"), (self.checkpoint, "old"),
