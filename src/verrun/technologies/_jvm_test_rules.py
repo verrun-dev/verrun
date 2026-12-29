@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import re
 
 from verrun.proposal_common import CUT, array
-from verrun.technologies._jvm_methods import NON_CODE
+from verrun.technologies._jvm_methods import NON_CODE, declarations
 
 MAX_SOURCES = 64
 ROOT = re.compile(r"(?:(?P<module>[^/]+(?:/[^/]+)*)/)?src/test/(?:java|kotlin)/")
@@ -110,7 +110,6 @@ def class_rules(tests, inventory, read, check, units):
 
 def transferred_methods(path, text):
     """Index intact, unambiguous test declarations by their source owner and method."""
-    from ._jvm_methods import declarations
 
     code = NON_CODE.sub(" ", text)
     package = PACKAGE.search(code)
