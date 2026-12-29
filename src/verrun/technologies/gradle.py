@@ -3,8 +3,8 @@ from pathlib import Path
 import re
 
 from verrun.proposal_common import CUT, TOO_LONG, starter_documents
-from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_IT, GRADLE_REPORTS, GRADLE_SETTINGS,
-                                         blanked, gradle_modules, gradle_signals, without_comments)
+from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS,
+                                         blanked, gradle_layout, gradle_modules, gradle_reports, without_comments)
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
@@ -122,16 +122,18 @@ def recognise(root, names, read, project, tracked):
     if cut:
         return TOO_LONG.format(name=cut)
     texts = "\n".join(without_comments(text) for text in read_whole.values())
-    integration, containers = gradle_signals([script, *read_whole.values()], known)
-    if integration:
-        return "Gradle integrationTest needs manual configuration for the task and for separate unit and integration reports"
     if re.search(r"multiplatform", texts, re.I) or any(re.search(r"(^|/)src/common(Main|Test)/", n) for n in names):
         return "it is a Kotlin Multiplatform project, which has other test tasks and source folders"
     if re.search(r"com\.android\b|^[ \t]*android\s*\{", texts, re.M) or any(
             name.endswith("AndroidManifest.xml") for name in names):
         return "it is an Android project, which has other test tasks and source folders"
     bases = [module + "/" for module in modules] or [""]
-    tests, extensions, _ = sources = jvm_sources(names, tracked, modules)
+    tests, extensions, tested = sources = jvm_sources(names, tracked, modules)
+    try:
+        tasks, containers = gradle_layout(modules, script, read_whole, known)
+        reports = gradle_reports(tested if modules else [""], tasks) if tasks else None
+    except ValueError as error:
+        return str(error)
     folders = [*GRADLE_FOLDERS, *([".kotlin"] if ".kt" in extensions else [])]
     prefixes = ["src/"] if installed else [
         "gradle/", *(["buildSrc/"] if any(name.startswith("buildSrc/") for name in names) else []),
@@ -148,7 +150,7 @@ def recognise(root, names, read, project, tracked):
     versions = sorted({int(number) for number in
                        re.findall(r"\b(?:jvmToolchain|JavaLanguageVersion\.of)\(\s*(\d+)\s*\)", blanked(texts))})
     version = versions[0] if len(versions) == 1 and versions[0] >= GRADLE_RUNS_ON else None
-    runner = ["gradle" if installed else "./gradlew", "--no-daemon", "--console=plain"]
+    runner = ["gradle" if installed else "./gradlew", "--no-daemon", "--console=plain", "--no-build-cache"]
     declared = ("several Java toolchains" if len(versions) > 1 else f"a Java {versions[0]} toolchain" if versions
                 else "no Java toolchain written as a number")
     build = ("The Verrun starter uses the installed gradle command and JDK 17" if installed else
@@ -162,11 +164,14 @@ def recognise(root, names, read, project, tracked):
                 ("the test dependencies" if installed else "Gradle and the dependencies again"),
                 "the checks run in a copy that holds the files of [workspace] only: a file the build reads from "
                 "another place, such as config/, must be added there"]
+    additional = [f":{module}:{task}" if module else task for module, task in tasks]
+    if additional:
+        evidence.append("Gradle runs " + ", ".join(additional) + " explicitly and verifies separate test reports")
     return propose(JvmProject(
         tool="Gradle", root=root, name=project, names=names, inventory=known, read=source, modules=modules,
         sources=sources, build_files=(*settings, *builds, "gradle.properties", "gradlew"),
         build_directories=folders, cache_env="GRADLE_USER_HOME",
         red=[*runner, ":{module}:test" if modules else "test", "--tests", "{suite}"],
-        verify=[*runner, "clean", "build"], report=GRADLE_REPORTS, java=version,
+        verify=[*runner, "clean", "build", *additional], report=GRADLE_REPORTS, reports=reports, java=version,
         prefixes=tuple(dict.fromkeys(prefixes)), summary=build, evidence=evidence,
         closing_evidence=["The Gradle build declares a Testcontainers dependency"] if containers else ()), JVM_RULES)

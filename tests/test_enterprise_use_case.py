@@ -356,6 +356,15 @@ paths = ["{CONTRACT}"]
         self.assertIn(NEW_OPERATION, flow.data["edits"][CONTRACT])
         self.assertEqual((self.root / CONTRACT).read_text(), OPENAPI)
 
+    def test_unregistered_migration_stops_before_scope_confirmation_or_planning(self):
+        self.track({**FIXTURES, "pom.xml": POM})
+        flow = self.workflow(self.configure(), [NEXT], risk="deep")
+        flow.data["stage"] = "REFINED"
+        with patch.object(flow, "invoke", side_effect=AssertionError("unexpected planner")):
+            with self.assertRaisesRegex(Blocked, "CONFIGURATION_REQUIRED.*Flyway"):
+                flow.approve("baseline", lambda *args: self.fail("unexpected confirmation"))
+        self.assertNotIn("baseline", flow.data["approvals"])
+
     def test_migration_setup_is_checked_before_either_writer(self):
         self.track({**FIXTURES, "pom.xml": POM})
         flow = self.workflow(self.configure(migrations="flyway", configure_it=False), [NEXT])

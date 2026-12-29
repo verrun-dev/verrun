@@ -1,4 +1,4 @@
-"""Suggest module-local Liquibase layouts from literal Spring settings only."""
+"""Suggest module-local Liquibase masters and conventional Spring Flyway locations."""
 from collections import defaultdict
 import json
 import re
@@ -9,14 +9,17 @@ from verrun.proposal_common import CUT
 RESOURCE = re.compile(r"(?:[^/]+/)?src/main/resources/")
 CONFIG = re.compile(r"(?:config/)?application(?:-[^/]+)?\.(?:properties|ya?ml)")
 MASTER = re.compile(r"classpath:/?(db/changelog/[A-Za-z0-9][A-Za-z0-9_.-]*\.xml)")
+# Proposal helpers cannot import engine modules. Keep this subset of migration_conventions.VERSIONED
+# limited to a single conventional folder. The engine still validates each version and the SQL.
+FLYWAY = re.compile(r"db/migration/V[0-9]+(?:[._][0-9]+)*__[^/]+\.sql")
 MAX_MODULES = 8
 
 
-def declared_master(name, text):
+def spring_location(name, text, tool):
     """Accept flat properties or plain two-space mappings. Leave dynamic settings to the owner."""
     properties = name.endswith(".properties")
     seen, parents = set(), []
-    target = None
+    target = "db/migration" if tool == "flyway" else None
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -39,15 +42,20 @@ def declared_master(name, text):
         if normalized in seen or normalized.startswith(("spring.config", "spring.profiles")):
             return None
         seen.add(normalized)
-        if normalized.startswith("spring.liquibase.") and key != "spring.liquibase.change-log":
-            return None
         if not properties and not value:
+            if normalized.startswith(f"spring.{tool}."):
+                return None
             parents.append(field[1])
             continue
-        if normalized == "spring.liquibase.changelog":
+        if tool == "liquibase" and normalized.startswith("spring.liquibase."):
             if key != "spring.liquibase.change-log" or not (match := MASTER.fullmatch(value.strip())):
                 return None
             target = match[1]
+        elif tool == "flyway" and normalized.startswith("spring.flyway"):
+            if key == "spring.flyway.enabled" and value.strip().lower() == "true":
+                continue
+            if key != "spring.flyway.locations" or not re.fullmatch(r"classpath:/?db/migration", value.strip()):
+                return None
         elif not properties and value.startswith(("&", "*", "{", "|", ">")):
             return None
     return target
@@ -56,7 +64,7 @@ def declared_master(name, text):
 def proposal(bases, inventory, names, read):
     """Bound the number of resource reads independently of repository size."""
     roots = {base + "src/main/resources/" for base in bases}
-    configs, candidates = defaultdict(list), set()
+    configs, liquibase, flyway = defaultdict(list), set(), defaultdict(list)
     for name in inventory:
         path = RESOURCE.match(name)
         if not path or (root := path[0]) not in roots:
@@ -65,7 +73,10 @@ def proposal(bases, inventory, names, read):
         if CONFIG.fullmatch(relative):
             configs[root].append(relative)
         elif relative.startswith("db/changelog/") and relative.endswith(".xml"):
-            candidates.add(root)
+            liquibase.add(root)
+        elif relative.startswith("db/migration/"):
+            flyway[root].append(relative)
+    candidates = liquibase | flyway.keys()
     if not candidates:
         return [], []
     allowed = set(names).intersection(inventory)
@@ -79,12 +90,25 @@ def proposal(bases, inventory, names, read):
 
     lines, notes = [], []
     for root in sorted(candidates)[:MAX_MODULES]:
-        if len(configs[root]) != 1:
+        config, settings = "", ""
+        if configs[root]:
+            config = configs[root][0]
+            if len(configs[root]) != 1 or config not in {"application.properties", "application.yml",
+                                                         "application.yaml"}:
+                continue
+            settings = whole(root + config)
+            if settings is None:
+                continue
+        if (root in flyway and all(root + path in allowed and FLYWAY.fullmatch(path) for path in flyway[root])
+                and spring_location(config, settings, "flyway")):
+            lines.extend(['[[quality.migrations]]', 'tool = "flyway"',
+                          f'locations = [{json.dumps(root + "db/migration")}]', ""])
+            notes.append(f"Versioned SQL in {root}db/migration. Confirm the Flyway location "
+                         "and the integration reports that exercise it")
+            del flyway[root]
+        if root not in liquibase:
             continue
-        config, = configs[root]
-        if config not in {"application.properties", "application.yml", "application.yaml"}:
-            continue
-        master = declared_master(config, whole(root + config) or "")
+        master = spring_location(config, settings, "liquibase")
         if not master or not (xml := whole(root + master)) or "<!DOCTYPE" in xml or "<!ENTITY" in xml:
             continue
         try:
@@ -98,6 +122,9 @@ def proposal(bases, inventory, names, read):
                       f'master = {json.dumps(root + master)}', ""])
         notes.append(f"{root}{config} names {root}{master}. Confirm the Liquibase location "
                      "and the integration reports that exercise it")
-    if len(notes) < len(candidates):
+        liquibase.remove(root)
+    if flyway:
+        notes.append("Review unconfirmed db/migration locations manually before changing Flyway migrations")
+    if liquibase:
         notes.append("Review unconfirmed db/changelog locations manually before changing migrations")
     return lines, notes

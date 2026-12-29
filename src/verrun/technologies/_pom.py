@@ -12,7 +12,7 @@ class Project:
     modules: tuple[str, ...]
     version: int | None = None
     property_name: str | None = None
-    failsafe: bool = False
+    failsafe: str | None = None  # bound, possible-inheritance, unbound, or absent
     skip_its: str | None = None
     testcontainers: bool = False
     coordinates: tuple[str, ...] = ()
@@ -45,7 +45,7 @@ def failsafe_settings(root, skip_property, inherited_management):
                 or (active and profile.find("properties/skipITs") is not None)):
             raise ValueError(problem + " because Maven profiles may change them")
     if not active:
-        return False, None
+        return None, None
     if inherited_management:
         raise ValueError(problem + " because the reactor parent declares Failsafe in pluginManagement")
     if len(active) > 1 or len(managed) > 1:
@@ -81,14 +81,17 @@ def failsafe_settings(root, skip_property, inherited_management):
             elif value.lower() != "false":
                 raise ValueError(problem + " because skipITs is computed")
     if not bound:
-        return False, None
+        # A parent (notably spring-boot-starter-parent) may supply both goals. Its effective
+        # bindings and output path cannot be proved from a local declaration alone.
+        state = "possible-inheritance" if root.find("parent") is not None else "unbound"
+        return (state if not executions else None), None
     if bound != {"integration-test", "verify"}:
         raise ValueError(problem + " because both integration-test and verify must be bound")
     report_plugins = [plugin, managed_plugin, *plugins(root, path, SUREFIRE_PLUGIN),
                       *plugins(root, management, SUREFIRE_PLUGIN)]
     if any(item.find(".//configuration/reportsDirectory") is not None for item in report_plugins):
         raise ValueError(problem + " because a report directory is customised")
-    return True, "literal" if "literal" in skips else "property" if skips else None
+    return "bound", "literal" if "literal" in skips else "property" if skips else None
 
 
 class _ProjectTree(ET.TreeBuilder):
@@ -180,7 +183,7 @@ def module_tests(names, base, directory):
 
 def maven_reports(projects, names):
     """An enterprise check needs separate reports, including each reactor module that has unit tests."""
-    integration = [base for base, project in projects.items() if project.failsafe]
+    integration = [base for base, project in projects.items() if project.failsafe == "bound"]
     bases = list(projects)[1:] or [""]
     for base in bases:
         nested = base and any("/src/it/" in path or "/src/test/" in path
@@ -201,13 +204,22 @@ def maven_reports(projects, names):
             **{base.replace("/", "-") + "integration": base + FAILSAFE for base in integration}}
 
 
+def failsafe_caution(projects):
+    if any(project.failsafe in {"possible-inheritance", "unbound"} for project in projects.values()):
+        return ("Maven Failsafe is declared without local executions. Check inherited bindings and "
+                "register the integration reports if the build runs integration tests")
+    return None
+
+
 def describe_coverage(names, read, found):
     if "pom.xml" in names:
         projects = maven_layout(names, read)
         found.signals.append("Maven Surefire")
         if any(project.testcontainers for project in projects.values()):
             found.signals.append("Testcontainers dependency")
-        if any(project.failsafe for project in projects.values()):
+        if caution := failsafe_caution(projects):
+            found.signals.append(caution)
+        if any(project.failsafe in {"bound", "possible-inheritance"} for project in projects.values()):
             found.signals.append("Maven Failsafe")
         if any(project.skip_its == "literal" for project in projects.values()):
             found.problem = SKIP_LITERAL

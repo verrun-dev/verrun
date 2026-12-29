@@ -122,6 +122,37 @@ class JvmProposalsTest(unittest.TestCase):
         self.assertLessEqual(len(self.reads), 65)
         self.assertFalse(layout.get("test_classes"))
 
+    def test_flyway_default_location_is_per_module_and_requires_separate_integration_evidence(self):
+        base = "orders/src/main/resources/"
+        layout = self.propose({"pom.xml": POM, "orders/pom.xml": "<project/>", "payments/pom.xml": "<project/>",
+                               "orders/src/test/java/demo/RateTest.java": JAVA,
+                               base + "application.yml": "spring:\n  datasource:\n    url: ${DB_URL:jdbc:h2:mem:x}\n",
+                               base + "db/migration/V1__init.sql": "SELECT 1;",
+                               base + "db/migration/V2_1__rate.sql": "SELECT 2;",
+                               "payments/src/main/resources/sql/V1__init.sql": "SELECT 1;"}, worker=True)
+        self.assertEqual(layout.get("migrations"), [dict(tool="flyway", locations=[base + "db/migration"])])
+        self.assertFalse(layout.get("integration_reports"))
+
+    def test_gradle_flyway_default_or_literal_location(self):
+        folder = "src/main/resources/db/migration"
+        files = {**WRAPPER, "src/test/java/demo/RateTest.java": JAVA, folder + "/V1__init.sql": "SELECT 1;"}
+        for extra in ({}, {SETTINGS: "spring.flyway.locations=classpath:db/migration\n"}):
+            with self.subTest(extra=extra):
+                layout = self.propose({**files, **extra}, worker=True)
+                self.assertEqual(layout.get("migrations"), [dict(tool="flyway", locations=[folder])])
+
+    def test_flyway_never_guesses_for_ambiguous_locations_or_unsupported_history(self):
+        folder = "src/main/resources/db/migration/"
+        script = folder + "V1__init.sql"
+        files = {"pom.xml": "<project/>", "src/test/java/demo/RateTest.java": JAVA, script: "SELECT 1;"}
+        for extra in ({SETTINGS: "spring.flyway.locations=classpath:db/other"},
+                      {SETTINGS: "spring.flyway.enabled=false"},
+                      {"src/main/resources/application-dev.yml": "name: dev"},
+                      {folder + "R__rebuild.sql": "SELECT 2;"}, {folder + "invalid.sql": "SELECT 2;"}):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.propose({**files, **extra}).get("migrations"))
+        self.assertFalse(self.propose(files, excluded=[script]).get("migrations"))
+
     def test_reactor_uses_the_declared_master_in_the_same_module(self):
         base = "payments/src/main/resources/"
         config = ("spring:\n  application:\n    name: demo\n  liquibase:\n"

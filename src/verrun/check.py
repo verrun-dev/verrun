@@ -189,8 +189,7 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
             require(source_identity(root, cfg) == base, "Source changed during copying")
             copied = {name for name, info in base["manifest"].items() if info["kind"] != "M"}
             coverage = verification_coverage.repository(work, copied)
-            integration = verification_coverage.integration_requirements(
-                coverage, options, migration=bool(options.get("migrations")), detect_containers=False)
+            integration = verification_coverage.integration_requirements(coverage, options)
             setup_problem = coverage.setup_problem(options["checks"])
             quality = TreeQuality(cfg, cache, names, read_manifest(work, names)[1],
                                   subrun=quality.subrun() if quality is not None else None)
@@ -293,6 +292,9 @@ def check_lines(item, *, badges=False):
     if not item["groups"]:
         lines.append("    no test report asked for: the exit code decides")
     width = max((len(group["label"]) for group in item["groups"]), default=0)
+    for failed in item["failures"][:SHOWN]:
+        lines.append(f"    failed: {failed.get('suite') or ''} · {failed['test']} ({failed.get('type') or failed['kind']})"
+                     + (f": {failed['message']}" if failed.get("message") else ""))
     for found in item["groups"]:
         counted = (f"{found['tests']} test{'' if found['tests'] == 1 else 's'} · "
                    f"{found['failures'] + found['errors']} failed · {found['skipped']} skipped"
@@ -302,15 +304,15 @@ def check_lines(item, *, badges=False):
                      + (f" ({counted})" if found["problem"] and found["files"] else ""))
         if found["suites"]:
             lines.append(ui.muted(ui.wrap(f"suites: {listed(found['suites'])}", indent=" " * (width + 6))))
-    for failed in item["failures"][:SHOWN]:
-        lines.append(f"    failed: {failed.get('suite') or ''} · {failed['test']} ({failed.get('type') or failed['kind']})"
-                     + (f": {failed['message']}" if failed.get("message") else ""))
     return lines
 
 
 def text(found):
     lines = [""]
-    if coverage := found.get("verification_coverage"):
+    coverage = found.get("verification_coverage")
+    failure_first = (coverage and coverage["status"] == "MISSING_EVIDENCE"
+                     and any(item.get("failures") for item in found["checks"]))
+    if coverage and not failure_first:
         lines += [verification_coverage.text(coverage), ""]
     lines += [ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
              f"  {found['source_files']} files copied" if not found["source_problem"] else
@@ -319,6 +321,8 @@ def text(found):
         return "\n".join([*lines, "", "Move the file or change build_directories, then run",
                           ui.command(f"{cli()} check"), ui.footer("error", "Check failed", "no check was run", rule=True)])
     lines += ["", ui.heading("Checks"), *(line for item in found["checks"] for line in check_lines(item, badges=True))]
+    if failure_first:
+        lines += ["", verification_coverage.text({**coverage, "problem": None})]
     if found["stopped"]:
         lines.append(f"  stopped: {found['stopped']}")
     lines += ["", ui.heading("Files"),

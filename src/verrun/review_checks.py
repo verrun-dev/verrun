@@ -5,6 +5,7 @@ for the repository as it is now, compares it with .verrun/verrun.toml value by v
 a yes: each differing value is replaced in the text of the file, and every other line stays byte for byte. No command
 of the project is run, no model is called, and nothing outside the tables below is touched.
 """
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -342,7 +343,6 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 
 
 def _review(root, engine, ask, as_json, out):
-    from .technologies._jvm_coverage import removes_integration_reports
     from .technologies._jvm_workspace import options_removal_warning, options_warning
 
     path = root / SHARED
@@ -366,9 +366,12 @@ def _review(root, engine, ask, as_json, out):
         message = f"{SHARED} could not be read: {error}"
         out(json.dumps({"error": message}) if as_json else message)
         return 1
-    accepted_checks = accepted.get("quality", {}).get("checks", [])
-    problem = coverage.setup_problem(accepted_checks)
-    result = coverage.describe("MANUAL CONFIGURATION" if problem else "UNVERIFIED", problem)
+    accepted_quality = {"checks": [], **accepted.get("quality", {})}
+    accepted_checks = accepted_quality["checks"]
+    accepted_coverage = deepcopy(coverage)
+    verification_coverage.integration_requirements(accepted_coverage, accepted_quality)
+    problem = accepted_coverage.setup_problem(accepted_checks)
+    result = accepted_coverage.describe("MANUAL CONFIGURATION" if problem else "UNVERIFIED", problem)
     if not as_json:
         out(verification_coverage.text(result))
     today = today_of(root, accepted, ask=ask, as_json=as_json, out=out)
@@ -399,8 +402,11 @@ def _review(root, engine, ask, as_json, out):
         return 0
     todays = tomllib.loads(today["text"])
     proposed_checks = todays["quality"]["checks"]
+    verification_coverage.integration_requirements(coverage, {**accepted_quality, **todays["quality"]})
     downgrade = coverage.setup_problem(proposed_checks)
-    if removes_integration_reports(accepted_checks, proposed_checks):
+    proposed_reports = {c["name"]: set(c.get("reports", {}).values()) for c in proposed_checks}
+    if any(verification_coverage.INTEGRATION_PATTERN.search(pattern) and pattern not in proposed_reports[c["name"]]
+           for c in accepted_checks if c["name"] in proposed_reports for pattern in c.get("reports", {}).values()):
         downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
     if not downgrade and reclassifies_tests(root, accepted, todays):
         downgrade = "Today's proposal could reclassify accepted tests as production code"

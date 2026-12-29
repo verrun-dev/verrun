@@ -44,6 +44,11 @@ class RequiredClass(NamedTuple):
         return self.group, self.module, self.owner
 
 
+class PossibleReport(RequiredClass):
+    """An unconventional class can run in any one of its own module's report groups."""
+    __slots__ = ()
+
+
 def green_test_scope(task):
     """A GREEN-only change can need test discovery evidence regardless of its task label."""
     return task.get("verification") == "green" and task.get("kind") != "docs" and bool(task.get("test_files"))
@@ -129,11 +134,15 @@ def verify(evidence, required, edits, *, options, sources):
         proof = json.loads(path.read_bytes()) if path.is_file() else {}
     except (OSError, ValueError, RecursionError):
         proof = {}
-    missing = []
-    for item in sorted(required):
+
+    def observed(item):
         digest = proof.get(json_sha(item)) if isinstance(proof, dict) else None
-        if item.path not in edits or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
-            missing.append(f"{item.path} ({item.group})")
+        return item.path in edits and isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)
+
+    verified = {item for item in required if observed(item)}
+    found = {(item.path, item.module, item.owner) for item in verified}
+    missing = [f"{item.path} ({item.group})" for item in sorted(set(required) - verified)
+               if not isinstance(item, PossibleReport) or (item.path, item.module, item.owner) not in found]
     if missing:
         raise MissingTestMethod("MISSING_EVIDENCE: no new test method confirmed for " + ", ".join(missing)
                                 + ". Check class discovery, package, module and the configured report group.")
@@ -148,7 +157,7 @@ def verify(evidence, required, edits, *, options, sources):
                 for label, pattern in check.get("reports", {}).items()}
     hashes = saved_hashes(proof, "methods-v1")
     spellings = saved_hashes(proof, "spellings-v1")
-    for item in sorted(required):
+    for item in sorted(verified):
         if item.path not in sources or item.group not in patterns:
             continue
         before, after = sources[item.path]

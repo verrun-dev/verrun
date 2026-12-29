@@ -508,7 +508,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return value
 
     def approve(self, *args, **kwargs):
-        if (args[0] if args else kwargs.get("kind")) == "final" and self.data.get("verified_candidate"):
+        kind = args[0] if args else kwargs.get("kind")
+        if kind == "baseline" and self.data["stage"] == "REFINED" and not self.data.get("stale"):
+            # Before confirmation (including --auto). Keep the writer guard for resumed or expanded scopes.
+            self.check_migration_setup()
+        if kind == "final" and self.data.get("verified_candidate"):
             edits = self.data["edits"]
             migration = self.migration_gate(edits)
             if self.integration_coverage(edits, migration=migration) or self.required_test_classes():

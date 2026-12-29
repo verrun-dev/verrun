@@ -782,6 +782,72 @@ class PriceTest {
         self.extra["second"] = [(OWNER, "correctPrice"), ("demo.SecuritySpec", "checksRole")]
         self.run_green(2)
 
+    def test_nonstandard_file_needs_its_own_class_in_one_report_of_the_right_module(self):
+        path = "payments/src/test/kotlin/demo/ReturnPostgresCheck.kt"
+        helper = "payments/src/test/kotlin/demo/ReturnTestSupport.kt"
+        self.options["checks"][0]["reports"]["integration"] = "payments/target/failsafe-reports/TEST-*.xml"
+        self.files({FIRST: source("PriceTest"), helper: "class ReturnTestSupport { /* @Test */ }",
+                    path: "package demo\nclass ReturnPostgresCheck { @Test fun singleRefund() {} }"})
+        reported = ("demo.ReturnPostgresCheck", "singleRefund")
+        self.extra["first"] = [reported]
+        self.extra["integration"] = [("demo.OrderPostgresIT", "saved")]
+        self.reject("ReturnPostgresCheck.kt")
+        self.extra["integration"].append((reported[0], "other"))
+        self.reject("singleRefund")
+        self.extra["integration"].append(reported)
+        passed = self.run_green(2)
+        self.assertEqual(self.run_green(2), passed)
+        self.assertNotIn(helper, {c.path for c in self.flow.required_test_classes()})
+
+    def test_secondary_red_file_without_a_conventional_name_still_needs_a_report(self):
+        path = FIRST.replace("PriceTest", "RefundChecks")
+        self.files({FIRST: source("PriceTest"), path: source("RefundChecks")})
+        self.flow.task.update(verification="red", red_suite=OWNER)
+        self.reject("RefundChecks.java")
+
+    def test_matching_integration_source_set_does_not_require_a_second_test_task(self):
+        path = "payments/src/integrationTest/java/demo/RefundIT.java"
+        reports = self.options["checks"][0]["reports"]
+        reports["custom"] = "payments/build/test-results/intTest/TEST-*.xml"
+        reports["integration"] = "payments/build/test-results/integrationTest/TEST-*.xml"
+        self.options["integration_reports"] = [reports["custom"], reports["integration"]]
+        self.extra["custom"] = []
+        self.extra["integration"] = [("demo.RefundIT", "correctPrice")]
+        self.files({FIRST: source("PriceTest"), path: source("RefundIT")})
+        self.run_green(1)
+
+    def test_nonstandard_java_file_may_be_executed_as_a_unit_test(self):
+        path = FIRST.replace("PriceTest", "RefundChecks")
+        self.files({FIRST: source("PriceTest"), path: source("RefundChecks")})
+        self.reject("RefundChecks.java")
+        self.extra["second"].append(("demo.RefundChecks", "correctPrice"))
+        self.run_green(2)
+
+    def test_each_top_level_test_even_in_a_file_with_an_explicit_rule_requires_proof(self):
+        path = "payments/src/test/kotlin/demo/PriceTest.kt"
+        self.options["test_classes"] = [dict(root="payments/src/test/kotlin", module="payments",
+                                             suffixes=["Test.kt"], check="CHECK", report="second")]
+        self.files({path: "package demo\nclass PriceTest { @Test fun correctPrice() {} }\n"
+                          "class TaxCheck { @Test fun tax() {} }"})
+        self.reject("PriceTest.kt")
+        self.extra["second"].append(("demo.TaxCheck", "tax"))
+        self.run_green(2)
+
+    def test_custom_gradle_source_set_needs_its_own_module_and_matching_task_report(self):
+        path = "orders/src/intTest/java/demo/ReservationFlowIT.java"
+        reports = self.options["checks"][0]["reports"]
+        reports["other"] = "payments/build/test-results/intTest/TEST-*.xml"
+        self.files({FIRST: source("PriceTest"), path: source("ReservationFlowIT")})
+        method = ("demo.ReservationFlowIT", "correctPrice")
+        self.extra["other"] = [method]
+        self.reject("ReservationFlowIT.java")
+        reports["orders-int"] = "orders/build/test-results/intTest/TEST-*.xml"
+        self.extra["orders-int"] = []
+        self.extra["first"] = [method]
+        self.reject("ReservationFlowIT.java")
+        self.extra["orders-int"] = [method]
+        self.run_green(2)
+
     def test_integration_test_suffix_in_src_test_still_uses_the_surefire_report(self):
         path = "payments/src/test/java/demo/CustomerIntegrationTest.java"
         self.files({path: source("CustomerIntegrationTest")})

@@ -3,8 +3,6 @@ import re
 
 GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
 GRADLE_BUILDS = ("build.gradle.kts", "build.gradle")
-GRADLE_IT = "build/test-results/integrationTest/TEST-*.xml"
-GRADLE_REPORTS = "build/test-results/test/TEST-*.xml"
 QUOTED = r"""(?:"[^"$\\\n]+"|'[^'$\\\n]+')"""
 STRING = r""""[^"\n]*"|'[^'\n]*'"""
 PROJECT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"  # a folder at the top that can also name a group of reports
@@ -15,13 +13,70 @@ def without_comments(text):
     return re.sub(rf"({STRING})|//[^\n]*|/\*.*?\*/", lambda found: found.group(1) or "", text, flags=re.S)
 
 
+# Literal Test task declarations in the Kotlin and Groovy DSLs. Do not infer a task
+# from the name of a directory alone (the conventional integrationTest is the exception).
+_TEST_TYPE = r"(?:org\.gradle\.api\.tasks\.testing\.Test|Test|JvmTestSuite)\b"
+_NAME = rf"""["']({PROJECT_NAME})["']"""
+_TASKS = tuple(re.compile(pattern) for pattern in (
+    rf"\b(?:register|create|named)\s*<\s*{_TEST_TYPE}\s*>\s*\(\s*{_NAME}\s*[,)]",
+    rf"\b(?:register|create|named|task)\s*\(\s*(?:name\s*:\s*)?{_NAME}\s*,\s*(?:type\s*:\s*)?{_TEST_TYPE}",
+    rf"\btask\s+({PROJECT_NAME})\s*\(\s*type\s*:\s*{_TEST_TYPE}",
+    rf"\bval\s+({PROJECT_NAME})\s+by\s+(?:tasks\.)?(?:registering|creating)\s*[<(]\s*{_TEST_TYPE}",
+    rf"\b({PROJECT_NAME})\s*\(\s*JvmTestSuite\s*\)\s*\{{",
+))
+_NAMED_IT = re.compile(r"""\b(?:register|create|named|task)\s*\(?\s*["']integrationTest["']""")
+
+
+def gradle_tasks(script):
+    """Non-unit Test tasks. A quoted example of a declaration is not a declaration."""
+    text = without_comments(script)
+    bare = blanked(text)
+    tasks = {m[1] for pattern in _TASKS for m in pattern.finditer(text) if bare[m.start()] != " "}
+    if re.search(r"\bintegrationTest\b", bare) or any(bare[m.start()] != " " for m in _NAMED_IT.finditer(text)):
+        tasks.add("integrationTest")
+    return tasks - {"test"}
+
+
 def gradle_signals(scripts, names):
-    text = "\n".join(without_comments(script) for script in scripts)
-    named_task = r"""\b(?:register|create|named|task)\s*(?:<[^<>\n]+>\s*)?\(?\s*["']integrationTest["']"""
-    integration = bool(re.search(r"\bintegrationTest\b", blanked(text)) or
-                       re.search(named_task, text) or
-                       any(re.search(r"(?:^|/)src/integrationTest/", name) for name in names))
-    return integration, bool(re.search(r"\borg\.testcontainers\b", text))
+    text = "\n".join(scripts)
+    integration = bool(gradle_tasks(text) or any(re.search(r"(?:^|/)src/integrationTest/", n) for n in names))
+    return integration, bool(re.search(r"\borg\.testcontainers\b", without_comments(text)))
+
+
+def gradle_layout(modules, settings, scripts, names):
+    """Resolve extra Test tasks to their owning projects for both proposal and verification."""
+    integration, containers = gradle_signals([settings, *scripts.values()], names)
+    tasks = []
+    for module in ["", *modules]:
+        base = module + "/" if module else ""
+        extra = gradle_tasks("\n".join(scripts.get(base + name, "") for name in GRADLE_BUILDS))
+        if any(name.startswith(base + "src/integrationTest/") for name in names):
+            extra.add("integrationTest")
+        if extra and modules and not module:
+            raise ValueError("Gradle test tasks at the root need manual report configuration for their projects")
+        tasks.extend((module, task) for task in sorted(extra))
+    if integration and not tasks:
+        raise ValueError("Gradle integration tests need manual report configuration for their projects")
+    return tasks, containers
+
+
+def gradle_task_report(task):
+    return f"build/test-results/{task}/TEST-*.xml"
+
+
+GRADLE_REPORTS = gradle_task_report("test")
+GRADLE_IT = gradle_task_report("integrationTest")
+
+
+def gradle_reports(units, tasks):
+    reports = {}
+    for module, task in [(unit, "test") for unit in units] + tasks:
+        name = {"test": "unit", "integrationTest": "integration"}.get(task, "integration-" + task)
+        label = f"{module}-{name}" if module else name
+        if label in reports:
+            raise ValueError(f"Gradle report label {label} is ambiguous. Configure separate test groups.")
+        reports[label] = (module + "/" if module else "") + gradle_task_report(task)
+    return reports
 
 
 def blanked(text):
@@ -101,18 +156,11 @@ def describe_coverage(names, read, found, *, descriptor, module_tests):
         if "gradle/libs.versions.toml" in names:
             scripts.append("gradle/libs.versions.toml")
         texts = {name: descriptor(read, name) for name in scripts}
-        integration, containers = gradle_signals([settings_text, *texts.values()], names)
+        tasks, containers = gradle_layout(modules, settings_text, texts, names)
         if containers and "Testcontainers dependency" not in found.signals:
             found.signals.append("Testcontainers dependency")
-        if integration:
-            found.signals.append("Gradle integrationTest")
-            bases = ["", *(module + "/" for module in modules)]
-            it_bases = [base for base in bases if module_tests(names, base, "src/integrationTest/")
-                        or gradle_signals([texts.get(base + name, "") for name in GRADLE_BUILDS], ())[0]]
-            if not it_bases or (modules and "" in it_bases):
-                raise ValueError("Gradle integrationTest needs manual report configuration for its projects")
-            unit_bases = [base for base in bases if module_tests(names, base, "src/test/")] or it_bases
-            found.required.update({base.replace("/", "-") + "gradle-unit": base + GRADLE_REPORTS
-                                   for base in unit_bases})
-            found.required.update({base.replace("/", "-") + "gradle-integration": base + GRADLE_IT
-                                   for base in it_bases})
+        for task in sorted({task for _, task in tasks}):
+            found.signals.append(f"Gradle {task}")
+        if tasks or modules:
+            units = [module for module in modules if module_tests(names, module + "/", "src/test/")]
+            found.required.update(gradle_reports(units if modules else [""], tasks))

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import initialize
+from verrun import initialize, verification_coverage
 from verrun import main as app
 
 HEADING = "VERRUN · Repository verification"
@@ -152,6 +152,76 @@ documentation_directories = []
         self.assertEqual(code, 0, out + err)
         self.assertEqual(json.loads(out)["verification_coverage"]["status"], "UNVERIFIED")
 
+    def test_only_surefire_with_containers_needs_the_same_registration_before_green(self):
+        self.put("pom.xml", "<project><dependencies><dependency><groupId>org.testcontainers</groupId>"
+                 "<artifactId>postgresql</artifactId></dependency></dependencies></project>")
+        self.settings({"unit": UNIT}, {UNIT: REPORT})
+        path = self.root / ".verrun/verrun.toml"
+        for registered in (False, True):
+            if registered:
+                path.write_text(path.read_text().replace("[quality]", f'[quality]\nintegration_reports = ["{UNIT}"]'))
+            options = tomllib.loads(path.read_text())["quality"]
+            coverage = verification_coverage.task_coverage(
+                self.root, options, {"pom.xml": {"kind": "F"}}, {}, {"production_changed": True})
+            problem = coverage.setup_problem(options["checks"])
+            self.assertEqual(bool(problem), not registered)
+            code, out, err = self.cli("check", "--json")
+            self.assertEqual(code, int(not registered), out + err)
+            result = json.loads(out)
+            self.assertEqual(result["verification_coverage"]["status"],
+                             "VERIFIED" if registered else "CONFIGURATION_REQUIRED")
+            if not registered:
+                self.assertEqual(result["checks"], [])
+            code, out, err = self.cli("init", "--review-checks", "--json")
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(json.loads(out)["verification_coverage"]["problem"], problem)
+
+    def test_first_assertion_is_visible_before_missing_integration_evidence(self):
+        self.pom()
+        failure = REPORT.replace('failures="0"', 'failures="1"').replace(
+            '<testcase name="t"/>', '<testcase name="refund"><failure type="AssertionError" '
+            'message="expected 400 but was 200"/></testcase>')
+        self.settings({"unit": UNIT, "integration": IT}, {UNIT: failure})
+        code, out, err = self.cli("check")
+        self.assertEqual(code, 1, out + err)
+        self.assertLess(out.index("refund"), out.index("MISSING_EVIDENCE"))
+        self.assertLess(out.index("expected 400 but was 200"), out.index("MISSING_EVIDENCE"))
+        self.assertIn(IT, out)
+        code, out, err = self.cli("check", "--json")
+        result = json.loads(out)
+        self.assertEqual(result["verification_coverage"]["status"], "MISSING_EVIDENCE")
+        self.assertIn("expected 400 but was 200", result["stopped"])
+
+    def test_missing_gradle_module_is_named_even_when_a_sibling_passes(self):
+        self.put("settings.gradle.kts", 'include("inventory", "money")')
+        for module in ("inventory", "money"):
+            self.put(module + "/build.gradle.kts", "plugins { java }")
+            self.put(module + "/src/test/java/OneTest.java", "class OneTest {}")
+        unit = "inventory/" + GRADLE_UNIT
+        self.settings({"inventory": unit}, {unit: REPORT})
+        path = self.root / ".verrun/verrun.toml"
+        path.write_text(path.read_text().replace('files = ["pom.xml", "build.gradle.kts"]',
+                                                'files = ["settings.gradle.kts"]')
+                        .replace('prefixes = ["src/"]', 'prefixes = ["src/", "inventory/", "money/"]'))
+        code, out, err = self.cli("check", "--json")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("money/" + GRADLE_UNIT, json.loads(out)["stopped"])
+        manifest = {p.relative_to(self.root).as_posix(): {"kind": "F"} for p in self.root.rglob("*.java")}
+        manifest["settings.gradle.kts"] = {"kind": "F"}
+        reports = {"inventory": unit, "money": "money/" + GRADLE_UNIT}
+        options = {"checks": [{"name": "GRADLE", "reports": reports}]}
+        self.assertIsNone(verification_coverage.task_coverage(
+            self.root, options, manifest, {}, {"production_changed": True}))
+
+    def test_gradle_custom_test_task_without_report_is_not_verified(self):
+        self.put("build.gradle.kts", 'tasks.register<Test>("intTest")\n')
+        self.settings({"unit": GRADLE_UNIT}, {GRADLE_UNIT: REPORT})
+        code, out, err = self.cli("check", "--json")
+        self.assertEqual(code, 1, out + err)
+        found = json.loads(out)
+        self.assertIn("intTest", found["stopped"])
+        self.assertEqual(found["checks"], [])
+
     def test_gradle_integration_test_and_testcontainers_are_reported(self):
         self.put("build.gradle.kts", """tasks.register<Test>("integrationTest")
 dependencies { testImplementation("org.testcontainers:junit-jupiter:1.20.6") }
@@ -175,6 +245,16 @@ dependencies { testImplementation("org.testcontainers:junit-jupiter:1.20.6") }
         code, out, err = self.cli("check")
         self.assertEqual(code, 0, out + err)
         self.assertIn("  VERIFIED", out)
+
+    def test_review_keeps_custom_reports_after_a_task_is_removed(self):
+        self.pom(plugin=False)
+        self.assertEqual(self.cli("init", "--accept-proposal")[0], 0)
+        path = self.root / ".verrun/verrun.toml"
+        custom = "target/test-results/intTest/TEST-*.xml"
+        path.write_text(path.read_text().replace(f'tests = "{UNIT}"', f'tests = "{UNIT}", integration = "{custom}"'))
+        code, out, err = self.cli("init", "--review-checks", "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("would remove an accepted integration report group", json.loads(out)["reason"])
 
     def test_review_preserves_accepted_integration_reports_it_cannot_discover_today(self):
         self.pom(plugin=False)

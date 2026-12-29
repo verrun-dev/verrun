@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Check Testcontainers and required report groups up front in check and init --review-checks. Missing setup can now stop check before a task starts.
+- Check planned migrations before scope approval and suggest conventional versioned Flyway locations at init.
+- Require evidence for new JVM tests even when their file names do not follow discovery conventions.
+- Build upstream reactor dependencies during proposed Maven RED checks and flag Failsafe bindings that need review.
+- Propose uncached Gradle test runs, include custom integration tasks and detect missing module reports.
+- Show the failing test and its recorded assertion before missing integration reports. Delivery still requires the reports.
+
 ## 0.5.0b1 (beta 1), 2026-12-29
 
 **Upgrading from 0.4.0.** The approval rules and model prompts changed. Run `verrun status ID` for each open task and review its next step. Renew the baseline with `verrun approve ID --baseline` only when prompted, or refine again if requested. After an interrupted model call, only the owner can authorise another call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.

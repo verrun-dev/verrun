@@ -151,6 +151,29 @@ class MavenMetadataTest(unittest.TestCase):
                     self.assertIsInstance(result, str)
                     self.assertRegex(result, r"(?i)failsafe.*manual.*report configuration")
 
+    def test_parent_can_supply_failsafe_executions_but_no_report_path_is_assumed(self):
+        from verrun.verification_coverage import integration_requirements, repository
+
+        parent = """<parent><groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-parent</artifactId><version>3.5.16</version></parent>"""
+        plugin = "<plugin><artifactId>maven-failsafe-plugin</artifactId></plugin>"
+        for base in ("", parent):
+            with self.subTest(parent=base):
+                pom = f"<project>{base}<build><plugins>{plugin}</plugins></build></project>"
+                result = self.propose(pom)
+                self.assertIn("Failsafe", " ".join(result["evidence"]))
+                quality = tomllib.loads(result["text"])["quality"]
+                found = repository(Path("."), {"pom.xml"}, read=lambda _: pom)
+                self.assertTrue(any("Failsafe" in signal for signal in found.signals))
+                self.assertEqual(found.required, {})
+                self.assertEqual(integration_requirements(found, quality), bool(base))
+                if base:
+                    self.assertIn("integration_reports", found.problem)
+                    quality["checks"][0]["reports"]["integration"] = "target/failsafe-reports/TEST-*.xml"
+                    found = repository(Path("."), {"pom.xml"}, read=lambda _: pom)
+                    self.assertTrue(integration_requirements(found, quality))
+                    self.assertIsNone(found.setup_problem(quality["checks"]))
+
     def test_failsafe_examples_do_not_disable_surefire_proposals(self):
         plugin = """<plugin><artifactId>maven-failsafe-plugin</artifactId>
             <executions><execution><goals><goal>integration-test</goal><goal>verify</goal>

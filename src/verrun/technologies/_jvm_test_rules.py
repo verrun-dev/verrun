@@ -1,16 +1,60 @@
-"""Conservative source conventions for JUnit setup proposals. GREEN still verifies reports."""
-from collections import defaultdict
+"""Conservative JUnit source conventions for setup and test-writer additions."""
+from collections import Counter, defaultdict
 import json
 from pathlib import PurePosixPath
 import re
 
 from verrun.proposal_common import CUT, array
+from verrun.technologies._jvm_methods import NON_CODE
 
 MAX_SOURCES = 64
 ROOT = re.compile(r"(?:(?P<module>[^/]+)/)?src/test/(?:java|kotlin)/")
 PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
 DECLARATION = re.compile(r"\b(class|object|interface|enum)\s+(\w+)")
 TEST = re.compile(r"@(?:[\w.]+\.)?(?:Test|RepeatedTest|ParameterizedTest)\b")
+
+
+JUNIT_METHOD = re.compile(r"@(?:\w+\.)*(?:Test|RepeatedTest|ParameterizedTest|TestFactory|TestTemplate)\b")
+
+
+def _test_bodies(text):
+    """Compare original spans, not line-diff positions that can shift between similar methods."""
+    def mask(match):
+        # Keep offsets stable. A literal can itself be a Kotlin expression body.
+        return (" " if match[0].startswith("/") else "x") * len(match[0])
+
+    code = NON_CODE.sub(mask, text)
+    tokens = re.compile(r"[()[\]{};=\n]")
+    for marker in JUNIT_METHOD.finditer(code):
+        depth, body, expression = 0, False, None
+        for token in tokens.finditer(code, marker.end()):
+            ch = token[0]
+            if ch in "([{":
+                if not depth and ch == "{":
+                    body = True
+                depth += 1
+            elif ch in ")]}":
+                if not depth:
+                    break
+                depth -= 1
+                if body and not depth:
+                    yield text[marker.start():token.end()]
+                    break
+            elif not depth and ch == "=":
+                expression = token.end()
+            elif not depth and ch == ";":
+                yield text[marker.start():token.end()]
+                break
+            elif not depth and expression and ch == "\n" and code[expression:token.start()].strip():
+                yield text[marker.start():token.start()]
+                break
+
+
+def inserted_in_test(path, before, after):
+    """Return a refusal for a writer insertion. Approved replacements have a separate route."""
+    if before and Counter(_test_bodies(before)) - Counter(_test_bodies(after)):
+        return (f"Existing JVM test methods must stay intact in {path}. Add a separate test "
+                "or request an approved test update.")
 
 
 def follows_convention(name, root, read):

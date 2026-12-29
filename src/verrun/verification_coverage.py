@@ -61,7 +61,7 @@ def evidence_problem(coverage, checks, configured):
 
 
 INTEGRATION_GATE = "INTEGRATION-EVIDENCE"
-INTEGRATION_PATTERN = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/integrationTest)/")
+INTEGRATION_PATTERN = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/(?!test/)[a-zA-Z0-9_][a-zA-Z0-9_.-]*)/")
 DOCKER_UNAVAILABLE = re.compile(
     r"could not find a valid Docker environment|previous attempts to find a Docker environment failed|"
     r"cannot connect to the Docker daemon|Docker daemon is not running|Docker is not available|"
@@ -70,7 +70,7 @@ DOCKER_UNAVAILABLE = re.compile(
     r"(?:Cannot run program |command not found:? )[\"']?docker|docker: (?:command )?not found", re.I)
 
 
-def integration_requirements(found, options, *, migration=False, detect_containers=True):
+def integration_requirements(found, options, *, migration=False):
     from .technologies._jvm_coverage import INTEGRATION_SIGNALS
 
     reports = options.get("integration_reports", [])
@@ -79,13 +79,27 @@ def integration_requirements(found, options, *, migration=False, detect_containe
                 if INTEGRATION_PATTERN.search(pattern)}
     for pattern in sorted(declared - set(found.required.values())):
         found.required[pattern] = pattern
-    signals = set(INTEGRATION_SIGNALS)
-    if detect_containers:
-        signals.add("Testcontainers dependency")
-    active = migration or bool(reports or declared) or bool(signals.intersection(found.signals))
-    if active and not (reports or any(INTEGRATION_PATTERN.search(pattern) for pattern in found.required.values())):
+    signals = INTEGRATION_SIGNALS | {"Testcontainers dependency"}
+    has_integration = bool(reports) or any(INTEGRATION_PATTERN.search(pattern) for pattern in found.required.values())
+    active = migration or bool(options.get("migrations")) or has_integration or bool(signals.intersection(found.signals))
+    if active and not has_integration:
         found.problem = found.problem or "Register required integration_reports or configure IT discovery"
-    return active
+    # Do not turn an ordinary unit failure into an integration stop. Only a missing
+    # required unit group needs this gate in a build without integration tests.
+    return active or bool(found.required and found.setup_problem(options["checks"]))
+
+
+def first_failure(records):
+    """Only the redacted diagnostics already recorded by Quality. Never infer an expected value."""
+    for record in records:
+        if record.get("passed"):
+            continue
+        for failure in record.get("failure_details", ()):
+            name = ".".join(filter(None, (failure.get("class") or failure.get("suite"), failure.get("test"))))
+            if name:
+                message = " ".join((failure.get("message") or "").split())
+                return f"Failed: {name}" + (f" · {message}" if message else "")
+    return ""
 
 
 def task_coverage(root, options, manifest, edits, task, *, migration=False):
@@ -134,7 +148,9 @@ def task_evidence(coverage, checks, records, evidence):
                 clean.add(pattern)
     missing = sorted(required - clean)
     if missing:
-        return "MISSING_EVIDENCE", "Required integration reports did not prove passing tests: " + ", ".join(missing)
+        first = first_failure(records)
+        reason = "Required integration reports did not prove passing tests: " + ", ".join(missing)
+        return "MISSING_EVIDENCE", f"{first}. {reason}" if first else reason
     return "VERIFIED", None
 
 

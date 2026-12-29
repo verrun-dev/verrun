@@ -1,9 +1,9 @@
-"""Bind conventional new unit and integration tests to full-build reports."""
+"""Bind new unit and integration tests to full-build reports."""
 import json
 from pathlib import PurePosixPath
 import re
 
-from .class_evidence import RequiredClass, class_test_scope
+from .class_evidence import PossibleReport, RequiredClass, class_test_scope
 from .core import atomic_write, json_sha, require, safe_path, sha
 from . import module_red
 from .evidence import DEFAULT_FORMAT
@@ -11,11 +11,12 @@ from .evidence.groups import report_key
 from .intake import declared_suite_name
 from .quality import approved_text, module_of, python_report_modules, required
 from .rules import python_scopes
-from .test_selectors import selector_kind
+from .test_selectors import selector_file, selector_kind
 from .verification_coverage import INTEGRATION_PATTERN
 
 
 PYTHON_PROOF = "baseline-inventory/python-methods.json"
+JVM_SOURCE = re.compile(r"(?:(.+)/)?src/([^/]+)/(?:java|kotlin)/.*\.(?:java|kt)")
 UNIT = re.compile(r"(?:(.+)/)?src/test/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 INTEGRATION_PATH = re.compile(r"(?:(.+)/)?src/(?:it|integrationTest)/(?:java|kotlin)/(?:.*/)?([^/]+)\.(?:java|kt)")
 UNIT_STEM = re.compile(r"Test.+|.+Tests?|.+TestCase|.+Specs?")
@@ -236,8 +237,6 @@ def verify_python_proof(evidence, root, manifest, edits, updates=()):
 def unit_owner(path, text):
     if is_integration_path(path):
         return None
-    if not UNIT_STEM.fullmatch(PurePosixPath(path).stem):
-        return None
     return test_owner(path, text)
 
 
@@ -245,14 +244,7 @@ def integration_owners(path, text, before=""):
     """A Kotlin integration source may collect several top-level classes in one file."""
     if not is_integration_path(path):
         return ()
-    if path.endswith(".kt") and INTEGRATION_PATH.fullmatch(path):
-        from .technologies._jvm_methods import integration_test_owners
-
-        owners = integration_test_owners(text, declared_suite_name, before=before)
-        if owners:
-            return owners
-    owner = test_owner(path, text)
-    return (owner,) if owner else ()
+    return _jvm_owners(path, text, before)
 
 
 def companion_classes(options, task, manifest, edits):
@@ -265,85 +257,95 @@ def companion_classes(options, task, manifest, edits):
     return classes
 
 
+def _jvm_reports(options, task, records):
+    """Index eligible groups by module once, omitting unavailable optional runtimes."""
+    missing = {r["gate"] for r in records if r.get("passed") and r.get("missing")}
+    reports = {}
+    for check in options["checks"]:
+        if (not required(check, task) or check.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
+                or ("java" in check and check["name"] in missing and not options["require_all_java_versions"])):
+            continue
+        for label, pattern in check.get("reports", {}).items():
+            module = module_of(pattern, options["build_directories"])
+            reports.setdefault(module, {})[report_key(check["name"], label)] = pattern
+    return reports
+
+
+def _jvm_owners(path, text, before):
+    """A source may contain several concrete test classes and unrelated fixtures."""
+    from .technologies._jvm_methods import integration_test_owners
+
+    owners = integration_test_owners(text, declared_suite_name, before=before)
+    if owners:
+        return owners
+    owner = test_owner(path, text) if is_integration_path(path) else unit_owner(path, text)
+    return (owner,) if owner else ()
+
+
+def _supplementary_red(task):
+    return (task.get("verification") == "red" and task.get("red_suite")
+            and len(task.get("test_files") or ()) > 1)
+
+
 def with_unit_reports(options, task, manifest, edits, explicit, records, additions=()):
-    """Explicit matches win. Infer only the report shared by the test selector and full build."""
+    """Preserve exact mappings. Only a class without a naming convention may use alternative groups."""
     red = options.get("red", {})
     pattern = red.get("reports")
-    if (not class_test_scope(task) or not pattern
+    if (not (class_test_scope(task) or _supplementary_red(task)) or not pattern
             or not selector_kind(red).declared_name or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default" or "{" in pattern.replace("{module}", "")):
         return explicit
 
-    missing = {r["gate"] for r in records if r.get("passed") and r.get("missing")}
-    checks = [check for check in options["checks"] if required(check, task)
-              and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
-              and not ("java" in check and check["name"] in missing and not options["require_all_java_versions"])]
-    result = explicit.copy()
-    covered = {item.path for item in explicit}
-    files = {(item.module, item.owner): item.path for item in explicit}
-    for path in task.get("test_files") or ():
-        if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
-            continue
-        match = UNIT.fullmatch(path)
-        if not match or not (owner := unit_owner(path, edits.get(path) or "")):
-            continue
-        module = match[1] or ""
-        report = pattern.replace("{module}", module)
-        groups = {report_key(check["name"], label) for check in checks
-                  for label, value in check.get("reports", {}).items() if value == report}
-        require(groups and module_of(report, options["build_directories"]) == module,
-                f"CONFIGURATION_REQUIRED: No matching unit report for {path}. "
-                "Check [[quality.checks]] and [[quality.test_classes]].")
-        other = files.setdefault((module, owner), path)
-        require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
-        result.update(RequiredClass(path, group, module, owner) for group in groups)
-    return with_integration_reports(options, task, manifest, edits, result, records, additions)
-
-
-def with_integration_reports(options, task, manifest, edits, explicit, records, additions=()):
-    """Bind new or expanded JVM integration test classes to matching failsafe/integrationTest report groups."""
-    red = options.get("red", {})
-    if (not class_test_scope(task) or not selector_kind(red).declared_name
-            or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
-            or red.get("report_identity", "default") != "default"):
-        return explicit
-
-    missing = {r["gate"] for r in records if r.get("passed") and r.get("missing")}
-    checks = [check for check in options["checks"] if required(check, task)
-              and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
-              and not ("java" in check and check["name"] in missing and not options["require_all_java_versions"])]
+    reports = _jvm_reports(options, task, records)
     integration_patterns = set(options.get("integration_reports", ()))
     result = explicit.copy()
-    covered = {item.path for item in explicit}
     files = {(item.module, item.owner): item.path for item in explicit}
     for path in task.get("test_files") or ():
-        if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
+        if _supplementary_red(task) and selector_file(task["red_suite"], path, "jvm_class"):
+            continue  # RED already proves its selected class.
+        match = JVM_SOURCE.fullmatch(path)
+        if not match or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
             continue
-        match = INTEGRATION_PATH.fullmatch(path) or UNIT.fullmatch(path)
+        module, source_set = match[1] or "", match[2]
         before = additions.get(path, "") if isinstance(additions, dict) else ""
-        if not match or not (owners := integration_owners(path, edits.get(path) or "", before)):
+        owners = _jvm_owners(path, edits.get(path) or "", before)
+        mapped = {item for item in explicit if item.path == path}
+        owners = set(owners) - {item.owner for item in mapped}
+        if not owners:
             continue
-        module = match[1] or ""
-        groups = {
-            report_key(check["name"], label)
-            for check in checks
-            for label, value in check.get("reports", {}).items()
-            if (value in integration_patterns or INTEGRATION_PATTERN.search(value))
-            and module_of(value, options["build_directories"]) == module
-        }
-        if not groups:
-            continue
-        for owner in owners:
+        available = reports.get(module, {})
+        requirement = RequiredClass
+        if mapped:
+            groups = {item.group for item in mapped}
+        elif is_integration_path(path):
+            groups = {group for group, value in available.items()
+                      if value in integration_patterns or INTEGRATION_PATTERN.search(value)}
+            # Other test tasks in the same module must not run this class too.
+            if source_set == "integrationTest":
+                groups = {g for g in groups if "/test-results/integrationTest/" in available[g]} or groups
+            if not groups:
+                continue  # require_mapped_jvm_tests reports missing integration configuration.
+        elif source_set == "test" and UNIT_STEM.fullmatch(PurePosixPath(path).stem):
+            groups = {group for group, value in available.items() if value == pattern.replace("{module}", module)}
+            require(groups, f"CONFIGURATION_REQUIRED: No matching unit report for {path}. "
+                    "Check [[quality.checks]] and [[quality.test_classes]].")
+        else:
+            requirement = PossibleReport
+            groups = {group for group, value in available.items()
+                      if source_set == "test" or f"/test-results/{source_set}/" in value}
+            require(groups, f"MISSING_EVIDENCE: no matching report group for {path}. "
+                    "Check test discovery and the module's report groups.")
+        for owner in sorted(owners):
             other = files.setdefault((module, owner), path)
             require(other == path, f"Ambiguous test class {owner} in {other} and {path}")
-            result.update(RequiredClass(path, group, module, owner) for group in groups)
+            result.update(requirement(path, group, module, owner) for group in groups)
     return result
 
 
 def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes):
     """Fail clearly when a new/expanded JVM integration test class has no mapped report group."""
     red = options.get("red", {})
-    if (not class_test_scope(task) or not selector_kind(red).declared_name
+    if (not (class_test_scope(task) or _supplementary_red(task)) or not selector_kind(red).declared_name
             or red.get("report_format", DEFAULT_FORMAT) != DEFAULT_FORMAT
             or red.get("report_identity", "default") != "default"):
         return
@@ -351,7 +353,7 @@ def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes)
     for path in task.get("test_files") or ():
         if path in covered or (path not in additions and manifest.get(path, {}).get("kind", "M") != "M"):
             continue
-        if not is_integration_path(path):
+        if _supplementary_red(task) and selector_file(task["red_suite"], path, "jvm_class"):
             continue
         if integration_owners(path, edits.get(path) or ""):
             require(False,

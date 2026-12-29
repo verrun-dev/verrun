@@ -38,7 +38,7 @@ cache_env = "MAVEN_REPO_LOCAL"
 
 [quality.red]
 selector_kind = "jvm_class"
-argv = ["mvn", "-B", "-ntp", "-Dkotlin.compiler.daemon=false", "-pl", "{module}", "clean", "test", "-Dtest={class}"]
+argv = ["mvn", "-B", "-ntp", "-Dkotlin.compiler.daemon=false", "-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false", "clean", "test", "-Dtest={class}"]
 reports = "{module}/target/surefire-reports/TEST-*.xml"
 java = 21
 uses = ["maven"]
@@ -103,7 +103,7 @@ cache_env = "GRADLE_USER_HOME"
 
 [quality.red]
 selector_kind = "jvm_class"
-argv = ["./gradlew", "--no-daemon", "--console=plain", "test", "--tests", "{suite}"]
+argv = ["./gradlew", "--no-daemon", "--console=plain", "--no-build-cache", "test", "--tests", "{suite}"]
 reports = "build/test-results/test/TEST-*.xml"
 java = 21
 failure_types = ["org.opentest4j.AssertionFailedError", "java.lang.AssertionError"]
@@ -113,7 +113,7 @@ example = 'assertEquals(0, count, "{marker} reason")'
 
 [[quality.checks]]
 name = "GRADLE"
-argv = ["./gradlew", "--no-daemon", "--console=plain", "clean", "build"]
+argv = ["./gradlew", "--no-daemon", "--console=plain", "--no-build-cache", "clean", "build"]
 java = 21
 reports = { tests = "build/test-results/test/TEST-*.xml" }
 
@@ -172,7 +172,7 @@ class JvmAdapterContractTest(unittest.TestCase):
     def test_gradle_wrapper_proposal_is_unchanged(self):
         found = self.recognise(gradle, GRADLE_FILES)
         self.assertEqual(found, {"shape": "a Gradle project", "text": GRADLE_TEXT, "evidence": GRADLE_EVIDENCE,
-                                 "commands": ["./gradlew --no-daemon --console=plain clean build"]})
+                                 "commands": ["./gradlew --no-daemon --console=plain --no-build-cache clean build"]})
         self.assertEqual(list(found), ["shape", "text", "evidence", "commands"])
 
     def test_refusals_stay_with_the_plugins(self):

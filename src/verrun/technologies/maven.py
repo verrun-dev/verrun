@@ -5,8 +5,9 @@ from verrun.proposal_common import starter_documents
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
-from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
-from verrun.technologies._pom import SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, maven_layout, maven_reports
+from verrun.technologies._spring_liquibase import proposal as migration_proposal
+from verrun.technologies._pom import (SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, failsafe_caution, maven_layout,
+                                      maven_reports)
 
 __all__ = ["recognise"]
 ORDER = 10
@@ -17,7 +18,7 @@ TEST_COMMAND = "mvn test"
 # Since Kotlin 2 the Maven plugin compiles in a daemon that stays alive after Maven exits. A check must leave
 # no process behind, so a project with Kotlin sources compiles inside the Maven process instead.
 KOTLIN_IN_PROCESS = "-Dkotlin.compiler.daemon=false"
-JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, liquibase_proposal)
+JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, migration_proposal)
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -149,13 +150,17 @@ def recognise(root, names, read, project, tracked):
                         "names none of them; a module needs a line under reports once it gets its first test")
     if enterprise:
         evidence.append("Maven Failsafe is bound to the verify lifecycle and writes separate integration test reports")
+    if caution := failsafe_caution(projects):
+        evidence.append(caution)
     if any(pom.testcontainers for pom in projects.values()):
         evidence.append("The Maven build declares a Testcontainers dependency")
+    # Build local upstream dependencies, where the selected test need not exist.
+    # RED still requires a marked assertion in the selected module's own report.
+    reactor = ["-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false"] if modules else []
     return propose(JvmProject(
         tool="Maven", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
         sources=sources, build_files=("pom.xml",), build_directories=("target",), cache_env="MAVEN_REPO_LOCAL",
-        red=["mvn", "-B", "-ntp", *kotlin, *(["-pl", "{module}"] if modules else []), "clean", "test",
-             "-Dtest={class}"],
+        red=["mvn", "-B", "-ntp", *kotlin, *reactor, "clean", "test", "-Dtest={class}"],
         verify=verify, report=SUREFIRE, reports=enterprise, java=version, uses=("maven",),
         red_output=("BUILD FAILURE", "There are test failures"),
         summary="pom.xml at the top of the repository: a Maven project"

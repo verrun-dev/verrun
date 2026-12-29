@@ -126,6 +126,7 @@ class ShapeTest(Folder):
             "core/src/test/kotlin/demo/OrderTest.kt": TEST_CLASS.format()})
         data = self.loads(proposal(root)["text"])
         self.assertEqual(data["quality"]["red"]["argv"], ["mvn", "-B", "-ntp", KOTLIN_IN_PROCESS, "-pl", "{module}",
+                                                          "-am", "-Dsurefire.failIfNoSpecifiedTests=false",
                                                           "clean", "test", "-Dtest={class}"])
 
     def test_maven_leaves_a_java_project_its_commands(self):
@@ -159,7 +160,7 @@ class ShapeTest(Folder):
         self.assertEqual(found["shape"], "a Gradle project")
         data = self.loads(found["text"])
         quality = data["quality"]
-        wrapper = ["./gradlew", "--no-daemon", "--console=plain"]
+        wrapper = ["./gradlew", "--no-daemon", "--console=plain", "--no-build-cache"]
         self.assertEqual(quality["red"]["argv"], [*wrapper, "test", "--tests", "{suite}"])
         self.assertEqual(quality["red"]["reports"], "build/test-results/test/TEST-*.xml")
         self.assertEqual(quality["checks"][0]["argv"], [*wrapper, "clean", "build"])
@@ -175,7 +176,7 @@ class ShapeTest(Folder):
         self.assertEqual(data["classification"]["source_extensions"], [".java"])
         self.assertEqual((data["classification"]["production_directories"], data["classification"]["test_directories"]),
                          (["src/main"], ["src/test"]))
-        self.assertEqual(found["commands"], ["./gradlew --no-daemon --console=plain clean build"])
+        self.assertEqual(found["commands"], ["./gradlew --no-daemon --console=plain --no-build-cache clean build"])
         self.assertTrue(any("a Java 21 toolchain in build.gradle.kts" in line for line in found["evidence"]))
 
     def test_a_gradle_project_with_projects_names_them_and_reads_reports_where_tests_are(self):
@@ -191,7 +192,7 @@ class ShapeTest(Folder):
         data = self.loads(found["text"])
         quality = data["quality"]
         self.assertEqual(quality["modules"], ["api", "core"])
-        self.assertEqual(quality["red"]["argv"][3:], [":{module}:test", "--tests", "{suite}"])
+        self.assertEqual(quality["red"]["argv"][4:], [":{module}:test", "--tests", "{suite}"])
         self.assertEqual(quality["red"]["reports"], "{module}/build/test-results/test/TEST-*.xml")
         self.assertEqual(quality["checks"][0]["reports"], {"core": "core/build/test-results/test/TEST-*.xml"},
                          "a project without tests has no reports, and a group of reports must have run a test")
@@ -469,7 +470,7 @@ class InitTest(Folder):
         self.assertIn("this looks like a Gradle project", out)
         self.assertIn("because: settings.gradle.kts and the Gradle wrapper at the top of the repository", out)
         self.assertIn("Commands for each task in a copy of the repository\n"
-                      "    ./gradlew --no-daemon --console=plain clean build\n", out)
+                      "    ./gradlew --no-daemon --console=plain --no-build-cache clean build\n", out)
         self.assertNotIn("Git does not ignore", out, "the fixture ignores build/ and .gradle/")
         self.assertIn("Verrun can run complete tasks in this repository", out)
         data = load_config(self.repo / SHARED, include_local=False)
