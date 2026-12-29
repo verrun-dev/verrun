@@ -5,6 +5,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from verrun.proposal_common import CUT, TOO_LONG
+from verrun.technologies._jvm import nested_sources, validate_graph
 
 
 @dataclass(frozen=True)
@@ -211,9 +212,108 @@ def failsafe_caution(projects):
     return None
 
 
+def reactor(root, names, read):
+    """Walk only declared, in-tree child descriptors. A parent with no sources is an aggregate."""
+    pending, descriptors = [""], {}
+    for module in pending:
+        name = (module + "/" if module else "") + "pom.xml"
+        # In verification, the metadata reader enforces inventory and path safety on the snapshot.
+        if name not in names or root is not None and (
+                any((root / p).is_symlink() for p in reversed(PurePosixPath(name).parents))
+                or (root / name).is_symlink() or module and not (root / name).is_file()):
+            raise ValueError("a declared Maven module needs a readable pom.xml in the project inventory")
+        try:
+            pom = ET.fromstring(descriptor(read, name), parser=ET.XMLParser(target=_ProjectTree()))
+        except (LookupError, ET.ParseError) as error:
+            raise ValueError(f"{name} needs well-formed XML") from error
+        ns = pom.tag.removesuffix("project")
+        if ns in {"{http://maven.apache.org/POM/4.0.0}", "{http://maven.apache.org/POM/4.1.0}"}:
+            for item in pom.iter():
+                item.tag = item.tag.removeprefix(ns)
+        if pom.tag != "project":
+            raise ValueError("unsupported root element in pom.xml")
+        if pom.find("subprojects") is not None or pom.find("subProjects") is not None:
+            raise ValueError("Maven 4 subprojects need manual module configuration")
+        if pom.find("profiles/profile/modules") is not None:
+            raise ValueError("its Maven profiles may change the module list")
+        for child in pom.findall("modules/module"):
+            part = (child.text or "").strip()
+            target = f"{module}/{part}" if module else part
+            if (len(child) or not re.fullmatch(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*", part)
+                    or target in pending):
+                raise ValueError("ambiguous or invalid module path in pom.xml")
+            pending.append(target)
+        descriptors[module] = pom
+    return descriptors
+
+
+def reactor_edges(descriptors, modules):
+    by_name = {}
+    for module in modules:
+        pom = descriptors[module]
+        group, artifact, version = coordinates(pom, pom.find("parent"))
+        if "$" in group + artifact:
+            raise ValueError("computed Maven reactor coordinates need manual configuration")
+        if group and artifact:
+            if (group, artifact) in by_name:
+                raise ValueError("duplicate Maven reactor coordinates")
+            by_name[group, artifact] = module, version
+    graph = {module: set() for module in modules}
+    for module in modules:
+        pom = descriptors[module]
+        group, _, version = coordinates(pom, pom.find("parent"))
+        if pom.find("profiles/profile/dependencies/dependency") is not None:
+            raise ValueError("Maven profiles can change module dependencies")
+        for dep in pom.findall("dependencies/dependency"):
+            namespace, artifact, wanted = coordinates(dep)
+            if namespace == "${project.groupId}":
+                namespace = group
+            if wanted == "${project.version}":
+                wanted = version
+            if "$" in namespace + artifact:
+                raise ValueError("computed Maven dependency coordinates need manual configuration")
+            if (namespace, artifact) in by_name:
+                target, actual = by_name[namespace, artifact]
+                if wanted and wanted != actual:
+                    raise ValueError("Maven reactor dependency version needs manual configuration")
+                graph[module].add(target)
+    return graph
+
+
+def nested_layout(descriptors, names, inventory):
+    """Discover leaves and reports identically at proposal and verification time."""
+    parents = {m for m, p in descriptors.items() if p.find("modules/module") is not None}
+    if any(m and descriptors[m].findtext("packaging", "").strip() != "pom" for m in parents):
+        raise ValueError("nested Maven parent modules need pom packaging")
+    modules = [m for m in descriptors if m and m not in parents]
+    if any(m.startswith(other + "/") for m in modules for other in modules):
+        raise ValueError("nested Maven source modules with overlapping folders need manual configuration")
+    sources = nested_sources(modules, names, inventory)
+    # Aggregation has already been read and validated. Reuse the same plugin, profile and skip checks.
+    metadata = {}
+    for name, pom in descriptors.items():
+        if (section := pom.find("modules")) is not None:
+            pom.remove(section)
+        data = project_metadata(ET.tostring(pom, encoding="unicode"), reactor=metadata.get(""))
+        if name in parents and (data.failsafe or data.managed_failsafe or data.skip_property != "false"):
+            raise ValueError("nested Maven parents with Failsafe need manual integration reports")
+        if not name or name not in parents:
+            metadata[name + "/" if name else ""] = data
+    reports = maven_reports(metadata, inventory)
+    if not reports:
+        reports = {m.replace("/", "-"): m + "/" + SUREFIRE for m in sources[2]}
+    return modules, parents, metadata, sources, reports
+
+
 def describe_coverage(names, read, found):
     if "pom.xml" in names:
-        projects = maven_layout(names, read)
+        descriptors = reactor(None, names, read)
+        if any("/" in path for path in descriptors):
+            modules, _, projects, _, reports = nested_layout(descriptors, names, names)
+            validate_graph(reactor_edges(descriptors, modules))
+        else:
+            projects = maven_layout(names, read)
+            reports = maven_reports(projects, names)
         found.signals.append("Maven Surefire")
         if any(project.testcontainers for project in projects.values()):
             found.signals.append("Testcontainers dependency")
@@ -225,4 +325,4 @@ def describe_coverage(names, read, found):
             found.problem = SKIP_LITERAL
         found.skip_override = [base + FAILSAFE for base, project in projects.items()
                                if project.skip_its == "property"]
-        found.required.update(maven_reports(projects, names))
+        found.required.update(reports)

@@ -19,8 +19,8 @@ from .core import atomic_write
 
 SHARED = initialize.SHARED
 TABLES = ("quality", "quality.red", "workspace", "classification")
-QUALITY_FIELDS = {"modules", "build_directories", "build_paths", "runtime_programs", "cache_env"}
-ARRAYS = ("quality.checks", "quality.prepare")
+QUALITY_FIELDS = {"modules", "module_layout", "build_directories", "build_paths", "runtime_programs", "cache_env"}
+ARRAYS = ("quality.checks", "quality.prepare", "quality.module_layout")
 INSTALL_STEPS = frozenset({"YARN-INSTALL", "NPM-INSTALL", "PNPM-INSTALL"})
 HEADER = re.compile(r"^\s*(\[\[?)\s*([^\[\]#]+?)\s*\]\]?\s*(#.*)?$")
 UNTESTED = re.compile(r"no test files under src/test in (.+?):")
@@ -129,8 +129,27 @@ class Assignment(NamedTuple):
     comment: str
 
 
+def layout_block(lines, value):
+    """Only replace a contiguous generated graph. Leave comments, custom tables and inline TOML intact."""
+    if not isinstance(value, list) or not value:
+        return None
+    first = segment(lines, "quality.module_layout", 0)
+    last = segment(lines, "quality.module_layout", len(value) - 1)
+    if not first or not last:
+        return None
+    block = "".join(lines[first[0]:last[1]]).rstrip()
+    try:
+        if "#" in block or tomllib.loads(block) != {"quality": {"module_layout": value}}:
+            return None
+    except tomllib.TOMLDecodeError:
+        return None
+    return Assignment(first[0], "", "\n".join(block.splitlines()), "")
+
+
 def assignment(lines, header, nth, key, value):
     """A complete single assignment or a contiguous group of generated, uncommented report keys."""
+    if header == "quality" and key == "module_layout":
+        return layout_block(lines, value)
     place = segment(lines, header, nth)
     if place is None:
         return None
@@ -179,6 +198,8 @@ def plan(found, accepted_text, today_text):
         now = assignment(new, *item["loc_today"], key, item["today"]) if item["in_today"] else None
         item["shown_accepted"] = old.text if old else f"{key} = {json.dumps(item['accepted'])}"
         item["shown_today"] = now.text if now else f"{key} = {json.dumps(item['today'])}"
+        if item["table"] == "quality" and key == "module_layout" and not item["in_accepted"]:
+            old = Assignment(len(mine), "", "", "")
         item["writable"] = bool(old and now)
         item["line"] = item["shown_today"] if item["in_today"] else None
         if old and now:
@@ -192,6 +213,21 @@ def plan(found, accepted_text, today_text):
 
 def text_of_difference(item):
     lines = [f"{item['table']} · {item['key']} differs from today's proposal"]
+    if item["key"] == "module_layout" and item["writable"] and item["in_accepted"]:
+        # An edge change should stand out even in a large reactor.
+        old, new = ({row["path"]: row for row in item[side]} for side in ("accepted", "today"))
+        for path in sorted(old.keys() | new.keys()):
+            before, after = old.get(path, {}), new.get(path, {})
+            for key in sorted(before.keys() | after.keys()):
+                if before.get(key) == after.get(key):
+                    continue
+                if key in before:
+                    lines.append(f"  - {path} · {key} = {json.dumps(before[key])}")
+                if key in after:
+                    lines.append(f"  + {path} · {key} = {json.dumps(after[key])}")
+        if old == new:
+            lines.append("  Module order changed to " + ", ".join(new))
+        return "\n".join(lines)
     if item["in_accepted"]:
         lines.extend("  - " + line for line in item["shown_accepted"].splitlines())
     if item["in_today"]:
@@ -300,6 +336,10 @@ def write(root, engine, expected, found, today_text, out):
         if item["writable"]:
             start = item["number"]
             stop = start + item["length"]
+            if start == len(lines) and item["key"] == "module_layout":
+                ending = "\r\n" if lines[-1].endswith("\r\n") else "\n"
+                lines.append(ending + item["line"].replace("\n", ending) + ending)
+                continue
             end = lines[stop - 1]
             ending = end[len(end.rstrip("\r\n")):]
             # Keep list indices stable for all remaining edits, even when a group grows or shrinks.
@@ -425,6 +465,11 @@ def _review(root, engine, ask, as_json, out):
     for item in found:
         if reason := options_removal_warning(item):
             item.update(writable=False, why=reason, keep=True)
+    if any(item["table"] == "quality" and item["key"] == "module_layout" for item in found):
+        # The graph, report commands and module inputs describe one build. Never apply a partial change.
+        if any(not item["writable"] and item["table"] != "classification" for item in found):
+            for item in found:
+                item["writable"] = False
     cfg = initialize.load_project(root, engine)
     if as_json:
         notes = {"warnings": [warning]} if warning else {}

@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 from verrun.proposal_common import CUT
 
-RESOURCE = re.compile(r"(?:[^/]+/)?src/main/resources/")
+RESOURCE = re.compile(r"(?:[^/]+/)*src/main/resources/")
 CONFIG = re.compile(r"(?:config/)?application(?:-[^/]+)?\.(?:properties|ya?ml)")
 MASTER = re.compile(r"classpath:/?(db/changelog/[A-Za-z0-9][A-Za-z0-9_.-]*\.xml)")
 # Proposal helpers cannot import engine modules. Keep this subset of migration_conventions.VERSIONED

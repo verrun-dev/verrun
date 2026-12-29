@@ -1,7 +1,7 @@
 """The proposal Maven and Gradle share. A plugin recognises its build and describes it as a JvmProject; this
 module applies the JVM rules both follow and writes the settings. Nothing here runs a command or writes a file.
 
-A helper module may import no other helper, so the plugin hands over the shared JVM helpers as JvmRules."""
+The plugin supplies language and source discovery conventions through JvmRules."""
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 import json
@@ -49,6 +49,7 @@ class JvmProject:
     reports: Mapping[str, str] | None = None  # named reports of the check, in place of one per tested module
     uses: Sequence[str] = ()
     red_output: Sequence[str] = ()
+    test_roots: Sequence[str] = ()  # extra test sources in modules with a separate report
 
 
 def optional(key, values):
@@ -72,6 +73,9 @@ def propose(project, rules):
     uses = optional("uses", project.uses)
     named = [f"reports.{json.dumps(label)} = {json.dumps(pattern)}"
              for label, pattern in (project.reports or {}).items()]
+    # Classification's '*' is exactly one directory. Do not open undeclared siblings at deeper levels.
+    roots = bases if any("/" in module for module in modules) else ["*/"] if modules else [""]
+    test_roots = [base + "src/test" for base in roots] + list(project.test_roots)
     lines = header(project.name) + [
         "[quality]", f"diff = {array(DIFF)}", *optional("modules", modules),
         f"build_directories = {array(project.build_directories)}",
@@ -85,8 +89,7 @@ def propose(project, rules):
         *test_classes, *migrations,
         "[workspace]", f"files = {array(existing(project.root, (*project.build_files, *ROOT_FILES)))}",
         f"prefixes = {array(project.prefixes or (bases if modules else ['src/']))}", "",
-        *classification(project.root, [*extensions, *added], ["*/src/main"] if modules else ["src/main"],
-                        ["*/src/test"] if modules else ["src/test"])]
+        *classification(project.root, [*extensions, *added], [base + "src/main" for base in roots], test_roots)]
     counted = (f"{len(tests)} {' and '.join(rules.languages[extension] for extension in extensions)} test "
                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}")
     evidence = [project.summary, counted, *project.evidence, *migration_notes, *([said] if said else []),

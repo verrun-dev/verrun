@@ -188,3 +188,56 @@ class ModuleDiscovery(unittest.TestCase):
                  "shop/build.gradle.kts": "", "shop/api/build.gradle.kts": "",
                  "shop/api/src/test/java/shop/RateTest.java": TEST}
         self.assertRegex(self.propose(files), r"(?i)parent|explicit|declared")
+
+    def test_nested_checks_require_the_same_reports_and_classify_only_the_declared_modules(self):
+        from verrun import classification, verification_coverage
+
+        module = "services/orders"
+        path = module + "/src/test/java/shop/RateTest.java"
+        shared = {path: "package shop;\nclass RateTest { @Test void rate() {} }",
+                  module + "/src/main/resources/db/migration/V1__init.sql": "create table rates(id int);"}
+        plugin = """<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId>
+                    <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals>
+                    </execution></executions></plugin></plugins></build>"""
+        for files in (
+                {**shared, "pom.xml": "<project><modules><module>services</module></modules></project>",
+                 "services/pom.xml": "<project><packaging>pom</packaging><modules><module>orders</module>"
+                                     "</modules></project>",
+                 module + "/pom.xml": f"<project>{plugin}</project>"},
+                {**shared, **WRAPPER, "settings.gradle.kts": 'include(":services:orders")',
+                 module + "/build.gradle.kts": 'tasks.register<Test>("integrationTest") {}'}):
+            with self.subTest(files=list(files)):
+                cfg = self.propose(files)
+                self.table(cfg)
+                quality = cfg["quality"]
+                coverage = verification_coverage.repository(None, files, read=files.__getitem__)
+                verification_coverage.integration_requirements(coverage, quality)
+                self.assertIsNone(coverage.setup_problem(quality["checks"]))
+                self.assertEqual(quality["checks"][0]["reports"], coverage.required)
+                self.assertEqual(len(coverage.required), 2)
+                self.assertIn("Configure", coverage.setup_problem([]))
+                self.assertEqual(quality["test_classes"][0]["module"], module)
+                self.assertEqual(quality["migrations"][0]["locations"], [module + "/src/main/resources/db/migration"])
+                rules = classification.file_rules(cfg["classification"])
+                self.assertEqual(rules.category(path), "test")
+                root = "it" if "pom.xml" in files else "integrationTest"
+                self.assertEqual(rules.category(path.replace("src/test/", f"src/{root}/")), "test")
+                self.assertEqual(rules.category(path.replace("src/test/", "src/main/")), "production")
+                self.assertNotEqual(rules.category(path.replace("orders/", "unknown/")), "test")
+
+    def test_invalid_nested_inventory_is_refused_before_a_check(self):
+        from verrun import verification_coverage
+
+        for files in (
+                {"pom.xml": "<project><modules><module>services/api</module></modules></project>"},
+                {"pom.xml": "<project><modules><module>services/api</module></modules></project>",
+                 "services/api/pom.xml": "<project/>", "services/hidden/src/test/java/HiddenTest.java": TEST},
+                {"settings.gradle": "include ':services:api'", "services/build.gradle": "",
+                 "services/api/build.gradle": "", "services/api/src/test/java/ApiTest.java": TEST},
+                {"settings.gradle": "include ':services:api'", "services/api/build.gradle": "project(':services:api')",
+                 "services/api/src/test/java/ApiTest.java": TEST},
+                {"settings.gradle": "include ':services:api'", "services/api/build.gradle": "project(path)",
+                 "services/api/src/test/java/ApiTest.java": TEST}):
+            with self.subTest(files=list(files)):
+                coverage = verification_coverage.repository(None, files, read=files.__getitem__)
+                self.assertTrue(coverage.problem)

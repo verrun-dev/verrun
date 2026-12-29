@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 import sys
@@ -255,6 +256,7 @@ class QualityReviewTest(Repository):
         self.assertEqual(code, 0, output)
         quality = initialize.load_project(self.root, ENGINE)["quality"]
         self.assertEqual(quality["modules"], ["app", "warehouse"])
+        self.assertEqual([r["path"] for r in quality["module_layout"]], ["app", "warehouse"])
         self.assertIn(".kotlin", quality["build_directories"])
         self.assertIn("warehouse", quality["checks"][0]["reports"])
 
@@ -717,6 +719,59 @@ class CommandLineTest(Repository):
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             with self.assertRaises(Exception):
                 app.main(["init", "--json"], self.root)
+
+
+class ModuleLayoutReviewTest(Repository):
+    def prepare(self):
+        self.put("pom.xml", POM.format(modules="<modules><module>api</module><module>lib/core</module></modules>"))
+        self.put("lib/core/pom.xml", "<project><groupId>s</groupId><artifactId>core</artifactId></project>")
+        self.put("api/pom.xml", "<project><groupId>s</groupId><artifactId>app</artifactId></project>")
+        self.put("api/src/test/java/AppTest.java")
+        self.commit()
+        self.accept()
+        self.put("api/pom.xml", "<project><groupId>s</groupId><artifactId>app</artifactId>"
+                 "<dependencies><dependency><groupId>s</groupId><artifactId>core</artifactId>"
+                 "</dependency></dependencies></project>")
+        self.commit()
+
+    def test_nested_graph_edits_require_consent_and_are_visible_in_json(self):
+        self.prepare()
+        original = self.shared()
+        code, data = self.review(ask=YES, as_json=True)
+        self.assertEqual(code, 0, data)
+        self.assertIn("module_layout", json.loads(data)["differences"][0]["key"])
+        self.assertEqual(self.shared(), original)
+        self.assertEqual(self.review(ask=lambda _: "n")[0], 0)
+        self.assertEqual(self.shared(), original)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertIn("depends_on", output)
+        self.assertEqual(self.shared().decode(), self.today())
+
+    def test_adds_the_first_graph_after_consent(self):
+        self.maven(modules=("m1", "m2"))
+        self.accept()
+        for module in ("m1", "m2"):
+            self.put(f"{module}/pom.xml", f"<project><groupId>s</groupId><artifactId>{module}</artifactId></project>")
+        self.commit()
+        old = self.shared()
+        self.assertNotIn(b"module_layout", old)
+        self.assertEqual(self.review()[0], 0)
+        self.assertEqual(self.shared(), old)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(tomllib.loads(self.shared().decode()), tomllib.loads(self.today()))
+
+    def test_owner_comment_requires_manual_graph_review_and_never_a_partial_update(self):
+        self.prepare()
+        self.put(SHARED, self.shared().decode().replace("depends_on = []", "depends_on = [] # owner"))
+        self.put("lib/core/src/test/java/T.java")
+        self.commit()
+        before = self.shared()
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Change by hand", output)
+        self.assertEqual(self.shared(), before)
 
 
 if __name__ == "__main__":

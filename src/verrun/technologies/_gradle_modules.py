@@ -1,58 +1,13 @@
 """Literal Gradle project paths and direct dependencies in Kotlin and Groovy build scripts."""
 from pathlib import PurePosixPath
-import re
 import tomllib
 
-from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS, PROJECT_NAME, QUOTED,
-                                         blanked, gradle_layout, gradle_reports, gradle_task_report,
-                                         without_comments)
+from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS, gradle_layout,
+                                         gradle_modules, gradle_reports, gradle_task_report, nested_layout,
+                                         project_edges)
 from verrun.technologies._jvm_adapter import JvmProject, propose
-from verrun.technologies._maven_modules import nested_sources, with_layout
+from verrun.technologies._maven_modules import with_layout
 from verrun.technologies._pom import descriptor
-
-LITERAL = re.compile(rf"""project\s*\(\s*(?:path\s*[=:]\s*)?({QUOTED})\s*\)""")
-PATH = re.compile(rf":?{PROJECT_NAME}(?::{PROJECT_NAME})*")
-
-
-def _edges(modules, scripts):
-    graph = {module: set() for module in modules}
-    for name, source in scripts.items():
-        owner = name.rpartition("/")[0]
-        text = without_comments(source)
-        for call in re.finditer(r"\bproject\s*\(", blanked(text)):
-            found = LITERAL.match(text, call.start())
-            if not found or owner not in graph:
-                raise ValueError("computed or root-level Gradle project dependencies need manual configuration")
-            path = found[1][1:-1]
-            target = path.removeprefix(":").replace(":", "/")
-            if not PATH.fullmatch(path) or target not in graph:
-                raise ValueError("a Gradle project dependency is not a declared module")
-            graph[owner].add(target)
-    return graph
-
-
-def _nested_modules(settings):
-    """Only standalone literal include statements and a literal name for the root."""
-    text = without_comments(settings)
-    statement = re.compile(rf"""include\s*(?:\(([^()]*)\)|([^()\n]+))|rootProject\.name\s*=\s*{QUOTED}""")
-    modules = []
-    while text.strip():
-        text = text.lstrip()
-        match = statement.match(text)
-        if not match:
-            raise ValueError("nested Gradle projects need literal include declarations")
-        if (args := match[1] or match[2]):
-            if not re.fullmatch(rf"\s*{QUOTED}(?:\s*,\s*{QUOTED})*\s*,?\s*", args):
-                raise ValueError("computed Gradle project includes need manual configuration")
-            for token in re.findall(QUOTED, args):
-                name = token[1:-1]
-                if not PATH.fullmatch(name):
-                    raise ValueError("invalid nested Gradle project path")
-                modules.append(name.removeprefix(":").replace(":", "/"))
-        text = text[match.end():]
-        if text and not re.match(r"[ \t]*(?:\r?\n|$)", text):
-            raise ValueError("nested Gradle projects need standalone include declarations")
-    return list(dict.fromkeys(modules))
 
 
 def _regular(root, name):
@@ -64,18 +19,7 @@ def _nested(root, names, read, project, inventory, modules, settings, scripts, t
     if any(name not in inventory or not _regular(root, name) for name in wrapper) or not (
             (root / "gradlew").stat().st_mode & 0o111):
         raise ValueError("nested Gradle projects need the executable Gradle wrapper")
-    if ("pom.xml" in names or len(set(names).intersection(GRADLE_SETTINGS)) != 1
-            or any(name.endswith(tuple("/" + s for s in GRADLE_SETTINGS)) for name in names)):
-        raise ValueError("competing project descriptors need manual configuration")
-    if any(re.search(r"multiplatform|com\.android\b|^\s*android\s*\{", text, re.I | re.M)
-           for text in scripts.values()):
-        raise ValueError("Android or Multiplatform projects need manual Gradle configuration")
-    parents = {p.as_posix() for m in modules for p in PurePosixPath(m).parents if p.parts}
-    if any(f"{p}/{script}" in inventory for p in parents.difference(modules) for script in GRADLE_BUILDS):
-        raise ValueError("include each parent with its own Gradle build script explicitly")
-    if any(re.search(r"(?:^|/)src/common(Main|Test)/|AndroidManifest[.]xml$", n) for n in inventory):
-        raise ValueError("Android or Multiplatform projects need manual Gradle configuration")
-    sources = nested_sources(modules, names, inventory)
+    parents, sources = nested_layout(names, inventory, modules, scripts)
     reports = gradle_reports(sources[2], tasks)
     runner = ["./gradlew", "--no-daemon", "--console=plain", "--no-build-cache"]
     extra = [":" + module.replace("/", ":") + ":" + task for module, task in tasks]
@@ -85,7 +29,8 @@ def _nested(root, names, read, project, inventory, modules, settings, scripts, t
         sources=sources, build_files=(*settings, *GRADLE_BUILDS, "gradle.properties", "gradlew", *parent_files),
         build_directories=["build", ".gradle", ".kotlin"], cache_env="GRADLE_USER_HOME",
         red=[*runner, ":{module}:test", "--tests", "{suite}"], verify=[*runner, "clean", "build", *extra],
-        report=GRADLE_REPORTS, reports={label.replace("/", "-"): value for label, value in reports.items()},
+        report=GRADLE_REPORTS, reports=reports,
+        test_roots=[m + "/src/" + t for m, t in tasks if t in {"integrationTest", "intTest"}],
         prefixes=["gradle/", *(m + ("/src/" if m in parents else "/") for m in modules)],
         summary="Nested Gradle projects: " + ", ".join(modules),
         evidence=["Review nested project settings and migration locations before running checks"]), rules)
@@ -104,13 +49,10 @@ def gradle_proposal(root, names, read, project, tracked, ordinary, rules, wrappe
         script = descriptor(build, settings[0])
         if isinstance(result, dict):
             modules = tomllib.loads(result["text"])["quality"].get("modules", [])
-        elif isinstance(result, str) and re.search(rf"""["']:?(?:{PROJECT_NAME}:)+{PROJECT_NAME}["']""",
-                                                  without_comments(script)):
-            modules = _nested_modules(script)
-            if not any("/" in m for m in modules):
-                return result
         else:
-            return result
+            modules = gradle_modules(script, nested_paths=True)
+            if isinstance(modules, str) or not any("/" in m for m in modules):
+                return result
         if not modules:
             return result
         scripts = {}
@@ -125,7 +67,7 @@ def gradle_proposal(root, names, read, project, tracked, ordinary, rules, wrappe
                 if name not in inventory or not _regular(root, name):
                     raise ValueError("Gradle modules need regular build scripts in the repository")
                 scripts[name] = descriptor(build, name)
-        graph = _edges(modules, scripts)
+        graph = project_edges(modules, scripts)
         tasks, _ = gradle_layout(modules, script, scripts, inventory)
         if any("/" in path for path in modules):
             result = _nested(root, names, read, project, inventory, modules, settings, scripts, tasks, rules, wrapper)

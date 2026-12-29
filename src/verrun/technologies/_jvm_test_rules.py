@@ -8,7 +8,7 @@ from verrun.proposal_common import CUT, array
 from verrun.technologies._jvm_methods import NON_CODE
 
 MAX_SOURCES = 64
-ROOT = re.compile(r"(?:(?P<module>[^/]+)/)?src/test/(?:java|kotlin)/")
+ROOT = re.compile(r"(?:(?P<module>[^/]+(?:/[^/]+)*)/)?src/test/(?:java|kotlin)/")
 PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
 DECLARATION = re.compile(r"\b(class|object|interface|enum)\s+(\w+)")
 TEST = re.compile(r"@(?:[\w.]+\.)?(?:Test|RepeatedTest|ParameterizedTest)\b")
@@ -106,3 +106,33 @@ def class_rules(tests, inventory, read, check, units):
     if covered < len(groups):
         note += ". Add rules manually for unconfirmed conventions"
     return lines, note
+
+
+def transferred_methods(path, text):
+    """Index intact, unambiguous test declarations by their source owner and method."""
+    from ._jvm_methods import declarations
+
+    code = NON_CODE.sub(" ", text)
+    package = PACKAGE.search(code)
+    owner = (package[1] + "." if package else "") + PurePosixPath(path).stem
+    indexed = {}
+    methods = declarations(text, owner, surefire=True)
+    # Input sources or display labels outside the extracted method can change the cases
+    # under a stable count. Such transfers need independent review outside this path.
+    if re.search(r"@(?:\w+\.)*(?:ParameterizedTest|TestFactory|TestTemplate|DisplayName)\b", code):
+        return {}
+    for body in _test_bodies(text):
+        masked = NON_CODE.sub(lambda m: m[0] if m[0].startswith("`") else " ", body)
+        signature = re.search(r"\b(?:void|fun)\s+(`[^`]+`|\w+)\s*\(", masked)
+        if not signature:
+            return {}
+        name = signature[1].strip("`")
+        keys = [key for key in methods if key[1] == name]
+        if len(keys) != 1 or keys[0] in indexed or text.count(body) != 1:
+            return {}
+        if path.endswith(".kt"):
+            tail = text.partition(body)[2].lstrip()
+            if not tail.startswith(("@", "}")):
+                return {}
+        indexed[keys[0]] = body
+    return indexed if indexed.keys() == methods else {}
