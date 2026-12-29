@@ -77,6 +77,27 @@ class Check(unittest.TestCase):
 
 
 class PassingTest(Check):
+    def test_check_omits_tracked_and_untracked_environment_files_in_a_module(self):
+        self.configure('prefixes = ["src/", "tests/"]', 'prefixes = ["src/", "tests/", "candidate-match/"]')
+        module = self.root / "candidate-match"
+        module.mkdir()
+        (module / ".env.azure").write_text("synthetic")
+        (module / "Main.kt").write_text("class Main")
+        self.git("add", "-f", "--", "candidate-match")
+        self.git("commit", "-qm", "module with a tracked environment file")
+        (module / ".ENV.local").write_text("private")
+        (self.root / "tests/test_workspace.py").write_text(
+            "import unittest\nfrom pathlib import Path\n"
+            "class Workspace(unittest.TestCase):\n"
+            "    def test_visible(self):\n"
+            "        self.assertEqual([p.name for p in Path('candidate-match').iterdir()], ['Main.kt'])\n")
+        before = self.git("status", "--short")
+        code, output, err = self.check()
+        self.assertEqual(code, 0, output + err)
+        self.assertIn("Check passed · 3 tests", output)
+        self.assertEqual(self.git("status", "--short"), before)
+        self.assertEqual((module / ".env.azure").read_text(), "synthetic")
+
     def test_workspace_header_precedes_the_build_and_is_not_repeated_in_the_results(self):
         run = check.run
 
