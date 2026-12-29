@@ -327,6 +327,18 @@ class StartupStopTest(Project):
         output = self.stopped_without_a_call(*NEW)
         self.assertEqual(output.count("Blocking files:"), app.RECHECKS + 1)
 
+    def test_yes_explains_the_choices_without_treating_it_as_a_recheck_or_permission(self):
+        self.terminal = True
+        answers = iter(["y", "r", ""])
+        self.look = lambda: next(answers)
+        with patch.object(delivery, "identity", side_effect=OSError("unreadable index")) as check:
+            output = self.stopped_without_a_call(*NEW)
+        self.assertIn("Choose r to check again or press Enter to stop", output)
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(len(self.stops()), 2)
+        self.assertNotIn("verified patch", output)
+        self.assertFalse(self.state_file().exists())
+
     def test_yes_is_not_an_answer_to_a_question_with_three_choices(self):
         self.edit_source()
         self.terminal, self.look = True, "y\n"

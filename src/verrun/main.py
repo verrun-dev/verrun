@@ -381,11 +381,17 @@ def check_commit_at_startup(flow, root, cfg, auto):
             break
         # A patch is the difference from a commit: a repository without one has nothing to offer it against.
         blocked = found["state"] == delivery.BLOCKED and not found["blockers"].get("unborn_head")
+        choices = "r checks again"
+        if blocked:
+            choices += ", p continues with a verified patch (.diff) instead of a local branch commit"
+        question = f"\n{choices}, Enter stops: "
         try:
-            answer = terminal_answer(
-                "\nr checks again"
-                + (", p continues with a verified patch (.diff) instead of a local branch commit" if blocked else "")
-                + ", Enter stops: ").strip().lower()
+            answer = terminal_answer(question).strip().lower()
+            if answer in {"y", "yes"}:
+                # A yes cannot choose a delivery method. Offer the same choices once more.
+                patch = ", p for a verified patch" if blocked else ""
+                print(f"  Choose r to check again{patch} or press Enter to stop.", flush=True)
+                answer = terminal_answer(question).strip().lower()
         except Blocked:
             answer = ""
         if answer in {"r", "recheck"}:

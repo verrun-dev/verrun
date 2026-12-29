@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the delivery choices once more if you type `y` at a blocked startup check. Only `r` requests a new check.
+
 - Explain missing subscription consent immediately and let you go back with `b` before saving incomplete setup.
 
 - Keep nested `.env*` paths out of task copies and delivery checks, even when Git tracks them.
