@@ -170,6 +170,29 @@ class TransferTest(unittest.TestCase):
         self.tests[EXTRA] = BODY.replace("RateTest", "AnotherTest")
         self.run_transfer()
 
+    def test_characterisation_reuse_is_recorded_once_per_verified_replay(self):
+        self.tests[EXTRA] = BODY.replace("RateTest", "AnotherTest")
+        flow = transfer(self.root, {OLD: "", NEW: ORIGINAL}, self.tests,
+                        [{"from": location("domain"), "to": [location("web")]}])
+        flow.approve("baseline", lambda *_: True)
+        flow.advance()
+        flow.approve("plan", lambda *_: True)
+        flow.advance(stop="IMPLEMENTATION")
+        self.assertEqual(flow.data["stage"], "IMPLEMENTATION")
+        self.assertFalse(flow.data.get("reused"))
+        label = "check:characterisation"
+        checks = len(flow.data["gates"])
+        for count in (1, 2):
+            records = flow.quality_run("green", characterisation=True)
+            self.assertEqual(flow.data.get("reused"), [label] * count)
+            self.assertEqual(len(flow.data["gates"]), checks)
+
+        report = flow.state.directory / records[0]["evidence"] / "ALL-domain/TEST-rate.xml"
+        report.write_text("changed")
+        with self.assertRaisesRegex(Blocked, "evidence differs"):
+            flow.quality_run("green", characterisation=True)
+        self.assertEqual(flow.data["reused"], [label, label])
+
     def test_lost_target_fails_green(self):
         self.missing = True
         with self.assertRaisesRegex(Blocked, "moved but not found") as lost:

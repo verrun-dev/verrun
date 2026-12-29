@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Count reused checks on the original code even when a refactoring also moves tests.
 - Show the completed build and the failed test discovery check together when a new Python test did not run.
 - Count tests in JVM dependency groups and identify an oversized group before suggesting an order.
 - Tell the refiner when GREEN and preserve tests may span modules without relaxing RED selection.

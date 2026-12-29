@@ -634,6 +634,8 @@ class Verification:
         moves = detail.get("test_moves")
         if moves and characterisation:
             self.data.setdefault("quality_checkpoints", {})
+            # The filtered copy must publish the first reuse to the same history as later ones.
+            self.data.setdefault("reused", [])
             return self.characterisation_view().quality_run(stage, suite, suite_source, characterisation=True)
         green = stage == "green" and not characterisation
         if green and detail.get("delete_files"):
