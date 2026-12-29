@@ -73,6 +73,9 @@ def recognise(root, names, read, project, tracked):
     named = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
     tests = named + [name for name in names if OTHER_TEST_NAME.fullmatch(name)]  # Keep the existing sample first.
     if not tests:
+        if any(name.endswith(".py") and (name.startswith("src/") or "/" not in name) for name in names):
+            return ("Python files found, but no test files with recognised names. "
+                    "Add a unittest case in a file such as tests/test_example.py and run init again")
         return None
     tests, source_notes = test_layout(tests, read, tracked)
     if not tests:

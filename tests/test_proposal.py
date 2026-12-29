@@ -71,6 +71,16 @@ class Folder(unittest.TestCase):
 
 
 class ShapeTest(Folder):
+    def test_python_without_discoverable_tests_is_told_what_to_add(self):
+        for index, files in enumerate(({"src/calc/__init__.py": "x = 1"},
+                                       {"pyproject.toml": "[project]", "src/calc.py": "x = 1"},
+                                       {"calc.py": "x = 1"})):
+            with self.subTest(files=list(files)):
+                message = proposal(tree(self.folder / str(index), files))
+                self.assertIn("tests/test_example.py", message)
+                self.assertIn("unittest", message)
+
+
     def test_the_python_fixture_gets_the_settings_its_whole_task_runs_on(self):
         root = self.folder / "calc"
         shutil.copytree(FIXTURE, root, ignore=shutil.ignore_patterns("build", "__pycache__", ".verrun"))
@@ -530,7 +540,8 @@ class InitTest(Folder):
     def test_a_repository_of_another_shape_is_told_why_and_keeps_the_reading_settings(self):
         shutil.rmtree(self.repo / "tests")
         code, out = self.verrun("init")
-        self.assertIn("No build and test checks are proposed for this repository: no installed technology", out)
+        self.assertIn("No build and test checks are proposed for this repository: Python", out)
+        self.assertIn("tests/test_example.py", out)
         self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
 
 
