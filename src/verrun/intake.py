@@ -246,10 +246,10 @@ def scope_suggestion(root, cfg, detail, spec=None):
         return "Keep deletions, destinations and all transferred tests together for owner approval"
     if not jvm:
         return scope_advice.suggestion(implementation, tests)
-    try:
-        from .discovery import _text as read_source
-        from .technologies import _jvm_split
+    from .discovery import _text as read_source
+    from .technologies import _jvm_split
 
+    try:
         options = cfg["quality"]
         sources = {p: read_source(root, p) for p in paths if p.endswith((".java", ".kt"))}
         parts = scope_dependencies.order(paths, set(tests), options, scope_advice.PART_SIZE, units,
@@ -258,7 +258,7 @@ def scope_suggestion(root, cfg, detail, spec=None):
             scope_dependencies.check_migrations(parts, options,
                                                 {p for p in implementation if openapi.writable(cfg, p)},
                                                 {p for p in tests if module_red.integration_test(p)})
-    except scope_dependencies.Unclear as error:
+    except (scope_dependencies.Unclear, _jvm_split.AmbiguousImport) as error:
         return f"No split suggested. {error}"
     return scope_advice.suggestion(implementation, tests, parts=parts)
 

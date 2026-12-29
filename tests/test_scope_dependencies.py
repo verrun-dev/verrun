@@ -74,7 +74,7 @@ class DependencyOrderTest(unittest.TestCase):
         self.assertEqual(edges, {("a/Controller.java", "z/Amount.kt")})
         self.assertEqual(split.order(list(sources), set(), {}, 14, units, edges)[0], ["z/Amount.kt"])
         sources["b/Amount.kt"] = "package billing\nclass Amount"
-        with self.assertRaises(split.Unclear):
+        with self.assertRaises(_jvm_split.AmbiguousImport):
             _jvm_split.imports(sources)
 
     def test_naked_mentions_and_missing_files_are_never_imports(self):

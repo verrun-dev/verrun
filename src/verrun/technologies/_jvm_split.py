@@ -1,8 +1,11 @@
 """Conservative import edges among already existing Java and Kotlin writers."""
 import re
 
-from ..scope_dependencies import Unclear
-from ._jvm_methods import NON_CODE
+from verrun.technologies._jvm_methods import NON_CODE
+
+
+class AmbiguousImport(ValueError):
+    """More than one source declares the same imported type."""
 
 
 _PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
@@ -32,6 +35,6 @@ def imports(sources):
         for name in names:
             matches = declarations.get(name, ())
             if len(matches) > 1:
-                raise Unclear("Identify which module provides each imported type")
+                raise AmbiguousImport("Identify which module provides each imported type")
             edges.update((path, provider) for provider in matches if provider != path)
     return edges
