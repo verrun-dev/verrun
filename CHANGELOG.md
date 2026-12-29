@@ -7,6 +7,8 @@
 - Keep the automatic retry of an empty implementation answer when sign-in or quota refuses the call, and use its saved answer after an interruption without a new call.
 - Refuse a correction of the tests that loses a test accepted in RED. The test writer puts it back before GREEN, and the task stops if it stays away.
 - Let `resume --from-commit` import a local commit in a task where Verrun itself added `CHANGELOG.md` to the scope.
+- Tell you when GREEN still fails on a test RED accepted and the developer's report names it, and show how to correct the test or the code yourself through `worktree`.
+- Say whether a RED test missing in GREEN was skipped, ran only in another place or is in no test report.
 
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 

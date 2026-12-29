@@ -132,6 +132,7 @@ SPECIFIC_STOP_CODES = frozenset({
     "model_unavailable",
     "authentication",
     "permission",
+    "test_disputed",
 })
 
 
@@ -470,7 +471,8 @@ def continuation_decision(
     if (stop.stage in {"BLOCKED", "PAUSED"} and stop.event_code
             and stop.event_code in {"unknown_outcome", "cancelled", "owner", "timeout", "process_error",
                                     "environment_failure", "configuration_required", "baseline_failed",
-                                    "baseline_changed", "permission", "authentication", "model_unavailable"}):
+                                    "baseline_changed", "permission", "authentication", "model_unavailable",
+                                    "test_disputed"}):
         return decide("owner_required", None, f"{stop.event_code}_requires_owner")
     if (stop.reason or "").startswith("Provider returned a different model"):
         return decide("owner_required", None, "model_identity_mismatch")

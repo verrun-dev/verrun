@@ -350,6 +350,11 @@ SPECIFIC_ACTIONS = {
         "Check provider permissions and workspace access, then resume.",
         ("resume",), True,
     ),
+    "test_disputed": (
+        "Read the report and decide which is wrong. The command shows the candidate in a folder of its own: correct the "
+        "test or the code there, commit it and hand in the commit as shown. RED, GREEN and the final review run again.",
+        ("worktree",), False,
+    ),
 }
 
 
