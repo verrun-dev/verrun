@@ -383,7 +383,7 @@ class ReviewRounds:
                     self.state.save()
         result = review("code_reviewer", code_context)
         proposals = result.pop("learning_candidates", [])
-        if proposals and result["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
+        if proposals and result["verdict"] == "CHANGES_REQUIRED":
             self.keep_learning(proposals)
             self.state.save()
         if rejected and result["verdict"] in {"APPROVED", "CHANGES_REQUIRED"}:
@@ -400,6 +400,9 @@ class ReviewRounds:
                     "Final review did not verify regression tests for the extra round")
         self.data["final_review"] = result
         if result["verdict"] == "APPROVED":
+            # Only advice on the approved diff is eligible for the owner's lesson review.
+            self.data.pop("learning_candidates", None)
+            self.keep_learning(proposals)
             self.data.pop("blocking_review", None)
             self.state.move("FINAL_APPROVAL_REQUIRED", "Final independent review matches the verified diff")
         elif result["verdict"] == "CHANGES_REQUIRED":
