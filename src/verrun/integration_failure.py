@@ -78,7 +78,7 @@ def known_unit_failure(task, options, accepted, coverage, checks, records, cases
 
 
 def _combined_failure(coverage, checks, records):
-    """Only a single failed JUnit check covering every required group can explain this stop."""
+    """Require one failing check in the default report format covering every required group."""
     failed = [record for record in records if not record["passed"]]
     if len(failed) != 1 or not coverage.required or coverage.skip_override:
         return None
