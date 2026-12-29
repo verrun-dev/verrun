@@ -1,9 +1,10 @@
 """A model can request a scope extension. Only the owner can authorize it."""
 from copy import deepcopy
 
+from . import scope_to_plan
 from .call_budget import PENDING_IMPLEMENTATION
 from .core import Blocked, json_sha, now, require, safe_path
-from .intake import CHANGELOG, REFINEMENT, validate_refinement
+from .intake import CHANGELOG, REFINEMENT, planned_instead, validate_refinement
 from .rules import OWNER, SCOPE_REQUEST_SCHEMA, validate_result, validate_scope_request
 
 
@@ -79,6 +80,8 @@ def proposed(flow, entries, updates):
             detail[key].append(path)
     if updates:
         detail.setdefault("test_updates", []).extend(updates)
+        # Existing lines need a plan and its reviews. Without such a route the check below refuses the request.
+        detail["pipeline"] = planned_instead(flow.cfg, flow.task, detail) or detail["pipeline"]
     checked = validate_refinement(flow.root, flow.cfg, flow.task, detail, flow.spec_path.read_text())
     flow.required_test_classes(checked)
     # The same controller-owned addition as at initial refinement. No other implicit scope changes.
@@ -104,7 +107,10 @@ def verify(flow, pending):
     require(flow.has_approval("baseline") and
             ("plan" not in flow.data["approvals"] or flow.has_approval("plan")), "Stale approval before scope change")
     entries = validate_scope_request(flow.cfg, request["entries"], root=flow.root)
-    return proposed(flow, entries, request["updates"])
+    detail = proposed(flow, entries, request["updates"])
+    if detail["pipeline"] != flow.data["refinement"]["pipeline"]:
+        scope_to_plan.proposal(flow, detail)  # a route the task cannot take is refused before the question
+    return detail
 
 
 def park(flow, error):
@@ -115,8 +121,8 @@ def park(flow, error):
     flow.state.move("PAUSED", "SCOPE_REQUIRED · waiting for the owner's approval of additional scope")
 
 
-def question(flow, request, shown):
-    lines = [f"\n{flow.task['id']} · Additional scope for the current plan and candidate"]
+def additions(flow, request, shown):
+    lines = []
     if warning := flow.contract_migration_warning(shown):
         lines.append(warning + ".")
     for entry in request["entries"]:
@@ -126,7 +132,13 @@ def question(flow, request, shown):
         lines.append(f"  {item['path']}  ·  {phase}  ·  {item['reason']}")
         for prefix, key in (("-", "before"), ("+", "after")):
             lines.extend(prefix + line for line in item[key].removesuffix("\n").split("\n"))
-    return "\n".join([*lines, "Approve only these additions and keep the existing work? [y/N] "])
+    return lines
+
+
+def question(flow, request, shown):
+    return "\n".join([f"\n{flow.task['id']} · Additional scope for the current plan and candidate",
+                      *additions(flow, request, shown),
+                      "Approve only these additions and keep the existing work? [y/N] "])
 
 
 def resume_at(flow, request):
@@ -177,15 +189,25 @@ def approve(flow, confirm):
     shown = verify(flow, pending)
     request = pending["request"]
     named = {item["path"] for item in request["entries"] if item["operation"] != "read_context"}
-    additions = set(shown["implementation_files"]) - set(data["refinement"]["implementation_files"])
-    automatic = [changelog_entry()] if CHANGELOG in additions - named else []
-    if not confirm(question(flow, {**request, "entries": request["entries"] + automatic}, shown)):
+    added = set(shown["implementation_files"]) - set(data["refinement"]["implementation_files"])
+    automatic = [changelog_entry()] if CHANGELOG in added - named else []
+    listed = {**request, "entries": request["entries"] + automatic}
+    replan = shown["pipeline"] != data["refinement"]["pipeline"]
+    if replan:
+        agreed = scope_to_plan.ask(flow, shown, additions(flow, listed, shown), pending, confirm)
+    else:
+        agreed = confirm(question(flow, listed, shown))
+    if not agreed:
         return False
     require(pending == data.get("pending_scope"), "Scope request changed during confirmation")
     detail = verify(flow, pending)
     require(detail == shown, "Proposed scope changed during confirmation")
     if automatic:
         pending["automatic"] = automatic
+    if replan:
+        scope_to_plan.start(flow, detail, pending)
+        return True
+    if automatic:
         data["automatic_changelog"] = True
     old = data["approvals"]
     if any(item["operation"] != "read_context" for item in request["entries"]):
