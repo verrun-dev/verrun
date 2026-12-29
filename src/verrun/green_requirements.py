@@ -34,10 +34,22 @@ def preserved_additions(records):
     return added
 
 
-def require_method_count(records):
+def reported_files(scope, manifest, identity, test_name):
+    """Only require file-specific proof for new test files when the runner identifies source paths."""
+    if identity != "classname_path":
+        return []
+    return sorted(path for path in scope["test_files"]
+                  if manifest.get(path, {}).get("kind", "M") == "M" and test_name(path))
+
+
+def require_method_count(records, *, each=()):
     """The first baseline inventory carries the proof, including on a replay."""
-    count = next((r["baseline_inventory"].get("new_test_methods") for r in records
-                  if isinstance(r.get("baseline_inventory"), dict)), None)
+    inventory = next((r["baseline_inventory"] for r in records
+                      if isinstance(r.get("baseline_inventory"), dict)), {})
+    if each:
+        require(inventory.get("reported_test_files") == each,
+                "MISSING_EVIDENCE: missing test file proof for " + ", ".join(each), code="missing_evidence")
+    count = inventory.get("new_test_methods")
     require(type(count) is int and count > 0,
             "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests. "
             "Check test discovery, file names and required test reports before retrying.")

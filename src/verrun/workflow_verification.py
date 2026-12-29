@@ -249,6 +249,11 @@ class Verification:
         additions = self.green_test_additions()
         return green_requirements.new_method_scope(self.task, manifest, additions, needs_new_test_method)
 
+    def reported_files(self, scope):
+        return green_requirements.reported_files(
+            scope, self.data["baseline"]["manifest"], self.cfg["quality"].get("red", {}).get("report_identity"),
+            self.cfg["file_rules"].test_name)
+
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):
             return
@@ -266,8 +271,8 @@ class Verification:
             self.cfg["quality"], self.task, manifest, writer_edits(self.data), originals, classes)
         if self.needs_python_proof():
             feature_evidence.verify_python_proof(evidence, self.root, manifest, additions, self.test_updates())
-        if self.new_method_scope():
-            green_requirements.require_method_count(records)
+        if scope := self.new_method_scope():
+            green_requirements.require_method_count(records, each=self.reported_files(scope))
 
     def store_derived(self, found):
         owners = self.data.pop("derived", {})
@@ -385,8 +390,12 @@ class Verification:
                                                       known, self.quality.inventories, self.test_updates(),
                                                       evidence=evidence)
             if scope := self.new_method_scope():
-                records[-1]["baseline_inventory"]["new_test_methods"] = new_test_methods(
-                    scope, known, self.quality.inventories, classes=classes)
+                each = self.reported_files(scope)
+                inventory = records[-1]["baseline_inventory"]
+                inventory["new_test_methods"] = new_test_methods(
+                    scope, known, self.quality.inventories, classes=classes, each=each)
+                if each:
+                    inventory["reported_test_files"] = each
         if classes:
             # Only destinations of the moves just reconciled above can count in a new report group.
             from .evidence.inventory import validate_test_moves

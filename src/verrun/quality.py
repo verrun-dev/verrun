@@ -310,7 +310,7 @@ def python_report_modules(path):
     return tuple(".".join(parts[start:]) for start in range(len(parts)))
 
 
-def new_test_methods(task, baseline, candidate, *, classes=()):
+def new_test_methods(task, baseline, candidate, *, classes=(), each=()):
     """Count distinct logical methods, never extra parameters or a repeat in another report group."""
     declared = {item.identity for item in classes if item.path in task.get("test_files", ())}
 
@@ -330,8 +330,14 @@ def new_test_methods(task, baseline, candidate, *, classes=()):
         return method_in_scope(task, method)
 
     original = {method for group in baseline.values() for method in group}
-    return len({method for group, inventory in candidate.items() for method, count in inventory.items()
-                if count > 0 and method not in original and matches(group, method)})
+    found = {method for group, inventory in candidate.items() for method, count in inventory.items()
+             if count > 0 and method not in original and matches(group, method)}
+    if each:
+        paths = {"/".join(filter(None, (method.module, method.owner))) for method in found}
+        missing = sorted(set(each) - paths)
+        require(not missing, "MISSING_EVIDENCE: no new test ran from " + ", ".join(missing)
+                + ". Check the runner's include patterns and file names.", code="missing_evidence")
+    return len(found)
 
 
 def report_paths(directory, pattern):

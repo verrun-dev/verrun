@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verify each new test file when JUnit identifies source paths, including when a successful build is reused.
 - Require reports for tested Maven modules and integration evidence from each migration module or its consumers when the dependency graph is configured.
 - Verify helpers and setup in transferred JVM tests, accept intact Kotlin private helpers and recognise approved moves between report groups in the same module.
 - Route a confirmed Maven production compilation failure to correction when the unchanged source passes. Delivery still requires fresh integration reports.
