@@ -200,6 +200,8 @@ def roles_for(flow, stage):
     if stage in model_roles.PLAN_REVIEW_STAGES:
         return flow.review_roles()
     data = getattr(flow, "data", {})
+    if stage == "REFINED" and data.get("refinement", {}).get("outcome", "ready") != "ready":
+        return []
     rules = getattr(flow, "cfg", {}).get("file_rules")
     security = getattr(flow, "security_review", None)
     return model_roles.next_roles(
@@ -467,12 +469,17 @@ def stage_step(flow):
     diff_path = None
     if flow.data["stage"] == "COMPLETED":
         diff_path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
-    return next_steps.stage_step(
+    step = next_steps.stage_step(
         flow.data, planned=lambda: flow.planned(),
         cmd=lambda *args, **kw: command(flow, *args, **kw),
         delivery_reader=lambda: delivery_lookup(flow),
         diff_path=diff_path, patch_step=commit.patch_next_step,
     )
+    if (flow.data["stage"] == "REFINED"
+            and flow.data.get("refinement", {}).get("outcome") == "needs_clarification"
+            and (reader := getattr(flow, "split_advice", None)) and (advice := reader())):
+        return {**step, "text": f"{advice}. {step['text']}"}
+    return step
 
 
 def following(flow, attention, *, changes=None):

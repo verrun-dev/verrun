@@ -19,6 +19,7 @@ from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import plan_scope, scope_requests
+from . import chosen, scope_advice
 from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
@@ -255,6 +256,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             detail = {**detail, "implementation_files": [
                 path for path in detail["implementation_files"] if path != CHANGELOG]}
         advice = scope_suggestion(self.root, self.cfg, detail, spec)
+        if not advice and not count and spec and detail.get("outcome") == "needs_clarification":
+            advice = scope_advice.clarification(redact("\n".join(chosen.section(spec))))
         if advice and automatic:
             advice += ". Allow space for the automatic CHANGELOG.md entry in each part"
         return advice
@@ -460,6 +463,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if manifest is not None and (CHANGELOG not in manifest or manifest[CHANGELOG]["kind"] == "M"):
             context["Absent from this snapshot"] = CHANGELOG
         context["Targeted discovery"] = evidence
+        if counts := scope_advice.retry_feedback(self.data.get("runs"), fresh=fresh):
+            context["Previous scope refused by the engine"] = counts
         if kind := self.task.get("kind"):
             context["Registered task kind"] = kind
         if self.task.get("kind") == "refactor" and self.cfg["quality"].get("modules"):
@@ -582,6 +587,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.state.move("REFINED", f"{detail['outcome']} · {detail['risk']} · {self.pipeline}")
         if warning := self.scope_warning():
             progress.say(f"[VERRUN] {warning}.")
+        elif detail["outcome"] == "needs_clarification":
+            if question := scope_advice.question(redact("\n".join(chosen.section(content)))):
+                progress.say(f"[VERRUN] Refiner question · {question}")
         self.write_context()
 
     def write_context(self):
@@ -786,6 +794,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                       "requested_model": model["model"], "effort": effort_of(model), "started_at": start,
                       "artifact_directory": label, "binding": binding, "prompt_bytes": len(prompt.encode()),
                       "engine": engine_identity()}
+            if stage == "refine" and "Previous scope refused by the engine" in context:
+                record["scope_feedback"] = context["Previous scope refused by the engine"]
             if lessons_used:
                 record["lessons"] = lessons_used
             running.enter_context(recorded_call(run_dir, record, work, model, timer,

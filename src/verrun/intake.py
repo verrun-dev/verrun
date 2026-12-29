@@ -259,7 +259,8 @@ def scope_suggestion(root, cfg, detail, spec=None):
                                                 {p for p in implementation if openapi.writable(cfg, p)},
                                                 {p for p in tests if module_red.integration_test(p)})
     except (scope_dependencies.Unclear, _jvm_split.AmbiguousImport) as error:
-        return f"No split suggested. {error}"
+        inventory = "" if units else ". Ungrouped files · " + ", ".join(sorted(paths))
+        return f"No split suggested. {error}{inventory}"
     return scope_advice.suggestion(implementation, tests, parts=parts)
 
 

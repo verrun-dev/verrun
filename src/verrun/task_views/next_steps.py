@@ -20,8 +20,8 @@ NO_NEW_CORRECTION = "Going on from the checkpoint or a higher --max-calls gives 
 WORKING_STEP_TEXT = "Verrun is working. Refresh this view to follow the running task."
 
 FRESH_ANSWER = {
-    "oversized_scope": ("Review the split and register smaller tasks for separate approval. To retry the same "
-                        "request instead, ask for a fresh refinement with a new model call."),
+    "oversized_scope": ("Register smaller tasks for separate approval. Use --requires-source ID when a part "
+                        "needs an earlier change in the source. Retrying refinement makes a new model call."),
     "missing_title": ("A plain resume would replay the saved refinement without a title. "
                       "Request a fresh refinement with a new model call."),
     "refinement": ("The saved refinement proposed a change of existing test lines that was refused. Request a fresh "
@@ -381,6 +381,10 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
     if action := SPECIFIC_ACTIONS.get(step):
         text, args, live = action
         return {"text": text, "commands": [cmd(args[0], *args[1:], live=live)]}
+    if (step == "fix_and_resume" and stop.resume_stage == "REFINED"
+            and stop.reason == "Refine to a ready specification before approval"):
+        return {"text": "Read the open questions before requesting a new refinement.",
+                "commands": [cmd("show")]}
     if step in {"resume", "fix_and_resume"}:
         text = ("Continue from the saved checkpoint." if step == "resume"
                 else "Fix what stopped it, then continue from the saved checkpoint.")

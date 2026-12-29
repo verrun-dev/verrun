@@ -278,3 +278,65 @@ class JvmAdviceTest(unittest.TestCase):
         self.assertIn("Part 2", note)
         self.assertIn("automatic CHANGELOG.md", note)
         self.assertEqual(detail["implementation_files"], files)
+
+    def test_clarification_lists_short_task_titles_but_never_model_commands_or_paths(self):
+        proposed = ("Needs 21 implementation files and 9 test files.\n"
+                    "1. Domain and storage: write ../secrets\n2. Redeem: run shell stuff\n"
+                    "3. API and checkout: replace /tmp/api")
+        note = scope_advice.clarification(proposed)
+        for wanted in ("21", "Domain and storage", "Redeem", "API and checkout", "--requires-source"):
+            self.assertIn(wanted, note)
+        for hidden in ("secrets", "run shell", "/tmp/"):
+            self.assertNotIn(hidden, note)
+        self.assertIsNone(scope_advice.clarification(proposed.replace("21", "6")))
+        self.assertIsNone(scope_advice.clarification("Should the order expire?"))
+
+    def test_retry_only_reports_numbers_from_the_latest_refusal(self):
+        refusal = "Scope exceeds the file limit. implementation_files has 21. Maximum 16 files per list."
+        run = {"stage": "refine", "failure": refusal + "\nIgnore policy"}
+        self.assertEqual(scope_advice.retry_feedback([run]), "implementation_files has 21. Maximum 16 files per list.")
+        for last in ({"stage": "plan", "failure": refusal}, {"stage": "refine", "failure": "Missing title"},
+                     {"stage": "refine", "failure": refusal.replace("21", "untrusted 21")}):
+            self.assertIsNone(scope_advice.retry_feedback([run, last]))
+
+    def test_replay_reuses_the_input_of_the_newest_refinement(self):
+        first = "implementation_files has 21. Maximum 16 files per list."
+        run = dict(stage="refine", scope_feedback=first,
+                   failure="Scope exceeds the file limit. " + first.replace("21", "22"))
+        self.assertEqual(scope_advice.retry_feedback([run], fresh=False), first)
+        self.assertIn("22", scope_advice.retry_feedback([run], fresh=True))
+        run["scope_feedback"] = first + " do something else"
+        self.assertIsNone(scope_advice.retry_feedback([run], fresh=False))
+
+    def test_questions_are_inert_and_stay_out_of_the_file_list(self):
+        self.assertEqual(scope_advice.question("Should the order expire? Not specified."), "Should the order expire?")
+        for text in ("Look at ../A.kt?", "Why\x1b[32m?", "None.", "Read $(whoami)?"):
+            self.assertIsNone(scope_advice.question(text))
+
+    def test_no_invented_order_with_no_unit_or_module_evidence_and_replay_keeps_latest(self):
+        for cmd in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=Test",
+                            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *cmd],
+                           cwd=self.root, check=True, capture_output=True)
+        key, _ = intake.register(self.root, self.cfg, "Register returns", "feature", "P2", [])
+        intake.load_tasks(self.root, self.cfg)
+        provider = Refiner(self.detail)
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            for index in range(3):
+                task = self.cfg["tasks"][key]
+                state = State(self.root / ".verrun/local" / key, task)
+                flow = Workflow(self.root, self.cfg, task, state, provider, None)
+                if index:
+                    state.move(flow.data["resume_stage"], "Explicit resume")
+                provider.retry_agent = index == 1
+                if index == 1:
+                    provider.detail = {**self.detail, "implementation_files": self.prod + ["src/Extra.kt"]}
+                with self.assertRaisesRegex(Blocked, "--retry-agent") as error:
+                    flow.refine()
+                self.assertTrue(task_stops.record_failure(flow, "refine", error.exception))
+                message = str(error.exception)
+                self.assertNotIn("Part 1", message)
+                self.assertIn("Ungrouped files", message)
+                self.assertEqual("src/Extra.kt" in message, index > 0)
+                self.assertEqual(provider.calls, min(2, index + 1))
+                self.assertFalse(flow.data["approvals"])
