@@ -11,6 +11,7 @@ from .cli import cli
 from .cli_inspect import describe, emit, look
 from .core import Blocked, VerrunError, atomic_write, safe_path
 from .display import VIEWERS
+from .policy.candidate import deleted_files
 
 
 def review_copies(flow):
@@ -24,11 +25,13 @@ def review_copies(flow):
     before, after = review / "before", review / "after"
     for folder in (before, after):
         folder.mkdir(parents=True, mode=0o700)
+    deleted = deleted_files(flow.data)
     for name, content in sorted(flow.data["edits"].items()):
         source = safe_path(flow.root, name)
         if source.is_file():
             atomic_write(safe_path(before, name), source.read_bytes(), mode=0o400)
-        atomic_write(safe_path(after, name), content.encode(), mode=0o400)
+        if name not in deleted:
+            atomic_write(safe_path(after, name), content.encode(), mode=0o400)
     return before, after
 
 
@@ -49,7 +52,7 @@ def sync(flow, screen, *, always=False, announce=True):
 
     try:
         shown = worktree.sync(flow.root, flow.state.directory, flow.task["id"], flow.data["baseline"],
-                              flow.data["edits"], flow.cfg["quality"]["build_directories"])
+                              flow.data["edits"], flow.cfg["quality"]["build_directories"], deleted_files(flow.data))
     except Exception as error:  # whatever it is, the view is not worth a stopped run
         detail = getattr(error, "stderr", None)
         known = isinstance(error, (VerrunError, OSError, subprocess.SubprocessError))

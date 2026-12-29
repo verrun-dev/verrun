@@ -9,9 +9,9 @@ import subprocess
 import time
 
 from .. import call_budget, delivery, metrics
-from ..commit import differing as _differing_edits, fingerprint as _manifest_fingerprint
+from ..commit import fingerprint as _manifest_fingerprint
 from ..core import INTERRUPTED, TRANSITIONS, VerrunError, identity, safe_path, sha
-from ..source_requirements import new_notes
+from ..source_requirements import expected_files, missing_files
 from ..task_views import stop_decisions
 from ..timing import read_timing
 from . import batch_decisions as decisions
@@ -108,24 +108,12 @@ def _check_source_prerequisite(
         if not passed_tests:
             return {"id": req_id, "reason": "evidence_unavailable"}
 
-        paths = _differing_edits(edits, before)
-        if not paths:
+        expected = expected_files(prior_data)
+        if not expected:
             return {"id": req_id, "reason": "evidence_unavailable"}
-        expected = {
-            path: {
-                "kind": "X" if before.get(path, {}).get("kind") == "X" else "F",
-                "sha256": sha(edits[path].encode()),
-            }
-            for path in paths
-        }
         scope = final_binding.get("scope") if isinstance(final_binding.get("scope"), dict) else {}
         shared = edits.get("CHANGELOG.md") if scope.get("automatic_changelog") is True else None
-        missing = [
-            name
-            for name, entry in expected.items()
-            if current_manifest.get(name) != entry
-            and not (name == "CHANGELOG.md" and new_notes(root, shared, entry, current_manifest.get(name)))
-        ]
+        missing = missing_files(root, expected, shared, current_manifest)
         if missing:
             return {"id": req_id, "reason": "unintegrated"}
     except STATE_ERRORS:

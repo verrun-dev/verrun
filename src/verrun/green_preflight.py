@@ -5,8 +5,10 @@ def diff_records(process, command, workspace, evidence, before, edited, *, start
     """Use the caller's permitted runner. A changed file can exit 1 with no diagnostic."""
     for number, name in enumerate(sorted(edited), start=start):
         old = before / name
+        target = workspace / name
+        deleted = old.is_file() and not target.exists() and edited[name] == ""
         argv = [*command, "--no-index", "--no-ext-diff", "--",
-                str(old) if old.exists() else "/dev/null", str(workspace / name)]
+                str(old) if old.exists() else "/dev/null", "/dev/null" if deleted else str(target)]
         result, record = process(argv, workspace, evidence, f"DIFF-{number}")
         record["passed"] = result.code in {0, 1} and not (result.stdout.strip() or result.stderr.strip())
         # Git can combine a change (1) and a whitespace error (2) into exit 3.

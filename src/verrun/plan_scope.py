@@ -15,6 +15,8 @@ def operations(flow):
     for key, existing in (("implementation_files", "modify"), ("test_files", "add_tests")):
         for path in flow.task.get(key) or ():
             change = "create" if manifest.get(path, {}).get("kind", "M") == "M" else existing
+            if change == "add_tests" and path in flow.task.get("delete_files", ()):
+                change = "change_tests"
             groups.setdefault(change, []).append(path)
             if change == "add_tests" and path in updated:
                 groups.setdefault("change_tests", []).append(path)

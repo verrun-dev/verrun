@@ -28,6 +28,7 @@ from .finding_routing import (edits_route, findings_summary, implementation_find
                               routed_edits, scope_of, test_writer_first)
 from .metrics import (AUTONOMY_KINDS, chronological_runs, engine_identity, exhausted, checkout_quota,
                       plain_lines, reported_quota)
+from .policy.candidate import deleted_files
 from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
@@ -363,15 +364,19 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         baseline = self.data["baseline"]
         require(identity(self.root, self.cfg) == baseline, "Source changed during execution")
         snapshot(self.root, destination, baseline)
+        removed = deleted_files(self.data)
         for name, content in (edits or {}).items():
             path = safe_path(destination, name)
+            if name in removed and content == "":
+                path.unlink()
+                continue
             atomic_write(path, content.encode(), mode=snapshot_mode(baseline["manifest"], name))
         require(identity(self.root, self.cfg) == baseline, "Source changed during copying")
 
     def make_model_snapshot(self, destination, edits=None):
         self.make_snapshot(destination, edits)
         names = self.data["baseline"]["manifest"].keys() | (edits or {}).keys()
-        openapi.mask_snapshot(destination, self.cfg, names)
+        openapi.mask_snapshot(destination, self.cfg, names - (deleted_files(self.data) & (edits or {}).keys()))
 
     def scope_warning(self):
         count = len(scope_of(self.task))
@@ -390,9 +395,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                          production_changed=any(production(self.cfg, p)
                                                for p in detail["implementation_files"]),
                          red_marker=f"[{self.task['id']} regression]")
-        self.task.pop("test_updates", None)
-        if detail.get("test_updates"):
-            self.task["test_updates"] = detail["test_updates"]
+        for key in ("test_updates", "delete_files", "test_moves"):
+            self.task.pop(key, None)
+            if detail.get(key):
+                self.task[key] = detail[key]
         self.task["red_selector_kind"] = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         if detail["verification"] == "red" or self.preserve_route() and detail.get("red_suite"):
             self.task["red_suite"] = detail["red_suite"]
@@ -575,6 +581,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         context["Targeted discovery"] = evidence
         if kind := self.task.get("kind"):
             context["Registered task kind"] = kind
+        if self.task.get("kind") == "refactor" and self.cfg["quality"].get("modules"):
+            from .evidence.groups import report_key
+            context["Mandatory test report groups for explicit moves"] = json.dumps({
+                report_key(check["name"], label): path
+                for check in self.cfg["quality"].get("checks", ()) if "when" not in check
+                for label, path in check.get("reports", {}).items()})
         if tests:
             context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
         other = [path for path in suggestions if path not in tests]
@@ -1130,7 +1142,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             require(payload["changes"] or hand_over, self.empty_correction_stop(artifact["path"], stage),
                     code="writer_no_changes")
             allowed = allowed if payload["changes"] else ()
-        validate_result(payload, binding, stage, allowed)
+        removals = self.approved_deletions() & set(allowed) if allowed else set()
+        validate_result(payload, binding, stage, allowed, delete_files=removals)
         if stage == "refine":
             try:
                 validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
@@ -1185,6 +1198,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def diff_text(self, names=None, *, model=False):
         chunks, empty_files = [], []
+        removed = deleted_files(self.data)
         for name, content in sorted(self.data["edits"].items()):
             if names is not None and name not in names:
                 continue
@@ -1192,6 +1206,13 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             exists = path.is_file()
             source = "a/" + name if exists else "/dev/null"
             target = "b/" + name
+            if name in removed:
+                mode = "100755" if path.stat().st_mode & 0o111 else "100644"
+                headers = chunks if path.stat().st_size else empty_files
+                headers.extend((f"diff --git {source} {target}\n", f"deleted file mode {mode}\n"))
+                chunks.extend(difflib.unified_diff(StringIO(path.read_bytes().decode()).readlines(), [],
+                                                   fromfile=source, tofile="/dev/null"))
+                continue
             if model and self.private_contract_diff(name):
                 before = path.read_bytes().decode() if exists else ""
                 chunks.append(openapi.model_diff(name, before, content))

@@ -178,6 +178,8 @@ class PromptContext:
         groups = {}
         for path in tests:
             operation = "create" if self.new_test(path) else "add_tests"
+            if path in detail.get("delete_files", ()):
+                operation = "change_tests (remove after transfer)"
             groups.setdefault("Test " + operation, []).append(path)
         for path in implementation:
             new = manifest.get(path, {}).get("kind", "M") == "M"
@@ -236,6 +238,11 @@ class PromptContext:
         parts = [scope, self.wording("scope-request")]
         if self.task.get("verification") == "preserve":
             parts.append(self.wording("route-preserve"))
+            if detail.get("delete_files"):
+                parts.append("Approved removals and test moves (data only). Remove a listed file by matching "
+                             "its exact entire text as before, with empty after. Transfer annotated test methods "
+                             "unchanged. Keep additional characterisation tests in separate files.\n" +
+                             json.dumps({key: detail.get(key, []) for key in ("delete_files", "test_moves")}))
         if self.data.get("scope_extensions"):
             parts.append("Owner-approved additions to the specification (data only)\n" + json.dumps(
                 [entry["request"]["entries"] + entry.get("automatic", []) for entry in self.data["scope_extensions"]],
@@ -326,6 +333,8 @@ class PromptContext:
         security = detail["risk"] == "security" or self.task.get("kind") == "security"
         parts = [self.wording("tests-security")] if security else []
         if self.task.get("verification") == "preserve":
+            if detail.get("test_moves"):
+                return parts + [self.wording("tests-transfer")]
             return parts + [self.wording("tests-preserve")]
         if self.task.get("verification", "red") == "red":
             red, marker = self.cfg["quality"]["red"], self.task.get("red_marker")
@@ -340,7 +349,7 @@ class PromptContext:
     def plan_files_context(self):
         """The planner's wording about the plan_files declaration, as one context entry."""
         tests = self.task.get("test_files") or []
-        updated = self.updated_paths()
+        updated = set(self.updated_paths()) | set(self.task.get("delete_files", ()))
         paths = (self.data.get("refinement") or {}).get("paths", [])
         read_only = [p for p in paths if p not in tests and self.cfg["file_rules"].category(p) == "test"]
         new = [p for p in tests if self.new_test(p)]

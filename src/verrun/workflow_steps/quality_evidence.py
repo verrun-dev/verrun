@@ -35,6 +35,8 @@ class RecordedRuns:
         `fingerprint` is the candidate the live history must name, None for any. `checkpoint_fingerprint` is the
         candidate the checkpoint of the current runtime and policy was made for."""
         flow, real = self.flow, self.real
+        if suite == "characterisation" and (flow.data.get("refinement") or {}).get("test_moves"):
+            flow = flow.characterisation_view()
 
         def matches(key, records, expected):
             identity, folder = key
@@ -135,7 +137,7 @@ def before_fix_lines(flow, runs, green_records):
         red = runs.passed("red", None, test_candidate)
     if flow.preserve_route():
         before = None
-        if flow.test_route():
+        if flow.test_route() and flow.needs_characterisation():
             fingerprint = flow.characterisation_hash()
             before = runs.passed("green", fingerprint, fingerprint, suite="characterisation")
             require(before, "Missing characterisation evidence for the approved tests")

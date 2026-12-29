@@ -25,6 +25,16 @@ PROOF = {"red": "new tests must fail before the fix (RED), then everything passe
                      "on the original source"}
 
 
+def relocation_lines(scope):
+    def label(loc):
+        return f"{loc['module']} / {loc['group']} / {loc['owner']}.{loc['method']}"
+
+    if scope.get("delete_files"):
+        yield "Delete from the candidate: " + ", ".join(scope["delete_files"])
+    for move in scope.get("test_moves", []):
+        yield f"Move test: {label(move['from'])} -> " + ", ".join(map(label, move["to"]))
+
+
 def automatic_scope(flow, name, binding, calls, existing, *, file_name, mention_lines):
     """The short scope approval of an automatic run that changes existing test lines.
 
@@ -33,7 +43,7 @@ def automatic_scope(flow, name, binding, calls, existing, *, file_name, mention_
     scope = binding["scope"]
     paths = ", ".join(map(file_name, scope["test_files"] + scope["implementation_files"]))
     return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
-                      f"Scope · {paths}", *mention_lines(flow), *existing,
+                      f"Scope · {paths}", *relocation_lines(scope), *mention_lines(flow), *existing,
                       f"Approving also says yes to these {len(calls)} model calls within the task limit."])
 
 
@@ -64,7 +74,7 @@ def new_baseline(data, binding, current, show, existing):
                       *reasons]),
              ("You approve", [f"The working tree as it is now as the new starting point: commit "
                               f"{binding['baseline_commit'][:10]}, {len(current['manifest'])} files in scope.",
-                              f"Specification: {show}", *existing]),
+                              f"Specification: {show}", *relocation_lines(binding.get("scope", {})), *existing]),
              ("Kept", kept),
              ("Reset", "Earlier scope, plan and final approvals, plan reviews and candidate edits of this task."),
              ("Then", "Planning starts from this baseline.")]
@@ -84,6 +94,7 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines):
                     f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
                     + ("reviews by separate providers" if binding["review_independence"] == "provider"
                        else "reviews in separate sessions, not separate providers")]
+    subject += list(relocation_lines(granted or {}))
     subject += mention_lines(flow)
     title = data.get("refinement", {}).get("title")
     if title:

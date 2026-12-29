@@ -17,6 +17,7 @@ from pathlib import PurePosixPath
 from .core import VerrunError, git_environment, safe_path, write_json
 
 
+DELETED = "deleted"  # absence is distinct from any digest, including the digest of an empty file
 RECORD = "worktree.json"  # in the task's local directory: what the controller last wrote, per file
 EDITOR = frozenset({".idea", ".DS_Store"})  # and *.iml: editor output, when Git ignores it
 
@@ -114,8 +115,14 @@ def changed(tree, ignored=False, build=()):
 
 def foreign(tree, written, ignored=False, build=()):
     """Files in the worktree that are not what the controller last wrote there: somebody else's work."""
-    return sorted(name for name in set(changed(tree, ignored, build)) | set(written)
-                  if name not in written or digest(tree / name) != written[name])
+    def ours(name):
+        if name not in written:
+            return False
+        if written[name] == DELETED:
+            return not os.path.lexists(tree / name)
+        return digest(tree / name) == written[name]
+
+    return sorted(name for name in set(changed(tree, ignored, build)) | set(written) if not ours(name))
 
 
 def create(root, tree, task_id, baseline):
@@ -186,7 +193,7 @@ def retire(root, tree, record, build=()):
     return kept
 
 
-def sync(root, directory, task_id, baseline, edits, build=()):
+def sync(root, directory, task_id, baseline, edits, build=(), deleted=frozenset()):
     """Bring the task's worktree to the current candidate, creating it when it is missing.
 
     Returns where it is, whether it was created now, and the files it left alone because they were
@@ -214,6 +221,16 @@ def sync(root, directory, task_id, baseline, edits, build=()):
     kept = set(foreign(tree, written, build=build))
     for name in sorted((set(edits) | set(written)) - kept):
         target = safe_path(tree, name)
+        if name in deleted and edits.get(name) == "":
+            # Also protect a locally edited file that Git did not list (e.g. assume-unchanged).
+            previous = written.get(name, baseline["manifest"].get(name, {}).get("sha256"))
+            if os.path.lexists(target):
+                if not previous or digest(target) != previous:
+                    kept.add(name)
+                    continue
+                target.unlink()
+            written[name] = DELETED
+            continue
         if name in edits:
             data = edits[name].encode()
             if digest(target) != hashlib.sha256(data).hexdigest():

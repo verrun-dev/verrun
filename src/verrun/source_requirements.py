@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from .core import Blocked, State, VerrunError, require, safe_path, sha
+from .policy.candidate import deleted_files
 
 
 class SourceRequired(Blocked):
@@ -30,14 +31,47 @@ def required_files(flow, key):
     base = data["baseline"]
     before = base["manifest"]
     require(commit.fingerprint(before) == base["fingerprint"], "Invalid archived manifest")
-    paths = commit.differing(data["edits"], before)
-    require(paths, "No source changes")
-    files = {path: {"kind": "X" if before.get(path, {}).get("kind") == "X" else "F",
-                    "sha256": sha(data["edits"][path].encode())} for path in paths}
+    files = expected_files(data)
+    require(files, "No source changes")
     # archived_candidate checked this binding against the saved scope. Older approvals stay exact.
     scope = data["approvals"]["final"]["binding"]["scope"]
     shared = data["edits"].get("CHANGELOG.md") if scope.get("automatic_changelog") is True else None
     return files, shared
+
+
+def expected_files(data):
+    """One expectation per change for both the read-only preview and enforcement. None means absent."""
+    from .commit import differing
+
+    before, edits = data["baseline"]["manifest"], data["edits"]
+    deleted = deleted_files(data)
+    files = {}
+    for path in differing(edits, before, deleted):
+        if path in deleted:
+            files[path] = None
+        else:
+            files[path] = {"kind": "X" if before.get(path, {}).get("kind") == "X" else "F",
+                           "sha256": sha(edits[path].encode())}
+    return files
+
+
+def missing_files(root, expected, shared, manifest):
+    """Absence from the manifest alone cannot prove deletion, e.g. a newly ignored file."""
+    missing = []
+    for name, entry in expected.items():
+        current = manifest.get(name)
+        if entry is None:
+            if current is None or current.get("kind") == "M":
+                try:
+                    safe_path(root, name).lstat()
+                except FileNotFoundError:
+                    continue
+                except (VerrunError, OSError):
+                    pass
+        elif current == entry or (name == "CHANGELOG.md" and new_notes(root, shared, entry, current)):
+            continue
+        missing.append(name)
+    return missing
 
 
 def new_notes(root, previous, expected, current):
@@ -81,8 +115,7 @@ def check(flow, manifest):
         except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, IndexError) as error:
             raise EvidenceUnavailable(f"Required source from {key} cannot be verified. Check the completed task, "
                                       "its final approval, review, diff and GREEN evidence before retrying.") from error
-        missing = [name for name, entry in expected.items() if manifest.get(name) != entry
-                   and not (name == "CHANGELOG.md" and new_notes(flow.root, shared, entry, manifest.get(name)))]
+        missing = missing_files(flow.root, expected, shared, manifest)
         if missing:
             raise SourceRequired(f"Required source from {key} is missing or differs: {', '.join(missing)}. "
                                  "Review and integrate its approved changes, including file modes, then retry.")

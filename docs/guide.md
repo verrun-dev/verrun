@@ -47,7 +47,7 @@ The refiner recommends **Fast** for small, low-risk changes or **Standard** for 
 
 Usually **four model calls** with new tests, or **three** when the approved scope uses existing tests. For a regression, RED means a test must fail for the expected reason before implementation. GREEN verifies the candidate.
 
-On either pipeline a focused check can report how many original RED tests now pass. Every original case must run exactly once. If only approved RED assertions still fail, a low-risk `--auto` run with no approved test-line updates can use its first correction for the implementation when the writer and all final reviews fit the call budget. The failed check never approves a candidate. The corrected code still needs the full build, negative RED control and final review. Different failures, errors and a second focused failure still stop for inspection.
+On either pipeline a focused check can report how many original RED tests now pass. Every original case must run exactly once. If only approved RED assertions still fail, an `--auto` run with no approved test-line updates can use its first correction for the implementation when the writer and all final reviews fit the call budget. The failed check never approves a candidate. The corrected code still needs the full build, negative RED control and final review. Different failures, errors and a second focused failure still stop for inspection.
 
 ```mermaid
 flowchart TD
@@ -132,7 +132,7 @@ If setup or check review warns about `.mvn/maven.config`, review the contents fo
 
 A scope can include up to 16 implementation files and 16 test files. More than 15 writable files in total require owner review. For large proposals, Verrun can group filenames and match common test names. Check dependencies, tests and risk before creating any tasks. Integrate each verified change before rechecking the next part against the new baseline. The suggestion creates no tasks and grants no approvals.
 
-The startup question shows the task's total model call limits. The route and scope determine the default after refinement.
+The startup question shows planned calls, the worst case within the configured correction limits and the total you are authorising. Before refinement it uses the largest route. After refinement the default follows the actual route.
 
 Before the first model call, a run with `--auto` checks whether a verified local commit can be made from the working tree. The same check is used by `suggest`, `new` and `resume`, and it has three answers:
 
@@ -158,12 +158,23 @@ At a terminal the stop asks one question. Answer `r` to have the check made agai
 
 When a task is started from a `suggest` result, `refine` either reuses the checked analysis without a model call or says why it does not, for example an empty analysis, a title over 60 characters or a source that changed. The reason is stored with the task. A refused reuse costs nothing extra: the refiner is asked as for any other task, and gets the suggestion's checked quotes as untrusted leads.
 
-| Route | Usual limit | At least four distinct writable files or a security review |
-| --- | ---: | ---: |
-| Fast | 8 | 11 |
-| Standard | 18 | 26 |
+### How many model calls can an automatic run make?
 
-The increases do not stack. An explicit `--max-calls N` sets the total instead. Prior calls on the same task, retries and corrections count toward it. Reused results cost no calls. Verrun reserves the calls for a revision or correction and its required reviews before starting that round. If they do not fit, it saves the task. To allow more calls, run `verrun resume ID --auto --max-calls N` with a higher total. For example, if 16 of 18 calls are used and the saved round needs three more, the minimum total for that round is 19. The minimum also includes approved calls reserved for later stages when an extra call would exceed the budget. At an interactive request for extra calls, a higher total that still falls short gives you one chance to correct the number. The original limit stays in force until you enter a sufficient total. Press Enter to pause. You decide whether to increase the limit. A local commit can still finish at the limit.
+With tests and the default `max_correction_iterations = 2`, these totals include refinement.
+The ceiling covers rejected proposals, repeated checks that need new model answers and bounded retries.
+
+| Route | Planned calls | Default ceiling with RED | Default ceiling with GREEN or preserve |
+| --- | ---: | ---: | ---: |
+| Fast | 4 | 34 | 36 |
+| Standard | 7 | 47 | 49 |
+| Standard with security review | 9 | 55 | 57 |
+
+A completed answer with an invalid format can get one retry within the budget. A writer that proposes
+no changes must still have an attempt left. A cancelled review or a provider returning the wrong model
+stops the run. An interrupted call with an unknown outcome counts toward the total and requires a
+person at a terminal to confirm before another call.
+
+An explicit `--max-calls N` sets the total instead. Prior calls on the same task, retries and corrections count toward it. Reused results cost no calls. Verrun reserves the calls for a revision or correction and its required reviews before starting that round. If they do not fit, it saves the task. To allow more calls, run `verrun resume ID --auto --max-calls N` with a higher total. For example, if 16 of 18 calls are used and the saved round needs three more, the minimum total for that round is 19. The minimum also includes approved calls reserved for later stages when an extra call would exceed the budget. At an interactive request for extra calls, a higher total that still falls short gives you one chance to correct the number. The original limit stays in force until you enter a sufficient total. Press Enter to pause. You decide whether to increase the limit. A local commit can still finish at the limit.
 
 `--auto` applies only to the command you type. Verrun records automatic approvals separately from your own. It can take a ready specification through planning, checks, review and a local commit. You control the merge.
 
@@ -225,6 +236,8 @@ The roles are `Controller`, `Service`, `Repository`, `Entity/DTO`, `Security`, `
 ### Refactoring without changing behaviour
 
 For `verrun new refactor "..." --auto`, describe what must stay the same. A specification with `verification = "preserve"` skips the failing RED stage. Optional additive characterisation tests must run and pass against the original source before implementation. Full GREEN must retain the baseline test inventory and pass the added tests too. If the refactor deliberately changes an interface or business rule, describe the new result explicitly. Choose RED for a reproducible failure, or GREEN when the tests need a new declaration. Both routes allow exact approved `test_updates` on Standard.
+
+For a module transfer, review the proposed deletions and the exact old and new test methods before approving the scope. A planned preserve task can remove explicitly listed source files (nonempty and at most 16,000 characters each). For a Java or Kotlin test transfer, use new destination files and keep the annotated methods intact. The original methods must pass in their old modules and each destination must pass with the same invocation count in its named report group. Put additional characterisation tests in separate files so they can run on both builds. Unmapped losses and ambiguous transfers stop verification. Leave parameterised methods and methods with custom display names in place. Their labels can depend on the test runner and arguments. Inspect the delivered branch or patch before merging. Manual adoption of commits that remove source files remains unsupported.
 
 For a JVM refactor across modules, ask for examples through each affected service's existing API. The specification can leave `red_suite` unset (`null`) and list the characterisation files in all affected modules. With standard JUnit reports, Verrun checks the added test methods against their class, module and report group before and after the change. A repeated test in another module cannot supply that proof.
 
@@ -1155,7 +1168,7 @@ The outline is capped at 4 KiB per contract. Reference traversal permits up to 3
 
 If the test folder is `tests/` or `test/` and matching filenames also occur under `src/`, init examines up to 20 such source files separately from its sample of tests. It lists each exception in the proposal evidence. Check those paths before accepting. The check reads Python syntax without running project code. It recognises a narrow set of ordinary definitions such as functions and data classes. More than 20 candidates, a nested test folder, incomplete source, signs of tests or uncertain definitions prevent this exception. The pytest proposal also declines the exception when its selected settings specify custom collection patterns, `testpaths` or `addopts`. For projects that generate tests or use custom collectors, verify the test commands and directories manually. Across all technologies, a check review with changed test directories or filename patterns also checks the accepted classification. If the new rules would turn an existing test into production code, review the setup by hand.
 
-**Maven.** Init reads the root `pom.xml` and looks for Java or Kotlin tests under `src/test`. It supports a single module or modules in immediate subfolders with their own POMs. GREEN runs `mvn -B -ntp clean verify`. RED selects the test class and, where relevant, its module. For a project with Kotlin sources both commands also carry `-Dkotlin.compiler.daemon=false`: the Kotlin compiler daemon stays alive after Maven exits, and Verrun stops a check that leaves a background process behind. Verrun reads Surefire XML under `target/surefire-reports/` for modules with tests.
+**Maven.** Init reads the root `pom.xml` and looks for Java or Kotlin tests under `src/test`. It supports a single module and literal reactor paths, including nested modules such as `services/api` with their own POMs. GREEN runs `mvn -B -ntp clean verify`. RED selects the test class and, where relevant, its module. For a project with Kotlin sources both commands also carry `-Dkotlin.compiler.daemon=false`: the Kotlin compiler daemon stays alive after Maven exits, and Verrun stops a check that leaves a background process behind. Verrun reads Surefire XML under `target/surefire-reports/` for modules with tests.
 
 When the POM declares Failsafe's `integration-test` and `verify` goals and the layout is clear, init proposes a separate JUnit XML group under `target/failsafe-reports/`. RED continues to use Surefire. Maven and Gradle build descriptors have a separate 128 KiB limit for verification discovery. The model context limit for a document stays at 16 KiB.
 
@@ -1165,7 +1178,7 @@ The **VERRUN · Repository verification** section in `verrun check` shows the de
 
 If Verrun detects `integrationTest`, configure the task and its separate `build/test-results/integrationTest/TEST-*.xml` report group explicitly. A declared Testcontainers dependency is shown as a build signal. Its tests still need passing reports from the task or plugin that runs them.
 
-Init understands literal top-level project includes and a single numeric toolchain declaration such as `jvmToolchain(17)` or `JavaLanguageVersion.of(17)`. It pins the JDK only for a single detected version of 17 or higher. Otherwise Gradle starts with the shell's JDK. Check compatibility with your wrapper version. Nested projects, computed includes, composite builds, Android, Kotlin Multiplatform and a root with its own source beside subprojects can require manual settings. The separate `GRADLE_USER_HOME` keeps personal init scripts and credentials out of the build. The first check may need to download Gradle and dependencies. Add external project files such as `config/checkstyle/` to `[workspace]` if the build reads them.
+Init understands literal project includes, including nested paths such as `:services:api`, and a single numeric toolchain declaration such as `jvmToolchain(17)` or `JavaLanguageVersion.of(17)`. It pins the JDK only for a single detected version of 17 or higher. Otherwise Gradle starts with the shell's JDK. Check compatibility with your wrapper version. Nested projects, computed includes, composite builds, Android, Kotlin Multiplatform and a root with its own source beside subprojects can require manual settings. The separate `GRADLE_USER_HOME` keeps personal init scripts and credentials out of the build. The first check may need to download Gradle and dependencies. Add external project files such as `config/checkstyle/` to `[workspace]` if the build reads them.
 
 **Yarn and Vitest.** Existing TypeScript and JavaScript projects need a root `package.json` that declares Vitest, a Git-visible `yarn.lock`, source in a folder and at least one `*.test.*` or `*.spec.*` file. Keep `reports/` and `node_modules/` free of tracked files. The proposal preserves a tracked Yarn release under `.yarn/releases/`. For Berry Zero-Installs, Git-visible zip archives in `.yarn/cache/` are copied as protected inputs. Plug’n’Play files such as `.pnp.cjs` are root build outputs. It selects `yarn install --immutable` for Berry and `yarn install --frozen-lockfile` for Classic. Only the generated starter can omit the lockfile. With a file path selector and no configured modules, the scope can include both colocated tests in `src/` and integration tests in `tests/`. RED passes only the selected file to Vitest and writes `reports/red.xml`. GREEN runs the suite and writes `reports/junit.xml`. An npm lockfile alone does not select Yarn.
 

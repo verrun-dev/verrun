@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Propose per-module sources, reports and local dependencies for supported multi-module projects. Nested builds still need independent setup checks.
+- Propose per-module sources, reports and local dependencies for supported multi-module projects.
+- Discover literal nested Maven and Gradle modules and show changes to the dependency graph during setup review.
+- Transfer intact Java and Kotlin tests across modules with explicit human approval of source removals and method destinations, full report comparison and local Git delivery.
+- Stop on cancelled reviews and exhausted writer attempts, including mixed failures within one review round.
 - Bind cross-module regression tests to their own report groups and run independent checks for affected modules and their consumers first during preserve. Final verification still requires every configured check.
 - Allow individual existing build descriptors in the approved project scope with human approval.
 - Reject writer insertions inside existing annotated Java and Kotlin tests. Use an approved test update to change their bodies.

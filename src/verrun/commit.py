@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .core import Blocked, VerrunError, git_environment, identity, now, require, selected, writer_edits
 from .progress import cut_command
-from .policy.candidate import OWNER, candidate_digest
+from .policy.candidate import OWNER, candidate_digest, deleted_files
 
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
@@ -127,15 +127,19 @@ def contents(root, blobs, *, local_only=False):
     return found
 
 
-def holds(root, made, base, edits):
+def holds(root, made, base, edits, deleted=frozenset()):
     """True when this commit is the baseline commit plus exactly the candidate's files, and nothing else."""
-    if text(root, "rev-list", "--parents", "-1", made).split()[1:] != [base]:
+    if commit_parents(root, made) != [base]:
         return False
-    changed = {os.fsdecode(name) for name in git(root, "diff", "--name-only", "-z", base, made).stdout.split(b"\0")
-               if name}
-    return changed <= set(edits) and all(
-        (found := git(root, "cat-file", "blob", f"{made}:{name}", check=False)).returncode == 0
-        and found.stdout == content.encode() for name, content in edits.items())
+    original = tree(root, base, local_only=True)
+    checked = tree(root, made, local_only=True)
+    return not any(tree_differences(root, original, checked, edits, deleted))
+
+
+def commit_parents(root, sha):
+    """Use the actual commit header, independent of shallow boundaries and replace refs."""
+    header = git(root, "cat-file", "commit", sha, local_only=True).stdout.partition(b"\n\n")[0]
+    return [line[7:].decode() for line in header.split(b"\n") if line.startswith(b"parent ")]
 
 
 def local_commit(root, prefix):
@@ -208,13 +212,12 @@ def compare(root, data, prefix):
         if off_commit:
             result["differences"] = [{"path": name, "reason": "baseline differs from saved source"} for name in off_commit]
             raise Blocked("The saved source did not match its baseline commit")
-        header = git(root, "cat-file", "commit", sha, local_only=True).stdout.partition(b"\n\n")[0]
-        parents = [line[7:].decode() for line in header.split(b"\n") if line.startswith(b"parent ")]
+        parents = commit_parents(root, sha)
         checked = tree(root, sha, local_only=True)
         differences = result["differences"]
         if parents != [base["commit"]]:
             differences.append({"path": None, "reason": "commit does not have the saved baseline as its only parent"})
-        differences.extend(tree_differences(root, original, checked, edits))
+        differences.extend(tree_differences(root, original, checked, edits, deleted_files(data)))
         result["content"] = "different" if differences else "match"
     except Blocked as error:
         result["reason"] = str(error)
@@ -225,8 +228,8 @@ def compare(root, data, prefix):
     return result
 
 
-def tree_differences(root, original, checked, edits):
-    blobs = contents(root, [checked[name][1] for name in edits if name in checked
+def tree_differences(root, original, checked, edits, deleted=frozenset()):
+    blobs = contents(root, [checked[name][1] for name in edits if name in checked and name not in deleted
                             and checked[name][0] in ("100644", "100755")], local_only=True)
     for name in sorted(original.keys() | checked.keys() | edits.keys()):
         if name not in edits:
@@ -235,6 +238,12 @@ def tree_differences(root, original, checked, edits):
             continue
         mode, blob = checked.get(name, (None, None))
         baseline_mode = original.get(name, (None, None))[0]
+        if name in deleted:
+            if baseline_mode not in ("100644", "100755") or edits[name] != "":
+                yield {"path": name, "reason": "invalid deletion in the saved candidate"}
+            elif mode is not None:
+                yield {"path": name, "reason": "deleted candidate file is still present"}
+            continue
         expected = "100755" if baseline_mode == "100755" else "100644"
         if mode is None:
             yield {"path": name, "reason": "candidate file is missing"}
@@ -258,11 +267,10 @@ def recorded(root, candidate):
     return found, [line.split()[0] for line in listed.splitlines() if len(line.split()) == 1]
 
 
-def differing(edits, manifest):
-    """The sorted names of the edited files whose content is not the baseline's: missing from its manifest, or
-    with another sha256."""
+def differing(edits, manifest, deleted=frozenset()):
+    """Edited files that differ from the baseline, including deletion of an empty file."""
     return sorted(name for name, content in edits.items()
-                  if manifest.get(name, {}).get("kind", "M") == "M"  # not there in the baseline
+                  if name in deleted or manifest.get(name, {}).get("kind", "M") == "M"  # not there in the baseline
                   or hashlib.sha256(content.encode()).hexdigest() != manifest[name]["sha256"])
 
 
@@ -302,7 +310,8 @@ def patch_status(root, data):
     """Classify a candidate patch against working tree and Git index: unapplied, applied, staged or partial."""
     edits = data.get("edits") or {}
     manifest = (data.get("baseline") or {}).get("manifest") or {}
-    changed = differing(edits, manifest)
+    deleted = deleted_files(data)
+    changed = differing(edits, manifest, deleted)
     if not changed:
         return "unapplied"
     index_entries = {}
@@ -315,8 +324,8 @@ def patch_status(root, data):
             fields = meta.decode(errors="replace").split()
             if len(fields) >= 2:
                 index_entries[os.fsdecode(name)] = fields[1]
-    blobs = contents(root, [index_entries[name] for name in changed if name in index_entries], local_only=True) \
-        if index_entries else {}
+    blobs = contents(root, [index_entries[name] for name in changed if name in index_entries and name not in deleted],
+                     local_only=True)
     disk_candidate, disk_baseline, idx_candidate = [], [], []
     for name in changed:
         expected = edits[name].encode()
@@ -324,6 +333,11 @@ def patch_status(root, data):
         on_disk = path.read_bytes() if (not path.is_symlink() and path.is_file()) else None
         disk_sha = hashlib.sha256(on_disk).hexdigest() if on_disk is not None else None
         base_entry = manifest.get(name) or {}
+        if name in deleted:
+            disk_candidate.append(not os.path.lexists(path))
+            idx_candidate.append(done.returncode == 0 and name not in index_entries)
+            disk_baseline.append(disk_sha == base_entry.get("sha256") and on_disk is not None)
+            continue
         disk_candidate.append(on_disk == expected)
         if base_entry.get("kind", "M") == "M":
             disk_baseline.append(not os.path.lexists(path))
@@ -389,7 +403,7 @@ def available(flow):
     if tip.returncode == 0:
         # Its tip must be the candidate and nothing more: a commit added on top was never verified.
         made = os.fsdecode(tip.stdout).strip()
-        require(holds(root, made, base["commit"], flow.data["edits"]),
+        require(holds(root, made, base["commit"], flow.data["edits"], deleted_files(flow.data)),
                 f"The branch {name} already exists and is not exactly this candidate on the approved baseline. "
                 "It is left as it is: rename or delete it yourself, then run the command again")
         return made
@@ -434,7 +448,8 @@ def plan(flow, first=None):
     title = data.get("refinement", {}).get("title")
     require(title or first, "This task has no saved refinement title. Pass --message to set the commit subject")
     name, existing = branch(key), available(flow)
-    files = differing(data["edits"], base["manifest"])
+    deleted = deleted_files(data)
+    files = differing(data["edits"], base["manifest"], deleted)
     summary = f"Verrun task {key} ({flow.pipeline})"
     if title:
         summary += f": {title}"
@@ -453,23 +468,29 @@ def plan(flow, first=None):
           for entry in dict.fromkeys(data.get("derived", {}).values())),
         f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
-            "message": message, "existing": existing, "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
+            "deleted": deleted, "message": message, "existing": existing,
+            "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
 
 
 def create(root, planned):
     """Write the commit and the branch. Returns the new commit. No file, index or other branch is touched."""
     base, edits = planned["base"], planned["edits"]
+    deleted = planned.get("deleted", frozenset())
+    require(all(edits.get(name) == "" for name in deleted), "Invalid candidate deletion")
     with tempfile.TemporaryDirectory(prefix="verrun-index-") as temporary:
         index = Path(temporary) / "index"
         git(root, "read-tree", base, index=index)
         for name, content in sorted(edits.items()):
+            if name in deleted:
+                git(root, "update-index", "--force-remove", "--", name, index=index)
+                continue
             blob = text(root, "hash-object", "-w", "--no-filters", "--stdin", data=content.encode())
             listed = text(root, "ls-files", "--stage", "--", name, index=index).split()
             git(root, "update-index", "--add", "--cacheinfo", f"{listed[0] if listed else '100644'},{blob},{name}",
                 index=index)
         tree = text(root, "write-tree", index=index)
     made = text(root, "commit-tree", tree, "-p", base, data=planned["message"].encode())
-    require(holds(root, made, base, edits), "The commit would not be exactly the candidate. Nothing was created")
+    require(holds(root, made, base, edits, deleted), "The commit would not be exactly the candidate. Nothing was created")
     # The empty old value makes this fail, and change nothing, if the branch has appeared in the meantime.
     git(root, "update-ref", f"refs/heads/{planned['branch']}", made, "")
     return made

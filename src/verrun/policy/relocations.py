@@ -1,0 +1,40 @@
+"""A preserve move transfers existing test methods. Additions get a separate proof."""
+from ..core import safe_path
+from ..kernel import require
+from ..kernel.config_primitives import module_for
+from ..technologies._jvm_test_rules import transferred_methods
+
+
+def check_tests(root, cfg, detail, edits):
+    """Match each declared source to its own destinations, even for identical method names."""
+    from ..intake import validate_relocations
+
+    def key(loc):
+        return loc["module"], loc["owner"], loc["method"]
+
+    paths = validate_relocations(root, cfg, detail)
+    originals, transferred = {}, {}
+    for path in sorted(paths):
+        prior = path in detail["delete_files"]
+        require(path in edits and bool(edits[path]) != prior, f"Missing approved test move at {path}")
+        text = safe_path(root, path).read_bytes().decode() if prior else edits[path]
+        module = module_for(cfg["quality"], path)
+        methods = transferred_methods(path, text)
+        require(methods, f"Cannot identify all moved test methods in {path}")
+        index = originals if prior else transferred
+        for (owner, method), body in methods.items():
+            identity = module, owner, method
+            require(identity not in index, f"Ambiguous test move at {path} for {method}")
+            index[identity] = body
+
+    for move in detail["test_moves"]:
+        source = key(move["from"])
+        body = originals.pop(source, None)
+        require(body, f"Missing original test method for {source}")
+        for target in move["to"]:
+            expected = key(target)
+            require(transferred.pop(expected, None) == body,
+                    f"Moved JVM test must keep its original annotated method and assertions at {expected}")
+    require(not originals and not transferred,
+            f"Undeclared moved test methods: {sorted(originals.keys() | transferred.keys())}")
+    return paths

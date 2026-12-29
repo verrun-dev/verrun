@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
+from .policy.candidate import deleted_files
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
@@ -16,7 +17,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
                       red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
-from .task_views.stop_decisions import Stop, continuation_decision
+from .task_views.stop_decisions import Stop
 from .verification import build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -295,7 +296,7 @@ class Verification:
             attended = quality.attended
         require(attended, "Unattended candidate checks require enforced OS isolation; use an attended run")
 
-    def green_with_inventory(self, candidate, directory, evidence, runtime):
+    def green_with_inventory(self, candidate, directory, evidence, runtime, *, moves=None):
         """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
         options = self.cfg["quality"]
         checks = [item for item in options["checks"] if required(item, self.task)]
@@ -359,7 +360,9 @@ class Verification:
         shutil.move(destination, evidence / "baseline-inventory")
         records[-1]["baseline_inventory"] = {
             "evidence": "baseline-inventory",
-            "reduced": self.quality.compare_baseline_inventory(known),
+            "reduced": (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
+                        else self.quality.compare_baseline_inventory(known)),
+            **({"moves": json_sha(moves)} if moves else {}),
         }
         classes = self.required_test_classes(records=records)
         if all(record["passed"] for record in records):
@@ -386,13 +389,25 @@ class Verification:
             }
         return records
 
+    def needs_characterisation(self):
+        return bool(set(self.task["test_files"]) - self.moved_test_paths())
+
     def characterisation_edits(self):
-        tests = self.task["test_files"]
+        tests = set(self.task["test_files"]) - self.moved_test_paths()
         edits = {name: text for name, text in writer_edits(self.data).items() if name in tests}
         if suite := self.task.get("red_suite"):
             require(red_file(tests, suite, self.task["red_selector_kind"]) in edits,
                     "No test was added in the approved characterisation suite")
         return edits
+
+    def characterisation_view(self):
+        """Restrict both build and replay to the tests runnable against original modules."""
+        from copy import copy
+        view = copy(self)
+        edits = self.characterisation_edits()
+        view.task = {**self.task, "test_files": list(edits)}
+        view.data = {**self.data, "refinement": {**self.data["refinement"], "test_moves": []}, "edits": edits}
+        return view
 
     def characterisation_hash(self):
         return json_sha({"baseline": self.data["baseline"]["fingerprint"], "edits": self.characterisation_edits()})
@@ -452,13 +467,8 @@ class Verification:
             return False
         reason = (f"{failure['gate']} reported {failure['failures']} failures and "
                   f"{failure['errors']} errors in the approved RED selection on the candidate.")
-        decision = continuation_decision(
-            Stop("BLOCKED", resume_stage="GREEN_VERIFICATION", reason=reason, task_id=self.task["id"]),
-            calls_remaining_in_allowance=0 if extra else 1 + self.final_reviews(),
-            preapproved_extra_calls=(1 + self.final_reviews()) if extra else 0,
-            calls_needed=1 + self.final_reviews(),
-        )
-        return decision.action in {"correct_targeted_green_once", "correct_targeted_green_with_preapproved_calls"}
+        stop = Stop("BLOCKED", resume_stage="GREEN_VERIFICATION", reason=reason, task_id=self.task["id"])
+        return self.allow_auto_continuation(stop, key="targeted_green", calls_needed=1 + self.final_reviews())
 
     def handle_focused_failure(self, records, failure):
         if self.can_correct_focused(failure):
@@ -567,6 +577,13 @@ class Verification:
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         engine = isinstance(self.quality, Quality)
         options = self.cfg["quality"]
+        moves = (self.data.get("refinement") or {}).get("test_moves")
+        if moves and characterisation:
+            self.data.setdefault("quality_checkpoints", {})
+            return self.characterisation_view().quality_run(stage, suite, suite_source, characterisation=True)
+        if stage == "green" and not characterisation and self.approved_deletions():
+            self.require_approved_test_lines()
+            self.moved_test_paths()
         edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
         green = stage == "green" and not characterisation
         if engine:
@@ -614,6 +631,7 @@ class Verification:
             self.make_snapshot(work, edits)
             evidence = Path(tempfile.mkdtemp(prefix=f"{stage}-evidence-", dir=self.state.directory))
             source_names = set(self.data["baseline"]["manifest"]) | set(edits)
+            source_names.difference_update(deleted_files(self.data) & edits.keys())
             folders = options["build_directories"]
             tree = build_workspace.CandidateTree(work, source_names, folders)
 
@@ -665,7 +683,8 @@ class Verification:
                         focused_stop = self.focused_green(work, directory, evidence)
                         tree.verify()
                     records = ([*made[0], focused_stop] if focused_stop
-                               else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
+                               else self.green_with_inventory(candidate, directory, evidence, runtime_identity,
+                                                              moves=moves))
             if characterisation:
                 require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
                         "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
@@ -713,7 +732,10 @@ class Verification:
 
     def require_preserved_tests(self, records, before):
         actual = self.preserved_inventory(records)
-        if self.test_route():
+        if moves := (self.data.get("refinement") or {}).get("test_moves"):
+            require(any(row.get("baseline_inventory", {}).get("moves") == json_sha(moves) for row in records),
+                    "GREEN requires verified evidence for every approved test move")
+        if self.test_route() and self.needs_characterisation():
             expected = self.preserved_inventory(before)
             require(expected and all(actual.get(test, 0) >= count for test, count in expected.items()),
                     "GREEN must run every characterisation test that passed on the original production code")

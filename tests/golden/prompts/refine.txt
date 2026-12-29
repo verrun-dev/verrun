@@ -34,6 +34,7 @@ Use "Not applicable" for empty sections. State verification and why in Scope. Li
 
 4. Verification: take the first that fits
 For unchanged behavior test existing public calls, errors and boundaries against independent expected values. Extracting an internal helper alone does not require naming it in tests.
+For a planned preserve refactor only, declare any removed source paths in delete_files AND in their writer lists. For every deleted JVM test, map each method in test_moves from its exact {group,module,owner,method} to a list of new identities in new files. Use mandatory check-report groups, module paths and fully qualified owners. Preserve conventional annotated test methods verbatim. Do not transfer parameterised tests or display names. Only remove nonempty files up to 16,000 characters. Put extra tests in separate files. These removals require human approval. Otherwise return [] for both fields.
 a. Choose GREEN when the tests must name a declaration the change adds and cannot compile or load beforehand. This also holds for a refactor.
 b. Only for registered kind refactor, default to verification = "preserve" for unchanged behavior without test_updates. Leave test_files empty if covered. Added characterisation tests must pass before and after. Set red_suite if applicable. Changed interfaces or rules need RED or GREEN and all required test_updates.
 c. Choose RED only for a reproducible behavior gap in existing declarations, then red_suite is the name the test report gives the suite of the new tests (the fully qualified test class, package.ClassName), never a file path, and the name of one test file without its extension is one of its dot-separated parts. Choose GREEN otherwise. Never manufacture RED.
@@ -44,7 +45,7 @@ Use plain repo-relative paths without . or .. segments. paths are existing read-
 Name only necessary writes, including both ends of move_block. Include every test file needing additions or exact updates even with one RED suite. Ready requires implementation_files and, for non-documentation security work, test_files. For production changes the controller adds an existing writable CHANGELOG.md if space permits. Never create it.
 
 6. Existing test lines
-Default test_updates to []. Only the controller replaces existing lines. Request all exact replacements together for human approval, only where changed requirements invalidate assertions. No new tests here. Minimize edits. Never remove or weaken tests.
+Default test_updates to []. Only the controller replaces existing lines. Request all exact replacements together for human approval, only where changed requirements invalidate assertions. No new tests here. Minimize edits. Never lose or weaken a test. Use test_moves for approved transfers.
 Each entry needs path in test_files, before (exact whole lines together once), after (replacement without trailing whitespace), reason (requirement, one line, at most 300 characters), phase. At most 5 entries, each text at most 40 lines and 2,000 characters.
 For RED proof via a failing changed assertion, put [F900 regression] in its failure message argument and let red_suite be the suite of its file: the controller applies before_red changes before checking RED. No duplicate test needed. Use before_green for every other change. Existing line changes require a pipeline with a plan stage: standard.
 

@@ -70,26 +70,18 @@ def write_tests(flow):
                          proposal=error.proposal)
         return
     except Blocked as error:
-        if flow.auto and error.code == "writer_no_changes":
+        if (flow.auto and error.code == "writer_no_changes" and not flow.progress_tests()
+                and flow.data.get("red_corrections", 0) < flow.cfg["verrun"]["max_correction_iterations"]):
             key = f"writer_no_changes:tests:{flow.candidate_hash()}"
-            needed = 1 + (1 if flow.implementation_to_come() else 0) + flow.final_reviews()
+            needed = 1 + int(bool(flow.implementation_to_come())) + flow.final_reviews()
             stop = Stop("BLOCKED", resume_stage="TEST_IMPLEMENTATION", reason=str(error),
                         task_id=flow.task["id"], event_code="writer_no_changes")
             if flow.allow_auto_continuation(stop, key=key, calls_needed=needed):
-                progress.say("[VERRUN] tests · writer proposed no file changes; asking once more")
-                retry_context = {
-                    **context,
-                    "Your previous test proposal made no file changes": (
-                        "Propose the required test changes in the approved test files."
-                    ),
-                }
-                result = flow.invoke("tests", "test_writer", flow.task["test_files"], retry_context,
-                                     edited=bool(correcting or flow.data["edits"]),
-                                     because="the test writer proposed no file changes")
-            else:
-                raise
-        else:
-            raise
+                # An empty proposal consumes one ordinary test correction, including on resume.
+                flow.retry_tests("The test writer proposed no file changes. Propose changes in the approved tests.",
+                                 proposal=[])
+                return
+        raise
     if previous := flow.progress_tests():
         proposed = {change["path"]: change["content"] for change in result["changes"]}
         require(all(path in proposed and sha(proposed[path].encode()) != digest
@@ -106,7 +98,7 @@ def write_tests(flow):
         flow.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
                          proposal=result["changes"])
         return
-    if flow.preserve_route():
+    if flow.preserve_route() and flow.needs_characterisation():
         progress.say("[CHECK] Characterisation tests on the original production code must pass")
         try:
             before = flow.quality_run("green", characterisation=True)
@@ -234,7 +226,7 @@ def write_implementation(flow):
                        "whole proposal again and correct exactly this":
                            f"Refused proposal {attempt} of {attempts}. {error}"}
         except Blocked as error:
-            if flow.auto and error.code == "writer_no_changes" and not retried_empty:
+            if flow.auto and error.code == "writer_no_changes" and not retried_empty and attempt < attempts:
                 recheck_used = 1 if ("auto_recheck" in flow.data and sd.RECHECK in str(error)) else 0
                 key = f"writer_no_changes:{stage_name}:{flow.candidate_hash()}"
                 stop = Stop("BLOCKED", resume_stage="IMPLEMENTATION", reason=str(error),
@@ -250,9 +242,8 @@ def write_implementation(flow):
                             "(or, if a failing task test is wrong, name that exact failing test in your report)."
                         ),
                     }
-                    result = flow.invoke(stage_name, role, flow.task["implementation_files"], context,
-                                         edited=True, because="the implementation writer proposed no file changes")
-                    break
+                    because = "the implementation writer proposed no file changes"
+                    continue
             raise
     if not result["changes"] and flow.auto_recheck_due():
         flow.auto_recheck(result["artifact"]["path"])
@@ -265,7 +256,7 @@ def write_implementation(flow):
             message = (f"The implementation writer changed nothing and its report names none of the failing tests "
                        f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
                        "add --retry-agent to ask again.")
-            if flow.auto and not retried_empty:
+            if flow.auto and not retried_empty and attempt < attempts:
                 key = f"writer_no_changes:{stage_name}:{flow.candidate_hash()}"
                 stop = Stop("BLOCKED", resume_stage="IMPLEMENTATION", reason=message,
                             task_id=flow.task["id"], event_code="writer_no_changes")
@@ -325,7 +316,7 @@ def verify_green(flow):
     flow.require_approved_test_lines()
     flow.require_red_tests()
     before = None
-    if flow.preserve_route() and flow.test_route():
+    if flow.preserve_route() and flow.test_route() and flow.needs_characterisation():
         # The test-only checkpoint survives production corrections. A replacement test proposal,
         # adopted patch or changed runtime must earn its own proof on unchanged production code.
         before = flow.quality_run("green", characterisation=True)

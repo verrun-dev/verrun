@@ -97,8 +97,13 @@ def viewer_commands(choice, before, after, names, command=(), which=shutil.which
         return [[*launcher, "diff", str(before), str(after)]] if launcher else []
     if choice == "vscode":
         code = which("code")
-        return [[code, "--diff", str(before / name), str(after / name)] if (before / name).is_file()
-                else [code, str(after / name)] for name in names] if code else []
+
+        def show(old, new):
+            if old.is_file() and new.is_file():
+                return [code, "--diff", str(old), str(new)]
+            return [code, str(old if old.is_file() else new)]
+
+        return [show(before / name, after / name) for name in names] if code else []
     if choice == "custom" and command:
         words = [word.replace("{before}", str(before)).replace("{after}", str(after)) for word in command]
         return [words if words != list(command) else [*words, str(before), str(after)]]

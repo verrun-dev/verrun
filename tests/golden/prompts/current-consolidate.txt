@@ -59,7 +59,7 @@ The approved verification of this task is RED and then GREEN. The test file that
 
 Plan files:
 Declare the files this plan writes in the answer field plan_files: one entry per file, each with exactly a path and a change. List every file the plan writes and none that it only reads.
-Test scope by operation (none means no files). The test writer may create new files in the create group. In existing test files it may only add lines, never replace them. Only the controller applies the exact approved replacements in change_tests.
+Test scope by operation (none means no files). The test writer may create new files in the create group. In existing test files it may only add lines, never replace them. A transfer explicitly approved in delete_files uses change_tests for removing the source and create for the destination. Only the controller applies the exact approved replacements in change_tests.
 Read only: none
 create: none
 add_tests: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt

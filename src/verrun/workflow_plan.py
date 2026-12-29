@@ -65,7 +65,8 @@ class PlanRound:
                 f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
                 f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
                 f"approve {self.task['id']} --baseline, or cancel the task.")
-        changed = [path for path in changed_existing_test_lines(self.root, plan, tests) if not self.test_updates(path)]
+        changed = [path for path in changed_existing_test_lines(self.root, plan, tests) if not self.test_updates(path)
+                   and path not in self.task.get("delete_files", ())]
         shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
         require(not changed,
                 f"The plan replaces or removes existing test lines in {', '.join(shown)}. {TEST_LINES_RULE} "
@@ -83,7 +84,8 @@ class PlanRound:
         require(all(not openapi.writable(self.cfg, entry["path"]) or entry["change"] == "modify"
                     for entry in declared), "OpenAPI contracts require a modify plan with exact anchors")
         outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation,
-                                                         {item["path"] for item in self.test_updates()})
+                                                         {item["path"] for item in self.test_updates()}
+                                                         | set(self.task.get("delete_files", ())))
         if not (outside or test_lines or empty):
             return
         shown = lambda paths: ", ".join("".join(c if c.isprintable() else "?" for c in path[:200]) for path in paths)

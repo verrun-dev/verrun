@@ -969,8 +969,26 @@ class Rules:
         self.data.pop("updates_made", None)
         self.data["edits"].update(tests)
 
+    def moved_test_paths(self):
+        detail = self.data.get("refinement") or {}
+        if not detail.get("test_moves"):
+            return set()
+        from .policy.relocations import check_tests
+        self.approved_deletions()
+        return check_tests(self.root, self.cfg, detail, writer_edits(self.data))
+
+    def approved_deletions(self):
+        declared = (self.data.get("refinement") or {}).get("delete_files", ())
+        if declared:
+            require(self.task.get("verification") == "preserve" and self.has_approval("baseline"),
+                    "Source deletions need a current human scope approval")
+        return frozenset(declared)
+
     def require_approved_test_lines(self):
         """Every existing test line is in the candidate as it was, except the exact changes a person approved."""
+        if removed := self.approved_deletions():
+            from .policy.candidate import deleted_files
+            require(deleted_files(self.data) == removed, "Missing approved source deletion")
         if not self.test_updates():
             return  # no line changes: apply let only added lines through
         for path in self.task["test_files"]:
@@ -1030,7 +1048,8 @@ class Rules:
             if not confirm("new source baseline", {"baseline_commit": replacement["commit"],
                                                     "source_fingerprint": replacement["fingerprint"],
                                                     "task_hash": task_hash, "policy_hash": policy,
-                                                    **({"scope": self.approved_scope()} if self.test_updates() else {})}):
+                                                    **({"scope": self.approved_scope()} if self.test_updates() or
+                                                       (self.data.get("refinement") or {}).get("delete_files") else {})}):
                 return False
             given_by_a_person()
             require(replacement == self.checked_source()
@@ -1181,6 +1200,10 @@ class Rules:
             actual = path.read_bytes() if path.exists() else b""
             before = self.data["edits"].get(name, actual.decode())
             require(before != contents, f"Proposed file has no changes: {name}")
+            if name in self.approved_deletions():
+                require(actual and contents == "", f"Only a full approved deletion may remove {name}")
+                proposed[name] = contents
+                continue
             if tests:
                 before = actual.decode()  # the lines to preserve are the baseline's, not those of an earlier proposal
                 if self.task.get("verification", "red") == "red":

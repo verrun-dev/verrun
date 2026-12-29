@@ -1,0 +1,196 @@
+"""One approved preserve transfer, through two report groups and an actual local Git commit."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import test_verrun as legacy
+from verrun import commit
+from verrun.core import Blocked, State, load_config
+from verrun.intake import register, load_tasks
+from verrun.quality import Quality
+from verrun.workflow import Workflow
+
+CONFIG = """schema_version = 2
+project = "transfer"
+[quality]
+diff = ["git", "diff", "--check"]
+modules = ["domain", "web"]
+build_directories = ["build"]
+[quality.red]
+argv = ["gradle", ":{module}:test", "--tests", "{suite}"]
+reports = "{module}/build/TEST-*.xml"
+java = 21
+failure_types = ["java.lang.AssertionError"]
+suite = "fully qualified test class"
+assertion = "a JUnit assertion"
+example = 'assertEquals(0, count, "{marker} reason")'
+[[quality.checks]]
+name = "ALL"
+argv = ["gradle", "clean", "build"]
+java = 21
+reports.domain = "domain/build/TEST-*.xml"
+reports.web = "web/build/TEST-*.xml"
+[workspace]
+files = [".gitignore"]
+prefixes = ["domain/", "web/"]
+[classification]
+source_extensions = [".java", ".kt"]
+production_directories = ["*/src/main"]
+test_directories = ["*/src/test"]
+documentation_extensions = [".md"]
+documentation_files = ["README.md"]
+documentation_directories = []
+"""
+OLD = "domain/src/main/java/shop/Rate.java"
+TEST = "domain/src/test/java/shop/RateTest.java"
+NEW = OLD.replace("domain/", "web/")
+TARGET = TEST.replace("domain/", "web/")
+EXTRA = "domain/src/test/java/shop/AnotherTest.java"
+ORIGINAL = "package shop;\nclass Rate { int net() { return 42; } }\n"
+BODY = "package shop;\nclass RateTest {\n    @Test void net() { assertEquals(42, new Rate().net()); }\n}\n"
+
+
+def location(module):
+    return dict(group="ALL-" + module, module=module, owner="shop.RateTest", method="net")
+
+
+class Transfer(legacy.FakeProviders):
+    def __init__(self, sources, tests, moves):
+        super().__init__()
+        self.detail = dict(test_files=list(tests), implementation_files=list(sources),
+                           delete_files=[TEST, OLD], test_moves=moves, verification="preserve",
+                           paths=[OLD, TEST], title="Move rates", red_suite=None, findings=[], test_updates=[])
+        self.changes = {"tests": tests, "implement": sources}
+
+    def invoke(self, role, model, prompt, cwd, schema):
+        stage = re.match(r"Task (\S+) · (\S+) · ", prompt)[2]
+        if stage in self.changes:
+            edits = [{"path": path, "before": (cwd / path).read_text() if (cwd / path).exists() else "",
+                      "after": text} for path, text in self.changes[stage].items()]
+            data = legacy.sample_result(dict(task_id="F001", stage=stage), "DELIVERED", edits)
+            return legacy.AgentResult(legacy.ProcessResult(["fake"], 0, 0.01, "", ""), data, model["model"], {}, "fake")
+        result = super().invoke(role, model, prompt, cwd, schema)
+        if stage == "plan":
+            result.data["plan_files"] = [
+                dict(path=path, change="create" if text and not (cwd / path).exists()
+                     else "change_tests" if kind == "tests" else "modify")
+                for kind, edits in self.changes.items() for path, text in edits.items()]
+        if stage == "refine":
+            result.data["refinement"].update(self.detail)
+        return result
+
+
+def transfer(root, sources, tests, moves, config=None):
+    cfg = config or load_config(root / ".verrun/verrun.toml", include_local=False)
+    local = root / cfg["verrun"]["local_directory"]
+    key, _ = register(root, cfg, "Move rates without changing behavior", "refactor", "P1", [])
+    load_tasks(root, cfg)
+    task = cfg["tasks"][key]
+    flow = Workflow(root, cfg, task, State(local / key, task), Transfer(sources, tests, moves),
+                    Quality(cfg, cache=local / "cache/consumers"))
+    flow.refine()
+    return flow
+
+
+class TransferTest(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root).decode().strip()
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for path, content in [(TEST, BODY), (OLD, ORIGINAL), (".verrun/verrun.toml", CONFIG),
+                              (".gitignore", ".verrun/local/\n"), ("web/marker", "web\n")]:
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        self.start = self.git("rev-parse", "HEAD")
+        self.missing = False
+        self.tests = {TEST: "", TARGET: BODY}
+        self.enterContext(patch.object(Quality, "runtime_identity", return_value=[{"gradle": ["fake", 1]}, {}]))
+        self.enterContext(patch.object(Quality, "process", autospec=True, side_effect=self.process))
+
+    def process(self, quality, argv, cwd, evidence, name, *args, **kwargs):
+        if argv[0] == "git":
+            process = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+            return legacy.answered(process.stdout, process.stderr, process.returncode), {"gate": name}
+        self.assertEqual(argv[0], "gradle")
+        moved = (cwd / NEW).exists()
+        self.assertEqual((cwd / TARGET).exists(), moved)
+        self.assertEqual((cwd / TEST).exists(), not moved)
+        self.assertEqual((cwd / OLD).exists(), not moved)
+        for module in ("domain", "web"):
+            cases = '<testcase classname="shop.Keep" name="other"/>'
+            if module == ("web" if moved else "domain") and not (moved and self.missing):
+                cases += '<testcase classname="shop.RateTest" name="net"/>'
+            if module == "domain" and (cwd / EXTRA).exists():
+                cases += '<testcase classname="shop.AnotherTest" name="net"/>'
+            report = cwd / module / "build/TEST-rate.xml"
+            report.parent.mkdir(parents=True)
+            report.write_text(f'<testsuite name="shop" tests="{cases.count("<testcase")}" failures="0" errors="0">'
+                              f'{cases}</testsuite>')
+        return legacy.answered(), dict(gate=name, exit_code=0)
+
+    def run_transfer(self):
+        self.flow = flow = transfer(self.root, {OLD: "", NEW: ORIGINAL}, self.tests,
+                                    [{"from": location("domain"), "to": [location("web")]}])
+        with self.assertRaisesRegex(Blocked, "person"):
+            flow.approve("baseline", lambda *_: True, actor="automatic")
+        flow.approve("baseline", lambda *_: True)
+        flow.advance()
+        self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED")
+        flow.approve("plan", lambda *_: True)
+        flow.advance()
+        self.assertEqual(flow.data["stage"], "FINAL_APPROVAL_REQUIRED")
+        flow.approve("final", lambda *_: True)
+        return commit.create(self.root, commit.plan(flow))
+
+    def test_transfer(self):
+        made = self.run_transfer()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.start)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("rev-parse", "verrun/F001"), made)
+        self.assertEqual(self.git("show", f"{made}:{TARGET}"), BODY.strip())
+        self.assertEqual(self.git("show", f"{made}:{NEW}"), ORIGINAL.strip())
+        self.assertFalse(self.git("ls-tree", made, "--", TEST, OLD))
+        self.assertEqual((self.root / TEST).read_text(), BODY)
+
+    def test_added_characterisation_runs_before_and_after(self):
+        self.tests[EXTRA] = BODY.replace("RateTest", "AnotherTest")
+        self.run_transfer()
+
+    def test_lost_target_fails_green(self):
+        self.missing = True
+        with self.assertRaisesRegex(Blocked, "moved but not found"):
+            self.run_transfer()
+        self.assertNotIn("verrun/F001", self.git("branch"))
+
+    def test_method_identity_does_not_let_two_test_classes_swap_assertions(self):
+        from verrun.policy.relocations import check_tests
+        second = TEST.replace("RateTest", "PriceTest")
+        other = TARGET.replace("RateTest", "PriceTest")
+        (self.root / second).write_text(BODY.replace("RateTest", "PriceTest").replace("42", "99"))
+        moves = [{"from": dict(location("domain"), owner="shop." + name),
+                  "to": [dict(location("web"), owner="shop." + name)]} for name in ("RateTest", "PriceTest")]
+        detail = dict(test_moves=moves, test_files=[TEST, TARGET, second, other], verification="preserve",
+                      delete_files=[TEST, second], implementation_files=[OLD])
+        edits = {TEST: "", second: "", TARGET: BODY.replace("42", "99"), other: BODY.replace("RateTest", "PriceTest")}
+        cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
+        with self.assertRaisesRegex(Blocked, "assertions"):
+            check_tests(self.root, cfg, detail, edits)
+
+    def test_kotlin_multiline_expressions_cannot_lose_the_last_assertion(self):
+        from verrun.technologies._jvm_test_rules import transferred_methods
+        source = "class Example {\n @Test fun `value stays`() = assertAll { assertNotNull(price()) }\n"
+        self.assertTrue(transferred_methods("Example.kt", source + "}"))
+        self.assertEqual(transferred_methods("Example.kt", source + "  .also { assertEquals(42, price()) }\n}"), {})

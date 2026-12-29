@@ -37,6 +37,10 @@ HEADINGS = ("Problem", "User value", "Current behavior", "Desired behavior", "Re
             "Acceptance criteria", "Examples", "Scope", "Security and compatibility", "Dependencies",
             "Out of scope", "Uncertainties")
 RISKS = ("low", "normal", "security", "deep")
+_IDENTITY = {
+    "type": "object", "additionalProperties": False, "required": ["group", "module", "owner", "method"],
+    "properties": {key: {"type": "string"} for key in ("group", "module", "owner", "method")},
+}
 REFINEMENT = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -46,7 +50,10 @@ REFINEMENT = {
         "pipeline": {"type": "string"},
         "verification": {"type": "string", "enum": ["red", "green", "preserve"]},
         **{k: {"type": "array", "items": {"type": "string"}} for k in
-           ("paths", "test_files", "implementation_files", "findings")},
+           ("paths", "test_files", "implementation_files", "findings", "delete_files")},
+        "test_moves": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["from", "to"],
+            "properties": {"from": _IDENTITY, "to": {"type": "array", "items": _IDENTITY}}}},
         "red_suite": {"type": ["string", "null"],
                       "description": "For RED use the configured test selector. For preserve use the optional characterisation selector. Otherwise null."},
         "test_updates": {
@@ -171,11 +178,14 @@ def planned_instead(cfg, task, detail):
     recommended = cfg["pipelines"].get(detail.get("pipeline")) if isinstance(detail.get("pipeline"), str) else None
     if recommended is None or recommended.get("plan", True) or detail.get("risk") not in RISKS:
         return None
-    return None if task_risk(task, detail) == "low" and not detail.get("test_updates") else planned_pipeline(cfg)
+    simple = task_risk(task, detail) == "low" and not detail.get("test_updates") and not detail.get("delete_files")
+    return None if simple else planned_pipeline(cfg)
 
 
 def plan_reason(task, detail):
     """Why a task needs a pipeline with a plan stage."""
+    if detail.get("delete_files"):
+        return "the specification deletes source files"
     return (risk_source(task, detail) if task_risk(task, detail) != "low"
             else "the specification changes existing test lines")
 
@@ -226,7 +236,12 @@ def validate_refinement(root, cfg, task, detail, spec):
     # when the specification is not ready: what the refiner asks or found is the result then.
     updates = detail.get("test_updates", []) if detail.get("outcome") == "ready" else []
     detail = {key: value for key, value in detail.items() if key != "test_updates" or updates}
-    require(set(detail) | {"test_updates"} == set(REFINEMENT["required"]), "Invalid refinement metadata")
+    for key in ("delete_files", "test_moves"):
+        if key in detail:
+            require(isinstance(detail[key], list), f"Invalid refinement {key}")
+            if not detail[key]:
+                detail.pop(key)
+    require(set(detail) | {"test_updates", "delete_files", "test_moves"} == set(REFINEMENT["required"]), "Invalid refinement metadata")
     require(isinstance(updates, list), "Invalid refinement test_updates")
     require(detail["outcome"] in REFINEMENT["properties"]["outcome"]["enum"]
             and detail["risk"] in RISKS
@@ -243,7 +258,7 @@ def validate_refinement(root, cfg, task, detail, spec):
     # Without a plan and its two independent reviews, only low-risk work is accepted. Security and deep risk
     # add the independent security review to the plan reviews and to the final review (Rules.security_review).
     # A change of existing test lines needs them too: they judge whether the new lines still check what stays.
-    require(risk == "low" and not updates or cfg["pipelines"][pipeline].get("plan", True),
+    require(risk == "low" and not updates and not detail.get("delete_files") or cfg["pipelines"][pipeline].get("plan", True),
             unplanned_refusal(cfg, task, detail))
     limit = scope_advice.FILE_LIST_LIMIT
     excess = [f"{key} has {len(detail[key])}" for key in ("implementation_files", "test_files")
@@ -312,7 +327,8 @@ def validate_relocations(root, cfg, detail):
 
     deleted = detail.get("delete_files", [])
     moves = detail.get("test_moves", [])
-    require(detail["verification"] == "preserve" and not detail.get("test_updates"),
+    require(detail.get("outcome", "ready") == "ready" and detail["verification"] == "preserve"
+            and not detail.get("test_updates"),
             "Only preserve can declare source deletions and test moves")
     require(isinstance(deleted, list) and deleted and all(isinstance(path, str) for path in deleted)
             and len(deleted) == len(set(deleted)), "Expected distinct files declared for deletion")
@@ -322,6 +338,12 @@ def validate_relocations(root, cfg, detail):
         require((path in tests or path in detail["implementation_files"] and rules.writable_production(path))
                 and not build_descriptor(options, path) and not openapi.authority(cfg, path)
                 and safe_path(root, path).is_file(), f"Deletion requires an existing source in scope: {path}")
+        try:
+            content = safe_path(root, path).read_bytes().decode()
+        except UnicodeError as error:
+            raise Blocked(f"Deletion requires UTF-8 source: {path}") from error
+        require(0 < len(content) <= MAX_EDIT_CHARS and "\0" not in content,
+                f"Deletion requires one non-empty source hunk of at most {MAX_EDIT_CHARS} characters: {path}")
     groups = {report_key(check["name"], key): module_of(pattern, options["build_directories"])
               for check in options.get("checks", ()) if "when" not in check
               for key, pattern in check.get("reports", {}).items()}
@@ -337,12 +359,16 @@ def validate_relocations(root, cfg, detail):
         return matches[0]
 
     retired = tests.intersection(deleted)
-    covered = set()
+    covered, destinations = set(), set()
+    require(isinstance(moves, list) and len(moves) <= 256, "Expected at most 256 test moves")
     for origin, targets in validate_test_moves(moves):
         covered.add(test_path(origin, retired))
         for target in targets:
-            test_path(target, tests - retired)
+            name = test_path(target, tests - retired)
+            require(not safe_path(root, name).exists(), "A moved test requires a new destination file")
+            destinations.add(name)
     require(covered == retired, "Each deleted test file needs an explicit test move")
+    return retired | destinations
 
 
 def validate_scope(root, cfg, detail):

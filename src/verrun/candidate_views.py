@@ -25,13 +25,22 @@ def changes(diff_text):
                 old_left -= 1
             else:
                 old_left, new_left = old_left - 1, new_left - 1
-        elif line == "new file mode 100644" and (header := re.fullmatch(r"diff --git a/(.*) b/\1", previous)):
-            current = {"path": header[1], "added": 0, "removed": 0, "new": True}
+        elif (line in ("new file mode 100644", "deleted file mode 100644", "deleted file mode 100755")
+              and (header := re.fullmatch(r"diff --git a/(.*) b/\1", previous))):
+            # A change to an empty file may have only the Git header and no hunk.
+            current = {"path": header[1], "added": 0, "removed": 0, "new": line.startswith("new")}
+            if not current["new"]:
+                current["deleted"] = True
             files.append(current)
         elif line.startswith("+++ ") and previous.startswith("--- "):
             new = previous[4:] == "/dev/null"
             name = (line[4:] if line[4:] != "/dev/null" else previous[4:]).split("\t")[0]
-            current = {"path": re.sub(r"^[ab]/", "", name), "added": 0, "removed": 0, "new": new}
+            path = re.sub(r"^[ab]/", "", name)
+            if current and current["path"] == path and (current["new"] or current.get("deleted")):
+                continue  # already counted the Git mode header
+            current = {"path": path, "added": 0, "removed": 0, "new": new}
+            if line[4:] == "/dev/null":
+                current["deleted"] = True
             files.append(current)
         elif current and (match := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)):
             old_left = int(match.group(1) or 1)
@@ -53,7 +62,8 @@ def changes_text(files, derived=None, *, colour=False):
     def row(f):
         name = printable(f["path"])
         shown = ui.path(name) if colour else name
-        return shown + " " * (width - len(name)) + f"  +{f['added']} -{f['removed']}" + ("  (new file)" if f["new"] else "")
+        label = "  (deleted)" if f.get("deleted") else "  (new file)" if f["new"] else ""
+        return shown + " " * (width - len(name)) + f"  +{f['added']} -{f['removed']}" + label
 
     return [total, *(row(f) for f in files),
             *(line for name, items in derived.items()
