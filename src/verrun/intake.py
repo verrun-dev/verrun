@@ -517,15 +517,11 @@ def validate_scope(root, cfg, detail):
 
 def validate_late_unit(root, item, updates):
     """The exception covers changed assertions in existing tests, never a new test in another module."""
-    from .technologies._jvm_methods import NON_CODE, declarations
-    from .technologies._jvm_test_rules import JUNIT_METHOD
+    from .technologies._jvm_coverage import unit_methods
 
     def methods(text):
-        source = NON_CODE.sub(" ", text)
-        names = declarations(text, item.owner, surefire=True)
-        require(declared_suite_name(Path(item.path).stem, source) == item.owner
-                and names and len(names) == len(JUNIT_METHOD.findall(source)),
-                f"Cross-module before_green needs existing unit tests matching {item.path}")
+        names = unit_methods(text, item.path, item.owner, declared_suite_name)
+        require(names, f"Cross-module before_green needs existing unit tests matching {item.path}")
         return names
 
     original = safe_path(root, item.path).read_text()

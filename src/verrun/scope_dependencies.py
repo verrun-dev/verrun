@@ -53,7 +53,7 @@ def _owner_for_test(options, path):
 
 
 def _configured_report_modules(options):
-    """Return (has_report_config, unit_modules, integration_modules) from mandatory JUnit checks."""
+    """Return (has_report_config, unit_modules, integration_modules) from mandatory checks using the default report format."""
     checks = options.get("checks", ())
     explicit_it = set(options.get("integration_reports", ()))
     layout_rows = {row["path"]: row for row in options.get("module_layout", ())}
