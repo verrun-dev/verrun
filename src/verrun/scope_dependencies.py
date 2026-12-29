@@ -1,9 +1,11 @@
 """Read-only ordering of whole file sets. No file access, approvals or task creation."""
 from graphlib import CycleError, TopologicalSorter
-from pathlib import PurePosixPath
 import re
 
+from . import module_red
+from .evidence import DEFAULT_FORMAT
 from .kernel.config_primitives import complete_layout, module_consumers, module_for
+from .quality import module_of
 
 
 class Unclear(ValueError):
@@ -13,7 +15,6 @@ class Unclear(ValueError):
 _NAME = r"[a-z][a-z0-9_-]{0,39}"
 _UNIT = re.compile(rf"- unit ({_NAME})(?: after ({_NAME}(?:, *{_NAME})*))?: (.+)")
 _INTEGRATION_REPORT = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/(?:integrationTest|intTest))/")
-_INTEGRATION_FILE = re.compile(r"(?:^|/)(?:src/(?:it|integrationTest)/)|(?:IntegrationTests?|IT)\.(?:java|kt)$")
 
 
 def parse(spec):
@@ -48,27 +49,55 @@ def _modules(paths, options):
 
 
 def _configured_report_modules(options):
-    """Return (has_report_config, unit_modules, integration_modules) from quality options."""
+    """Return (has_report_config, unit_modules, integration_modules) from mandatory JUnit checks."""
     checks = options.get("checks", ())
-    declared = [
+    explicit_it = set(options.get("integration_reports", ()))
+    layout_rows = {row["path"]: row for row in options.get("module_layout", ())}
+    has_config = bool(
+        checks
+        or explicit_it
+        or any(row.get("unit_reports") or row.get("integration_reports") for row in layout_rows.values())
+    )
+    modules = set(options.get("modules", ()))
+    if not has_config or not modules:
+        return False, set(), set()
+
+    mandatory = {
         pattern
         for check in checks
-        if "when" not in check
+        if "when" not in check and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
         for pattern in check.get("reports", {}).values()
-    ]
-    explicit_it = set(options.get("integration_reports", ()))
-    layout_unit = set()
-    layout_it = set()
-    for row in options.get("module_layout", ()):
-        layout_unit.update(row.get("unit_reports", ()))
-        layout_it.update(row.get("integration_reports", ()))
-    has_config = bool(declared or explicit_it or layout_unit or layout_it)
-    if not has_config or not options.get("modules"):
-        return False, set(), set()
-    all_it = explicit_it | layout_it | {p for p in declared if _INTEGRATION_REPORT.search(p)}
-    all_unit = (set(declared) | layout_unit) - all_it
-    unit_mods = {m for p in all_unit if (m := module_for(options, p))}
-    it_mods = {m for p in all_it if (m := module_for(options, p))}
+    }
+    it_markers = explicit_it | {
+        p for row in layout_rows.values() for p in row.get("integration_reports", ())
+    }
+    active_it = {p for p in mandatory if p in it_markers or _INTEGRATION_REPORT.search(p)}
+    active_unit = mandatory - active_it
+
+    build_dirs = options.get("build_directories")
+
+    def owner_of(pattern):
+        owner = module_of(pattern, build_dirs) if build_dirs else module_for(options, pattern)
+        return owner if owner in modules and module_for(options, pattern) == owner else ""
+
+    unit_mods = set()
+    for p in active_unit:
+        mod = owner_of(p)
+        if not mod:
+            continue
+        allowed = layout_rows.get(mod, {}).get("unit_reports")
+        if not allowed or p in allowed:
+            unit_mods.add(mod)
+
+    it_mods = set()
+    for p in active_it:
+        mod = owner_of(p)
+        if not mod:
+            continue
+        allowed = layout_rows.get(mod, {}).get("integration_reports")
+        if not allowed or p in allowed:
+            it_mods.add(mod)
+
     return True, unit_mods, it_mods
 
 
@@ -80,8 +109,7 @@ def _tarjan_sccs(nodes, adj):
     on_stack = set()
     stack = []
     sccs = []
-    ordered_nodes = sorted(nodes)
-    for start in ordered_nodes:
+    for start in sorted(nodes):
         if start in indices:
             continue
         call_stack = [(start, iter(sorted(adj.get(start, ()))))]
@@ -120,16 +148,6 @@ def _tarjan_sccs(nodes, adj):
     return sorted(sccs)
 
 
-def _stem_key(path):
-    stem = PurePosixPath(path).stem.casefold()
-    stem = stem.removeprefix("test_")
-    for suffix in ("integrationtests", "integrationtest", "tests", "test", "it"):
-        if stem.endswith(suffix) and len(stem) > len(suffix):
-            stem = stem[:-len(suffix)].rstrip("_")
-            break
-    return stem
-
-
 def _reachable(start, adj):
     seen, stack = set(), [start]
     while stack:
@@ -141,8 +159,8 @@ def _reachable(start, adj):
     return seen
 
 
-def _decompose_module(module_files, tests, limit, imports, migration_prefixes=()):
-    """Split an oversized module deterministically into cohesive sub-units using imports and test pairings."""
+def _decompose_module(module_files, tests, imports, migration_prefixes=()):
+    """Split an oversized module deterministically using real import/relation edges only."""
     ordered = sorted(module_files)
     file_set = set(ordered)
     impl_files = [p for p in ordered if p not in tests]
@@ -156,45 +174,29 @@ def _decompose_module(module_files, tests, limit, imports, migration_prefixes=()
         if user in file_set and provider in file_set and user != provider:
             adj[user].add(provider)
 
-    impl_by_stem = {}
-    for p in impl_files:
-        key = PurePosixPath(p).stem.casefold()
-        impl_by_stem[key] = p if key not in impl_by_stem else None
-
     mig_files = [p for p in impl_files if migration_prefixes and p.startswith(migration_prefixes)]
-    it_files = [p for p in test_files if _INTEGRATION_FILE.search(p)]
+    it_files = [p for p in test_files if module_red.integration_test(p)]
     for t in test_files:
         targets = {p for p in adj.get(t, ()) if p in impl_files}
-        if not targets:
-            matched = impl_by_stem.get(_stem_key(t))
-            if matched:
-                targets = {matched}
         if not targets and mig_files and t in it_files:
             targets = set(mig_files)
-        if not targets and len(impl_files) > 1:
-            raise Unclear("Keep tests with their implementation")
         if not targets:
-            targets = set(impl_files)
+            raise Unclear("Identify the first independent change, its prerequisites and its tests")
         # Ensure test never runs before any target it exercises.
         adj[t].update(targets)
         # Co-locate test with the most downstream target(s) among its targets.
         reach = {p: _reachable(p, adj) for p in targets}
         consumers = sorted(p for p in targets if not any(p in reach[other] for other in targets if other != p))
-        if len(consumers) == 1:
-            adj[consumers[0]].add(t)
-        else:
-            for c in consumers:
-                adj[c].add(t)
+        for c in consumers:
+            adj[c].add(t)
 
-    # Also keep module integration tests together with migrations in the same module.
-    if mig_files and it_files:
-        for mig in mig_files:
-            for it in it_files:
-                adj[mig].add(it)
-                adj[it].add(mig)
+    # Keep module integration tests together with migrations in the same module.
+    for mig in mig_files:
+        for it in it_files:
+            adj[mig].add(it)
+            adj[it].add(mig)
 
-    sccs = _tarjan_sccs(ordered, adj)
-    return sccs
+    return _tarjan_sccs(ordered, adj)
 
 
 def _prerequisites(units, owners, options):
@@ -226,20 +228,12 @@ def order(paths, tests, options, limit, units=None, imports=()):
     mig_prefixes = _migration_prefixes(options)
     if not units:
         if len(set(owners.values())) < 2:
-            if imports and len(sorted_paths) > limit:
-                sub_groups = _decompose_module(sorted_paths, tests, limit, imports, mig_prefixes)
-                if len(sub_groups) >= 2 and all(len(g) <= limit for g in sub_groups):
-                    units = {f"part-{idx}": (g, set()) for idx, g in enumerate(sub_groups, 1)}
-                elif any(len(g) > limit for g in sub_groups):
-                    oversized = next(g for g in sub_groups if len(g) > limit)
-                    idx = sub_groups.index(oversized) + 1
-                    count = len(tests.intersection(oversized))
-                    raise Unclear(f"Unit {idx} has {len(oversized)} files including {count} test{'s' if count != 1 else ''}. "
-                                  f"Aim for at most {limit} per unit. Keep each change together with its tests")
-                else:
-                    raise Unclear("Identify the first independent change, its prerequisites and its tests")
-            else:
+            if not imports or len(sorted_paths) <= limit:
                 raise Unclear("Identify the first independent change, its prerequisites and its tests")
+            sub_groups = _decompose_module(sorted_paths, tests, imports, mig_prefixes)
+            if len(sub_groups) < 2 and all(len(g) <= limit for g in sub_groups):
+                raise Unclear("Identify the first independent change, its prerequisites and its tests")
+            units = {f"part-{idx}": (g, set()) for idx, g in enumerate(sub_groups, 1)}
         else:
             by_mod = {}
             for path in sorted_paths:
@@ -248,7 +242,7 @@ def order(paths, tests, options, limit, units=None, imports=()):
             for module in sorted(by_mod):
                 mod_files = by_mod[module]
                 if len(mod_files) > limit and imports:
-                    sub_groups = _decompose_module(mod_files, tests, limit, imports, mig_prefixes)
+                    sub_groups = _decompose_module(mod_files, tests, imports, mig_prefixes)
                     for idx, group in enumerate(sub_groups, 1):
                         units[f"{module}:{idx}"] = (group, set())
                 else:
@@ -291,8 +285,12 @@ def order(paths, tests, options, limit, units=None, imports=()):
     return parts
 
 
-def check_integration_evidence(parts, tests, options, integration=frozenset()):
-    """Verify report modules and part ordering for integration tests when report config is present."""
+def check_integration_evidence(parts, tests, options, integration=None):
+    """Verify mandatory report modules and part ordering for unit and integration tests."""
+    if integration is None:
+        integration = {p for p in tests if module_red.integration_test(p)}
+    else:
+        integration = set(integration)
     has_config, unit_mods, it_mods = _configured_report_modules(options)
     modules = options.get("modules")
     part_of = {path: idx for idx, part in enumerate(parts) for path in part}
@@ -300,16 +298,13 @@ def check_integration_evidence(parts, tests, options, integration=frozenset()):
         for path in sorted(integration):
             if path not in part_of:
                 continue
-            mod = module_for(options, path)
-            if mod not in it_mods:
+            if module_for(options, path) not in it_mods:
                 raise Unclear("Configure an integration report group for each module with integration tests")
-        if unit_mods or it_mods:
-            for path in sorted(tests - set(integration)):
-                if path not in part_of:
-                    continue
-                mod = module_for(options, path)
-                if mod not in (unit_mods | it_mods):
-                    raise Unclear("Configure a test report group for each module with tests")
+        for path in sorted(tests - integration):
+            if path not in part_of:
+                continue
+            if module_for(options, path) not in unit_mods:
+                raise Unclear("Configure a unit test report group for each module with unit tests")
     if modules:
         for path in sorted(integration):
             if path not in part_of:

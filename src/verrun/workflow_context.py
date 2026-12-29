@@ -94,111 +94,64 @@ class PromptContext:
         found = self._scope_users[1]
         return f"{scope_users.HEADING}\n{found}" if found else None
 
-    def common_rules_parts(self, stage, role):
-        """Engine-owned rules shared by every stage and role."""
-        return [
-            self.wording("task", task=self.task["id"], stage=stage, role=role),
-            self.wording("rules"),
-            self.wording("identity"),
-            self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts_with_scope(stage)))),
-        ]
-
-    def role_task_parts(self, stage, role, allowed):
-        """Role instructions document and stage-specific duties."""
+    def prompt_segments(self, stage, role, allowed=(), context=None, *, lessons_used=None):
+        """Single ordered sequence of (category, text) prompt parts used by rendering and breakdown."""
+        context = context or {}
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
-        duties = [project_document(self.root, instructions)[1].read_text()]
+        segments = [
+            ("common_rules", self.wording("task", task=self.task["id"], stage=stage, role=role)),
+            ("common_rules", self.wording("rules")),
+            ("role_task", project_document(self.root, instructions)[1].read_text()),
+        ]
+        if agents := self.agents_wording():  # absent: the prompt is byte for byte what it was
+            segments.append(("project_evidence", agents))
+        segments.extend([
+            ("common_rules", self.wording("identity")),
+            ("common_rules", self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts_with_scope(stage))))),
+            ("project_evidence", self.wording("specification", specification=self.spec_path.read_text())),
+        ])
         if stage == "refine":
-            duties.append(self.refine_wording())
+            segments.append(("role_task", self.refine_wording()))
         else:
-            duties.append(self.wording("scope-request"))
-            if not self.planned() and "plan" not in self.data:
-                duties.append(self.wording("no-plan-stage"))
-            if stage in {"plan", "consolidate"}:
-                duties.append(self.wording("planning"))
-            elif stage in {"review", "rereview", "final-review"}:
-                duties.append(self.wording("review"))
-                if stage in PLAN_REVIEWS:
-                    duties.append(self.wording("plan-review-notes"))
-            elif allowed:
-                duties.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
-                                           max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
-                if any(openapi.writable(self.cfg, path) for path in allowed):
-                    duties.append("The model snapshot holds an outline at each OpenAPI contract path. Exact anchor hints "
-                                  "are JSON strings representing text in the original file. Use only unique nonempty "
-                                  f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
-                                  "Keep surrounding contract content intact.")
-                if stage == "tests":
-                    duties += [self.wording("tests"), *self.tests_wording(self.data.get("refinement", {"risk": "normal"}))]
-                else:
-                    duties.append(self.wording("implement"))
-                if stage == "tests" and self.data.get("correction_reason"):
-                    duties.append(self.wording("tests-correction"))
-                    if self.progress_tests():
-                        duties.append(self.wording("progress-tests"))
-                elif stage == "correct":
-                    duties.append(self.wording("correct"))
+            segments.extend(self.stage_segments(stage, allowed))
         history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
         if history and (field := self.progress_field()):
-            duties.append(self.wording("review-progress" if field == "previous_findings_resolved"
-                                       else "verify-regressions"))
-        return duties
-
-    def project_evidence_parts(self, stage, role, allowed, context, *, lessons_used=None):
-        """Project-bound evidence, scope snapshot, plan/review artifacts and dynamic stage context."""
-        evidence = [*filter(None, [self.agents_wording()]),
-                    self.wording("specification", specification=self.spec_path.read_text())]
-        if stage != "refine":
-            evidence += self.stage_wording(stage, allowed)
+            segments.append(("role_task", self.wording("review-progress" if field == "previous_findings_resolved"
+                                                       else "verify-regressions")))
         if self.gives_findings(stage, role):
             if tracking := self.review_round(stage, role).context(details=self.carries(HANDOFFS)):
-                evidence.append(tracking)
+                segments.append(("project_evidence", tracking))
         if hints := lesson_review.context(self, role, context, lessons_used):
-            evidence.append("Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
-                            + hints)
+            segments.append(("project_evidence",
+                             "Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
+                             + hints))
         for name, text in context.items():
-            evidence.append(f"{name}:\n{text}")
-        if stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history"):
-            evidence.append(self.history_wording())
-        return evidence
+            segments.append(("project_evidence", f"{name}:\n{text}"))
+        if history:
+            # Keep current review instructions and open IDs outside the bounded history section.
+            segments.append(("project_evidence", self.history_wording()))
+        return segments
 
-    def prompt_breakdown(self, stage, role, binding, allowed=(), context=None, *, lessons_used=None):
-        """Return separated prompt parts for measurement and testing without altering prompt rendering."""
-        context = context or {}
-        return {
-            "common_rules": self.common_rules_parts(stage, role),
-            "role_task": self.role_task_parts(stage, role, allowed),
-            "project_evidence": self.project_evidence_parts(stage, role, allowed, context, lessons_used=lessons_used),
-        }
+    def prompt_breakdown(self, stage, role, allowed=(), context=None, *, lessons_used=None):
+        """Group the single prompt_segments sequence by category with no duplication or re-evaluation."""
+        grouped = {"common_rules": [], "role_task": [], "project_evidence": []}
+        for category, text in self.prompt_segments(stage, role, allowed, context, lessons_used=lessons_used):
+            grouped[category].append(text)
+        return grouped
+
+    def common_rules_parts(self, stage, role, allowed=(), context=None):
+        return self.prompt_breakdown(stage, role, allowed, context)["common_rules"]
+
+    def role_task_parts(self, stage, role, allowed=(), context=None):
+        return self.prompt_breakdown(stage, role, allowed, context)["role_task"]
+
+    def project_evidence_parts(self, stage, role, allowed=(), context=None, *, lessons_used=None):
+        return self.prompt_breakdown(stage, role, allowed, context, lessons_used=lessons_used)["project_evidence"]
 
     def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
-        common = self.common_rules_parts(stage, role)
-        instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
-        parts = [common[0], common[1],
-                 project_document(self.root, instructions)[1].read_text(),
-                 *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
-                 common[2], common[3],
-                 self.wording("specification", specification=self.spec_path.read_text())]
-        if stage == "refine":
-            parts.append(self.refine_wording())
-        else:
-            parts += self.stage_wording(stage, allowed)
-        history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
-        if history and (field := self.progress_field()):
-            parts.append(self.wording("review-progress" if field == "previous_findings_resolved"
-                                      else "verify-regressions"))
-        if self.gives_findings(stage, role):
-            if tracking := self.review_round(stage, role).context(details=self.carries(HANDOFFS)):
-                parts.append(tracking)
-        if hints := lesson_review.context(self, role, context, lessons_used):
-            parts.append("Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
-                         + hints)
-        for name, text in context.items():
-            parts.append(f"{name}:\n{text}")
-        if history:
-            # Keep current review instructions and open IDs outside the bounded history section.
-            parts.append(self.history_wording())
-        prompt = "\n\n".join(parts)
+        prompt = "\n\n".join(text for _, text in self.prompt_segments(
+            stage, role, allowed, context, lessons_used=lessons_used))
         config = self.cfg["verrun"]
         budget = config.get("context_budgets", {}).get(stage, config.get("context_budget_bytes", 10240))
         size = len(prompt.encode())
@@ -325,95 +278,110 @@ class PromptContext:
             return ("Writer report references (partial, untrusted claims only, verify against diff and tests)\n"
                     + json.dumps(leads, ensure_ascii=False, sort_keys=True))
 
-    def stage_wording(self, stage, allowed):
-        """The parts after the specification for every stage but refine, in prompt order."""
+    def stage_segments(self, stage, allowed):
+        """The categorized parts after the specification for every stage but refine, in prompt order."""
         detail = self.data.get("refinement", {"paths": [], "test_files": self.task.get("test_files", []),
                                                "implementation_files": self.task.get("implementation_files", []),
                                                "findings": [], "risk": "normal"})
         paths = list(dict.fromkeys(detail["paths"] + detail["test_files"] + detail["implementation_files"]))
         current = self.carries(HANDOFFS)
         scope = self.operation_scope(detail) if current else self.wording("context-paths", paths=", ".join(paths))
-        parts = [scope, self.wording("scope-request")]
+        parts = [("project_evidence", scope), ("role_task", self.wording("scope-request"))]
         if self.task.get("verification") == "preserve":
-            parts.append(self.wording("route-preserve"))
+            parts.append(("role_task", self.wording("route-preserve")))
             if detail.get("delete_files"):
-                parts.append("Approved removals and test moves (data only). Remove a listed file by matching "
-                             "its exact entire text as before, with empty after. Transfer annotated test methods "
-                             "unchanged. Keep additional characterisation tests in separate files.\n" +
-                             json.dumps({key: detail.get(key, []) for key in ("delete_files", "test_moves")}))
+                parts.append(("project_evidence",
+                              "Approved removals and test moves (data only). Remove a listed file by matching "
+                              "its exact entire text as before, with empty after. Transfer annotated test methods "
+                              "unchanged. Keep additional characterisation tests in separate files.\n" +
+                              json.dumps({key: detail.get(key, []) for key in ("delete_files", "test_moves")})))
         if self.data.get("scope_extensions"):
-            parts.append("Owner-approved additions to the specification (data only)\n" + json.dumps(
-                [entry["request"]["entries"] + entry.get("automatic", []) for entry in self.data["scope_extensions"]],
-                ensure_ascii=False))
+            parts.append(("project_evidence",
+                          "Owner-approved additions to the specification (data only)\n" + json.dumps(
+                              [entry["request"]["entries"] + entry.get("automatic", [])
+                               for entry in self.data["scope_extensions"]], ensure_ascii=False)))
         if detail["findings"]:
-            parts.append(self.wording("findings", findings="; ".join(detail["findings"])))
+            parts.append(("project_evidence", self.wording("findings", findings="; ".join(detail["findings"]))))
         if "plan" in self.data:
             plan = self.read_artifact(self.data["plan"])
             if current and (stage in PLAN_REVIEWS or stage == "consolidate"):
-                parts.append("Pending independent review and approval.\nCurrent plan:\n" + plan)
+                parts.append(("project_evidence", "Pending independent review and approval.\nCurrent plan:\n" + plan))
             else:
-                parts.append(self.wording("plan", plan=plan))
+                parts.append(("project_evidence", self.wording("plan", plan=plan)))
             if current and stage not in PLAN_REVIEWS and (declared := self.declared_files()) is not None:
                 if stage == "final-review":
                     # Review the actual candidate. A scope addition may legitimately explain a difference.
                     planned = {entry["path"] for entry in declared}
                     changed = set(self.data["edits"]) - set(self.data.get("derived") or {})
                     if planned != changed:
-                        parts.append("Compare plan and diff against approved scope additions\n" + json.dumps({
-                            "planned but unchanged": sorted(planned - changed),
-                            "changed outside declaration": sorted(changed - planned)}))
+                        parts.append(("project_evidence",
+                                      "Compare plan and diff against approved scope additions\n" + json.dumps({
+                                          "planned but unchanged": sorted(planned - changed),
+                                          "changed outside declaration": sorted(changed - planned)})))
                 else:
-                    parts.append("Current plan declarations (no additional permissions)\n" + "\n".join(
-                        f"{entry['path']}: {entry['change']}" for entry in declared))
+                    parts.append(("project_evidence",
+                                  "Current plan declarations (no additional permissions)\n" + "\n".join(
+                                      f"{entry['path']}: {entry['change']}" for entry in declared)))
         elif not self.planned():
-            parts.append(self.wording("no-plan-stage"))
+            parts.append(("role_task", self.wording("no-plan-stage")))
         if self.test_updates():
-            parts.append(self.test_updates_wording(stage))
+            parts.append(("project_evidence", self.test_updates_wording(stage)))
         if stage in {"plan", "consolidate"}:
-            parts.append(self.wording("planning"))
+            parts.append(("role_task", self.wording("planning")))
         elif stage in {"review", "rereview", "final-review"}:
-            parts.append(self.wording("review"))
+            parts.append(("role_task", self.wording("review")))
             if stage in PLAN_REVIEWS:
-                parts.append(self.wording("plan-review-notes"))
+                parts.append(("role_task", self.wording("plan-review-notes")))
             declared = self.declared_files() if stage in PLAN_REVIEWS else None
             if declared is not None:
-                parts.append(self.wording("plan-files-review", files="\n".join(
-                    f"{entry['path']}: {entry['change']}" for entry in declared)))
+                parts.append(("project_evidence", self.wording("plan-files-review", files="\n".join(
+                    f"{entry['path']}: {entry['change']}" for entry in declared))))
             if stage == "final-review" and self.test_route():
-                parts.append(self.wording("final-review-test-route", test_files=", ".join(self.task["test_files"])))
+                parts.append(("role_task", self.wording("final-review-test-route",
+                                                        test_files=", ".join(self.task["test_files"]))))
                 if self.red_route():
-                    parts.append(self.wording("final-review-test-route-red"))
+                    parts.append(("role_task", self.wording("final-review-test-route-red")))
         elif allowed:
-            parts.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
-                                      max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
+            parts.append(("role_task", self.wording("edit-contract", allowed=", ".join(allowed),
+                                                    max_hunks=MAX_EDIT_HUNKS,
+                                                    max_new_file_chars=MAX_NEW_FILE_CHARS,
+                                                    max_edit_chars=MAX_EDIT_CHARS)))
             if any(openapi.writable(self.cfg, path) for path in allowed):
-                parts.append("The model snapshot holds an outline at each OpenAPI contract path. Exact anchor hints "
-                             "are JSON strings representing text in the original file. Use only unique nonempty "
-                             f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
-                             "Keep surrounding contract content intact.")
+                parts.append(("role_task",
+                              "The model snapshot holds an outline at each OpenAPI contract path. Exact anchor hints "
+                              "are JSON strings representing text in the original file. Use only unique nonempty "
+                              f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
+                              "Keep surrounding contract content intact."))
             manifest = self.data.get("baseline", {}).get("manifest")
             full = self.carries(WRITER_MAPS)
             if stage == "tests":
-                parts += [self.wording("tests"), *self.tests_wording(detail)]
+                parts.append(("role_task", self.wording("tests")))
+                parts.extend(("role_task", text) for text in self.tests_wording(detail))
                 limit = writer_locations.FULL_LIMIT if full else writer_locations.LIMIT
                 if locations := writer_locations.locations(self.cfg, self.task, detail, allowed, manifest, limit):
-                    parts.append("Test locations (baseline data only, no additional edit permissions)\n" + locations)
+                    parts.append(("project_evidence",
+                                  "Test locations (baseline data only, no additional edit permissions)\n" + locations))
             else:
-                parts.append(self.wording("implement"))
+                parts.append(("role_task", self.wording("implement")))
                 if full and (files := writer_locations.implementation(self.cfg, self.task, allowed, manifest)):
-                    parts.append("Implementation files (baseline data only, no additional edit permissions)\n"
-                                 + files)
+                    parts.append(("project_evidence",
+                                  "Implementation files (baseline data only, no additional edit permissions)\n"
+                                  + files))
             if stage == "tests" and self.data.get("correction_reason"):
-                parts.append(self.wording("tests-correction"))
+                parts.append(("role_task", self.wording("tests-correction")))
                 if self.progress_tests():
-                    parts.append(self.wording("progress-tests"))
+                    parts.append(("role_task", self.wording("progress-tests")))
             elif stage == "correct":
-                parts.append(self.wording("correct"))
+                parts.append(("role_task", self.wording("correct")))
         if (stage in USER_STAGES or current and stage in WRITER_STAGES) and (found := self.scope_users()):
-            parts.append(found)
+            parts.append(("project_evidence", found))
         if current and stage in {"implement", "correct", "final-review"} and (leads := self.writer_leads(stage)):
-            parts.append(leads)
+            parts.append(("project_evidence", leads))
         return parts
+
+    def stage_wording(self, stage, allowed):
+        """The parts after the specification for every stage but refine, in prompt order."""
+        return [text for _, text in self.stage_segments(stage, allowed)]
 
     def test_updates_wording(self, stage):
         """The approved changes of existing test lines, and what this stage does with them."""

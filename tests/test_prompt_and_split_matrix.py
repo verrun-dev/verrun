@@ -21,6 +21,7 @@ import test_prompts
 from verrun import (
     discovery as discovery_mod,
     intake,
+    module_red,
     scope_advice,
     scope_dependencies,
     workflow_context,
@@ -168,7 +169,7 @@ class PromptSeparationAndFilterTest(test_prompts.PromptFixture):
         })
         binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
                    "plan_hash": flow.data["plan"]["sha256"], "diff_hash": None, "stage": "review"}
-        bd = flow.prompt_breakdown("review", "architect", binding, (), flow.review_context("review", "architect"))
+        bd = flow.prompt_breakdown("review", "architect", (), flow.review_context("review", "architect"))
         self.assertEqual(set(bd), {"common_rules", "role_task", "project_evidence"})
         common = "\n\n".join(bd["common_rules"])
         role = "\n\n".join(bd["role_task"])
@@ -179,6 +180,50 @@ class PromptSeparationAndFilterTest(test_prompts.PromptFixture):
         self.assertIn("Review only this stage.", role)
         self.assertIn("Canonical specification:", evidence)
         self.assertIn("Current plan:", evidence)
+
+    def test_single_categorized_sequence_matches_prompt_bytes_without_duplication(self):
+        (self.root / "AGENTS.md").write_text("Regel æøå — ÆØÅ\n", encoding="utf-8")
+        for name in test_prompts.VARIANTS:
+            stage, role, pipeline, detail, plan, allowed, context = test_prompts.VARIANTS[name]
+            with self.subTest(variant=name):
+                task = None
+                if detail is None and stage != "refine":
+                    task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
+                            "test_files": [test_prompts.TEST_FILE], "implementation_files": [test_prompts.PROD_FILE]}
+                flow = self.flow(pipeline, detail, plan, task)
+                ctx = dict(context)
+                if name.startswith(test_prompts.CURRENT):
+                    flow.data.update({
+                        workflow_context.PROMPT_CONTEXT: workflow_context.CONTEXT_LEVEL,
+                        "agents": flow.read_agents(),
+                        "baseline": {"fingerprint": "f" * 64,
+                                     "manifest": {test_prompts.TEST_FILE: {"kind": "F"},
+                                                  test_prompts.PROD_FILE: {"kind": "F"}}},
+                    })
+                    ctx = self.run_context(flow, stage, role, ctx)
+                if name in {"review-progress", "progress-tests", "verify-regressions"}:
+                    flow.cfg["verrun"]["max_correction_iterations"] = 1
+                    history = [{"round": 1, "findings": ["A space must be encoded."]}]
+                    if name != "review-progress":
+                        history.append({"round": 2, "findings": ["Two spaces must both be encoded."],
+                                        "progress_tests": {test_prompts.TEST_FILE: "f" * 64}})
+                        flow.data["correction_reason"] = "Cover repeated spaces."
+                    flow.data.update(correction_history=history, review_corrections=len(history))
+                if name == "tests-correction":
+                    flow.data["correction_reason"] = ctx["Correct exactly this"]
+                binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
+                           "plan_hash": flow.data.get("plan", {}).get("sha256"), "diff_hash": None, "stage": stage}
+                real_bytes = flow.compact_prompt(stage, role, binding, allowed, dict(ctx)).encode("utf-8")
+                segments = flow.prompt_segments(stage, role, allowed, dict(ctx))
+                self.assertEqual("\n\n".join(text for _, text in segments).encode("utf-8"), real_bytes)
+                bd = flow.prompt_breakdown(stage, role, allowed, dict(ctx))
+                all_parts = [p for parts in bd.values() for p in parts]
+                self.assertEqual(len(all_parts), len(segments))
+                seg_total = sum(len(p.encode("utf-8")) for p in all_parts) + 2 * (len(all_parts) - 1)
+                self.assertEqual(seg_total, len(real_bytes))
+                non_empty = ["\n\n".join(v).encode("utf-8") for v in bd.values() if v]
+                grouped_total = sum(len(b) for b in non_empty) + 2 * (len(non_empty) - 1)
+                self.assertEqual(grouped_total, len(real_bytes))
 
     def test_kotlin_with_python_helper_separates_read_only_and_excludes_out_of_module_test(self):
         root = self.root / "kt-py"
@@ -474,6 +519,106 @@ class LargeDecompositionMatrixTest(unittest.TestCase):
         }
         edges = _jvm_split.imports(sources)
         self.assertEqual(edges, {("a/Two.kt", "a/One.kt")})
+
+    def test_import_alias_does_not_shadow_local_type_and_dual_wildcards_raise_ambiguous(self):
+        sources = {
+            "ex/Z.kt": "package ex\nclass Z\n",
+            "ex/A.kt": "package ex\nimport vendor.Z as VZ\nclass A(val local: Z, val vendor: VZ)\n",
+        }
+        edges = _jvm_split.imports(sources)
+        self.assertEqual(edges, {("ex/A.kt", "ex/Z.kt")})
+        units = scope_dependencies.parse("## Dependencies\n- unit a: ex/A.kt\n- unit z: ex/Z.kt")
+        self.assertEqual(
+            scope_dependencies.order(["ex/A.kt", "ex/Z.kt"], set(), {}, 1, units=units, imports=edges),
+            [["ex/Z.kt"], ["ex/A.kt"]],
+        )
+        with_vendor = {**sources, "vendor/Z.kt": "package vendor\nclass Z\n"}
+        vendor_edges = _jvm_split.imports(with_vendor)
+        self.assertEqual(vendor_edges, {("ex/A.kt", "ex/Z.kt"), ("ex/A.kt", "vendor/Z.kt")})
+
+        ambiguous = {
+            "p1/Box.kt": "package p1\nclass Box\n",
+            "p2/Box.kt": "package p2\nclass Box\n",
+            "app/Use.kt": "package app\nimport p1.*\nimport p2.*\nclass Use(val b: Box)\n",
+        }
+        with self.assertRaises(_jvm_split.AmbiguousImport):
+            _jvm_split.imports(ambiguous)
+
+    def test_canonical_integration_classification_mandatory_reports_and_failsafe_only_unit_rejection(self):
+        failsafe_only = {
+            "modules": ["app"],
+            "build_directories": ["target"],
+            "checks": [{"name": "IT", "argv": ["mvn", "verify"],
+                        "reports": {"app-it": "app/target/failsafe-reports/TEST-*.xml"}}],
+            "integration_reports": ["app/target/failsafe-reports/TEST-*.xml"],
+            "module_layout": [{"path": "app", "depends_on": [],
+                               "integration_sources": ["src/it"],
+                               "integration_reports": ["app/target/failsafe-reports/TEST-*.xml"]}],
+        }
+        surefire_only = {
+            "modules": ["app"],
+            "build_directories": ["target"],
+            "checks": [{"name": "UNIT", "argv": ["mvn", "test"],
+                        "reports": {"app-unit": "app/target/surefire-reports/TEST-*.xml"}}],
+            "module_layout": [{"path": "app", "depends_on": [],
+                               "unit_sources": ["src/test"],
+                               "unit_reports": ["app/target/surefire-reports/TEST-*.xml"]}],
+        }
+        # Canonical classification: OrderIntegrationTest in src/test is unit; ITOrder, OrderITCase, and src/it are IT.
+        self.assertFalse(module_red.integration_test("app/src/test/kotlin/ex/OrderIntegrationTest.kt"))
+        self.assertTrue(module_red.integration_test("app/src/test/kotlin/ex/ITOrder.kt"))
+        self.assertTrue(module_red.integration_test("app/src/test/kotlin/ex/OrderITCase.kt"))
+        self.assertTrue(module_red.integration_test("app/src/it/kotlin/ex/OrderIntegrationTest.kt"))
+
+        # Ordinary unit tests and src/test/*IntegrationTest.kt fail when only Failsafe exists.
+        for unit_test in ("app/src/test/kotlin/ex/OrderTest.kt",
+                          "app/src/test/kotlin/ex/OrderIntegrationTest.kt"):
+            with self.subTest(unit_test=unit_test), self.assertRaises(scope_dependencies.Unclear):
+                scope_dependencies.check_integration_evidence(
+                    [["app/src/main/kotlin/ex/Order.kt", unit_test]], {unit_test}, failsafe_only, set())
+            scope_dependencies.check_integration_evidence(
+                [["app/src/main/kotlin/ex/Order.kt", unit_test]], {unit_test}, surefire_only, set())
+
+        # Canonical integration tests pass with Failsafe and fail with Surefire-only.
+        for it_test in ("app/src/test/kotlin/ex/ITOrder.kt",
+                        "app/src/test/kotlin/ex/OrderITCase.kt",
+                        "app/src/it/kotlin/ex/OrderIntegrationTest.kt"):
+            with self.subTest(it_test=it_test):
+                scope_dependencies.check_integration_evidence(
+                    [["app/src/main/kotlin/ex/Order.kt", it_test]], {it_test}, failsafe_only)
+                with self.assertRaises(scope_dependencies.Unclear):
+                    scope_dependencies.check_integration_evidence(
+                        [["app/src/main/kotlin/ex/Order.kt", it_test]], {it_test}, surefire_only)
+
+        # Non-mandatory check (when = "production") does NOT provide mandatory integration evidence.
+        non_mandatory = _six_module_layout()
+        non_mandatory["checks"][0]["when"] = "production"
+        with self.assertRaises(scope_dependencies.Unclear):
+            scope_dependencies.check_integration_evidence(
+                [["storage/src/main/kotlin/S.kt", "storage/src/it/kotlin/StorageIT.kt"]],
+                {"storage/src/it/kotlin/StorageIT.kt"}, non_mandatory,
+                {"storage/src/it/kotlin/StorageIT.kt"})
+        with self.assertRaises(scope_dependencies.Unclear):
+            scope_dependencies.check_migrations(
+                [["storage/src/main/resources/db/migration/V2__x.sql", "storage/src/it/kotlin/StorageIT.kt"]],
+                non_mandatory, set(), {"storage/src/it/kotlin/StorageIT.kt"})
+
+    def test_nonexistent_tests_without_explicit_units_or_relations_are_never_guessed_by_basename(self):
+        names = list("ABCDEFGZ")
+        sources = {
+            f"m/src/main/kotlin/ex/{n}.kt": (
+                "package ex\nclass A(val z: Z)\n" if n == "A" else f"package ex\nclass {n}\n"
+            )
+            for n in names
+        }
+        impls = sorted(sources)
+        tests = [f"m/src/test/kotlin/ex/{n}Test.kt" for n in names]
+        sources.update({t: None for t in tests})
+        edges = _jvm_split.imports(sources)
+        self.assertEqual(edges, {("m/src/main/kotlin/ex/A.kt", "m/src/main/kotlin/ex/Z.kt")})
+        opts = {"modules": ["m"], "module_layout": [{"path": "m", "depends_on": []}]}
+        with self.assertRaises(scope_dependencies.Unclear):
+            scope_dependencies.order(impls + tests, set(tests), opts, scope_advice.PART_SIZE, imports=edges)
 
 
 if __name__ == "__main__":

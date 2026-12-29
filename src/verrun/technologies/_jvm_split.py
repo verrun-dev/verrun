@@ -9,7 +9,7 @@ class AmbiguousImport(ValueError):
 
 
 _PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
-_IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+\w+)?[ \t]*;?[ \t]*$", re.M)
+_IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$", re.M)
 _WILDCARD = re.compile(r"^[ \t]*import[ \t]+([\w.]+)\.\*[ \t]*;?[ \t]*$", re.M)
 _TOKEN = re.compile(r"[{}]|\b(?:(private)\s+)?(?:(?:open|final|abstract|sealed|data|value|enum|inner|public|internal|protected|static|strictfp)\s+)*(?:class|interface|record|object|typealias)\s+(\w+)")
 _IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
@@ -50,26 +50,28 @@ def imports(sources):
     edges = set()
     for path in sorted(explicit_uses):
         shadowed = set()
-        for name in explicit_uses[path]:
-            shadowed.add(name.rsplit(".", 1)[-1])
+        for name, alias in explicit_uses[path]:
+            shadowed.add(alias or name.rsplit(".", 1)[-1])
             matches = declarations.get(name, ())
             if len(matches) > 1:
                 raise AmbiguousImport("Identify which module provides each imported type")
             edges.update((path, provider) for provider in matches if provider != path)
-        idents = active_idents[path]
-        for pkg in wildcard_uses[path]:
-            for simple, matches in by_package.get(pkg, {}).items():
-                if simple in shadowed or simple not in idents:
-                    continue
-                if len(matches) > 1:
-                    raise AmbiguousImport("Identify which module provides each imported type")
-                edges.update((path, provider) for provider in matches if provider != path)
         pkg = packages.get(path)
-        if pkg:
-            for simple, matches in by_package.get(pkg, {}).items():
-                if simple in shadowed or simple not in idents:
-                    continue
+        pkg_decls = by_package.get(pkg, {}) if pkg else {}
+        wildcards = sorted(set(wildcard_uses[path]))
+        for simple in sorted(active_idents[path] - shadowed):
+            if simple in pkg_decls:
+                matches = pkg_decls[simple]
                 if len(matches) > 1:
                     raise AmbiguousImport("Identify which module provides each imported type")
                 edges.update((path, provider) for provider in matches if provider != path)
+                continue
+            wildcard_matches = {
+                provider
+                for wpkg in wildcards
+                for provider in by_package.get(wpkg, {}).get(simple, ())
+            }
+            if len(wildcard_matches) > 1:
+                raise AmbiguousImport("Identify which module provides each imported type")
+            edges.update((path, provider) for provider in wildcard_matches if provider != path)
     return edges
