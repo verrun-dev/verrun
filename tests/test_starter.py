@@ -288,8 +288,9 @@ class ConfirmationTest(Starter):
             with self.subTest(stop="end of input", where=where):
                 repo = self.repository(f"eof-{where}", {"README.md": "# Words\n"})
                 before = self.files(repo)
-                with self.assertRaises(EOFError, msg=f"{MARK} end of input at the {where} stops init"):
-                    self.run_init(repo, [*answers, EOFError])
+                code, text, _ = self.run_init(repo, [*answers, EOFError])
+                self.assertEqual(code, 130, f"{MARK} end of input at the {where} stops init\n{text}")
+                self.assertIn("No starter was written", text, f"{MARK} end of input says nothing was written")
                 self.assertEqual(self.files(repo), before, f"{MARK} end of input at the {where} writes nothing")
                 self.assertFalse((repo / ".verrun").exists(), f"{MARK} no settings after end of input")
 
