@@ -108,6 +108,29 @@ def class_rules(tests, inventory, read, check, units):
     return lines, note
 
 
+def _fixture(text, bodies, owner):
+    """Compare surrounding code apart from the package and outer class named in the approved move."""
+    for body in bodies:
+        before, _, after = text.partition(body)
+        # A split may remove whole declaration lines, leaving a different number of tests.
+        start = before.rfind("\n") + 1
+        if not before[start:].strip() and after.startswith("\n"):
+            before, after = before[:start], after[1:]
+        text = before + after
+    code = NON_CODE.sub(lambda m: " " * len(m[0]), text)
+    package, _, name = owner.rpartition(".")
+    spans = []
+    if (match := PACKAGE.search(code)) and match[1] == package:
+        spans.append(match.span(1))
+    classes = [m.span(2) for m in DECLARATION.finditer(code) if m[1] == "class" and m[2] == name]
+    if len(classes) == 1:
+        spans.extend(classes)
+    # Preserve exact imports, annotations, string literals, helpers and setup.
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + "<owner>" + text[end:]
+    return text
+
+
 def transferred_methods(path, text):
     """Index intact, unambiguous test declarations by their source owner and method."""
 
@@ -136,14 +159,5 @@ def transferred_methods(path, text):
         indexed[keys[0]] = body
     if indexed.keys() != methods:
         return {}
-    # An identical test can silently change meaning if a helper, field, import or setup method changes.
-    # Retain the surrounding source independently of how many tests move to each destination.
-    fixture = text
-    for body in indexed.values():
-        before, _, after = fixture.partition(body)
-        # Splitting a class may remove whole declaration lines. Keep all non-test code verbatim.
-        start = before.rfind("\n") + 1
-        if not before[start:].strip() and after.startswith("\n"):
-            before, after = before[:start], after[1:]
-        fixture = before + after
+    fixture = _fixture(text, indexed.values(), owner)
     return {key: (body, fixture) for key, body in indexed.items()}

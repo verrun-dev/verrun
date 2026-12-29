@@ -230,6 +230,21 @@ class TransferTest(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaisesRegex(Blocked, "assertions"):
                 check_tests(self.root, cfg, detail, {TEST: "", TARGET: source.replace(helper, changed)})
 
+    def test_owner_can_change_on_a_split_without_weakening_a_helper_or_changing_an_import(self):
+        from verrun.technologies._jvm_test_rules import transferred_methods
+        original = BODY.replace("class RateTest", "import shop.Rate;\nclass RateTest").replace(
+            "    @Test", '    String label() { return "RateTest"; }\n    @Test void other() {}\n    @Test')
+        moved = original.replace("package shop;", "package shop.next;").replace(
+            "class RateTest", "class PartTest").replace("    @Test void other() {}\n", "")
+        prior = transferred_methods("RateTest.java", original)[("shop.RateTest", "net")]
+
+        def transferred(source):
+            return transferred_methods("PartTest.java", source)[("shop.next.PartTest", "net")]
+
+        self.assertEqual(prior, transferred(moved))
+        self.assertNotEqual(prior, transferred(moved.replace('"RateTest"', '"PartTest"')))
+        self.assertNotEqual(prior, transferred(moved.replace("import shop.", "import fake.")))
+
     def test_kotlin_helper_and_comment_do_not_hide_a_continuation(self):
         from verrun.technologies._jvm_test_rules import transferred_methods
         test = "class RateTest {\n @Test fun net() { assertEquals(expected(), rate()) }\n // helper\n"
