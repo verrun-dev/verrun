@@ -3,6 +3,7 @@ import json
 from pathlib import PurePosixPath
 
 from .core import Blocked, relative_path
+from .kernel.config_primitives import module_for
 from .quality import red_file
 from .test_selectors import valid_selector
 
@@ -47,7 +48,8 @@ def implementation(cfg, task, allowed, manifest, limit=IMPLEMENTATION_LIMIT):
     files = task.get("implementation_files")
     if not files or manifest is None or not allowed or any(path not in files for path in allowed):
         return None
-    rules, modules = cfg["file_rules"], cfg["quality"].get("modules", ())
+    quality, rules = cfg["quality"], cfg["file_rules"]
+    modules = quality.get("modules", ())
     result = {"files": []}
     for path in allowed:
         try:
@@ -59,8 +61,7 @@ def implementation(cfg, task, allowed, manifest, limit=IMPLEMENTATION_LIMIT):
         if not path.isprintable() or kind not in ("F", "X", "M") or category == "test":
             return None
         row = {"file": path, "baseline": "new" if kind == "M" else "existing", "kind": category}
-        module = path.partition("/")[0]
-        if modules and module in modules:
+        if modules and (module := module_for(quality, path)):
             row["module"] = module
         result["files"].append(row)
     return bounded(result, "files", len(allowed), limit)
@@ -97,9 +98,9 @@ def locations(cfg, task, detail, allowed, manifest, limit=LIMIT):
     if selected:
         result["selection"] = selected
     for path in files:
-        module = path.partition("/")[0]
+        module = module_for(quality, path) if modules else ""
         kind = (manifest.get(path) or {}).get("kind") if path in manifest else "M"
-        if not valid(path) or kind not in ("F", "X", "M") or (modules and module not in modules):
+        if not valid(path) or kind not in ("F", "X", "M") or (modules and not module):
             return None
         target = {"file": path, "baseline": "new" if kind == "M" else "existing"}
         if modules:
