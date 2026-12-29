@@ -28,6 +28,8 @@ def enabled(cfg):
 
 def pin(flow):
     """Give a task the active lessons as it starts. An empty list says that it started with lessons off."""
+    if "attempt" in flow.data:
+        return  # reverify keeps the original task's choice, including the absence of a snapshot
     if not enabled(flow.cfg):
         flow.data["lesson_context"] = []
     elif found := active(flow.root):
