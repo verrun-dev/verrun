@@ -1624,7 +1624,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # checkpoint, previous writer response or final approval can establish anything about this attempt.
         keep = ("task_id", "pipeline", "events", "runs", "timing", "autonomy", "model_calls", "extra_calls_by",
                 "provider_override", "prior_model_runs", "clarified_unfinished",
-                "baseline", "agents", "lesson_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement", "scope_extensions", "plan", "plan_revisions",
+                "baseline", "agents", "lesson_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement",
+                "automatic_changelog", "scope_extensions", "plan", "plan_revisions",
                 "reviews", "review_round", "plan_review_round", "consolidation_from")
         proposal = copy(self)
         data = proposal.data = {key: deepcopy(old[key]) for key in keep if key in old}

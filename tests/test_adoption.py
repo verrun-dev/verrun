@@ -204,6 +204,27 @@ class AdoptionTest(unittest.TestCase):
         self.assertEqual({gate["gate"] for gate in flow.data["gates"]}, {"GENERATE", "UNITTEST", "DIFF-1", "DIFF-2"})
         self.assertFalse((self.root / generated).exists())
 
+    def test_a_changelog_the_engine_added_to_the_scope_keeps_the_approval_valid(self):
+        # Regression: every import was refused as stale in a project whose CHANGELOG.md the engine had added itself.
+        flow, edits = self.flow, {TEST: ORIGINAL + ADDITION, IMPL: FIX}
+        sha = self.commit(edits)
+        flow.quality, flow.providers = Quality(flow.cfg), SimpleNamespace(subscription=True)
+        flow.spec_path.write_text("Update the value.\n")
+        flow.data.pop("baseline")
+        flow.data.update(stage="REFINED", approvals={}, edits={}, automatic_changelog=True)
+        flow.data["refinement"].update(outcome="ready", risk="low", pipeline="fast")
+        flow.configure_scope(flow.data["refinement"])
+        with redirect_stdout(StringIO()):
+            flow.prepare()
+            self.assertTrue(flow.approve("baseline", lambda *_: True))
+            approved = deepcopy(flow.data["approvals"]["baseline"])
+            self.assertTrue(flow.adopt(sha, lambda *_: True))
+        self.assertTrue(approved["binding"]["scope"]["automatic_changelog"])
+        self.assertEqual(flow.data["approvals"], {"baseline": approved})
+        self.assertTrue(flow.has_approval("baseline"))
+        self.assertEqual((flow.data["stage"], flow.data["edits"], flow.data["set_aside"]),
+                         ("RED_VERIFICATION", {TEST: edits[TEST]}, {IMPL: FIX}))
+
     def test_changes_scheduled_after_red_do_not_supply_the_red_proof(self):
         self.flow.data["refinement"]["test_updates"] = [
             {"path": TEST, "before": "    assert 1", "after": "    assert 2", "reason": "Changed requirement"}]
