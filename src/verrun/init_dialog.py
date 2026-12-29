@@ -71,8 +71,8 @@ def changed_meanwhile(shared, happened):
 
 
 def not_offered(shape):
-    return (f"Not offered: {shape}. It cannot verify the repository, because it leaves out test reports of the Maven or "
-            "Gradle build.\n")
+    return (f"Not offered: {shape}. It cannot verify the repository, because it leaves out test reports that another "
+            "build here requires.\n")
 
 
 def checks_question(integration):

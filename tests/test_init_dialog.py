@@ -565,7 +565,8 @@ class ChoiceOfBuildTest(Repository):
         self.assertIs(decision, Checks.LATER)
         self.assertTrue(flat(before[0]).startswith(
             "Not offered: a Python project tested with unittest. It cannot verify the repository, because it leaves out "
-            "test reports of the Maven or Gradle build. Proposed build and test checks · this looks like a Maven project"),
+            "test reports that another build here requires. Proposed build and test checks · this looks like a Maven "
+            "project"),
             before[0])
         self.assertNotIn("Choose a proposal", shown)
 

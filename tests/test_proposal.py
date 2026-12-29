@@ -435,7 +435,7 @@ class InitTest(Folder):
     def test_a_yes_at_the_terminal_writes_the_proposal_and_the_repository_can_run_tasks(self):
         code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Save these build checks?", "y"), STOP])
         self.assertEqual(code, 1, out)
-        self.assertIn("this looks like a Python project tested with unittest", out)
+        self.assertIn("this looks like a Python project tested with unittest", " ".join(out.split()))
         self.assertIn("because: 1 test file in tests/ that import unittest", out)
         self.assertIn("Git does not ignore build/ here", out)
         self.assertIn("Verrun can run complete tasks in this repository", out)
