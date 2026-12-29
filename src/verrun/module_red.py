@@ -1,4 +1,4 @@
-"""Keep one RED selector and bind every other module to its full-build integration evidence."""
+"""Keep one RED selector and bind every other module to its full-build evidence."""
 from pathlib import PurePosixPath
 
 from .class_evidence import RequiredClass
@@ -36,17 +36,20 @@ def _source(path, module, roots):
     return None
 
 
-def available(options):
+def _module_selector(options):
     red = options.get("red", {})
     return (red.get("selector_kind") == "jvm_class" and len(options.get("modules", [])) > 1
             and (not options.get("module_layout") or complete_layout(options))
-            and (bool(options.get("integration_reports"))
-                 or any(entry.get("integration_reports") for entry in options.get("module_layout", ())))
             and red.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
             and red.get("report_identity", "default") == "default"
             and red.get("reports", "").startswith("{module}/")
             and any("{module}" in arg for arg in red.get("argv", []))
             and any(token in arg for arg in red["argv"] for token in ("{suite}", "{class}", "{test_file}")))
+
+
+def available(options):
+    return _module_selector(options) and (bool(options.get("integration_reports"))
+                                          or any(e.get("integration_reports") for e in options.get("module_layout", ())))
 
 
 def report_group(options, module, patterns):
@@ -58,9 +61,37 @@ def report_group(options, module, patterns):
     return matches[0]
 
 
+def late_units(options, task):
+    """One RED file plus existing JVM unit files edited exclusively by approved before_green replacements."""
+    updates = task.get("test_updates") or ()
+    paths = task.get("test_files") or ()
+    if (not updates or task.get("verification") != "red" or not _module_selector(options)
+            or len({module_for(options, path) for path in paths}) < 2):
+        return ()
+    primary = red_file(paths, task["red_suite"], "jvm_class")
+    found = {}
+    for path in paths:
+        if path == primary:
+            continue
+        phases = {item.get("phase") for item in updates if item["path"] == path}
+        module = module_for(options, path)
+        if phases != {"before_green"} or not module or integration_test(path):
+            return ()
+        entry = _layout(options, module)
+        unit = options["red"]["reports"].replace("{module}", module)
+        owner = _source(path, module, entry.get("unit_sources", ()) if entry else ("src/test",))
+        if (not owner or (entry and unit not in entry.get("unit_reports", ()))
+                or unit in options.get("integration_reports", ())):
+            return ()
+        item = RequiredClass(path, report_group(options, module, [unit]), module, owner)
+        require(item.identity not in found, f"Ambiguous unit test class {owner} in {module}")
+        found[item.identity] = item
+    return tuple(sorted(found.values()))
+
+
 def primary_group(options, task):
     paths = task.get("test_files") or ()
-    if (task.get("verification") != "red" or not available(options)
+    if (task.get("verification") != "red" or not (available(options) or late_units(options, task))
             or len({module_for(options, path) for path in paths}) < 2):
         return None
     primary = red_file(paths, task["red_suite"], "jvm_class")
@@ -80,19 +111,24 @@ def record_primary(options, task, accepted, cases, inventory):
         passed = [item for item, status in cases.get(group, ()) if status == "passed"]
         require(accepted and all(item in passed for item in accepted),
                 f"MISSING_EVIDENCE: full build did not confirm the RED tests in {group}")
-        inventory["red_group"] = json_sha([group, accepted])
+        late = late_units(options, task)
+        for item in late:
+            require(any(status == "passed" and case.get("module") == item.module and case.get("class") == item.owner
+                        for case, status in cases.get(item.group, ())),
+                    f"MISSING_EVIDENCE: full build did not confirm {item.owner} in {item.group}")
+        inventory["red_group"] = json_sha([group, accepted, *late])
 
 
 def verify_primary(options, task, accepted, records):
     if group := primary_group(options, task):
-        digest = json_sha([group, accepted])
+        digest = json_sha([group, accepted, *late_units(options, task)])
         require(accepted and any(r.get("baseline_inventory", {}).get("red_group") == digest for r in records),
                 f"MISSING_EVIDENCE: missing RED confirmation for {group}")
 
 
 def companions(options, task):
     """Resolve the same identities before approval and when checking a saved GREEN."""
-    if not primary_group(options, task):
+    if not primary_group(options, task) or late_units(options, task):
         return set()
     paths = task["test_files"]
     primary = red_file(paths, task["red_suite"], "jvm_class")
