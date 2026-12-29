@@ -1,6 +1,50 @@
 # Roadmap
 
-The sections named after a released version are what has shipped. Of everything after them, only what is marked delivered is on `main`.
+## What a 1.0 beta needs to demonstrate
+
+A small bug fix should go from one request to a verified local commit without a detour. A feature
+that spans several modules should leave the owner able to tell which requirements were exercised,
+which changes depend on each other and where to resume. The following are acceptance goals.
+Use the [changelog](../CHANGELOG.md) to check what has shipped.
+
+| Priority | Test | What would count as success |
+| --- | --- | --- |
+| 1. Check the original request | Raise a free shipping threshold to 600. Try 599, 600 and 601. Save and reload the receipt. | An independent check catches an exclusive boundary or a price that was never stored, even when all writer tests pass. |
+| 2. Recover without starting over | Interrupt a model call, a build and the step before the local commit. Start each case with the CLI and resume from a fresh terminal. | Keep approved work and usable evidence. Ask the owner about unknown call outcomes. A retry produces at most one verified commit. |
+| 3. Deliver larger features | Split a change across an API, persistence and a caller. Try a stale dependency, a moved test and a retry after a timeout. | Check the source of each dependency and exercise the assembled result. A repeated request has only one effect. |
+| 4. Make the first run clear | Try `init`, `setup` and `check` in a clean checkout and one with local settings. Test a declined permission, a mixed build and a missing input. | Each ending explains what was saved, what remains blocked and one command that makes progress. Retain the user's other settings. |
+| 5. Learn from verified changes | Repeat related, unrelated and contradictory tasks in the same repository with and without lessons. | Reduce corrections and user questions without raising the rate of incorrect deliveries. Show the sample size and exceptions. |
+
+### Evidence for a feature
+
+A passing build establishes what ran. A missing test promised in a reviewed plan needs a correction.
+An unchanged implementation file can be intentional, so [final approval](guide.md#approvals) calls it
+out for inspection. A requirement missed during refinement can pass both controls. For a large change,
+keep acceptance examples outside the writer's feedback and rerun them on the assembled feature.
+For ordering and source prerequisites, see [offline batch checks](controller.md#offline-batch-checks).
+
+### Learning and prompt design
+
+[Repository lessons](guide.md#repository-lessons) are small, human-approved pieces of advice. A rule
+about one package belongs with that project's lessons. Stable instructions for all contributors belong
+in `AGENTS.md`. Keep experimental observations separate from both. Count a useful outcome separately
+from a prompt that included a lesson. Compare against simply reading the existing tests first.
+
+Give each role the evidence it needs to decide. Compare complete rendered prompts on the same inputs.
+Track bytes, actual model calls, retries and incorrect deliveries separately. Scripted responses are
+useful for reproducing a failure. Confirm any claim about how often models avoid it with real runs.
+
+### How to split the engine
+
+Keep terminal presentation, workflow decisions and language-specific test evidence separate. For each
+extraction, compare the old and new decisions on the same recorded inputs, including refusals and
+interruptions. Keep the approval checks around the extracted code and verify that the installed package
+includes it. See [what invalidates an approval](guide.md#what-invalidates-an-approval).
+
+---
+
+The following notes record the original preview plans. They describe what was known at the time.
+For a later assessment, see the [December 24 review in Norwegian](VEIKART-2026-12-24.md).
 
 ## v0.1.0, released as a preview on 2026-12-12
 
@@ -29,7 +73,7 @@ its writer with the reason, a plan declares the files it writes, review notes th
 correction makes no progress, and evidence bound to the rules it was made with. New commands: `verrun check`,
 `verrun suggest` and `verrun report --stats`. `init` proposes checks for a Gradle project with the wrapper.
 
-## Next, in this order
+## Priorities recorded at v0.1.2
 
 1. **A run by someone other than the author.** Three to five people on their own projects with v0.1.2: where it
    stopped, what it cost in calls and what was unclear.
@@ -47,7 +91,7 @@ Known limits that are not on that list: `main.py` and `workflow.py` are large an
 is made harder by it; a change in how `codex`, `claude` or `agy` behave can break a run, and only the tests with
 fake providers run in CI.
 
-## v0.2.0: project conventions learned from verified runs
+## Original proposal for v0.2.0 project conventions
 
 A finished task sometimes teaches something the next task should know: a compatibility rule, a pitfall in the
 build, a convention a reviewer had to enforce. Today that knowledge stays in the task's reports.
