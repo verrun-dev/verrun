@@ -27,6 +27,7 @@ from .core import (SETTINGS, VerrunError, Blocked, atomic_write, git_environment
                    safe_path, write_json)
 from .display import Display
 from .init_dialog import Checks, fitted
+from .intake import intake_lock
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
                          first_commit_steps, override_lines, starter_text, untouched, used_providers, with_setting)
@@ -259,11 +260,13 @@ def checked(root, engine, text):
 
 def save_personal(root, engine, before, text):
     """Replace the personal settings with `text` if they still read `before`; the result must load first."""
-    local = safe_path(root, LOCAL_FILE)
+    safe_path(root, LOCAL_FILE)
     checked(root, engine, text)
-    current = local.read_text() if local.exists() else None
-    require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
-    atomic_write(local, text.encode(), 0o600)
+    with intake_lock(safe_path(root, ".verrun/local")):
+        local = safe_path(root, LOCAL_FILE)
+        current = local.read_text() if local.exists() else None
+        require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
+        atomic_write(local, text.encode(), 0o600)
 
 
 def create_only(path, data, mode=0o644):

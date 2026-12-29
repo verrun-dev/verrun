@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from verrun import onboarding
+from verrun import initialize, onboarding
 from verrun.core import Blocked
 
 
@@ -39,8 +39,16 @@ class LocalSettingsLockTest(unittest.TestCase):
         onboarding.save_local(self.root, self.BEFORE, self.REVOKED, shared_before=self.shared.read_bytes())
 
     def test_setup_checks_and_replaces_the_file_under_the_lesson_lock(self):
+        self.assert_locked_save(onboarding, self.revoke)
+
+    def test_init_checks_and_replaces_the_file_under_the_lesson_lock(self):
+        def save():
+            initialize.save_personal(self.root, initialize.ENGINE, self.BEFORE, self.REVOKED)
+        self.assert_locked_save(initialize, save)
+
+    def assert_locked_save(self, module, save):
         events = []
-        read, write = Path.read_text, onboarding.atomic_write
+        read, write = Path.read_text, module.atomic_write
 
         def check(path, *args, **kwargs):
             if path == self.local:
@@ -51,8 +59,8 @@ class LocalSettingsLockTest(unittest.TestCase):
             events.append(("replace", self.locked()))
             return write(*args)
 
-        with patch.object(Path, "read_text", check), patch.object(onboarding, "atomic_write", replace):
-            self.revoke()
+        with patch.object(Path, "read_text", check), patch.object(module, "atomic_write", replace):
+            save()
         self.assertEqual(events, [("check", True), ("replace", True)])
         self.assertEqual(self.local.read_text(), self.REVOKED)
         self.assertFalse(self.locked())
