@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tell the developer which tests were created by the task so a correction can avoid requesting an edit to a nonexistent original.
 - Count reused checks on the original code even when a refactoring also moves tests.
 - Show the completed build and the failed test discovery check together when a new Python test did not run.
 - Count tests in JVM dependency groups and identify an oversized group before suggesting an order.

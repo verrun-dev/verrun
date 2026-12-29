@@ -190,6 +190,13 @@ def write_implementation(flow):
             "The diff above holds the corrected tests: change production or documentation files only. "
             "If nothing needs to change, return no changes and say why in the report: the checks and the "
             "final review then decide.")
+    if correcting and role == "developer":
+        created = [p for p in flow.task["test_files"] if p in flow.data["edits"] and flow.new_test(p)]
+        if created:
+            context["Tests created by this task"] = (
+                "Only the test writer may edit these files. Do not request update_existing_test for them. "
+                "Check production changes against the specification, including failures in older tests.\n"
+                + json.dumps(created))
     failing = flow.data.get("test_failures") if correcting else None
     if failing:
         context["A failing test may itself be wrong"] = (

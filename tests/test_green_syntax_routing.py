@@ -120,6 +120,39 @@ class GreenSyntaxRouting(unittest.TestCase):
         self.assertEqual([entry["reason_code"] for entry in flow.data["correction_history"]],
                          ["green_failure", "syntax"])
 
+    def test_mixed_failure_names_only_candidate_created_files_and_keeps_the_developer(self):
+        sibling = self.root / JAVA
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text("// original\n")
+        details = [{"suite": suite, "test": "count", "type": "AssertionError", "message": message}
+                   for suite, message in (("ApiTest", "0 != 2"), ("PreviousLifecycleTest", "1 != 3"))]
+        flow = self.start([[insert(KOTLIN, FIXED), insert(JAVA, "// original\n" + JAVA_OK)]],
+                          failure(tests=31, failures=2, failure_details=details))
+        flow.data["baseline"]["manifest"][JAVA] = {"kind": "F"}
+        flow.invoke = Mock(wraps=flow.invoke)
+        self.drive(flow)
+        self.assertEqual(self.calls, ["tests", "implement", "correct"])
+        first, correction = flow.invoke.call_args_list[-2:]
+        self.assertNotIn("Tests created by this task", first.args[3])
+        self.assertEqual(correction.args[1:3], ("developer", [PROD]))
+        hint = correction.args[3]["Tests created by this task"]
+        self.assertIn(KOTLIN, hint)
+        self.assertNotIn(JAVA, hint)
+        self.assertIn("update_existing_test", hint)
+        self.assertNotIn("A failing test may itself be wrong", correction.args[3])
+        self.assertEqual(flow.data["edits"][KOTLIN], FIXED)
+
+    def test_an_existing_test_gets_no_candidate_only_hint(self):
+        sibling = self.root / JAVA
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text("// original\n")
+        flow = self.start([[insert(JAVA, "// original\n" + JAVA_OK)]], failure(SIGNATURE))
+        flow.data["baseline"]["manifest"][JAVA] = {"kind": "F"}
+        flow.invoke = Mock(wraps=flow.invoke)
+        self.drive(flow)
+        self.assertEqual(self.calls, ["tests", "implement", "correct"])
+        self.assertNotIn("Tests created by this task", flow.invoke.call_args_list[-1].args[3])
+
     def test_wrong_production_signature_at_a_test_line_stays_with_the_developer(self):
         flow = self.start([[insert(KOTLIN, FIXED)]], failure(SIGNATURE))
         self.drive(flow)
