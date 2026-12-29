@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count tests in JVM dependency groups and identify an oversized group before suggesting an order.
+- Tell the refiner when GREEN and preserve tests may span modules without relaxing RED selection.
 - Ask test writers to probe a required rule at its boundary and reviewers to distinguish method tests from protocol coverage.
 - Keep an approval summary with its original attempt when replacing or reverifying a candidate.
 - Give test and implementation writers the most specific configured module, including nested Maven and Gradle projects.

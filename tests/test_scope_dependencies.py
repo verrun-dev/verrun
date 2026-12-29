@@ -58,6 +58,14 @@ class DependencyOrderTest(unittest.TestCase):
             with self.subTest(proposal=proposal), self.assertRaises(split.Unclear):
                 split.order(files, {"BTest.kt"}, {}, 2, split.parse("## Dependencies\n" + proposal))
 
+    def test_oversized_unit_reports_its_position_and_includes_tests_in_the_limit(self):
+        first = ["Source.java"]
+        second = ["Other.java", "OtherTest.java", "MoreTest.java"]
+        units = {"first": (first, set()), "second": (second, {"first"})}
+        with self.assertRaisesRegex(split.Unclear, "Unit 2 has 3 files including 2 tests.*at most 2") as error:
+            split.order(first + second, set(second[1:]), {}, 2, units)
+        self.assertNotIn("Other", str(error.exception))
+
     def test_no_prose_as_advice(self):
         for spec in ("## Problem\n- unit a: X.java", "## Dependencies\nA depends on B.", ""):
             self.assertIsNone(split.parse(spec))

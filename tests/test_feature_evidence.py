@@ -79,6 +79,22 @@ class FeatureEvidenceTest(unittest.TestCase):
     def scope(self, **changes):
         validate_scope(self.flow.root, self.flow.cfg, {**self.flow.task, **changes})
 
+    def test_multi_module_scope_guidance_matches_the_selector_and_verification(self):
+        self.cross_module()
+        self.options.pop("integration_reports")
+        del self.options["checks"][0]["reports"]["integration"]
+        self.scope(verification="green", red_suite=None)
+        self.scope(verification="preserve", red_suite=None)
+        with self.assertRaisesRegex(Blocked, "one configured module"):
+            self.scope()
+        wording = self.flow.scope_wording()["test_scope"]
+        self.assertIn("GREEN may span modules", wording)
+        self.assertIn("preserve across modules", wording)
+        self.assertIn("red_suite to null", wording)
+        self.assertIn("RED normally needs one module", wording)
+        self.assertNotIn("all under one top folder", wording)
+        self.assertNotIn("integration tests in other listed modules", wording)
+
     def preserve_modules(self):
         self.cross_module()
         self.flow.task.update(kind="refactor", verification="preserve", red_suite=None)

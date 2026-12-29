@@ -1,4 +1,4 @@
-Over 15 proposed writes, if dependencies are known, add lines under ## Dependencies using actual paths once each, even for new files:
+Over ${threshold} proposed writes, if dependencies are known, add lines under ## Dependencies using actual paths once each, even for new files:
 - unit rules: path, testPath
 - unit api after rules: path, testPath
-Group indivisible changes with their tests. Keep moves intact and migrations with integration tests. Use lowercase unit names and list direct prerequisites after "after", comma separated. Above 16 in either writer list, use needs_clarification with empty writer lists. Never invent dependencies or mark a part ready.
+Group by independently testable behavior, even within one module. Aim for at most ${part_size} files per unit including tests. Keep larger indivisible changes intact and explain why. Keep moves intact and migrations with integration tests. Use lowercase unit names and list direct prerequisites after "after", comma separated. Above ${file_limit} in either writer list, use needs_clarification with empty writer lists. Never invent dependencies or mark a part ready.

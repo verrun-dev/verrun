@@ -5,6 +5,7 @@ from .core import assigned_role, json_sha, profile, project_document, writer_edi
 from . import lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
+from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
 from .test_selectors import refine_selectors
 
 PLAN_STAGES = {"plan", "consolidate"}
@@ -133,7 +134,8 @@ class PromptContext:
             red_selector=red_selector, red_update_selector=red_update_selector,
             marker=f"[{self.task['id']} regression]", **self.scope_wording())
         if {".java", ".kt"}.intersection(self.cfg["file_rules"].source_extensions):
-            wording += "\n\n" + self.wording("refine-jvm-split")
+            wording += "\n\n" + self.wording("refine-jvm-split", threshold=SCOPE_REVIEW_FILES,
+                                             part_size=PART_SIZE, file_limit=FILE_LIST_LIMIT)
         return wording
 
     def scope_wording(self):
@@ -154,10 +156,12 @@ class PromptContext:
         editable_contracts = "authoritative_editable" in self.cfg.get("contracts", {}).get("openapi", {}).values()
         test_scope = f"{source} files {listed(locations)}"
         if not allows_multiple_test_folders(self.cfg["quality"]):
-            test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
             if len(modules) > 1:
-                test_scope += (". For preserve across listed modules set red_suite to null and exercise "
-                               "each affected service through its existing API")
+                test_scope += (f" in the listed modules ({', '.join(modules)}). GREEN may span modules. "
+                               "For preserve across modules set red_suite to null and exercise each affected "
+                               "service through its existing API. RED normally needs one module")
+            else:
+                test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
             if module_red.available(self.cfg["quality"]):
                 test_scope += (". With a reviewed plan RED can instead select one unit test class and add "
                                "integration tests in other listed modules with a dedicated integration report. "

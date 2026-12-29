@@ -74,11 +74,13 @@ def order(paths, tests, options, limit, units=None, imports=()):
     covered = [path for files, _ in units.values() for path in files]
     if sorted(paths) != sorted(covered) or len(set(covered)) != len(covered):
         raise Unclear("Include every proposed file exactly once")
-    for files, _ in units.values():
+    for index, (files, _) in enumerate(units.values(), 1):
         if not set(files) - tests:
             raise Unclear("Keep tests with their implementation")
         if len(files) > limit:
-            raise Unclear("Narrow the largest unit without separating it from its tests")
+            count = len(tests.intersection(files))
+            raise Unclear(f"Unit {index} has {len(files)} files including {count} test{'s' if count != 1 else ''}. "
+                          f"Aim for at most {limit} per unit. Keep each change together with its tests")
     graph = _prerequisites(units, owners, options)
     unit_for = {path: name for name, (files, _) in units.items() for path in files}
     for user, provider in imports:
