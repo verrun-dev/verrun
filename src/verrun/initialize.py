@@ -26,7 +26,7 @@ from .proposal_common import STARTER_ALLOWED
 from .core import (SETTINGS, VerrunError, Blocked, atomic_write, git_environment, init_choice, load_config, require,
                    safe_path, write_json)
 from .display import Display
-from .init_dialog import Checks
+from .init_dialog import Checks, fitted
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
                          override_lines, starter_text, untouched, used_providers, with_setting)
@@ -300,7 +300,7 @@ def ensure_ignored(root, out):
     if missing:
         text = before + ("" if not before or before.endswith("\n") else "\n") + "\n".join(missing) + "\n"
         atomic_write(path, text.encode(), 0o644)
-        out(init_dialog.fitted(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}", "    "))
+        out(fitted(f"  {IGNORE_FILE}  · added {'  '.join(missing)}", "    ", paths=[IGNORE_FILE]))
     for name in names:
         require(ignored(root, name), f"Git does not ignore {name} even with {IGNORE_FILE}: another rule or a "
                                      "tracked file keeps it in version control. Nothing personal was written.")
@@ -383,7 +383,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     before = settings_now(shared)
 
     def changed(happened):
-        out(init_dialog.fitted(init_dialog.changed_meanwhile(SHARED, happened)))
+        out(fitted(init_dialog.changed_meanwhile(SHARED, happened)))
         return Checks.CHANGED
 
     def later():
@@ -399,16 +399,16 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     matches = run_proposals(root, names, listed)
     if isinstance(matches, str):
         if only_documents(listed):
-            out(init_dialog.fitted("There is nothing to build or test here yet, so no build checks are proposed.\n"))
+            out(fitted("There is nothing to build or test here yet, so no build checks are proposed.\n"))
             return Checks.EMPTY
-        out(init_dialog.fitted(f"No build and test checks are proposed for this repository: {matches}.\n"))
+        out(fitted(f"No build and test checks are proposed for this repository: {matches}.\n"))
         return Checks.NONE
     problem_with = coverage_problem(root, names)
     if len(matches) > 1 and ask is not None and not accept:  # a choice that could not be saved is no choice
         able = [item for item in matches if not problem_with(item)]
         for item in matches if able else ():
             if item not in able:
-                out(init_dialog.fitted(init_dialog.not_offered(item["shape"])))
+                out(fitted(init_dialog.not_offered(item["shape"])))
         matches = able or matches[:1]
     found = matches[0]
     if len(matches) > 1:
@@ -441,9 +441,9 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     proposed = tomllib.loads(found["text"])
     quality = proposed["quality"]
     if problem := problem_with(found):
-        out(init_dialog.fitted(f"These checks cannot verify the repository. {problem}."))
+        out(fitted(f"These checks cannot verify the repository. {problem}."))
         return Checks.NONE
-    out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
+    out(ui.heading(fitted(f"Proposed build and test checks · this looks like {found['shape']}", "  ")))
     for line in found["evidence"]:
         reason = "  because: " + line
         out(ui.wrap(reason, "           ") if ui.terminal() else reason)
@@ -462,8 +462,8 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     unignored = [folder for folder in dict.fromkeys(folders)
                  if folder != "__pycache__" and not ignored(root, f"{folder}/x")]
     if unignored:
-        out(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
-            f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.")
+        out(fitted(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
+                   f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.", "    "))
     from .technologies._jvm_coverage import keeps_integration_enabled
     enable_integration = any(keeps_integration_enabled(check) for check in quality["checks"])
     override = ("Maven Failsafe has skipITs=true. The proposed full check enables integration tests "
@@ -509,7 +509,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     if happened := save_checks(shared, before, found["text"]):
         return changed(happened)
     if ui.terminal():
-        saved = init_dialog.fitted(f"Saved  {ui.path(SHARED)}  ·  Review and commit this file.", "       ")
+        saved = fitted(f"Saved  {SHARED}  ·  Review and commit this file.", "       ", paths=[SHARED])
         out(ui.style("Saved", progress.GREEN_BOLD) + saved.removeprefix("Saved"))
     else:
         out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
@@ -693,16 +693,21 @@ def terminal_overview(found, launcher, verbose):
     """Keep repository examples distinct from the commands the owner can act on."""
     groups = found["groups"]
     languages = ", ".join(f"{name} ({count})" for name, count in found["languages"]) or "none recognised"
+    below = " " * 13  # a line that continues does so under its value
+    documents = "  Documents  " + "  ·  ".join(f"{name} ({state})" for name, state in found["documents"].items())
     lines = [ui.heading("Repository") + f"  ·  {found['files']} files",
-             f"  Languages  {languages}",
-             f"  Files      {len(groups['sources'])} source  ·  {len(groups['tests'])} test"
-             f"  ·  {len(groups['build'])} build  ·  {len(groups['ci'])} CI",
-             "  Documents  " + "  ·  ".join(f"{ui.path(k)} ({v})" for k, v in found["documents"].items()),
-             f"  Evidence   {len(found['texts'])} files read  ·  {len(found['observed'])} command references  ·  none run"]
+             fitted(f"  Languages  {languages}", below),
+             fitted(f"  Files      {len(groups['sources'])} source  ·  {len(groups['tests'])} test"
+                    f"  ·  {len(groups['build'])} build  ·  {len(groups['ci'])} CI", below),
+             fitted(documents, below, paths=found["documents"]),
+             fitted(f"  Evidence   {len(found['texts'])} files read  ·  {len(found['observed'])} command references"
+                    "  ·  none run", below)]
     if found["skipped"]:
         lines.append("  " + ui.badge("warn", f"{len(found['skipped'])} files skipped during discovery"))
     if not verbose:
-        lines.append("  Details    " + ui.heading(f"{launcher} init --verbose") + "  ·  file lists and examples")
+        details = f"{launcher} init --verbose"
+        lines.append(fitted(f"  Details    {details}  ·  file lists and examples", below)
+                     .replace(details, ui.heading(details)))
         return "\n".join(lines)
     for title, names in (("Build files", groups["build"]), ("CI", groups["ci"]), ("Tests", groups["tests"]),
                          ("Source", groups["sources"]), ("Evidence read", found["texts"]), ("Skipped", found["skipped"])):
@@ -905,12 +910,12 @@ def include_documents(root, written, out):
     if len(compatible) == 1:
         load_config_text(compatible[0])
         atomic_write(shared, compatible[0].encode(), 0o644)
-        out(f"Updated {SHARED}: {' and '.join(written)} added to [workspace].files and "
-            "[classification].documentation_files.")
+        out(fitted(f"Updated {SHARED}: {' and '.join(written)} added to [workspace].files and "
+                   "[classification].documentation_files."))
     else:
-        out(f"{SHARED} was not changed. Add {' and '.join(written)} to [workspace].files and to "
-            "[classification].documentation_files there, so that tasks read and may update "
-            f"{'it' if len(written) == 1 else 'them'}.")
+        out(fitted(f"{SHARED} was not changed. Add {' and '.join(written)} to [workspace].files and to "
+                   "[classification].documentation_files there, so that tasks read and may update "
+                   f"{'it' if len(written) == 1 else 'them'}."))
 
 
 def remember(root, engine, model, out):
@@ -918,7 +923,7 @@ def remember(root, engine, model, out):
     before = local.read_text()
     text = with_setting(with_setting(before, "init", "provider", model["provider"]), "init", "model", model["model"])
     save_personal(root, engine, before, text)
-    out(f"Saved in {LOCAL_FILE}: [init] provider = {model['provider']}, model = {model['model']}")
+    out(fitted(f"Saved in {LOCAL_FILE}: [init] provider = {model['provider']}, model = {model['model']}"))
 
 
 # ---------------------------------------------------------------- documents
@@ -953,7 +958,7 @@ def ask_owner(found, wanted, ask, out):
                        "press Enter to skip one."))
     answers = []
     for number, (_, question) in enumerate(questions, 1):
-        answer = clean_answer(ask(ui.prompt_text(f"› {number}/{len(questions)} {question}") + " "))
+        answer = clean_answer(ask(ui.prompt_text(fitted(f"› {number}/{len(questions)} {question}", "  ")) + " "))
         if not answer:
             continue
         if redact(answer) != answer:
@@ -1088,7 +1093,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             if attempt == 1:
                 out(ui.badge("warn", "Answer d (draft now) or w (write yourself)."))
             else:
-                out(f"Not understood, so it counts as w: {yourself}, now or later.")
+                out(fitted(f"Not understood, so it counts as w: {yourself}, now or later."))
                 return False
         then = command(root, engine) + " init"
         model, keep = choose(root, cfg, ask, run, out, then)
@@ -1102,7 +1107,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         sent = (list(found["texts"]) + ([SHARED] if checks else [])
                 + ([f"your {len(answers)} answer{'s' if len(answers) > 1 else ''}"] if answers else []))
         claude = model["provider"] == "claude"
-        out("\n".join([
+        out(fitted("\n".join([
             "", f"One model call drafts {' and '.join(wanted)}.",
             f"  Provider: {NAMES[model['provider']]} · model {model['model']}"
             + (f" · effort {model['effort']}" if "effort" in model else ""),
@@ -1110,7 +1115,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             f"  This uses your {NAMES[model['provider']]} subscription quota. Paid overages and extra API spending "
             "must be off in your account; a sign-in cannot show that.",
             "  Your yes covers this one call" + (" and authorizes your Claude subscription for it" if claude else "")
-            + ". setup asks about later tasks."]))
+            + ". setup asks about later tasks."]), "    "))
         if not yes("Run this model call?"):
             out("No model was called. Nothing was written.")
             return False
@@ -1126,13 +1131,13 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
         screen.markdown(text.rstrip() + "\n")
         out(f"----- End of {name} -----")
     if not yes(f"Save {' and '.join(drafts)} in {root.name}?"):
-        out(f"Nothing was written. The draft stays in {DRAFT}; init offers it again while the repository is "
-            "unchanged.")
+        out(fitted(f"Nothing was written. The draft stays in {DRAFT}; init offers it again while the repository is "
+                   "unchanged."))
         return False
     written, kept = write_documents(root, drafts, found, out)
     if written:
-        out("Wrote " + " and ".join(written) + (". Read it through before you commit it." if len(written) == 1
-                                                 else ". Read them through before you commit them."))
+        out(fitted("Wrote " + " and ".join(written) + (". Read it through before you commit it." if len(written) == 1
+                                                        else ". Read them through before you commit them.")))
         include_documents(root, written, out)
     if not kept:
         safe_path(root, DRAFT).unlink(missing_ok=True)
@@ -1218,15 +1223,15 @@ def offer_starter(root, ask, out, written):
     Every file created is added to `written`, so that a caller that sees Ctrl-C knows what exists.
     Returns "written" when files were written, "declined" when the confirmation was not a yes (nothing at all
     is written then), and False when no starter was written for another reason."""
-    out("This repository is empty: Git tracks nothing here but documents and Verrun's own files.")
-    out("Verrun can put a small working project here to start from. Choose one:")
+    out(fitted("This repository is empty: Git tracks nothing here but documents and Verrun's own files."))
+    out(fitted("Verrun can put a small working project here to start from. Choose one:"))
     starters = proposal_runtime.starters()
     choices = {module.STARTER: module for module in starters}
-    out("Press Enter to skip the starter and use your own project.\n")
+    out(fitted("Press Enter to skip the starter and use your own project.\n"))
     named = project_start.named_in_documents({name: text_of(root, name, LIMITS["document"]) or "" for name in DOCUMENTS
                                               if present(root, name)}, choices)
     if named:
-        out(f"{named[1]} mentions {named[2]}, so {named[0]} may fit.")
+        out(fitted(f"{named[1]} mentions {named[2]}, so {named[0]} may fit."))
     answer = ui.ask_choice(ask, "Your choice", [*choices, "skip"], default="skip", out=out, attempts=1)
     if answer not in choices:
         return False
@@ -1246,7 +1251,8 @@ def offer_starter(root, ask, out, written):
             return False
     about = ""
     if not present(root, "AGENTS.md"):
-        about = ask(ui.prompt_text("› What should agents know about this project? (Enter to skip):") + " ")
+        question = fitted("› What should agents know about this project? (Enter to skip):", "  ")
+        about = ask(ui.prompt_text(question) + " ")
     _, files = module.starter(root.name, about, subject, options)
     kept = [name for name in files if present(root, name)]
     for name in kept:
@@ -1254,15 +1260,15 @@ def offer_starter(root, ask, out, written):
     new = {name: text for name, text in files.items() if name not in kept}
     for name in new:
         safe_path(root, name)  # a refusal comes before anything is shown
-    out(f"\nThese files would be written for {module.STARTER}. Nothing is run, downloaded or committed.")
+    out(fitted(f"\nThese files would be written for {module.STARTER}. Nothing is run, downloaded or committed."))
     for text in project_start.plan(root.name, files, kept, BUILD_FILES):
-        out(text)
+        out(fitted(text, " " * 16))
     for name, text in new.items():
         out(f"\n----- {name} -----")
         out(text.rstrip("\n"))
     out("")
     if not ui.ask_yes_no(ask, "Create these files?", out=out):
-        out("No starter was written. Nothing in this repository was changed.")
+        out(fitted("No starter was written. Nothing in this repository was changed."))
         return "declined"
     clash = starter_clash(root, own)  # something may have appeared while the files were shown
     if clash:
@@ -1282,7 +1288,7 @@ def offer_starter(root, ask, out, written):
     except BaseException:
         unwind(root, written, folders, out)
         raise
-    out("Written: " + ", ".join(written) + "\n")
+    out(fitted("Written: " + ", ".join(written) + "\n"))
     return "written"
 
 
@@ -1298,7 +1304,7 @@ def report_commit(root, engine, started, out):
         out("Commit the new files before the first task.")
         out(ui.cmd_block([("git add -A", ""), ('git commit -m "Start the project"', "")]))
         if not context_only(root):
-            out("After setup, describe the first task. Nothing is registered before you have read the result.")
+            out(fitted("After setup, describe the first task. Nothing is registered before you have read the result."))
             out(ui.command(f'{command(root, engine)} new feature "What you want" --describe'))
 
 
@@ -1360,8 +1366,8 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
             outcome = offer_starter(root, ask, out, created)
         except (KeyboardInterrupt, EOFError):
             if created:
-                out("\nInterrupted while the starter was written. Created: " + ", ".join(created)
-                    + ". The starter is incomplete: finish it yourself or delete these files.")
+                out(fitted("\nInterrupted while the starter was written. Created: " + ", ".join(created)
+                           + ". The starter is incomplete: finish it yourself or delete these files."))
             else:
                 out("\nInterrupted. No starter was written.")
             out(ui.footer("error", "Init aborted", "interrupted", rule=True))
@@ -1399,7 +1405,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
         try:
             offer_documents(root, engine, cfg, found, ask, run, out, screen or Display(cfg.get("display")))
         except (KeyboardInterrupt, EOFError):
-            out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
+            out(fitted("\nInterrupted. Nothing was written to your documents. Run init again to continue."))
             out(ui.footer("error", "Init aborted", "settings kept", rule=True))
             return 130
     report_commit(root, engine, started, out)
