@@ -438,6 +438,19 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
         self.assertEqual((code, self.state()["events"][-1].get("code"), len(calls)),
                          (app.STOPPED, "writer_no_changes", 2), "without a saved answer the retry stays used: " + output)
 
+    def test_a_task_without_saved_answers_has_none_to_compare(self):
+        # Regression: the whole question was worked out first, which failed where no answer had ever been saved.
+        self.interrupted_with_a_saved_retry()
+        flow = self.flow()
+        saved = flow.state.directory / "deliverables"
+        question = ("implement", "developer", flow.task["implementation_files"], {})
+        self.assertTrue(list(saved.glob("*.json")))
+        with patch.object(Workflow, "binding", side_effect=KeyError("commit")):
+            with self.assertRaises(KeyError):
+                flow.answered(*question)  # a saved answer is only used after the full comparison
+            shutil.rmtree(saved)
+            self.assertFalse(flow.answered(*question))
+
     def test_a_fresh_answer_never_borrows_the_saved_retry(self):
         calls = self.interrupted_with_a_saved_retry()
         original = self.providers.invoke
