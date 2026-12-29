@@ -3,7 +3,7 @@ from pathlib import PurePosixPath
 
 from .class_evidence import RequiredClass
 from .core import json_sha, require
-from .kernel.config_primitives import module_for
+from .kernel.config_primitives import complete_layout, module_for
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .quality import module_of, red_file
@@ -39,6 +39,7 @@ def _source(path, module, roots):
 def available(options):
     red = options.get("red", {})
     return (red.get("selector_kind") == "jvm_class" and len(options.get("modules", [])) > 1
+            and (not options.get("module_layout") or complete_layout(options))
             and (bool(options.get("integration_reports"))
                  or any(entry.get("integration_reports") for entry in options.get("module_layout", ())))
             and red.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT

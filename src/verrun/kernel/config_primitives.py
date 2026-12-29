@@ -72,8 +72,15 @@ def module_for(options, path):
     return max((name for name in modules if path.startswith(name + "/")), key=len, default="")
 
 
+def complete_layout(options):
+    """The review editor can extend the plain module list before the graph has been updated."""
+    return bool(options.get("module_layout")) and len(options["module_layout"]) == len(options.get("modules", ()))
+
+
 def module_consumers(options, changed):
     """Include all dependants, including those two or more hops from an edit."""
+    if not complete_layout(options):
+        return set(options.get("modules", ())).union(changed)
     consumers = {}
     for row in options.get("module_layout", []):
         for dependency in row.get("depends_on", []):
@@ -106,8 +113,12 @@ def validate_module_layout(options):
             require(strings(values) and len(set(values)) == len(values), f"{path}: invalid module {key}")
         graph[path] = row.get("depends_on", [])
     names = options.setdefault("modules", list(graph))
-    require(strings(names) and len(names) == len(graph) and set(names) == set(graph),
-            "modules must match the paths in module_layout")
+    require(strings(names) and len(names) == len(set(names)) and graph.keys() <= set(names),
+            "Each module_layout path must appear once in modules")
+    # Legacy additions may describe a new top-level folder only. Nested paths always need a validated row.
+    for extra in set(names) - graph.keys():
+        require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", extra)
+                and not build_output(extra, options["build_directories"]), f"Invalid module folder: {extra}")
     for path, dependencies in graph.items():
         require(set(dependencies) <= graph.keys(), f"{path}: module dependencies must be declared modules")
     try:

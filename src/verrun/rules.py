@@ -1208,14 +1208,14 @@ class Rules:
                     # Every line can be kept and a test still be gone: Python lets a later definition take its name.
                     problem = replaced_test(name, before, contents)
                     require(problem is None, problem)
+                if before:
+                    self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
                 if before and name.endswith((".java", ".kt")):
                     from .technologies._jvm_test_rules import inserted_in_test
                     if problem := inserted_in_test(name, before, contents):
                         error = Blocked(problem)
                         error.code = "invalid_model_answer"
                         raise error
-                if before:
-                    self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
             if not contract:  # exact anchor application already inspected the resulting lines
                 matcher = difflib.SequenceMatcher(None, before.splitlines(), contents.splitlines(), autojunk=False)
                 additions = contents.splitlines()

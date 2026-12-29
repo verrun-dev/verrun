@@ -14,7 +14,7 @@ from dataclasses import asdict
 from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, safe_path, sha)
 from .class_evidence import green_test_scope
-from .kernel.config_primitives import module_consumers, module_for
+from .kernel.config_primitives import complete_layout, module_consumers, module_for
 from .dependency_cache import cache_environment
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
@@ -956,7 +956,7 @@ class Quality:
         self.inventories = {}
         preserve = task.get("kind") == "refactor" and task.get("verification") == "preserve"
         checks = [check for check in options["checks"] if required(check, task)]
-        if preserve and (derived or edited) and options.get("module_layout") and len(checks) > 1:
+        if preserve and (derived or edited) and complete_layout(options) and len(checks) > 1:
             checks = module_check_order(options, task, checks)
         records = list(derived or [])
         failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)

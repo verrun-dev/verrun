@@ -64,3 +64,13 @@ class ModuleLayout(unittest.TestCase):
         self.assertEqual(modules.module_for(q, "lib/domain/T.kt"), "lib")
         self.assertEqual(modules.module_for({}, "lib/domain/T.kt"), "lib")
         self.assertEqual(modules.module_for(q, "libx/T.kt"), "")
+
+    def test_review_can_extend_legacy_list_without_guessing_new_dependencies(self):
+        q = options()
+        q["modules"] = [row["path"] for row in q["module_layout"]] + ["warehouse"]
+        quality_checks(q)
+        self.assertEqual(modules.module_for(q, "warehouse/src/test/X.kt"), "warehouse")
+        self.assertEqual(modules.module_consumers(q, {"app/api"}), set(q["modules"]))
+        for extra in ("-unsafe", "new/child", ".", "lib/domain", "target", "bad,syntax"):
+            with self.subTest(extra=extra), self.assertRaises(Blocked):
+                quality_checks({**q, "modules": [*q["modules"], extra]})
