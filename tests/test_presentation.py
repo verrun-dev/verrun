@@ -1693,7 +1693,7 @@ class OnboardingTest(Presentation):
         local = self.root / onboarding.LOCAL_FILE
         local.write_text(onboarding.with_consents(self.PERSONAL, dict.fromkeys(onboarding.CONSENTS, True)))
         before = local.read_text()
-        self.setup_with(machine(local=True), ["n", "y"])
+        self.setup_with(machine(local=True), ["claude"])  # taking back is a name, never a y
         self.assertEqual(self.consents(), {"subscription_confirmed": True, "claude_authorized": False})
         self.assertEqual(local.read_text(), before.replace("claude_authorized = true", "claude_authorized = false"))
 
@@ -1702,7 +1702,7 @@ class OnboardingTest(Presentation):
         local.write_text(self.PERSONAL)
         self.setup_with(machine(local=True), ["y", "y"])
         after, written = local.read_text(), local.stat().st_mtime_ns
-        _, said, _ = self.setup_with(machine(local=True), ["n", "n"])  # no to taking either back
+        _, said, _ = self.setup_with(machine(local=True), ["keep"])  # takes neither back
         self.assertIn("Consents unchanged. Nothing was written.", said)
         self.assertEqual((local.read_text(), local.stat().st_mtime_ns), (after, written))
 
@@ -1806,7 +1806,7 @@ class OnboardingTest(Presentation):
         found["build"]["java"]["11"] = "openjdk 11"
         found.update(auth_checked=True, used=["claude", "codex", "gemini"])
         found["providers"]["codex"]["sign_in"] = {"state": "signed in", "detail": "fake"}
-        code, said, _ = self.setup_with(found, ["n", ""])  # no to taking the confirmation back
+        code, said, _ = self.setup_with(found, ["keep", ""])  # keeps the confirmation
         self.assertEqual((code, local.read_text(), found["used"]), (0, before, ["codex"]), said[-400:])
 
     def test_a_needed_provider_that_is_still_signed_out_keeps_setup_required(self):
@@ -2045,7 +2045,7 @@ class OnboardingTest(Presentation):
         self.assertNotIn("\neffort = ", text)
 
     def test_subscription_use_is_never_confirmed_without_an_explicit_yes(self):
-        _, said, _ = self.setup_with(machine(providers=("claude", "gemini")), ["claude, gemini", "", "", "y"])
+        _, said, _ = self.setup_with(machine(providers=("claude", "gemini")), ["claude, gemini", "", "", "save"])
         text = (self.root / onboarding.LOCAL_FILE).read_text()
         self.assertNotIn("subscription_confirmed", text)
         self.assertNotIn("claude_authorized", text)
@@ -2056,7 +2056,7 @@ class OnboardingTest(Presentation):
     def test_setup_that_is_not_finished_says_why_after_its_last_question(self):
         # The owner declined the subscription question and pressed Enter at the review question. Setup then
         # ended with itself as the next step and no reason, which read as if Enter had been refused.
-        _, said, _ = self.setup_with(machine(providers=("claude",)), ["claude", "n", "y", "y", ""])
+        _, said, _ = self.setup_with(machine(providers=("claude",)), ["claude", "n", "y", "save", ""])
         self.assertEqual(load_config(self.root / ".verrun/verrun.toml")["display"]["diff_viewer"], "terminal")
         self.assertIn("Reviewing in the terminal.", said)
         reason = said.index("⚠ Setup incomplete\n  subscription use not confirmed")

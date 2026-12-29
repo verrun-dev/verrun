@@ -110,6 +110,8 @@ class OnboardingWarpConsentTest(unittest.TestCase):
                 which=lambda n: None if n == "brew" else f"/bin/{n}",
                 out=said.append, provider=provider,
             )
+        self.assertEqual(list(script), [], "an answer was left over: a question it was written for is gone")
+        self.assertNotIn("↳", "\n".join(said), "an answer did not fit its question")
         return code, "\n".join(said), prompts
 
     # ---- Characterization tests ----
@@ -120,7 +122,7 @@ class OnboardingWarpConsentTest(unittest.TestCase):
             "[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n"
             '[display]\ndiff_viewer = "terminal"\n'
         )
-        code, said, _ = self._run_setup(root, ["", ""], local_text=initial, mode=0o640)
+        code, said, _ = self._run_setup(root, [""], local_text=initial, mode=0o640)
         local = root / onboarding.LOCAL_FILE
         self.assertEqual(local.read_text(), initial)
         self.assertEqual(local.stat().st_mode & 0o777, 0o640)
@@ -128,7 +130,7 @@ class OnboardingWarpConsentTest(unittest.TestCase):
     def test_char_declined_save_preserves_bytes_and_permissions(self):
         root = _make_repo(self.parent, "rabattlab")
         initial = '# custom note\n[verrun]\nsubscription_confirmed = false\n[display]\ndiff_viewer = "manual"\n'
-        code, _, _ = self._run_setup(root, ["n", "n"], provider="gemini", local_text=initial, mode=0o640)
+        code, _, _ = self._run_setup(root, ["n", "stop"], provider="gemini", local_text=initial, mode=0o640)
         local = root / onboarding.LOCAL_FILE
         self.assertEqual(code, 1)
         self.assertEqual(local.read_bytes(), initial.encode())
@@ -200,18 +202,19 @@ class OnboardingWarpConsentTest(unittest.TestCase):
 
     # ---- Defect-detecting (RED) tests ----
 
-    def test_gemini_no_subscription_yes_save_warns_explicitly_and_blocks_calls(self):
+    def test_gemini_saved_without_permission_warns_explicitly_and_blocks_calls(self):
         root = _make_repo(self.parent, "rabattlab")
         for provider_arg, answers in (
-            (None, ["gemini", "n", "y", "terminal"]),
-            ("gemini", ["n", "y", "terminal"]),
+            (None, ["gemini", "n", "save", "terminal"]),
+            ("gemini", ["n", "save", "terminal"]),
         ):
             with self.subTest(provider_arg=provider_arg):
                 (root / onboarding.LOCAL_FILE).unlink(missing_ok=True)
                 code, said, prompts = self._run_setup(root, answers, provider=provider_arg)
                 self.assertEqual(code, 1, said)
-                self.assertIn("Save Gemini roles without subscription permission?", "\n".join(prompts))
-                self.assertIn("Gemini calls through Verrun will stay blocked until you give permission.", said)
+                self.assertIn("This setup is not finished. What now?", "\n".join(prompts))
+                self.assertIn("Gemini calls through Verrun will stay blocked until you give subscription permission.",
+                              " ".join(said.split()))
                 self.assertIn("rabattlab", said)
                 self.assertIn(".verrun/verrun.local.toml", said)
                 self.assertNotIn("checked billing", said.lower())
@@ -226,27 +229,14 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         machine = _synthetic_machine(providers=("codex", "claude", "gemini"), local_present=True)
         return self._run_setup(root, answers, machine=machine, **options)
 
-    def test_back_at_claude_question_corrects_subscription_before_any_save(self):
-        root = _make_repo(self.parent, "back-early")
-        code, said, prompts = self.warp_setup(root, ["", "", "b", "y", "y", "y", "1"],
-                                              local_text=onboarding.starter_text(root))
-        flat = " ".join(said.split())
-        self.assertEqual(code, 0, said)
-        self.assertLess(flat.index("b returns to the subscription question"), flat.index("Allow Verrun"))
-        self.assertEqual(sum("Use your existing subscriptions" in p for p in prompts), 2)
-        self.assertEqual(flat.count("Proposed changes"), 1)
-        saved = load_config(root / ".verrun/verrun.toml")["verrun"]
-        self.assertTrue(saved["subscription_confirmed"] and saved["claude_authorized"])
-
     def test_saved_partial_setup_explains_the_exact_next_answers(self):
         root = _make_repo(self.parent, "partial")
-        code, said, _ = self.warp_setup(root, ["", "", "y", "y", "1"],
+        code, said, _ = self.warp_setup(root, ["", "", "y", "save", "1"],
                                        local_text=onboarding.starter_text(root))
         flat = " ".join(said.split())
         self.assertEqual(code, 1)
-        self.assertIn("Save with cloud calls blocked?", flat)
-        self.assertIn("Claude is already authorized", flat)
-        self.assertIn("press Enter to keep it", flat)
+        self.assertIn("answer y to the subscription question", flat)
+        self.assertIn("Your Claude permission is saved. Setup does not ask for it again.", flat)
         saved = load_config(root / ".verrun/verrun.toml")["verrun"]
         self.assertFalse(saved["subscription_confirmed"])
         self.assertTrue(saved["claude_authorized"])
@@ -265,13 +255,14 @@ class OnboardingWarpConsentTest(unittest.TestCase):
     def test_warp_enter_then_claude_yes_can_be_corrected_before_saving(self):
         root = _make_repo(self.parent, "backend")
         starter = onboarding.starter_text(root)
-        choices = ["", "", "y", "b", "y", "y", "y", "3"]
+        choices = ["", "", "y", "back", "y", "y", "3"]
         code, said, prompts = self.warp_setup(root, choices, local_text=starter)
         flat = " ".join(said.split())
         self.assertEqual(code, 0, said)
         self.assertLess(flat.index("Cloud calls are blocked"), flat.index("Allow Verrun to use your Claude"))
         self.assertIn("Claude permission alone cannot enable them", flat)
-        self.assertIn("b goes back to permissions", flat)
+        self.assertIn("Ask me again about subscription permission", flat)
+        self.assertEqual(sum("Allow Verrun to use your Claude" in p for p in prompts), 1)
         self.assertEqual(sum("Providers to use" in p for p in prompts), 1)
         self.assertEqual(sum("Use your existing subscriptions" in p for p in prompts), 2)
         self.assertEqual(flat.count("Proposed changes"), 2)
@@ -282,36 +273,37 @@ class OnboardingWarpConsentTest(unittest.TestCase):
 
     def test_saving_after_enter_then_claude_yes_does_not_grant_subscription(self):
         root = _make_repo(self.parent, "decline")
-        code, said, _ = self.warp_setup(root, ["", "", "y", "y", "3"], local_text=onboarding.starter_text(root))
+        code, said, _ = self.warp_setup(root, ["", "", "y", "save", "3"], local_text=onboarding.starter_text(root))
         self.assertEqual(code, 1)
         self.assertIn("Cloud calls are blocked", " ".join(said.split()))
         saved = load_config(root / ".verrun/verrun.toml")
         self.assertFalse(saved["verrun"]["subscription_confirmed"])
         self.assertTrue(saved["verrun"]["claude_authorized"])
         self.assertEqual(saved["display"]["diff_viewer"], "vscode")
-        code, said, prompts = self.warp_setup(root, ["y", ""])
+        code, said, prompts = self.warp_setup(root, ["y"])
         self.assertEqual(code, 0, said)
-        self.assertIn("Revoke", prompts[-1])
-        self.assertIn("Enter keeps your Claude permission", " ".join(said.split()))
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Use your existing subscriptions", prompts[0])
+        self.assertIn("Your Claude permission is saved and stays", " ".join(said.split()))
         saved = load_config(root / ".verrun/verrun.toml")
         self.assertTrue(saved["verrun"]["subscription_confirmed"])
         self.assertTrue(saved["verrun"]["claude_authorized"])
         self.assertEqual(saved["display"]["diff_viewer"], "vscode")
 
-    def test_back_discards_unsaved_answers_and_keeps_the_provider(self):
+    def test_back_keeps_the_provider_and_the_permission_already_given(self):
         root = _make_repo(self.parent, "restart")
-        code, said, prompts = self.warp_setup(root, ["n", "y", "back", "y", "n", "y", ""], provider="claude")
-        self.assertEqual(code, 1)
+        code, said, prompts = self.warp_setup(root, ["n", "y", "back", "y", "y", ""], provider="claude")
+        self.assertEqual(code, 0, said)
         saved = load_config(root / ".verrun/verrun.toml")
         self.assertTrue(saved["verrun"]["subscription_confirmed"])
-        self.assertFalse(saved["verrun"].get("claude_authorized", False))
+        self.assertTrue(saved["verrun"]["claude_authorized"])
         self.assertEqual({r["provider"] for r in saved["roles"].values()}, {"claude"})
-        self.assertIn("without Claude permission", " ".join(said.split()))
+        self.assertEqual(sum("Allow Verrun to use your Claude" in p for p in prompts), 1)
 
     def test_back_and_abort_do_not_overwrite_the_starter(self):
         root = _make_repo(self.parent, "abort")
         starter = onboarding.starter_text(root)
-        code, said, _ = self.warp_setup(root, ["", "", "y", "b", "y", "y", ""], local_text=starter)
+        code, said, _ = self.warp_setup(root, ["", "", "y", "back", "y", ""], local_text=starter)
         self.assertEqual(code, 1)
         self.assertIn("Setup aborted", said)
         self.assertEqual((root / onboarding.LOCAL_FILE).read_text(), starter)
@@ -321,8 +313,8 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         cases = (
             (["gemini", "y", "y", "terminal"], 0, True, True),
             (["gemini", "y", "n"], 1, False, None),
-            (["gemini", "n", "y", "terminal"], 1, True, False),
-            (["gemini", "n", "n"], 1, False, None),
+            (["gemini", "n", "save", "terminal"], 1, True, False),
+            (["gemini", "n", "stop"], 1, False, None),
             (["gemini", "", ""], 1, False, None),
         )
         for idx, (answers, expected_code, should_exist, sub_val) in enumerate(cases):
@@ -351,17 +343,18 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         # Claude-specific authorization: subscription y, Claude n, save y -> warns Claude blocked!
         root_claude = _make_repo(self.parent, "claudelab")
         code, said, prompts = self._run_setup(
-            root_claude, ["claude", "y", "n", "y", "terminal"],
+            root_claude, ["claude", "y", "n", "save", "terminal"],
             machine=_synthetic_machine(providers=("claude",)),
         )
         self.assertEqual(code, 1, said)
-        self.assertIn("Claude", "\n".join(prompts[-2:]))
+        self.assertIn("This setup is not finished", prompts[-2])
+        self.assertIn("Ask me again about Claude permission", said)
         self.assertIn("Claude calls through Verrun will stay blocked", said)
 
-        # Revocation on existing settings warns before saving.
+        # Revocation on existing settings warns before saving. Claude is missing here, so it is asked about first.
         root_rev = _make_repo(self.parent, "revokelab")
         granted = '[verrun]\nsubscription_confirmed = true\n[roles.refiner]\nprovider = "gemini"\nmodel = "gemini-4-carbon-medium"\n[display]\ndiff_viewer = "terminal"\n'
-        code, said, _ = self._run_setup(root_rev, ["y"], local_text=granted)
+        code, said, _ = self._run_setup(root_rev, ["n", "subscription"], local_text=granted)
         self.assertEqual(code, 1, said)
         self.assertIn("will stay blocked", said)
         self.assertFalse(load_config(root_rev / ".verrun/verrun.toml")["verrun"]["subscription_confirmed"])
@@ -379,9 +372,9 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         local.write_text(before)
         with self.assertRaisesRegex(Blocked, "changed while this command ran"):
             def racing_ask(q):
-                if "Save " in q or "Write " in q:
+                if "What now?" in q:
                     local.write_text(before + "# external edit\n")
-                    return "y"
+                    return "save"
                 return "n"
             cfg = load_config(root_race / ".verrun/verrun.toml")
             with patch.object(onboarding, "survey", return_value=_synthetic_machine(local_present=True)):
@@ -397,7 +390,7 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         local.write_text(before)
 
         def answer(question):
-            if "Write " in question or "Save " in question:
+            if "Write " in question:
                 shared.write_text(shared.read_text().replace('project = "calc"', 'project = "other"'))
             return "y"
 
@@ -414,7 +407,7 @@ class OnboardingWarpConsentTest(unittest.TestCase):
                 with self.subTest(cols=cols, colour=colour):
                     root = _make_repo(self.parent, f"warp-{cols}-{int(colour)}")
                     code, said, _ = self._run_setup(
-                        root, ["gemini", "n", "y", "terminal"],
+                        root, ["gemini", "n", "save", "terminal"],
                         cols=cols, colour=colour,
                     )
                     self.assertEqual(code, 1)
@@ -428,8 +421,9 @@ class OnboardingWarpConsentTest(unittest.TestCase):
                     flat = " ".join(plain_text.split())
                     self.assertIn(f"warp-{cols}-{int(colour)}", flat)
                     self.assertIn(".verrun/verrun.local.toml", flat)
-                    self.assertIn("Gemini calls through Verrun will stay blocked until you give permission.", flat)
-                    self.assertIn("Save Gemini roles without subscription permission?", flat)
+                    self.assertIn("Gemini calls through Verrun will stay blocked until you give subscription "
+                                  "permission.", flat)
+                    self.assertIn("This setup is not finished. What now?", flat)
 
 
 if __name__ == "__main__":

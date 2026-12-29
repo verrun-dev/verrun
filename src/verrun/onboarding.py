@@ -3,7 +3,6 @@
 Version, help and module checks only. Nothing here calls a model, reads a credential or changes a setting
 without the developer's explicit yes. Outside the policy hash.
 """
-from dataclasses import dataclass
 import json
 import re
 import shutil
@@ -23,7 +22,8 @@ from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED
                         credential_names, executable_for, metadata, sign_in_environment, sign_in_status, effort_of)
 from .core import build_folder_problem, check_programs, enumerate_source, git_read
 from .build_profiles import INSTALL, java_runtimes
-from . import progress, ui
+from . import progress, setup_consent, ui
+from .setup_consent import CONSENTS
 
 
 EXPECTED_FLAGS = {
@@ -59,16 +59,6 @@ claude_authorized = false
 # [providers.gemini]
 # executable = "agy"
 """
-# Each consent: the question that gives it and the question that takes it back. Enter answers no to both,
-# so Enter never gives a consent and never takes one away.
-CONSENTS = {
-    "subscription_confirmed": (
-        "Use your existing subscriptions for this project, with paid overages, purchased credits, paid extra usage and additional API spending disabled?",
-        "Take back the confirmation that your subscriptions may be used for this project?"),
-    "claude_authorized": (
-        "Allow Verrun to use your Claude subscription for this project until you revoke permission?",
-        "Revoke Verrun's permission to use your Claude subscription for this project?"),
-}
 
 
 def starter_text(root):
@@ -122,101 +112,26 @@ def consent_text(settings):
     return " · ".join(f"{name}: {'yes' if settings.get(name, False) else 'no'}" for name in CONSENTS)
 
 
-@dataclass(frozen=True)
-class SetupOutcome:
-    """Validated before/after summary of a setup write, strictly separated from writing to disk."""
-    project: str
-    target_file: str
-    current_providers: tuple[str, ...]
-    proposed_providers: tuple[str, ...]
-    current_consents: dict[str, bool]
-    proposed_consents: dict[str, bool]
-    changed_consents: dict[str, bool]
-    missing: tuple[str, ...]
-    blocked_notice: str | None
-    save_question: str
-    ready_for_calls: bool
+def warning(text):
+    return ui.style(ui.wrap("⚠ " + text, indent="  "), progress.YELLOW)
 
 
-def _provider_label(names):
-    labels = [NAMES.get(name, name) for name in names]
-    if not labels:
-        return "configured"
-    if len(labels) == 1:
-        return labels[0]
-    if len(labels) == 2:
-        return f"{labels[0]} and {labels[1]}"
-    return ", ".join(labels[:-1]) + f" and {labels[-1]}"
+def setup_preview(root, current, proposed, given, *, sections=(), reduced=(), exists=False):
+    """What saving would change, shown before the question that saves it and wrapped for narrow terminals."""
+    def state(label, cfg):
+        return ui.wrap(f"{label}: {', '.join(used_providers(cfg)) or 'none'} · {consent_text(cfg['verrun'])}",
+                       indent="  ")
 
-
-def evaluate_setup_outcome(root, current_cfg, final_cfg, *, changed_consents=None):
-    """Describe what saving `final_cfg` changes and whether model calls remain blocked."""
-    current_used = tuple(used_providers(current_cfg))
-    proposed_used = tuple(used_providers(final_cfg))
-    current_consents = {name: bool(current_cfg["verrun"].get(name, False)) for name in CONSENTS}
-    proposed_consents = {name: bool(final_cfg["verrun"].get(name, False)) for name in CONSENTS}
-    changed = dict(changed_consents) if changed_consents is not None else {
-        name: value for name, value in proposed_consents.items() if value != current_consents[name]
-    }
-    missing = tuple(missing_consents(final_cfg["verrun"], proposed_used))
-    target = _provider_label(name for name in proposed_used if name != "local")
-    missing_sub = "subscription use not confirmed" in missing
-    missing_claude = "Claude not authorized for this project" in missing
-    if not missing:
-        blocked_notice = None
-        save_question = f"Write {LOCAL_FILE}?"
-    elif missing_sub and missing_claude:
-        blocked_notice = (f"{target} calls through Verrun will stay blocked until you give "
-                          "subscription and Claude permission.")
-        save_question = f"Save {target} roles without subscription and Claude permission?"
-    elif missing_sub:
-        blocked_notice = f"{target} calls through Verrun will stay blocked until you give permission."
-        save_question = ("Save with cloud calls blocked?" if changed.get("claude_authorized")
-                         else f"Save {target} roles without subscription permission?")
-    else:
-        blocked_notice = "Claude calls through Verrun will stay blocked until you authorize Claude."
-        save_question = f"Save {target} roles without Claude permission?"
-    return SetupOutcome(
-        project=ui.single_line(Path(root).name or str(root)),
-        target_file=LOCAL_FILE,
-        current_providers=current_used,
-        proposed_providers=proposed_used,
-        current_consents=current_consents,
-        proposed_consents=proposed_consents,
-        changed_consents=changed,
-        missing=missing,
-        blocked_notice=blocked_notice,
-        save_question=save_question,
-        ready_for_calls=not missing,
-    )
-
-
-def format_setup_preview(outcome, *, sections=(), reduced=(), existing_exists=False):
-    """Render validated current vs proposed state, wrapped cleanly for narrow terminals."""
-    action = "Updating" if existing_exists else "Creating"
-    heading_text = f"Proposed changes · {outcome.target_file}"
-    lines = [
-        "",
-        ui.style(ui.wrap(heading_text), progress.BOLD) if ui.enabled() else ui.wrap(heading_text),
-        ui.wrap(f"{action} {outcome.target_file} for project {outcome.project}.", indent="  "),
-        ui.wrap(f"Current: {', '.join(outcome.current_providers) or 'none'} · "
-                f"{consent_text(outcome.current_consents)}", indent="  "),
-        ui.wrap(f"Proposed: {', '.join(outcome.proposed_providers) or 'none'} · "
-                f"{consent_text(outcome.proposed_consents)}", indent="  "),
-    ]
-    for name, value in outcome.changed_consents.items():
-        lines.append(ui.wrap(f"{name:<22} = {str(value).lower()}", indent="  "))
-    for section_line in sections:
-        lines.append(ui.wrap(section_line) if ui.visible_length(section_line) > ui.width() else section_line)
+    project = ui.single_line(Path(root).name or str(root))
+    lines = ["", ui.heading(ui.wrap(f"Proposed changes · {LOCAL_FILE}")),
+             ui.wrap(f"{'Updating' if exists else 'Creating'} {LOCAL_FILE} for project {project}.", indent="  "),
+             state("Current", current), state("Proposed", proposed)]
+    lines += [ui.wrap(f"{name:<22} = true", indent="  ") for name in given]
+    lines += [ui.wrap(line) if ui.visible_length(line) > ui.width() else line for line in sections]
     if reduced:
-        lines.append(ui.style(ui.wrap(
-            "⚠ Review independence is reduced to separate sessions on one provider in "
-            + ", ".join(reduced) + ". Every scope approval shows this.", "  "), progress.YELLOW))
-    if outcome.blocked_notice:
-        lines.append(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
-        lines.append(ui.wrap("b goes back to permissions and keeps your provider choices.", indent="  "))
-    lines.append(ui.wrap(f"y saves {outcome.target_file}. n or Enter leaves it unchanged.", indent="  "))
-    return lines
+        lines.append(warning("Review independence is reduced to separate sessions on one provider in "
+                             + ", ".join(reduced) + ". Every scope approval shows this."))
+    return "\n".join(lines)
 
 
 def capabilities(root, cfg, name):
@@ -378,12 +293,9 @@ def missing_sections(found):
 
 
 def missing_consents(settings, providers):
-    problems = []
-    if not settings.get("subscription_confirmed") and set(providers) != {"local"}:
-        problems.append("subscription use not confirmed")
-    if "claude" in providers and not settings.get("claude_authorized"):
-        problems.append("Claude not authorized for this project")
-    return problems
+    problems = {setup_consent.SUBSCRIPTION: "subscription use not confirmed",
+                setup_consent.CLAUDE: "Claude not authorized for this project"}
+    return [problems[name] for name in setup_consent.missing(settings, providers)]
 
 
 def setup_problems(found):
@@ -683,56 +595,24 @@ def save_local(root, before, text, *, shared_before=None):
     atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
-def consent_changes(cfg, ask, out=print):
-    """Collect independent permissions. Going back discards only this unsaved round."""
-    settings = cfg["verrun"]
-    providers = used_providers(cfg)
-    cloud = providers != ["local"]
-    claude = "claude" in providers
-    subscription = settings.get("subscription_confirmed", False)
-    authorized = settings.get("claude_authorized", False)
-    while True:
-        changes = {}
-        if cloud or subscription:
-            if cloud and not subscription:
-                out(ui.wrap("All cloud providers need this permission. Enter leaves cloud calls off.", indent="  "))
-            if ui.ask_yes_no(ask, CONSENTS["subscription_confirmed"][subscription], out=out):
-                changes["subscription_confirmed"] = not subscription
-        blocked = cloud and not changes.get("subscription_confirmed", subscription)
-        if blocked:
-            warning = "Cloud calls are blocked without subscription permission."
-            if claude:
-                warning += " Claude permission alone cannot enable them."
-            out(ui.style(ui.wrap("⚠ " + warning, indent="  "), progress.YELLOW))
-        if claude or authorized:
-            if blocked:
-                out(ui.wrap("b returns to the subscription question.", indent="  "))
-            if authorized:
-                out(ui.wrap("Enter keeps your Claude permission. Answer y to revoke it.", indent="  "))
-            answer = ui.ask_yes_no(ask, CONSENTS["claude_authorized"][authorized], out=out, allow_back=blocked)
-            if answer is None:
-                continue
-            if answer:
-                changes["claude_authorized"] = not authorized
-        return changes
+def ask_missing(settings, providers, ask, out=print):
+    """One question for each permission these roles lack. Returns the ones the owner gave with a yes."""
+    given = {}
+    for name in setup_consent.missing(settings, providers):
+        if ui.ask_yes_no(ask, CONSENTS[name][0], out=out):
+            given[name] = True
+        elif name == setup_consent.SUBSCRIPTION and "claude" in providers:
+            out(warning("Cloud calls are blocked without subscription permission. "
+                        "Claude permission alone cannot enable them."))
+    return given
 
 
-def consent_guidance(found):
-    """Explain how to finish setup based on what was actually saved."""
-    if set(found["used"]) == {"local"}:
-        return []
-    lines = []
-    if not found["subscription_confirmed"]:
-        lines.append("Run setup again and answer y to the subscription question, or add --subscription-only "
-                     "to each live command.")
-        if "claude" in found["used"]:
-            if found["claude_authorized"]:
-                lines.append("Claude is already authorized. At the revoke question, press Enter to keep it.")
-            else:
-                lines.append("Claude also needs a separate yes. The subscription flag alone cannot authorize it.")
-    elif "claude" in found["used"] and not found["claude_authorized"]:
-        lines.append("Run setup again. Press Enter to keep subscription permission, then answer y to allow Claude.")
-    return lines
+def take_back(settings, ask, out=print):
+    """The saved permissions the owner names to take back. Enter, and an answer that names none, keeps them all."""
+    choices = setup_consent.take_back_choices(settings)
+    answer = ui.ask_choice(ask, "Keep or take back a permission?",
+                           [choice[:2] for choice in choices], out=out)
+    return next((names for name, _, names in choices if name == answer), [])
 
 
 def with_consents(text, changes):
@@ -881,6 +761,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     local = root / LOCAL_FILE
     existing = local.read_text() if local.is_file() else None
     starter = existing is not None and untouched(root, existing)
+    own = existing is not None and not starter
     if provider == "local":
         require(provider in cfg["providers"], f"Configure [providers.local] in {LOCAL_FILE} before selecting local")
         # Selecting an entirely local setup never needs a cloud account or a cloud sign-in probe.
@@ -904,41 +785,55 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out("\n" + ui.footer("error", "Setup aborted", detail, rule=True))
         return code
 
-    def consents(settings):
-        if used_providers(settings) == ["local"] and not any(settings["verrun"].get(c) for c in CONSENTS):
-            return {}
-        out("\n" + ui.heading("Consents"))
-        out(ui.wrap("Verify in each account that paid overages, purchased credits and extra usage are off. "
-                    "Enter always answers no.", indent="  "))
-        return consent_changes(settings, ask, out)
+    def save_permissions(changes):
+        out("Saving in " + ui.path(LOCAL_FILE))
+        for name, value in changes.items():
+            out(f"  {name:<22} = {str(value).lower()}")
+        save_local(root, existing, with_consents(existing, changes), shared_before=shared_before)
+        out("Saved.")
 
-    def save_roles(current, proposed, role_text, *, sections=(), reduced=()):
-        """Back starts with the selected roles and the original consents. Only save a confirmed preview."""
+    def settle(current, text, *, moved=False, sections=(), reduced=()):
+        """Ask for the permissions these roles lack, then save `text`: "saved", "unchanged" or "stopped".
+
+        A new file and moved roles are shown first and need a yes to Write. In a file that is already the owner's,
+        a permission is saved with its own yes. A setup that still lacks one is saved only when the owner names that.
+        """
+        review = moved or not own
+        proposed = validated(root, text)
+        settings, providers = proposed["verrun"], used_providers(proposed)
+        given, enter = {}, "back"
+        if lines := setup_consent.introduction(settings, providers, review=review, switching=provider is not None):
+            out("\n".join(["", ui.heading("Consents"), *(ui.wrap(line, indent="  ") for line in lines)]))
         while True:
-            changes = consents(proposed)
-            text = with_consents(role_text, changes)
-            if provider is not None:
-                if text == existing:
-                    return True
-            elif text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
-                    starter and tomllib.loads(text) == tomllib.loads(existing)):
-                out(ui.wrap("No personal settings are needed for these roles."
-                            + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
-                if missing_consents(proposed["verrun"], used_providers(proposed)):
-                    out(ui.wrap(f"Cloud calls still need permission. You can run {cli()} check without it."))
-                return True
-            final_cfg = validated(root, text)
-            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
-            for line in format_setup_preview(outcome, sections=sections, reduced=reduced,
-                                             existing_exists=existing is not None):
-                out(line)
-            save = ui.ask_yes_no(ask, outcome.save_question, out=out, allow_back=not outcome.ready_for_calls)
-            if save is None:
-                continue
-            if save:
-                save_local(root, existing, text, shared_before=shared_before)
-                out(ui.file_status("written", LOCAL_FILE))
-            return save
+            given.update(ask_missing({**settings, **given}, providers, ask, out))
+            if not given and not moved:
+                return "unchanged"
+            final = with_consents(text, given)
+            lacks = setup_consent.missing({**settings, **given}, providers)
+            if review:
+                out(setup_preview(root, current, validated(root, final), given, sections=sections, reduced=reduced,
+                                  exists=existing is not None))
+            if lacks:
+                out(warning(setup_consent.blocked(lacks, providers)))
+                answer = ui.ask_choice(ask, "This setup is not finished. What now?",
+                                       setup_consent.unfinished_choices(lacks), out=out,
+                                       default=enter if given else "stop")
+            elif review:
+                out(ui.wrap(f"y saves {LOCAL_FILE}. n or Enter leaves it unchanged.", indent="  "))
+                answer = "save" if yes(f"Write {LOCAL_FILE}?") else "stop"
+            else:
+                answer = "save"
+            if answer != "back":
+                break
+            enter = "stop"  # Enter goes back once, for a slip. The second no is a no.
+        if answer != "save":
+            return "stopped"
+        if review:
+            save_local(root, existing, final, shared_before=shared_before)
+            out(ui.file_status("written", LOCAL_FILE))
+        else:
+            save_permissions(given)
+        return "saved"
 
     try:
         offer_sign_in(root, found, yes, run, out, provider=provider)
@@ -947,6 +842,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         return abort(130)
     working = [name for name, item in found["providers"].items() if item["ok"] and
                (not found.get("auth_checked") or item.get("sign_in", {}).get("state") in {SIGNED_IN, CATALOG})]
+    outcome = None  # nobody was asked
     if provider is not None:
         item = found["providers"][provider]
         if not item["ok"] or item.get("sign_in", {}).get("state") not in {SIGNED_IN, CATALOG}:
@@ -965,35 +861,25 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                 for key, value in values.items():
                     text = with_setting(text, f"{section}.{name}", key, value)
         proposed = validated(root, text)
-        out(f"Proposed provider for this project: {provider}.")
+        out(ui.wrap(f"Proposed provider for this project: {provider}."))
         out("\n".join(ui.wrap(line, "    ") for line in models_text(proposed, sorted(proposed["pipelines"]))))
-        if not save_roles(current, proposed, text):
-            return abort()
-    elif existing is not None and not starter and ask is not None:
-        before = local.read_text()
+        outcome = settle(current, text, moved=text != base)
+    elif own and ask is not None:
+        existing = local.read_text()  # what the file says now, not what this command started with
         out(ui.wrap(f"Personal settings · {ui.path(LOCAL_FILE)} (project {ui.single_line(Path(root).name or str(root))})"))
-        own = override_lines(before)
-        if own:
-            out("  Your settings, kept as they are:\n" + "\n".join(own))
-        current = validated(root, before)  # what the file says now, not what this command started with
+        if kept := override_lines(existing):
+            out("  Your settings, kept as they are:\n" + "\n".join(kept))
+        current = validated(root, existing)
         out(ui.wrap("Active providers: " + (", ".join(used_providers(current)) or "none"), indent="  "))
-        out("  " + consent_text(current["verrun"]))
-        out(ui.wrap("Enter keeps each saved consent unchanged.", indent="  "))
-        changes = consents(current)
-        if changes:
-            updated_text = with_consents(before, changes)
-            final_cfg = validated(root, updated_text)
-            outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
-            out("Saving in " + ui.path(LOCAL_FILE))
-            for name, value in changes.items():
-                out(f"  {name:<22} = {str(value).lower()}")
-            if outcome.blocked_notice:
-                out(ui.style(ui.wrap("⚠ " + outcome.blocked_notice, indent="  "), progress.YELLOW))
-            save_local(root, before, updated_text, shared_before=shared_before)
-            out("Saved.")
-        else:
-            out("Consents unchanged. Nothing was written.")
-    elif existing is not None and not starter:
+        out(ui.wrap(consent_text(current["verrun"]), indent="  "))
+        outcome = settle(current, existing)
+        taken = dict.fromkeys(take_back(current["verrun"], ask, out) if outcome == "unchanged" else [], False)
+        if taken:
+            if lacks := setup_consent.missing({**current["verrun"], **taken}, used_providers(current)):
+                out(warning(setup_consent.blocked(lacks, used_providers(current))))
+            save_permissions(taken)
+            outcome = "saved"
+    elif own:
         out("To change consents in your personal settings, run in a terminal")
         out(ui.command(f"{cli()} setup"))
     elif not working:
@@ -1016,8 +902,16 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         text = "\n".join([base, *sections]) + "\n"
         proposed = validated(root, text)
         out("  " + ui.badge("ok", "Selected " + ", ".join(usable)))
-        if not save_roles(cfg, proposed, text, sections=sections, reduced=reduced):
-            return abort()
+        outcome = settle(cfg, text, moved=bool(sections), sections=sections, reduced=reduced)
+    if outcome == "stopped":
+        return abort()
+    if outcome == "unchanged" and own:
+        out("Consents unchanged. Nothing was written.")
+    elif outcome == "unchanged":
+        out(ui.wrap("No personal settings are needed for these roles."
+                    + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
+        if missing_consents(cfg["verrun"], used_providers(cfg)):
+            out(ui.wrap(f"Cloud calls still need permission. You can run {cli()} check without it."))
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]
@@ -1055,12 +949,12 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     open_points = setup_problems(found) or missing_consents(found, found["used"])
     complete = ready(found) and not open_points
     if complete:
-        out("\n" + ui.footer("ok", "Setup complete", "ready to verify build checks and start a task"))
+        out("\n" + ui.footer("ok", "Setup complete", "ready to check the build and start a task"))
     else:
         out("\n" + ui.footer("warn", "Setup incomplete"))
         for problem in open_points:
             out(ui.wrap(problem, indent="  "))
-        for line in consent_guidance(found):
+        for line in setup_consent.guidance(found, found["used"]):
             out(ui.wrap(line, indent="  "))
     out(ui.next_steps(next_steps(found)))
     return 0 if complete else 1
