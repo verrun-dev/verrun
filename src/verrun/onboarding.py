@@ -599,14 +599,17 @@ def save_local(root, before, text, *, shared_before=None):
     its permissions, so a refused, failed or interrupted write leaves the old file as it was. A file that
     changed since it was read is never overwritten with what was read, and a symlink is never followed.
     """
-    local = safe_path(root, LOCAL_FILE)
+    safe_path(root, LOCAL_FILE)  # reject a symlink before reading shared settings, and check again after waiting
     validated(root, text)
-    current = local.read_text() if local.exists() else None
-    require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
-    if shared_before is not None:
-        require((root / ".verrun/verrun.toml").read_bytes() == shared_before,
-                ".verrun/verrun.toml changed while this command ran. Nothing was written: run it again.")
-    atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
+    # Keep the final comparison and replacement together across setup, config and lesson publication.
+    with intake_lock(safe_path(root, ".verrun/local")):
+        local = safe_path(root, LOCAL_FILE)
+        current = local.read_text() if local.exists() else None
+        require(current == before, f"{LOCAL_FILE} changed while this command ran. Nothing was written: run it again.")
+        if shared_before is not None:
+            require((root / ".verrun/verrun.toml").read_bytes() == shared_before,
+                    ".verrun/verrun.toml changed while this command ran. Nothing was written: run it again.")
+        atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
 def ask_missing(settings, providers, ask, out=print):
@@ -719,8 +722,7 @@ def configure(root, cfg, words, out=print):
         if choice == "on" and not lesson_review.enabled(validated(root, text)):  # the shared file says off
             text = with_setting(current, "verrun", "lessons", True)
         if text != current:
-            with intake_lock(safe_path(root, ".verrun/local")):  # never while a confirmed lesson is being written
-                save_local(root, before, text)
+            save_local(root, before, text)
         saved = f"Saved in {LOCAL_FILE}" if text != current else "No change was needed"
         out(f"Repository lessons: {choice}. {saved}; no task or approval is affected.\n"
             + ("Tasks you start from now on get matching lessons and can suggest new ones."

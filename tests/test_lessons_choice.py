@@ -308,7 +308,7 @@ class OwnerDecisionTest(Checkout):
         self.assertEqual((self.questions, self.shared()), ([], None))
 
     def test_the_choice_waits_for_a_lesson_that_is_being_written(self):
-        save, waited = onboarding.save_local, []
+        save, waited = onboarding.atomic_write, []
 
         def look(*args, **kwargs):
             with open(self.root / ".verrun/local/intake.lock") as other, self.assertRaises(BlockingIOError):
@@ -316,7 +316,7 @@ class OwnerDecisionTest(Checkout):
             waited.append(True)
             return save(*args, **kwargs)
 
-        with patch.object(onboarding, "save_local", look):
+        with patch.object(onboarding, "atomic_write", look):
             self.ok("config", "lessons", "off")
         self.assertEqual((waited, self.setting()), ([True], False))
 
