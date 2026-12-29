@@ -19,8 +19,8 @@ from .dependency_cache import cache_environment
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
-from .test_selectors import (PATH_IDENTITIES, belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure,
-                             selector_file, source_module)
+from .test_selectors import (PATH_IDENTITIES, approved_failures, belongs, failure_in_file, method_in_scope,
+                             outside, own_test, reported_targets, selected_failure, selector_file, source_module)
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
@@ -211,8 +211,8 @@ def marked_assertions(result, counts, failures, task, rule):
             and counts["errors"] == counts["skipped"] == 0
             and all(f.get("kind", "failure") == "failure" for f in failures)
             and len({f["test"] for f in failures}) == len(failures)
-            and all(selected_failure(task, f, rule.get("selector_kind", "legacy")) and (not types or f["type"] in types)
-                    and task["red_marker"] in f["message"] for f in failures)
+            and approved_failures(task, failures, rule)
+            and all((not types or f["type"] in types) and task["red_marker"] in f["message"] for f in failures)
             and all(text in result.stdout for text in rule.get("output", [])))
 
 
@@ -310,7 +310,7 @@ def python_report_modules(path):
     return tuple(".".join(parts[start:]) for start in range(len(parts)))
 
 
-def new_test_method_files(task, baseline, candidate, *, classes=(), each=(), report_identity=None):
+def new_test_method_files(task, baseline, candidate, *, classes=(), each=(), report_identity=None, targets=None):
     """Count distinct logical methods and return their normalized source paths."""
     declared = {item.identity for item in classes if item.path in task.get("test_files", ())}
 
@@ -332,7 +332,9 @@ def new_test_method_files(task, baseline, candidate, *, classes=(), each=(), rep
     found = {method for group, inventory in candidate.items() for method, count in inventory.items()
              if count > 0 and method not in original and matches(group, method)}
     files = []
-    if each or report_identity in PATH_IDENTITIES:
+    if targets:
+        files = sorted(reported_targets(targets, found))
+    elif each or report_identity in PATH_IDENTITIES:
         files = sorted({"/".join(filter(None, (method.module, method.owner))) for method in found})
     if each:
         missing = sorted(set(each) - set(files))

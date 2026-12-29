@@ -3,8 +3,10 @@
 The workflow supplies the approved manifest, writer changes and observed build records.
 These decisions neither read the working tree nor change the task or its evidence.
 """
+from dataclasses import dataclass
+
 from . import class_evidence, feature_evidence
-from .test_selectors import reports_path
+from .test_selectors import PATH_IDENTITIES, reports_path
 from .core import require
 from .verification_coverage import INTEGRATION_GATE
 
@@ -65,3 +67,57 @@ def require_method_count(records, *, each=(), scoped_files=None):
 def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes):
     """Reject unmapped JVM integration test classes on both fresh GREEN and replay."""
     feature_evidence.require_mapped_jvm_tests(options, task, manifest, edits, additions, classes)
+
+
+def source_targets(rule, sources):
+    """New test files that a report can identify by package and method, or by qualified class."""
+    kind = rule.get("report_format")
+    if kind == "go_json":
+        from .evidence.go_json import test_targets
+        return {path: names for path, text in sources.items()
+                if (names := test_targets(rule.get("source_prefix"), path, text))}
+    if kind == "trx":
+        from .evidence.trx import new_test_owners
+        return {path: {(owner, None) for owner in owners} for path, text in sources.items()
+                if path.endswith(".cs") and (owners := new_test_owners(text))}
+    return {}
+
+
+@dataclass(frozen=True)
+class MethodProof:
+    """One set of obligations for the fresh build and for every replay of its evidence."""
+    scope: dict
+    identity: str | None
+    each: list
+    targets: dict
+
+    @property
+    def scoped_files(self):
+        return self.scope["test_files"] if self.identity in PATH_IDENTITIES or self.targets else None
+
+    def verify(self, records):
+        require_method_count(records, each=self.each, scoped_files=self.scoped_files)
+
+    def record(self, inventory, baseline, candidate, classes, measure):
+        count, files = measure(self.scope, baseline, candidate, classes=classes, each=self.each,
+                               report_identity=self.identity, targets=self.targets)
+        inventory["new_test_methods"] = count
+        if self.each:
+            inventory["reported_test_files"] = self.each
+        if self.scoped_files is not None:
+            inventory["method_files"] = files
+
+
+def method_proof(task, scope, manifest, written, rule, test_name):
+    """RED can select just one test. A later build still owes proof for new companion files."""
+    identity = rule.get("report_identity")
+    paths = scope["test_files"] if scope else [p for p in task.get("test_files", ()) if p in written]
+    sources = {p: written[p] for p in paths if p in written and manifest.get(p, {}).get("kind", "M") == "M"
+               and test_name(p)}
+    targets = source_targets(rule, sources)
+    each = sorted(targets) if targets else reported_files({"test_files": paths}, manifest, identity, test_name)
+    if scope is None:
+        if not each:
+            return None
+        scope = {**task, "test_files": each}
+    return MethodProof(scope, identity, each, targets)

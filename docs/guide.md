@@ -473,6 +473,15 @@ as well. When a GREEN-only change requires a new method in existing files, these
 two readers count methods only from the files in scope. Saved counts alone cannot
 replace that evidence on replay.
 
+For Go, a new file declaring a top-level test must have a new result for its
+package and function. The standard whole-module RED command may report marked
+failures in several approved files. The selected file must fail too. For TRX,
+Verrun matches conventional attributed tests in top-level, concrete C# classes
+or records by qualified class name. Conditional, partial, nested and generic
+types cannot be reliably attributed by this check. A new helper file by itself
+does not establish test coverage. For Python, new companion modules with standard
+discovery names also need evidence after RED or during preserve.
+
 With the default JUnit identity, a class name alone cannot generally
 prove which file ran. Use path identity only when the runner reports those exact paths.
 

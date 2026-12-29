@@ -63,6 +63,13 @@ def added_test_sources(root, manifest, edits):
     return result
 
 
+def new_python_tests(manifest, edits):
+    """Standard discovery names only. Existing files, helpers and approved replacements retain their own checks."""
+    return {path: text for path, text in edits.items()
+            if path.endswith(".py") and manifest.get(path, {}).get("kind", "M") == "M"
+            and (PurePosixPath(path).name.startswith("test") or path.endswith("_test.py"))}
+
+
 def _read_python_source(root, path, manifest=None, edits=None):
     if edits is not None and path in edits:
         return edits[path]

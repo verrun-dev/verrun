@@ -91,3 +91,49 @@ class TrxParser:
         report = ReportEvidence(hashlib.sha256(data).hexdigest(), suites)
         verify_summary(root, report.counts)
         return report
+
+
+_NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'
+                       r"'(?:\\.|[^'\\])'", re.S)
+_SPACE = re.compile(r"\bnamespace\s+(\w+(?:\s*\.\s*\w+)*)\s*$")
+_TYPE = re.compile(r"\b(?:class|record(?!\s+struct\b)(?:\s+class)?)\s+(\w+)\b")
+_TEST = re.compile(r"\[\s*(?:global::)?(?:\w+\.)*(?:Fact|Theory|Test|TestCase|TestCaseSource|"
+                   r"TestMethod|DataTestMethod)(?:Attribute)?\s*[(,\]]")
+_METHOD = re.compile(r"\]\s*(?:[\w.<>?,]+\s+)+@?\w+\s*\(")
+
+
+def new_test_owners(text):
+    """Direct conventional test methods in concrete, top-level C# classes and records.
+
+    TRX names the class, not the source file. Do not infer ownership from a helper,
+    inherited or partial declaration, or conditional compilation.
+    """
+    code = _NON_CODE.sub(" ", text)
+    if re.search(r"(?m)^\s*#\s*if\b", code):
+        return set()
+    owners, start = set(), 0
+    scopes = [("", None)]  # Namespace prefix or None inside a type, direct test owner.
+    for token in re.finditer(r"[{};]", code):
+        header = code[start:token.start()].strip()
+        start = token.end()
+        if token[0] == "}":
+            if len(scopes) == 1:
+                return set()
+            scopes.pop()
+            continue
+        prefix, owner = scopes[-1]
+        child = (None, None)
+        if prefix is not None and (space := _SPACE.search(header)):
+            child = (prefix + re.sub(r"\s", "", space[1]) + ".", None)
+            if token[0] == ";":
+                scopes[-1] = child
+        elif prefix is not None and (decl := _TYPE.search(header)):
+            if not (re.search(r"\b(abstract|partial|file)\b", header[:decl.start()])
+                    or header[decl.end():].lstrip().startswith("<")):
+                child = (None, prefix + decl[1])
+        elif (owner and header.startswith("[") and (method := _METHOD.search(header))
+              and _TEST.search(header, 0, method.start() + 1)):
+            owners.add(owner)
+        if token[0] == "{":
+            scopes.append(child)
+    return owners if len(scopes) == 1 else set()

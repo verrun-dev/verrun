@@ -1,0 +1,64 @@
+"""Both paths to GREEN must prove discovery of new companion tests, including on replay."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import test_green_method_proof as fixtures
+from verrun.core import Blocked
+from verrun.feature_evidence import PYTHON_PROOF
+
+
+FIRST = "tests/test_added.py"
+SECOND = "tests/other_test.py"
+CASE = "import unittest\nclass Rate(unittest.TestCase):\n    def test_price(self): pass\n"
+
+
+class PythonCompanionProofTest(unittest.TestCase):
+    def setUp(self):
+        fixture = fixtures.GreenMethodProofTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.fixture, self.flow = fixture, fixture.flow
+        self.flow.task.update(test_files=[FIRST, SECOND], kind="refactor", verification="preserve")
+        self.flow.data["edits"] = {fixtures.SOURCE: "value = 2\n", FIRST: CASE, SECOND: CASE}
+        fixture.extra = [(FIRST, "test_price")]
+
+    def test_preserve_requires_both_new_modules_and_reuses_only_the_proved_checkpoint(self):
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
+            self.fixture.check()
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+        self.fixture.extra.append((SECOND, "test_price"))
+        self.fixture.check()
+        saved, = self.flow.data["quality_checkpoints"].values()
+        proof = self.flow.state.directory / saved["records"][0]["evidence"] / PYTHON_PROOF
+        self.assertTrue(proof.is_file())
+        self.fixture.extra.clear()
+        self.fixture.check()
+        proof.unlink()
+        with self.assertRaisesRegex(Blocked, "manifest is incomplete"):
+            self.fixture.check()
+
+    def test_after_red_one_test_file_cannot_cover_another_with_the_same_method(self):
+        self.flow.task.update(kind="feature", verification="red", red_suite="test_added")
+        with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
+            self.fixture.check()
+        self.fixture.extra.append((SECOND, "test_price"))
+        self.fixture.check()
+
+    def test_support_modules_and_fixtures_do_not_need_a_result(self):
+        helper = "tests/support.py"
+        self.flow.task["test_files"].append(helper)
+        self.flow.data["edits"][helper] = "def test_amount(): return 42\n"
+        self.flow.data["edits"][SECOND] = "import pytest\n@pytest.fixture\ndef test_price(): return 2\n"
+        self.fixture.check()
+
+    def test_extra_checks_are_limited_to_new_test_modules_with_reports(self):
+        self.flow.data["refinement"] = {"test_updates": [fixtures.UPDATE]}
+        self.flow.data["edits"][fixtures.TEST] = fixtures.OLD + fixtures.ADDED
+        self.flow.task["test_files"].append(fixtures.TEST)
+        self.flow.data["baseline"]["manifest"][SECOND] = {"kind": "M"}
+        self.assertEqual(self.flow.python_proof_inputs(), ({FIRST: CASE, SECOND: CASE}, ()))
+        self.flow.cfg["quality"]["checks"][0].pop("reports")
+        self.assertIsNone(self.flow.python_proof_inputs())

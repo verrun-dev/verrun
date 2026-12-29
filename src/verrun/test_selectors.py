@@ -150,3 +150,26 @@ def selected_failure(task, failure, kind):
 def outside(task, failures):
     """The failed tests in a suite the task does not write: its change cannot be what they test."""
     return [item for item in failures if not own_test(task, item)]
+
+
+def reported_targets(targets, methods):
+    """Only one file may claim a reported method. Subtests belong to the top-level Go function."""
+    paths = {}
+    for path, names in targets.items():
+        for name in names:
+            paths[name] = path if name not in paths else None
+    return {path for method in methods
+            for key in ((method.owner, method.method.partition("/")[0]), (method.owner, None))
+            if (path := paths.get(key))}
+
+
+def approved_failures(task, failures, rule):
+    """A package-wide run can also catch marked failures in approved companion files."""
+    kind = rule.get("selector_kind", "legacy")
+    if rule.get("report_format") == "go_json":
+        from .evidence.go_json import whole_module
+        if whole_module(rule):
+            scope = {**task, "red_selector_kind": kind}
+            return (any(selected_failure(task, f, kind) for f in failures)
+                    and all(own_test(scope, f) for f in failures))
+    return all(selected_failure(task, f, kind) for f in failures)

@@ -99,6 +99,6 @@ class TargetEvidenceTest(unittest.TestCase):
                 flow.data = {"baseline": {"manifest": {"tests/a.rs": {"kind": "F"}}},
                              "edits": {"tests/b.rs": "#[test] fn b() {}"}}
                 flow.tests_before_updates = lambda: flow.data["edits"]
-                self.assertEqual(flow.new_method_scope()["test_files"], ["tests/b.rs"])
+                self.assertEqual(flow.new_method_scope().scope["test_files"], ["tests/b.rs"])
                 flow.cfg["quality"]["checks"] = []
                 self.assertIsNone(flow.new_method_scope())

@@ -124,3 +124,23 @@ class GoTestJsonParser:
             raise InvalidEvidence("No package events")
         suites = tuple(pkg.suite() for pkg in packages.values()) + tuple(errors.values())
         return ReportEvidence(hashlib.sha256(data).hexdigest(), suites)
+
+
+# Only declarations count. Examples in comments, raw strings or quoted strings never own a test.
+_LITERALS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|`[^`]*`|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
+_DECLARED = re.compile(r"(?m)^[ \t]*func\s+(Test(?![a-z])\w*)\s*\(")
+
+
+def test_targets(prefix, path, text):
+    """The built-in profile runs a single Go module. Its package and top-level test identify a file."""
+    if not prefix or not path.endswith("_test.go"):
+        return set()
+    package = "/".join(filter(None, (prefix, path.rpartition("/")[0])))
+    names = _DECLARED.findall(_LITERALS.sub(" ", text))
+    return {(package, name) for name in names if name != "TestMain"}
+
+
+def whole_module(rule):
+    """Recognise the package-wide RED command. Never infer this from a missing selector alone."""
+    return (rule.get("selector_kind") == "file_path" and rule.get("source_prefix")
+            and rule.get("argv") == ["go", "test", "-json", "-count=1", "-mod=readonly", "./..."])

@@ -2,12 +2,13 @@
 
 ## Unreleased
 
+- Give test and implementation writers the most specific configured module, including nested Maven and Gradle projects.
+- Check new Python companion tests after RED and during preserve. Match new Go and C# test files to the reports for their packages and classes.
+- Accept marked failures from multiple approved files when the Go profile runs the entire module and the selected file fails too.
 - Count only methods reported in the changed test files for path-based runners and nextest. Require evidence for new targets after RED and on preserve and replay.
 - Accept an approved edit when a writer spells its exact path from the root of its own temporary snapshot.
-
 - Save a short local `SUMMARY.md` after final approval and update it when the local commit is created.
 - Include the completed refinement call and its duration in the immediate command summary.
-
 - Suggest a dependency order for large Java and Kotlin changes, keeping declared groups and their tests together. See the advice again with `verrun show` before approving any work.
 - Recognise custom Gradle test tasks in nested modules under their Java and Kotlin source roots. A contract test alone does not certify integration.
 - Verify each new test file when JUnit identifies source paths, including when a successful build is reused.

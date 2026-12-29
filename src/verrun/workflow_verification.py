@@ -21,7 +21,7 @@ from .log_safety import printable
 from .rules import OWNER
 from .task_views.stop_decisions import Stop
 from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
-from .test_selectors import PATH_IDENTITIES, SELECTOR_KINDS
+from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
 BUILTIN_GREEN = Quality.green
@@ -208,11 +208,11 @@ class Verification:
                     and not any("required_classes" in r.get("baseline_inventory", {}) for r in records)
                     and self.required_test_classes(records=records)):
                 return None
-            if (refresh_legacy and self.needs_python_proof()
+            if (refresh_legacy and self.python_proof_inputs()
                     and not (evidence / feature_evidence.PYTHON_PROOF).exists()):
                 return None
-            if (refresh_legacy and (scope := self.new_method_scope())
-                    and self.scoped_method_files(scope) is not None
+            if (refresh_legacy and (proof := self.new_method_scope())
+                    and proof.scoped_files is not None
                     and not any("method_files" in r.get("baseline_inventory", {}) for r in records)):
                 return None
             self.check_feature_tests(records, evidence)
@@ -239,42 +239,37 @@ class Verification:
             return self.tests_before_updates()
         return {}
 
-    def needs_python_proof(self):
-        """Require the same inventory on build and replay. A reportless check can never write one.
-
-        Writer additions still need a positive method count in check_feature_tests, even there.
-        """
-        return (class_evidence.green_test_scope(self.task) and isinstance(self.quality, Quality)
-                and any(c.get("reports") and required(c, self.task) for c in self.cfg["quality"]["checks"])
-                and (any(path.endswith(".py") for path in self.green_test_additions())
-                     or any(item["path"].endswith(".py") for item in self.test_updates())))
+    def python_proof_inputs(self):
+        """Use the same Python obligations on build and replay. A reportless check cannot prove discovery."""
+        if not any(path.endswith(".py") for path in self.task.get("test_files") or ()):
+            return None
+        if not isinstance(self.quality, Quality) or not any(
+                c.get("reports") and required(c, self.task) for c in self.cfg["quality"]["checks"]):
+            return None
+        if class_evidence.green_test_scope(self.task):
+            additions, updates = self.green_test_additions(), self.test_updates()
+            if any(path.endswith(".py") for path in additions) or any(item["path"].endswith(".py") for item in updates):
+                return additions, updates
+        elif self.task.get("verification") in {"red", "preserve"}:
+            # A selected RED or an unchanged baseline alone cannot prove a new companion test ran.
+            new = feature_evidence.new_python_tests(self.data["baseline"]["manifest"], self.tests_before_updates())
+            if new:
+                return new, ()
 
     def new_method_scope(self):
         manifest = self.data["baseline"]["manifest"]
         additions = self.green_test_additions()
         scope = green_requirements.new_method_scope(self.task, manifest, additions, needs_new_test_method)
-        if scope or self.task.get("verification") not in {"red", "preserve"}:
-            return scope
-        # RED can select just one target. GREEN must still see any new sibling targets.
-        if self.report_identity() in PATH_IDENTITIES and isinstance(self.quality, Quality) and any(
-                c.get("reports") and required(c, self.task) for c in self.cfg["quality"]["checks"]):
-            written = writer_edits(self.data)
-            new = self.reported_files({"test_files": [p for p in self.task["test_files"] if p in written]})
-            if new:
-                return {**self.task, "test_files": new}
-
-    def report_identity(self):
-        return self.cfg["quality"].get("red", {}).get("report_identity")
-
-    def scoped_method_files(self, scope):
-        if self.report_identity() in PATH_IDENTITIES and isinstance(self.quality, Quality):
-            return list(scope["test_files"])
-        return None
-
-    def reported_files(self, scope):
+        if not scope and self.task.get("verification") not in {"red", "preserve"}:
+            return None
+        if not isinstance(self.quality, Quality):
+            return green_requirements.MethodProof(scope, None, [], {}) if scope else None
+        if scope is None and not any(c.get("reports") and required(c, self.task)
+                                     for c in self.cfg["quality"]["checks"]):
+            return None
         rules = self.cfg["file_rules"]
-        return green_requirements.reported_files(
-            scope, self.data["baseline"]["manifest"], self.report_identity(),
+        return green_requirements.method_proof(
+            self.task, scope, manifest, writer_edits(self.data), self.cfg["quality"].get("red", {}),
             rules.test_name if rules.test_patterns else rules.writable_test)
 
     def check_feature_tests(self, records, evidence):
@@ -292,11 +287,10 @@ class Verification:
             class_evidence.verify(evidence, classes, writer_edits(self.data), options=self.cfg["quality"], sources=sources)
         green_requirements.require_mapped_jvm_tests(
             self.cfg["quality"], self.task, manifest, writer_edits(self.data), originals, classes)
-        if self.needs_python_proof():
-            feature_evidence.verify_python_proof(evidence, self.root, manifest, additions, self.test_updates())
-        if scope := self.new_method_scope():
-            green_requirements.require_method_count(
-                records, each=self.reported_files(scope), scoped_files=self.scoped_method_files(scope))
+        if inputs := self.python_proof_inputs():
+            feature_evidence.verify_python_proof(evidence, self.root, manifest, *inputs)
+        if proof := self.new_method_scope():
+            proof.verify(records)
 
     def store_derived(self, found):
         owners = self.data.pop("derived", {})
@@ -420,22 +414,14 @@ class Verification:
         if all(record["passed"] for record in records):
             module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                       records[-1]["baseline_inventory"])
-            if self.needs_python_proof():
-                feature_evidence.check_python_methods(self.root, base["manifest"], self.green_test_additions(),
-                                                      known, self.quality.inventories, self.test_updates(),
-                                                      evidence=evidence)
-            if scope := self.new_method_scope():
-                identity = self.report_identity()
-                each = self.reported_files(scope)
-                inventory = records[-1]["baseline_inventory"]
+            if inputs := self.python_proof_inputs():
+                sources, updates = inputs
+                feature_evidence.check_python_methods(self.root, base["manifest"], sources, known,
+                                                      self.quality.inventories, updates, evidence=evidence)
+            if proof := self.new_method_scope():
                 with self._inventory_check(records, evidence, fingerprint):
-                    count, files = new_test_method_files(
-                        scope, known, self.quality.inventories, classes=classes, each=each, report_identity=identity)
-                    inventory["new_test_methods"] = count
-                if each:
-                    inventory["reported_test_files"] = each
-                if identity in PATH_IDENTITIES:
-                    inventory["method_files"] = files
+                    proof.record(records[-1]["baseline_inventory"], known, self.quality.inventories,
+                                 classes, new_test_method_files)
         if classes:
             # Only destinations of the moves just reconciled above can count in a new report group.
             from .evidence.inventory import validate_test_moves
