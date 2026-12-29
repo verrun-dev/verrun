@@ -1157,21 +1157,23 @@ def run_all(root, cfg, local, args, typed):
     priority = getattr(args, "priority", None)
     isolated = bool(getattr(args, "isolated", False))
     tasks = cfg["tasks"]
-    if dry_run and json_mode:
-        emit(
-            batch_queue.inspect_queue(
-                root,
-                cfg,
-                local,
-                tasks=tasks,
-                priority=priority,
-                pipeline=pipeline,
-                isolated=isolated,
-                args=args,
-                state_reader=lambda item: State(safe_path(local, item["id"]), item),
-                unattended_available=bool(unattended_execution_available(isolated)),
-            )
+
+    def inspect():
+        return batch_queue.inspect_queue(
+            root,
+            cfg,
+            local,
+            tasks=tasks,
+            priority=priority,
+            pipeline=pipeline,
+            isolated=isolated,
+            args=args,
+            state_reader=lambda item: State(safe_path(local, item["id"]), item),
+            unattended_available=bool(unattended_execution_available(isolated)),
         )
+
+    if dry_run and json_mode:
+        emit(inspect())
         return 0
     stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
               for key, task in tasks.items()}
@@ -1186,7 +1188,7 @@ def run_all(root, cfg, local, args, typed):
             else:
                 if tools:
                     progress.say(f"[VERRUN] {isolated_java.PREVIEW}")
-        for line in batch_queue.preview_lines(pending, stages, completed):
+        for line in batch_queue.preview_lines(pending, stages, completed, inspect):
             progress.say(line)
         return 0
     if pending and not unattended_execution_available(isolated):

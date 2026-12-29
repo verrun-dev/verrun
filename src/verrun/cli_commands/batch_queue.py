@@ -50,8 +50,9 @@ def preview_lines(
     pending: list[tuple[str, dict]],
     stages: dict[str, str],
     completed: set[str],
+    inspect: Callable[[], dict] | None = None,
 ) -> list[str]:
-    """The short text view. It has not read the checkout, so it never says that required source is there."""
+    """The short text view. It reads the checkout, with inspect, only when the first task requires source."""
     pending = [(key, _readable(task)) for key, task in pending]
     waiting = dict(pending)
     cyclic = dependency_cycles(waiting, set())
@@ -66,7 +67,12 @@ def preview_lines(
             + (f" · waiting for {', '.join(unmet)}" if unmet else "")
             + (f" · requires source from {', '.join(sources)}" if sources else "")
         )
-    note = batch_next.note(first_eligible(pending, completed), pending, stages, waits, None)
+    first = first_eligible(pending, completed)
+    if first and first[1]["requires_source"] and inspect:
+        note = inspect()["ordering_note"]
+        note = None if note == ORDERING_NOTE else note
+    else:
+        note = batch_next.note(first, pending, stages, waits, None)
     return [*lines, f"[VERRUN] {note}"] if note else lines
 
 

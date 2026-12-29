@@ -652,7 +652,7 @@ class BatchNextStepTest(unittest.TestCase):
         self.assertEqual(doc["ordering_note"], "Batch stops at F002, which is BLOCKED. It also lacks verified source "
                                                "from F001. Next: ./verrun status F002")
         self.inspect(doc["ordering_note"])
-        self.assertEqual(self.text()[-1], "[VERRUN] Batch stops at F002, which is BLOCKED. Next: ./verrun status F002")
+        self.assertEqual(self.text()[-1], "[VERRUN] " + self.preview()["ordering_note"])
         # Put back before it is resumed, the source costs the stopped task nothing.
         self.git("checkout", "-q", "--", "src/contract.py")
         self.assertIsNone(self.refusal("F002"))
@@ -700,7 +700,7 @@ class BatchNextStepTest(unittest.TestCase):
 
     # The short text view
 
-    def test_the_text_view_stays_short_and_says_what_it_has_not_checked(self):
+    def test_the_text_view_stays_short_and_gives_the_same_step_as_json(self):
         self.register("Contract")
         self.register("Domain", needs=["F001"])
         self.register("Receipts")
@@ -709,10 +709,12 @@ class BatchNextStepTest(unittest.TestCase):
                  "[VERRUN] Batch preview · F003 · BACKLOG"]
         self.assertEqual(self.text(), plain)
         self.finish("F001", {"src/contract.py": "VERSION = 1\n"})
+        rows = ["[VERRUN] Batch preview · F002 · BACKLOG · requires source from F001", plain[2]]
         self.assertEqual(self.text(), [
-            "[VERRUN] Batch preview · F002 · BACKLOG · requires source from F001", plain[2],
-            "[VERRUN] Batch starts with F002, which needs the approved source of F001 in this checkout. F003 does not "
-            "wait for this. Next: add --json to this command to check it"])
+            *rows, "[VERRUN] Batch stops at F002: verrun/F001 is not merged into this checkout, and F002 requires its "
+            "approved source. F003 does not wait for this. Next: review the branch and run git merge verrun/F001"])
+        self.git("merge", "-q", "--no-edit", "verrun/F001")
+        self.assertEqual(self.text(), rows)
 
     # Large graphs
 

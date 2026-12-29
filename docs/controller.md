@@ -177,8 +177,8 @@ already includes ordering.
 When the queue cannot advance, the preview names the blocking task, the reason and a next step.
 It also identifies work that can proceed independently. For example, if the API task needs the
 verified changes from the service task, a completed service task alone may leave the API waiting.
-Use `verrun run-all --dry-run --json` and read `ordering_note`. Verrun checks the required source
-against this checkout using the same rule it applies at task start. Review any suggested merge
+When the first eligible task needs source, both the text preview and the JSON field
+`ordering_note` use the same source check as task start. Review any suggested merge
 before running it. The preview itself changes no files or branches and grants no approval.
 
 Before taking a baseline, on resume and on baseline renewal, Verrun checks
