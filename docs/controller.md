@@ -172,7 +172,14 @@ code is needed by later tasks before continuing. Use `--depends-on F001`
 for ordering alone. For an exact prerequisite, register the next task with
 `verrun new feature "Expose the order service" --requires-source F001`.
 Both flags are repeatable and also work with `intake`. A source requirement
-already includes ordering. The dry run lists the requirement without running it.
+already includes ordering.
+
+When the queue cannot advance, the preview names the blocking task, the reason and a next step.
+It also identifies work that can proceed independently. For example, if the API task needs the
+verified changes from the service task, a completed service task alone may leave the API waiting.
+Use `verrun run-all --dry-run --json` and read `ordering_note`. Verrun checks the required source
+against this checkout using the same rule it applies at task start. Review any suggested merge
+before running it. The preview itself changes no files or branches and grants no approval.
 
 Before taking a baseline, on resume and on baseline renewal, Verrun checks
 the completed task's local approval, review, diff and passing test evidence.

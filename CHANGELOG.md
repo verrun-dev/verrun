@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep a concurrent change to your permissions when init, setup or config saves personal settings.
+- Explain which task stops a batch, which work can proceed and how to continue. The JSON preview checks required source against the same evidence as the run.
 - Leave repository lessons out of new tasks in one checkout with `verrun config lessons off`. Started tasks and approvals keep their original choice.
 - Show the pinned lesson cards at scope approval. Distinguish a missing saved count from a card that was never sent.
 - Tell Python projects without discoverable tests which file to add before running init again.

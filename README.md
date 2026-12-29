@@ -258,7 +258,7 @@ At a terminal you answer the stop in place: fix the files in another window and 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition. Approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds. Style preferences stay advisory.
 - **Changing a rule.** For example, ask `verrun new feature "Raise the reward rate from two to three points per euro and keep zero-value orders at zero" --auto`. Verrun proposes exact changes to existing assertions. Review the diff once and answer `y` to continue. A `before_red` change proves the old code fails. A `before_green` change updates a related expectation after that proof.
 - **Refactors.** For unchanged behaviour, `preserve` checks the full baseline test inventory without requiring a failing test. Optional characterisation tests must already pass on the original code. `move_block` transfers blocks larger than 16,000 characters verbatim.
-- **Lessons.** When an interactive automatic run finishes with a new lesson, review the diff and answer `y` to save it to `.verrun/lessons.toml`. Press Enter to leave the file alone. You can review later with `verrun approve F001 --lessons`. Commit the file separately to share lessons.
+- **Repository lessons.** A reviewer can suggest a short rule after a task. Review the diff after an interactive automatic run or later with `verrun approve F001 --lessons`. Enter leaves the file alone. If you save it, commit `.verrun/lessons.toml` separately to share it. Future tasks get relevant advice by role and file. Run `verrun config lessons off` to opt out in this checkout or `verrun config lessons on` to opt back in. Tasks already started keep their original choice. [How selection and approval work](docs/guide.md#repository-lessons).
 
 See the [guide to automatic runs](docs/guide.md#letting-one-command-answer-the-approvals) for limits, scope extensions and review decisions.
 
@@ -324,6 +324,8 @@ Two changes developed this way are [detecting a root `openapi.yaml` for Vitest](
 | Reviews are independent | The reviewer gets the change and the test results, not the writer's conversation |
 | An approval means one thing | It covers one exact scope or change. If the source, the specification or the rules change, you are asked again |
 | Runs are bounded | Automatic runs respect the task's total call limit |
+
+A passing build tells you which checks ran and passed. It can still miss a requirement. For example, if delivery is free at 600, test 599, **600** and 601. For a large feature, keep a separate end-to-end check that runs after its parts are combined.
 
 > **Verrun is not a sandbox for ordinary checks.** Interactive checks and `verrun check` run as ordinary processes on your machine, as you, with the generated code in them. Use them only on repositories you would build yourself. [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs offline batch builds inside an OS sandbox on supported macOS and Linux systems.
 
