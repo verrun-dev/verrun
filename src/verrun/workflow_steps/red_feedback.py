@@ -1,7 +1,12 @@
-"""Describe a failed RED to the test writer without starting a correction or changing state."""
+"""Describe a refused RED to the test writer without starting a correction or changing state."""
+from collections import Counter
 import json
+import re
 
-from ..quality import red_file_new
+from ..evidence.inventory import logical_name
+from ..quality import identity_text, red_file_new
+
+CASE = re.compile(r"\[\d+\]")  # a report that names one case of a parameterised test by its number and arguments alone
 
 
 def feedback(record, task, manifest):
@@ -25,3 +30,27 @@ def feedback(record, task, manifest):
               "and at least one must. A test of behavior that stays may pass. No test may be skipped or end "
               f"in an error, and every existing test must pass. {expectation}")
     return reason, None
+
+
+def lost_tests(accepted, now):
+    """The tests of the accepted RED that did not fail again in this one, as a person reads them.
+
+    A case of a parameterised test counts as its method: other arguments are no loss, and one case fewer is."""
+    def method(item):
+        name = "[]" if CASE.match(item["name"]) else logical_name(item["name"])
+        return item["module"], item["suite"], item["class"], name
+
+    left, lost = Counter(method(item) for item in now), []
+    for item in accepted:
+        if left[method(item)]:
+            left[method(item)] -= 1
+        else:
+            lost.append(identity_text(item))
+    return lost
+
+
+def lost_feedback(lost):
+    more = f" and {len(lost) - 10} more" if len(lost) > 10 else ""
+    return (f"Tests that failed in the accepted RED are missing or no longer fail before the fix: "
+            f"{'; '.join(lost[:10])}{more}. Put each one back under the same module, suite, class and name, failing on "
+            "its own assertion before the fix, and keep the correction that was asked for.")
