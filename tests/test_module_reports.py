@@ -67,6 +67,14 @@ class MigrationEvidence(unittest.TestCase):
     def test_each_changed_module_needs_evidence(self):
         self.assertIn("shipping", self.check(self.options("app"), ["data", "shipping"]) or "")
 
+    def test_root_report_explains_how_to_identify_the_owner(self):
+        options = self.options("app")
+        del options["module_layout"][2]["integration_reports"]
+        report = "target/db-tests/TEST-*.xml"
+        options["checks"][0]["reports"]["it"] = report
+        options["integration_reports"] = [report]
+        self.assertIn("data/", self.check(options, ["data"]) or "")
+
     def test_unit_group_cannot_be_relabelled_as_integration(self):
         options = self.options("shipping")
         options["integration_reports"] = ["data/" + SUREFIRE]

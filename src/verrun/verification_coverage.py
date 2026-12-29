@@ -88,7 +88,10 @@ def migration_problem(options, required, paths):
     tested = {module_for(options, report) for report in integration_groups(options, required)}
     for module in sorted({module_for(options, name) for name in paths}):
         if module and tested.isdisjoint(module_consumers(options, {module})):
-            return f"Configure integration_reports for {module} or a module that depends on it"
+            hint = f"Configure integration_reports for {module} or a module that depends on it"
+            if "" in tested:
+                hint += f". A root report has no module owner. Use a path under {module}/ or its consumer"
+            return hint
     return None
 
 

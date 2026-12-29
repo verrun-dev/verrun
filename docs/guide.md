@@ -458,6 +458,11 @@ at least one new logical test method in the reports compared with the baseline. 
 improvements, bugs, security tasks and behavior-changing refactors. Approved `test_updates` alone do not
 require a new method. Repeating an old method in another report or adding a parameter to it does not count.
 
+With `report_identity = "classname_path"`, each new file matching the project's
+`classification.test_patterns` must appear in the reports, including on replay. For example,
+a result for `src/cart.spec.ts` cannot cover an omitted `src/fee.spec.ts`. A helper file that
+does not match a test name pattern needs no result of its own.
+
 The `jvm_class` selector checks the class name and reported module. Python reports with exact source
 origins also let Verrun check each direct new test definition in a reported class. For top-level classes
 directly extending `unittest.TestCase`, Verrun checks new methods even if the entire class or file is
@@ -751,6 +756,12 @@ reports = { migration = "target/db-tests/TEST-*.xml" }
 postgresql_version = "14.12"
 ```
 
+The example uses a single project. With a complete module graph, place the report
+under the module that owns the migration or a module that depends on it. For example,
+for a migration in `data`, use `data/target/db-tests/TEST-*.xml` in both the runner's
+report group and the integration configuration. A project-root report does not
+identify the module. The runner and its tests must still check the actual database changes.
+
 Use a disposable database. The runner should query `SHOW server_version_num`
 on the connection used for the migration, verify the expected changes ran
 and check the resulting schema and rollback. For Liquibase, distinguish
@@ -812,6 +823,18 @@ master = "src/main/resources/db/changelog/master.xml"
 Use one Flyway registration for locations that share a version history. Verrun discovers standard `V1__name.sql` files in those locations and requires new versions to follow the approved history. For Liquibase, add a new XML changelog with a changeSet and make it reachable from the master through static includes. XML changelogs can reference UTF-8 SQL through `sqlFile`. XML include paths can be relative to the changelog when explicitly marked. Historical files are immutable, and the master can only extend its existing entries. Ambiguous metadata and SQL requiring dynamic interpretation are refused. Custom Flyway naming, repeatable migrations, custom Liquibase executors, and non-XML changelog formats are outside the supported layouts.
 
 Register the JUnit report patterns in the checks that run the integration tests. Verrun also uses the report requirements it discovers for Maven Failsafe and Gradle `integrationTest`. Integration-sensitive changes need a fresh run with at least one test and zero skips, failures, and errors in each required report group. A destructive change such as `DROP TABLE` or `TRUNCATE` requires the deep route and a separate terminal approval of the exact migration diff before GREEN. The task stops for the owner with `MISSING_EVIDENCE` when reports are absent or invalid, `CONFIGURATION_REQUIRED` when a required group lacks a configured JUnit check, and `ENVIRONMENT_FAILURE` when the build reports that Docker or Testcontainers is unavailable.
+
+In a Maven reactor, include a Surefire group for each discovered module with unit test
+sources, even when the modules are all at the same level. Integration reports must
+cover each module with a migration, directly or through a dependent module when
+the graph is complete. A unit group cannot double as an integration group.
+
+If a combined Maven or Gradle check fails before any test or report, Verrun can
+offer a correction for a production compilation error. This requires a passing
+baseline and complete diagnostics pointing to changed, approved Java or Kotlin files.
+Gradle must identify one matching `compileJava` or `compileKotlin` task. Partial
+reports or unclear diagnostics cannot trigger this correction. The existing call
+limits apply and the corrected candidate must pass a fresh full check.
 
 A combined JUnit check can report `UNIT_TEST_FAILURE` when only the RED unit group fails and every failure matches a test accepted in RED. The same check must cover all required reports, with passing integration tests, no errors and no skips. This routes the failure to the usual correction and model-call limits. The failed run earns no reusable GREEN evidence. The next candidate must pass the full build, integration checks and negative RED control before review.
 
