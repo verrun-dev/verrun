@@ -195,6 +195,20 @@ class CompareCommitTest(Committing):
 
 
 class CommitTest(Committing):
+    def test_verified_commit_keeps_tracked_environment_file_and_leaves_local_edits_alone(self):
+        name = "shop-dsl/src/main/kotlin/.env.azure"
+        path = self.root / name
+        path.write_text("original")
+        self.git("add", "-f", "--", name)
+        self.git("commit", "-qm", "tracked environment file")
+        path.write_text("local edit")
+        self.completed()
+        self.assertNotIn(name, self.state()["baseline"]["manifest"])
+        self.ok("commit", "F001")
+        self.assertEqual(self.git("rev-parse", f"{BRANCH}:{name}"), self.git("rev-parse", f"HEAD:{name}"))
+        self.assertEqual(path.read_text(), "local edit")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
     def test_the_commit_is_the_baseline_plus_exactly_the_candidate_on_its_own_branch(self):
         self.completed()
         state = self.state()

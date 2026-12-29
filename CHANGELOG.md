@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep nested `.env*` paths out of task copies and delivery checks, even when Git tracks them.
+
 - Recheck a process group that macOS may still be releasing. Stop if its exit cannot be confirmed.
 
 - Check required JVM reports even when you select one of several setup proposals.

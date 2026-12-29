@@ -7,12 +7,18 @@ import tempfile
 from .errors import require
 
 
+def environment_path(name):
+    """Environment files and directories stay private even under a selected module prefix."""
+    folded = name.casefold()
+    return folded.startswith(".env") or "/.env" in folded
+
+
 def relative_path(value):
     require(isinstance(value, str) and value and "\\" not in value, "Invalid repository path")
     path = PurePosixPath(value)
     require(not path.is_absolute() and str(path) == value
-            and all(part not in {".", "..", ".git"} and not part.startswith(".env")
-                    for part in path.parts), f"Invalid repository path: {value!r}")
+            and not environment_path(value)
+            and all(part not in {".", "..", ".git"} for part in path.parts), f"Invalid repository path: {value!r}")
     return path
 
 

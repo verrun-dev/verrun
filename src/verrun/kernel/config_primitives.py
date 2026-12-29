@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from .errors import Blocked, require
-from .fs import relative_path
+from .fs import environment_path, relative_path
 
 
 # Files of the running engine a command may be given as one whole argument. The path is filled in when the
@@ -59,6 +59,8 @@ def derived_owner(cfg, path):
 
 
 def selected(cfg, name):
+    if environment_path(name):
+        return False
     locations = (location for layout in cfg.get("quality", {}).get("migrations", []) for location in layout["locations"])
     return (name in cfg["workspace"]["files"] or any(name.startswith(p) for p in cfg["workspace"]["prefixes"])
             or any(name.startswith(location + "/") for location in locations))

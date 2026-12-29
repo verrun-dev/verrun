@@ -8,11 +8,46 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from verrun import core, rules
+from verrun import commit, core, delivery, rules
 
 
 class InventoryTest(unittest.TestCase):
     cfg = {"workspace": {"files": [], "prefixes": ["src/"]}}
+
+    def test_environment_files_are_outside_both_inventory_and_commit_readiness(self):
+        cfg = {"workspace": {"files": [], "prefixes": ["candidate-match/"]}}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            git = lambda *args: core.git_read(root, *args)
+            git("init", "--quiet", "--template=")
+            module = root / "candidate-match"
+            module.mkdir()
+            (module / ".env.d").mkdir()
+            for name in (".env.azure", ".ENV.local", ".env.d/secret", "app.env", "Main.kt"):
+                (module / name).write_text(name)
+            git("add", "-f", "--", "candidate-match")
+            git("-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "commit", "-qm", "initial")
+            (module / ".env").write_text("untracked")
+            expected = ["candidate-match/Main.kt", "candidate-match/app.env"]
+            self.assertEqual(core.enumerate_source(root, cfg), (expected, []))
+            manifest = core.identity(root, cfg)
+            self.assertEqual(sorted(manifest["manifest"]), expected)
+            copy = root / "copy"
+            core.snapshot(root, copy, manifest)
+            self.assertEqual(sorted(p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file()), expected)
+            with patch.object(commit, "contents", wraps=commit.contents) as read:
+                ready = delivery.readiness(root, cfg, "F001")
+                self.assertEqual(ready["state"], delivery.READY, ready)
+                self.assertEqual(len(read.call_args.args[1]), 2)
+            (module / "Main.kt").write_text("changed")
+            blocked = delivery.readiness(root, cfg, "F001")
+            self.assertEqual(blocked["state"], delivery.BLOCKED)
+            self.assertEqual(blocked["blockers"]["files"], ["candidate-match/Main.kt"])
+
+    def test_environment_paths_are_never_valid_explicit_targets(self):
+        for name in ("src/.env", "src/.env.azure", "src/.EnV.dev", ".ENV/secrets", "src/../outside"):
+            with self.subTest(name=name), self.assertRaises(core.Blocked):
+                core.safe_path(Path("."), name)
 
     def test_one_read_matches_two_independent_lists(self):
         with tempfile.TemporaryDirectory() as folder:
