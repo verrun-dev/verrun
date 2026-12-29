@@ -169,6 +169,14 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
         self.assertNotIn("tests", self.stages())
         self.assertNotIn("plan", self.state()["approvals"])
         self.assertIn("cancelled", output)
+        before = self.stages()
+        for flags in (("--auto",), ()):
+            with self.subTest(flags=flags):
+                code, output = self.auto("resume", "F001", *flags)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("unknown outcome", output)
+                self.assertEqual(self.stages(), before)
+                self.assertFalse(self.state().get("clarified_unfinished"))
 
     def test_cancelled_review_prevents_repair_of_sibling(self):
         self.cancel_review(invalidate_sibling=True)

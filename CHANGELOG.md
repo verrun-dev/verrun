@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require owner confirmation before another model call after a cancelled review with an unknown outcome, including on older tasks.
 - Show the completed build and its evidence folder when GREEN stops because a baseline test is missing, including after a module transfer.
 
 - Propose per-module sources, reports and local dependencies for supported multi-module projects.

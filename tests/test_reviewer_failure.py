@@ -149,6 +149,11 @@ class ReviewerFailureTest(unittest.TestCase):
                          "every other reviewer is stopped")
         self.assertEqual(self.saved(), set(), "no review of a stopped reviewer is saved")
         self.assertFalse(expired.is_set(), "cancellation releases the reviewers before their wait expires")
+        journals = [json.loads(path.read_text()) for path in self.flow.state.directory.glob("*/result.json")]
+        stopped = [r for r in journals if r["stage"] == "review"]
+        self.assertEqual(len(stopped), 3)
+        self.assertTrue(all(r.get("unfinished") and r.get("failure_kind") == "interrupted" for r in stopped))
+        self.assertEqual(self.flow.interrupted_calls(), 3)
 
     def test_two_failures_name_both_roles(self):
         error = self.stopped({"architect": ProcessFailure("timeout", "fake"),

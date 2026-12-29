@@ -200,6 +200,8 @@ def recorded_call(run_dir, record, work, model, timer, shown):
         record["failure"] = str(error)
         if isinstance(error, ProcessFailure):
             record["failure_kind"] = error.kind
+            if call_budget.cancelled_without_result(record):
+                record.update(interrupted)
             error.provider = model["provider"]
             lifts = exhausted(record.get("quota"), int(time.time()))
             if error.kind == "quota" and lifts:

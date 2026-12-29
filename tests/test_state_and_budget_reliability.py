@@ -276,6 +276,22 @@ class StateAndBudgetReliabilityTest(unittest.TestCase):
         self.assertEqual((flow.calls_made(), flow.interrupted_calls()), (1, 1))
         self.assertEqual(flow.data["model_calls"]["started"], {"plan": 1})
 
+    def test_legacy_cancelled_reviewer_still_needs_acknowledgement_after_a_new_grant(self):
+        _, _, _, flow = self.make_flow()
+        call = flow.call("review", "tester")
+        flow.grant([call])
+        directory = flow.state.directory / "review-tester-old"
+        directory.mkdir()
+        result = directory / "result.json"
+        saved = json.dumps({"stage": "review", "failure_kind": "cancelled", "finished_at": "2026-01-01"})
+        result.write_text(saved)
+        self.assertEqual(call_budget.recorded_starts(flow), ({"review": 1}, [(directory.name, "review")]))
+        flow.grant([call])
+        with self.assertRaisesRegex(Unauthorized, "unknown outcome"):
+            call_budget.require_crashes_clarified(flow)
+        self.assertEqual(result.read_text(), saved)
+        self.assertNotIn("clarified_unfinished", flow.data)
+
     def test_broken_records_require_terminal_confirmation_and_still_exhaust_the_grant(self):
         _, _, _, flow = self.make_flow()
         plan = flow.call("plan", "planner")

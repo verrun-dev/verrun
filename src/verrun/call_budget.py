@@ -86,6 +86,11 @@ def note_limit(flow):
     record["limit"] = limit
 
 
+def cancelled_without_result(record):
+    """A stopped provider worker did not return a known process outcome."""
+    return record.get("failure_kind") == "cancelled" and record.get("exit_code") is None
+
+
 def read_call(path):
     """An unreadable record still represents a call. Never replay it as if nothing had started."""
     try:
@@ -97,6 +102,9 @@ def read_call(path):
                     and record["stage"].strip() and type(record.get("unfinished", False)) is bool
                     and (record["stage"] in PURPOSE or
                          (not record.get("unfinished") and record.get("finished_at")))):
+                # Older engines timestamped cancelled reviewers as finished even when no result arrived.
+                if cancelled_without_result(record):
+                    return {**record, "unfinished": True, "failure_kind": "interrupted"}
                 return record
     except (OSError, ValueError, RecursionError):
         pass
