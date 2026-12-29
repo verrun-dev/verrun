@@ -28,7 +28,7 @@ Return empty scope_request and test_updates lists unless a missing file or exact
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
-Use the approved plan and any explicit scope additions together. Request missing files with SCOPE_REQUIRED. For a large refactor keep both ends of each move_block in scope.
+Use the approved plan and scope additions together. Request missing files with SCOPE_REQUIRED; keep both ends of each move_block in scope.
 Current plan:
 # Plan
 
@@ -38,9 +38,9 @@ Current plan:
 
 Edit only: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass. In the report, give each changed file one line with its path and the acceptance criteria and finding IDs it serves, such as AC1 or CR-001.
 
-Cover the acceptance criteria across approved test files using the approved plan's names and signatures. With existing test tools, exercise the requested public interface and include a boundary case that could break a required rule (such as a combined total or a delimiter in input). Assert observable behavior unless structure is required. Preserve existing assertions. Leave test_updates.phase replacements to the controller. Request missing scope with SCOPE_REQUIRED before proposing edits.
+Cover acceptance criteria across approved test files using the approved plan's names and signatures. With existing test tools, exercise the public interface and include a boundary case that could break a required rule. Assert observable behavior unless structure is required. Preserve existing assertions and leave test_updates.phase replacements to the controller. Request missing scope with SCOPE_REQUIRED before proposing edits.
 
-Add independent tests without modifying existing ones: in a test file that was there before this task, every after keeps its before text unchanged and only adds lines. Before the fix every new test of what the change adds or fixes must fail on an assertion (a kotlin.test or JUnit assertion), not on an exception or compile error and not because a test file cannot be loaded, and at least one must. A new test that guards behavior that stays may pass before the fix; name it in your report. No test may be skipped or end in an error, and every existing test must still pass. Put [F900 regression] in the failure message argument of every assertion expected to fail before the fix, e.g. assertEquals(0, count, "[F900 regression] reason"): the RED check reads it from the failure message in the test report, so a comment is not enough. Every test file you change needs the marker in such a message. Do not implement production.
+Add independent tests without modifying existing lines. Before the fix every new test of what the change adds or fixes must fail on an assertion (a kotlin.test or JUnit assertion), not on an exception, compile error or load failure, and at least one must. A test of behavior that stays may pass before the fix; name it in your report. No test may be skipped or end in an error, and every existing test must still pass. Put [F900 regression] in the failure message argument of every assertion expected to fail before the fix, e.g. assertEquals(0, count, "[F900 regression] reason"): the RED check reads it from the test report, not comments. Every test file you change needs the marker in such a message. Do not implement production.
 
 Test locations (baseline data only, no additional edit permissions)
 {"targets":[{"file":"shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt","baseline":"existing","module":"shop-dsl"}],"selection":{"file":"shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt","suite":"com.example.shop.dsl.PathTest","kind":"legacy","java":21,"uses":["maven"]}}

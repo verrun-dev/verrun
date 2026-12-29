@@ -28,7 +28,7 @@ Return empty scope_request and test_updates lists unless a missing file or exact
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
-Use the approved plan and any explicit scope additions together. Request missing files with SCOPE_REQUIRED. For a large refactor keep both ends of each move_block in scope.
+Use the approved plan and scope additions together. Request missing files with SCOPE_REQUIRED; keep both ends of each move_block in scope.
 Current plan:
 # Plan
 
