@@ -383,6 +383,61 @@ class EndingTest(Repository):
         self.assertTrue(text.endswith(f"Next\n    {self.verrun} setup"), text[-200:])
 
 
+class DocumentsTest(Repository):
+    """The missing documents can wait, and no answer to their question is taken as a yes to a model call."""
+    DRAFT = "Draft now or write yourself? [d/W]:"
+
+    def reach(self, answers, **documents):
+        """init in a repository with saved checks, so that the documents are its only question."""
+        repo = self.python(**{"readme": None, "agents": None, **documents})
+        names = initialize.candidates(repo)
+        self.shared(repo).parent.mkdir()
+        self.shared(repo).write_text(initialize.run_proposals(repo, names, initialize.tracked(repo))[0]["text"])
+        code, shown, before = self.init(repo, answers)
+        return repo, code, shown, before
+
+    def test_the_question_says_that_it_can_wait_and_what_each_answer_starts(self):
+        _, _, shown, before = self.reach([(self.DRAFT, "")])
+        self.assertEqual(before[0].rstrip().splitlines()[-3:], [
+            "README.md and AGENTS.md are missing. You can add them now or later:",
+            "  d         Let a model draft both. You approve the call first, and then the text.",
+            "  w, Enter  Write them yourself, now or later. No model is called."])
+        self.assertIn("[d/W]:  (Enter = write them yourself)  > \n", shown)
+        self.assertNotIn("then run init again", shown)
+
+    def test_one_missing_document_is_named_alone(self):
+        _, _, shown, before = self.reach([(self.DRAFT, "w")], readme="# calc\n")
+        self.assertIn("AGENTS.md is missing. You can add it now or later:", before[0])
+        self.assertIn("  d         Let a model draft it. ", before[0])
+        self.assertIn("(Enter = write it yourself)", shown)
+
+    def test_a_yes_is_asked_about_and_never_taken_as_a_draft(self):
+        repo, code, shown, before = self.reach([(self.DRAFT, "y"), (self.DRAFT, "y")])
+        self.assertEqual(code, 0)
+        self.assertIn("Answer d (draft now) or w (write yourself).", before[1])
+        self.assertIn("Not understood, so it counts as w: write them yourself, now or later.", flat(shown))
+        self.assertFalse((repo / "README.md").exists() or (repo / "AGENTS.md").exists())
+
+    def test_the_end_names_what_is_missing_and_what_is_empty(self):
+        for documents, status in (({}, "README.md and AGENTS.md are missing."),
+                                  ({"readme": "\n", "agents": "\n"}, "README.md and AGENTS.md are empty."),
+                                  ({"readme": "\n"}, "README.md and AGENTS.md are missing or empty.")):
+            with self.subTest(status):
+                self.setUp()
+                _, _, shown, _ = self.reach([(self.DRAFT, "")], **documents)
+                self.assertIn(status, flat(after_last_answer(shown)))
+
+    def test_ctrl_c_and_ctrl_d_keep_the_settings_and_say_so(self):
+        for error in (KeyboardInterrupt, EOFError):
+            with self.subTest(error.__name__):
+                self.setUp()
+                repo, code, shown, _ = self.reach([(self.DRAFT, error)])
+                self.assertEqual(code, 130)
+                self.assertIn("Nothing was written to your documents.", shown)
+                self.assertIn("settings kept", shown)
+                self.assertTrue(self.shared(repo).is_file())
+
+
 class DecisionTest(Repository):
     """offer_checks says what became of the proposal. Only a saved one counts as true."""
 

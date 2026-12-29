@@ -74,3 +74,18 @@ def cannot_run(decision):
     return "Verrun cannot run a complete task in this repository yet. " + (
         "It needs the build checks you left for later." if decision is Checks.LATER else
         "Build and test verification is not configured.")
+
+
+def absent(documents):
+    """The documents that are missing or empty, as the start of a sentence. documents: the state of each."""
+    names = [name for name, state in documents.items() if state in {"missing", "empty"}]
+    states = " or ".join(state for state in ("missing", "empty") if state in documents.values())
+    return f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} {states}"
+
+
+def documents_rows(documents, count):
+    """count: how many documents the answer is about."""
+    them, both = ("it", "it") if count == 1 else ("them", "both")
+    return ui.wrap(f"{absent(documents)}. You can add {them} now or later:") + "\n" + rows([
+        ("d", f"Let a model draft {both}. You approve the call first, and then the text."),
+        ("w, Enter", f"Write {them} yourself, now or later. No model is called.")])

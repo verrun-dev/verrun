@@ -1022,12 +1022,10 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
                        "repository as it is now. Show it again, without a new model call?"):
         drafts = earlier["documents"]
     if drafts is None:
-        out(f"\n{' and '.join(wanted)} {'is' if len(wanted) == 1 else 'are'} missing. Two ways on:\n"
-            f"  d  draft {'it' if len(wanted) == 1 else 'both'} now with one model call, shown to you before anything "
-            "is written\n"
-            f"  w  write {'it' if len(wanted) == 1 else 'them'} yourself, then run init again")
+        out("\n" + init_dialog.documents_rows(found["documents"], len(wanted)))
+        yourself = f"write {'it' if len(wanted) == 1 else 'them'} yourself"
         for attempt in (1, 2):
-            answer = ask(ui.prompt_text("? Draft now or write yourself? [d/W]:") + " ").strip().lower()
+            answer = ask(ui.prompt_text("? Draft now or write yourself? [d/W]:", enter=yourself) + " ").strip().lower()
             if answer in {"d", "draft"}:
                 break
             if answer in {"w", "write", ""}:
@@ -1035,8 +1033,7 @@ def offer_documents(root, engine, cfg, found, ask, run, out, screen):
             if attempt == 1:
                 out(ui.badge("warn", "Answer d (draft now) or w (write yourself)."))
             else:
-                out(f"Not understood; counted as w: write {'it' if len(wanted) == 1 else 'them'} yourself, "
-                    "then run init again.")
+                out(f"Not understood, so it counts as w: {yourself}, now or later.")
                 return False
         then = command(root, engine) + " init"
         model, keep = choose(root, cfg, ask, run, out, then)
@@ -1268,8 +1265,7 @@ def summary(root, engine, found, settings, cfg, decision, *, chain=False):
     missing = [name for name, state in found["documents"].items() if state in {"missing", "empty"}]
     if missing:
         names = " and ".join(missing)
-        status = "missing or empty" if len(missing) > 1 else found["documents"][missing[0]]
-        lines += ["", ui.wrap(f"{names} {'is' if len(missing) == 1 else 'are'} {status}. "
+        lines += ["", ui.wrap(f"{init_dialog.absent(found['documents'])}. "
                              "You can continue to setup and add the documents later.")]
         lines += ([ui.wrap(f"Write {names} yourself or request a draft with"), ui.command(f"{cmd} init")] if full
                   else [ui.wrap(f"Write {names} yourself, or run init again for a draft.")])  # the command comes below
@@ -1329,7 +1325,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     if wanted_documents(found) and ask is not None and not started:  # no model draft on the starter path
         try:
             offer_documents(root, engine, cfg, found, ask, run, out, screen or Display(cfg.get("display")))
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             out("\nInterrupted. Nothing was written to your documents. Run init again to continue.")
             out(ui.footer("error", "Init aborted", "settings kept", rule=True))
             return 130
