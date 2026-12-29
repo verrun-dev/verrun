@@ -56,6 +56,12 @@ def valid_selector(selector, test_files, kind):
     return selector in test_files if SELECTOR_KINDS[kind].is_path else bool(DOTTED_NAME.fullmatch(selector))
 
 
+def source_module(path):
+    """Resolve a conventional JVM source path when a diagnostic has no project settings."""
+    match = re.match(r"(.+?)/src/[^/]+/(?:java|kotlin)/", path)
+    return match[1] if match and path.endswith((".java", ".kt")) else None
+
+
 def belongs(suite, path, module=None):
     """Whether a reported suite belongs to an approved test file. The one rule for it, for every build tool.
 
@@ -68,7 +74,11 @@ def belongs(suite, path, module=None):
     name = str(suite or "").split("$", 1)[0].rsplit(".", 1)[-1]
     if not name or name != Path(path).stem:
         return False
-    return not module or path.startswith(module.rstrip("/") + "/")
+    if not module:
+        return True
+    if owner := source_module(path):
+        return owner == module.rstrip("/")
+    return path.startswith(module.rstrip("/") + "/")
 
 
 def selector_file(selector, path, kind="legacy"):

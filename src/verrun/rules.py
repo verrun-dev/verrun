@@ -6,6 +6,7 @@ which is deliberately outside the hash so that fixing the controller does not re
 """
 import ast
 import difflib
+from copy import deepcopy
 from functools import lru_cache
 import json
 import os
@@ -18,6 +19,7 @@ import warnings
 
 from . import migrations, openapi, source_requirements, state_reset
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
+from .classification import build_descriptor
 from .cli import cli
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
@@ -459,7 +461,7 @@ def findings_digest(review):
     return json_sha({"findings": review["findings"], "returned_verdict": review.get("returned_verdict")})
 
 
-def validate_result(data, binding, stage, allowed, *, scope_requested=False):
+def validate_result(data, binding, stage, allowed, *, scope_requested=False, delete_files=()):
     require(isinstance(data, dict) and set(data) == {*SCHEMA["required"], *BINDING_FIELDS},
             "Missing or invalid agent deliverable")
     require(all(data.get(k) == v for k, v in binding.items()), "Agent deliverable identifies stale inputs")
@@ -470,13 +472,19 @@ def validate_result(data, binding, stage, allowed, *, scope_requested=False):
     require(isinstance(verdict, str) and verdict in valid, "Invalid agent verdict for this assignment")
     changes = data["changes"]
     require(isinstance(changes, list) and len(changes) <= len(allowed), "Unexpected file changes in deliverable")
+    # Only a controller holding a separately approved deletion list may interpret an empty
+    # reconstructed result as deletion. A writer cannot grant this permission in its payload.
+    require(not delete_files or set(delete_files) <= set(allowed), "Deletion outside the approved writer scope")
     seen = set()
     for change in changes:
         require(isinstance(change, dict) and set(change) == {"path", "content"}, "Invalid proposed file")
         path, content = change["path"], change["content"]
         require(isinstance(path, str) and path in allowed and path not in seen, "Proposed file outside writer scope")
-        require(isinstance(content, str) and content and "\0" not in content and len(content) < 400_000,
-                "Proposed file must be bounded, nonempty UTF-8 text")
+        if path in delete_files:
+            require(content == "", f"Declared deletion may not replace {path} with different content")
+        else:
+            require(isinstance(content, str) and content and "\0" not in content and len(content) < 400_000,
+                    "Proposed file must be bounded, nonempty UTF-8 text")
         seen.add(path)
     require(not allowed or changes, "Writer returned no file changes")
 
@@ -853,6 +861,7 @@ class Rules:
         kind = self.cfg["quality"].get("red", {}).get("selector_kind", "legacy")
         characterisation = detail["verification"] == "preserve" and detail.get("red_suite") is not None
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
+                **{key: deepcopy(detail[key]) for key in ("delete_files", "test_moves") if detail.get(key)},
                 **({"automatic_changelog": True} if self.data.get("automatic_changelog") is True else {}),
                 **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
                    if kind != "legacy" and (detail["verification"] == "red" or characterisation) else {}),
@@ -975,6 +984,11 @@ class Rules:
         """Classify the proposed write set before a baseline is approved, without reading files."""
         layouts = self.cfg["quality"].get("migrations", [])
         files = detail.get("implementation_files", [])
+        if detail.get("delete_files") or detail.get("test_moves"):
+            return "A person must approve source deletions and test moves"
+        for path in files:
+            if build_descriptor(self.cfg["quality"], path):
+                return f"A person must approve changes to the build file {path}"
         if not layouts or not any(openapi.writable(self.cfg, path) for path in files):
             return None
         if any(migrations.under(path, layout["locations"]) for layout in layouts for path in files):
@@ -1194,6 +1208,12 @@ class Rules:
                     # Every line can be kept and a test still be gone: Python lets a later definition take its name.
                     problem = replaced_test(name, before, contents)
                     require(problem is None, problem)
+                if before and name.endswith((".java", ".kt")):
+                    from .technologies._jvm_test_rules import inserted_in_test
+                    if problem := inserted_in_test(name, before, contents):
+                        error = Blocked(problem)
+                        error.code = "invalid_model_answer"
+                        raise error
                 if before:
                     self.with_updates(name, contents)  # refused here, before RED, if an approved change no longer fits
             if not contract:  # exact anchor application already inspected the resulting lines

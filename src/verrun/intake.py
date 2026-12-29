@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 
 from . import module_red, openapi, scope_advice
+from .classification import build_descriptor
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .discovery import discovery  # noqa: F401  the workflow and the tests import it from here
+from .kernel.config_primitives import module_for
 from .providers import redact
 from .quality import red_file, selector_file
 from .test_selectors import SELECTOR_KINDS, selector_kind, valid_selector
@@ -298,7 +300,49 @@ def allows_multiple_test_folders(quality):
 
 
 def production(cfg, path):
-    return cfg["file_rules"].category(path) == "production" or openapi.writable(cfg, path)
+    return (cfg["file_rules"].category(path) == "production" or openapi.writable(cfg, path)
+            or build_descriptor(cfg.get("quality", {}), path))
+
+
+def validate_relocations(root, cfg, detail):
+    """Bind explicit preserve moves to exact, in-scope source files and mandatory report groups."""
+    from .evidence.groups import report_key
+    from .evidence.inventory import validate_test_moves
+    from .quality import module_of
+
+    deleted = detail.get("delete_files", [])
+    moves = detail.get("test_moves", [])
+    require(detail["verification"] == "preserve" and not detail.get("test_updates"),
+            "Only preserve can declare source deletions and test moves")
+    require(isinstance(deleted, list) and deleted and all(isinstance(path, str) for path in deleted)
+            and len(deleted) == len(set(deleted)), "Expected distinct files declared for deletion")
+    tests = set(detail["test_files"])
+    rules, options = cfg["file_rules"], cfg["quality"]
+    for path in deleted:
+        require((path in tests or path in detail["implementation_files"] and rules.writable_production(path))
+                and not build_descriptor(options, path) and not openapi.authority(cfg, path)
+                and safe_path(root, path).is_file(), f"Deletion requires an existing source in scope: {path}")
+    groups = {report_key(check["name"], key): module_of(pattern, options["build_directories"])
+              for check in options.get("checks", ()) if "when" not in check
+              for key, pattern in check.get("reports", {}).items()}
+
+    def test_path(location, paths):
+        group, method = location
+        require(method.module and method.module in options.get("modules", ())
+                and groups.get(group) == method.module, f"Invalid module or report group for {method.owner}")
+        filename = method.owner.split("$", 1)[0].rsplit(".", 1)[-1]
+        matches = [path for path in paths if module_for(options, path) == method.module
+                   and Path(path).stem == filename and path.endswith((".java", ".kt"))]
+        require(len(matches) == 1, f"Test move must identify one file in scope for {method.owner}")
+        return matches[0]
+
+    retired = tests.intersection(deleted)
+    covered = set()
+    for origin, targets in validate_test_moves(moves):
+        covered.add(test_path(origin, retired))
+        for target in targets:
+            test_path(target, tests - retired)
+    require(covered == retired, "Each deleted test file needs an explicit test move")
 
 
 def validate_scope(root, cfg, detail):
@@ -308,7 +352,7 @@ def validate_scope(root, cfg, detail):
         require(selected(cfg, path) and safe_path(root, path).is_file(), f"Invalid context input: {path}")
     tests = detail["test_files"]
     prod = detail["implementation_files"]
-    modules = set(cfg["quality"].get("modules", []))  # the top folders tests may be in, if the project lists any
+    modules = set(cfg["quality"].get("modules", []))
     for path in detail["paths"] + tests + prod:
         require(not build_output(path, cfg["quality"]["build_directories"]),
                 f"Path is inside a folder listed in build_directories: {path}")
@@ -335,10 +379,14 @@ def validate_scope(root, cfg, detail):
         names = set()
     for path in tests:
         openapi.allow_edit(cfg, path, tests=True)
-        require(files.writable_test(path),
+        require(files.writable_test(path) and not build_descriptor(cfg["quality"], path),
                 f"Test and production scope must be separate: {path} is not a source file in a test directory")
     for path in prod:
         openapi.allow_edit(cfg, path)
+        if build_descriptor(cfg["quality"], path):
+            require(safe_path(root, path).is_file() and files.category(path) != "test",
+                    f"Test and production scope must be separate: {path} must be an existing build file outside tests")
+            continue
         if openapi.writable(cfg, path):
             require(path in names and safe_path(root, path).is_file(),
                     f"OpenAPI edits require an existing contract in the source snapshot: {path}")
@@ -347,13 +395,20 @@ def validate_scope(root, cfg, detail):
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
+    if "delete_files" in detail or "test_moves" in detail:
+        try:
+            validate_relocations(root, cfg, detail)
+        except Blocked as error:
+            error.code = "refinement_scope"
+            raise
     # Only a check with reports counts tests. Where none has, tests a task wrote would never be seen to run.
     checks = cfg["quality"].get("checks") or []
     require(detail["verification"] != "preserve" or any(check.get("reports") for check in checks),
             "Verification preserve requires a GREEN check with reports for the baseline test inventory")
     require(not tests or not checks or any("reports" in check for check in checks),
             "Test files need a check that reports tests: no check in [[quality.checks]] has reports")
-    require(not modules or all(p.split("/", 1)[0] in modules for p in tests),
+    test_modules = {module_for(cfg["quality"], path) for path in tests}
+    require(not modules or test_modules <= modules,
             "Test files must belong to a configured module")
     kind = cfg["quality"].get("red", {}).get("selector_kind", "legacy")
     try:
@@ -373,7 +428,7 @@ def validate_scope(root, cfg, detail):
         valid = valid_selector(suite, tests, kind)
         if allows_multiple_test_folders(cfg["quality"]):
             require(valid, f"{label} requires the path of one approved test file")
-        elif red and valid and len({path.split("/")[0] for path in tests}) > 1 and module_red.available(cfg["quality"]):
+        elif red and valid and len(test_modules) > 1 and module_red.available(cfg["quality"]):
             pipeline = cfg["pipelines"].get(detail.get("pipeline"))
             require(pipeline is not None and pipeline.get("plan", True),
                     "Cross-module RED requires a pipeline with a reviewed plan")
@@ -382,7 +437,7 @@ def validate_scope(root, cfg, detail):
                 require(name is None or name == item.owner,
                         f"Integration test package must match its path: {item.path} ({item.owner})")
         else:
-            require(valid and len({path.split("/")[0] for path in tests}) == 1,
+            require(valid and len(test_modules) == 1,
                     f"{label} requires a named test suite, and test files in one configured module or top folder")
         # The selector still has to identify exactly one approved file.
         held = red_file(tests, suite, kind)

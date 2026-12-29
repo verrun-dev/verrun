@@ -1,5 +1,10 @@
 """Pure configuration and engine location primitives."""
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
+import re
+
+from .errors import Blocked, require
+from .fs import relative_path
 
 
 # Files of the running engine a command may be given as one whole argument. The path is filled in when the
@@ -57,3 +62,74 @@ def selected(cfg, name):
     locations = (location for layout in cfg.get("quality", {}).get("migrations", []) for location in layout["locations"])
     return (name in cfg["workspace"]["files"] or any(name.startswith(p) for p in cfg["workspace"]["prefixes"])
             or any(name.startswith(location + "/") for location in locations))
+
+
+def module_for(options, path):
+    """Longest declared module containing the file. Keep the legacy fallback for unconfigured projects."""
+    modules = options.get("modules")
+    if not modules:
+        return path.partition("/")[0]
+    return max((name for name in modules if path.startswith(name + "/")), key=len, default="")
+
+
+def module_consumers(options, changed):
+    """Include all dependants, including those two or more hops from an edit."""
+    consumers = {}
+    for row in options.get("module_layout", []):
+        for dependency in row.get("depends_on", []):
+            consumers.setdefault(dependency, set()).add(row["path"])
+    affected = set(changed)
+    todo = list(affected)
+    while todo:
+        new = consumers.get(todo.pop(), set()) - affected
+        affected.update(new)
+        todo.extend(new)
+    return affected
+
+
+def validate_module_layout(options):
+    """Compile the optional module table into the same list used by legacy callers."""
+    fields = {"unit_sources", "integration_sources", "unit_reports", "integration_reports", "depends_on"}
+    layout = options["module_layout"]
+    require(isinstance(layout, list) and layout, "module_layout needs a non-empty list of module tables")
+    graph = {}
+    for row in layout:
+        require(isinstance(row, dict) and "path" in row and set(row) <= fields | {"path"},
+                "module_layout needs a path and only known settings")
+        path = row["path"]
+        parts = relative_path(path).parts
+        require(parts and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", part) for part in parts)
+                and path not in graph and not build_output(path, options["build_directories"]),
+                f"Invalid or repeated module path: {path!r}")
+        for key in sorted(fields):
+            values = row.get(key, [])
+            require(strings(values) and len(set(values)) == len(values), f"{path}: invalid module {key}")
+        graph[path] = row.get("depends_on", [])
+    names = options.setdefault("modules", list(graph))
+    require(strings(names) and len(names) == len(graph) and set(names) == set(graph),
+            "modules must match the paths in module_layout")
+    for path, dependencies in graph.items():
+        require(set(dependencies) <= graph.keys(), f"{path}: module dependencies must be declared modules")
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        raise Blocked("Module dependency cycle: " + " -> ".join(error.args[1])) from None
+
+    reports = {pattern for check in options["checks"] for pattern in check.get("reports", {}).values()}
+    used = set()
+    for row in layout:
+        path = row["path"]
+        seen = []
+        for kind in ("unit", "integration"):
+            for source in row.get(kind + "_sources", []):
+                full = path + "/" + source
+                require(relative_path(source).parts and not set(source) & set("*?[]")
+                        and module_for(options, full + "/file") == path
+                        and not build_output(full, options["build_directories"])
+                        and not any(full.startswith(other + "/") or other.startswith(full + "/")
+                                    for other in seen), f"{path}: invalid or overlapping source root {source}")
+                seen.append(full)
+            for pattern in row.get(kind + "_reports", []):
+                require(pattern in reports and pattern not in used and module_for(options, pattern) == path,
+                        f"{path}: report must name a distinct configured group in this module: {pattern}")
+                used.add(pattern)

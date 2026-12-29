@@ -16,6 +16,7 @@ from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .evidence.groups import group_conflict
+from .kernel.config_primitives import validate_module_layout
 from .kernel import (BUILD_TOOLS, ENGINE, ENGINE_FILES, GIT_SYSTEM_OFF, INTERRUPTED, Blocked, VerrunError, atomic_write,
                      build_entry, build_output, check_programs, derived_owner, git_environment, git_read, json_sha,
                      now, relative_path, require, safe_path, selected, sha, strings, write_json)
@@ -23,7 +24,7 @@ from .provider_contract import CLI_INTERFACES, valid_local, valid_model
 from .test_selectors import SELECTOR_KINDS
 
 
-QUALITY_KEYS = {"diff", "modules", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
+QUALITY_KEYS = {"diff", "modules", "module_layout", "checks", "red", "build_directories", "cache_env", "require_all_java_versions",
                 "jdk_homes", "derived", "build_paths", "runtime_programs", "prepare", "migrations",
                 "integration_reports", "test_classes"}
 DERIVED_KEYS = {"name", "argv", "paths"}
@@ -39,7 +40,7 @@ REPORT_IDENTITIES = ("default", "classname_path", "binary_name")
 RESERVED_ENV = re.compile(r"PATH|HOME|JAVA_HOME|TMPDIR|.*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|PROXY).*",
                           re.IGNORECASE)
 REPLACED = {"reactor", "consumer", "java_versions", "consumer_java"}
-# What a RED command may be given from the task: the top folder of its test file, the test suite as the
+# What a RED command may be given from the task: the configured module of its test file, the test suite as the
 # report names it, the last part of that name, and the test file itself. All four are validated paths or names.
 PLACEHOLDERS = ("{module}", "{suite}", "{class}", "{test_file}")
 # Files of the running engine a command may be given as one whole argument live in verrun.kernel.
@@ -230,9 +231,16 @@ def quality_checks(quality):
                 f"red: {key} is one short line of text" + (", where {marker} stands for the task's marker"
                                                           if key == "example" else ""))
     require("{marker}" not in red.get("suite", "") + red.get("assertion", ""), "red: only example may use {marker}")
+    if "module_layout" in quality:
+        try:
+            validate_module_layout(quality)
+        except Blocked as error:
+            error.code = "configuration_required"
+            raise
     modules = quality.get("modules", [])
     require(strings(modules) and len(set(modules)) == len(modules)
-            and all(str(relative_path(module)) == module and "/" not in module for module in modules),
+            and all(str(relative_path(module)) == module and ("module_layout" in quality or "/" not in module)
+                    for module in modules),
             "Invalid module folders")
     require(modules or not any("{module}" in part for part in [*red["argv"], red["reports"]]),
             "red: {module} needs the module folders listed in modules")

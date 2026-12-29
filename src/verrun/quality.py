@@ -14,11 +14,13 @@ from dataclasses import asdict
 from .core import (PLACEHOLDERS, Blocked, atomic_write, build_output, check_programs, engine_argv,
                    read_manifest, relative_path, require, safe_path, sha)
 from .class_evidence import green_test_scope
+from .kernel.config_primitives import module_consumers, module_for
 from .dependency_cache import cache_environment
 from .providers import environment, redact, run_process
 from .build_profiles import COLOR, build_profile, java_runtimes
 from . import green_preflight, progress
-from .test_selectors import belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure, selector_file
+from .test_selectors import (belongs, failure_in_file, method_in_scope, outside, own_test, selected_failure,
+                             selector_file, source_module)
 from .build_execution import LocalExecution, setup_digest
 from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
@@ -241,22 +243,56 @@ def red_file_new(task, manifest):
     return bool(held) and all((manifest.get(path) or {}).get("kind", "M") == "M" for path in held)
 
 
-def red_command(task, rule):
+def red_command(task, rule, options=None):
     """[quality.red] with the task's test filled in: the command and where it leaves its reports."""
     suite = task["red_suite"]
     file = red_file(task["test_files"], suite, rule.get("selector_kind", "legacy"))
-    values = dict(zip(PLACEHOLDERS, (file.split("/")[0], suite, Path(file).stem, file)))
+    if options is None:
+        module = source_module(file) or module_for({}, file)
+    elif options.get("module_layout"):
+        module = module_for(options, file)
+        if any("{module}" in part for part in [rule["reports"], *rule["argv"]]):
+            require(module, f"RED needs a configured module for {file}")
+    else:
+        module = module_for({}, file)
+    values = dict(zip(PLACEHOLDERS, (module, suite, Path(file).stem, file)))
 
     def fill(text):
         for placeholder, value in values.items():
             text = text.replace(placeholder, value)
         return text
-    return [fill(part) for part in rule["argv"]], fill(rule["reports"])
+    # A :{module}:task selector uses colons, while a report and a path argument use slashes.
+    argv = [fill(part.replace(":{module}:", ":" + module.replace("/", ":") + ":")
+                 if part.startswith(":{module}:") else part) for part in rule["argv"]]
+    return argv, fill(rule["reports"])
 
 
 def required(check, task):
     # consumer_required is what the fact was called before the checks became configuration.
     return "when" not in check or bool(task.get("production_changed", task.get("consumer_required")))
+
+
+def module_check_order(options, task, checks):
+    """Fail fast on changed modules and consumers, retaining every approved command and report.
+
+    Only independent, module-specific checks may move. An aggregate check, a shared input, a
+    prerequisite or an unknown report preserves the original order.
+    """
+    paths = [*task.get("implementation_files", ()), *task.get("test_files", ())]
+    changed = {module_for(options, path) for path in paths}
+    if not changed or "" in changed:
+        return checks
+    owners = {pattern: entry["path"] for entry in options["module_layout"]
+              for field in ("unit_reports", "integration_reports") for pattern in entry.get(field, ())}
+    selected = module_consumers(options, changed)
+    priority = {}
+    for check in checks:
+        modules = {owners.get(pattern) for pattern in check.get("reports", {}).values()}
+        if "needs" in check or len(modules) != 1 or None in modules:
+            return checks
+        module, = modules
+        priority[check["name"]] = 0 if module in changed else 1 if module in selected else 2
+    return sorted(checks, key=lambda check: priority[check["name"]])
 
 
 def needs_new_test_method(task, manifest, additions=()):
@@ -681,7 +717,7 @@ class Quality:
         runtimes = self.runtimes(workspace, [rule["java"]]) if "java" in rule else {}
         require("java" not in rule or rule["java"] in runtimes, f"RED needs Java {rule.get('java')}")
         # Every value filled in is trusted configuration or a validated path of the task.
-        argv, reports = red_command(task, rule)
+        argv, reports = red_command(task, rule, self.cfg["quality"])
         name = (rule["uses"][0].upper() if rule.get("uses") else "TEST") + "-RED"
         if stop := self.prepare(workspace, evidence):
             return stop
@@ -826,8 +862,18 @@ class Quality:
         if last is not None:
             last["accepted_red"] = len(wanted)
 
-    def compare_baseline_inventory(self, baseline):
-        """Fail closed on disappearance; report reduced logical method multiplicity."""
+    def compare_baseline_inventory(self, baseline, *, test_moves=None):
+        """Preserve exact identities unless an approved declaration proves the replacement."""
+        if test_moves is not None and test_moves != []:
+            from .evidence.inventory import reconcile_test_moves
+
+            try:
+                verified = reconcile_test_moves(baseline, self.inventories, test_moves, display=plain)
+            except Blocked as error:
+                error.code = "missing_evidence"
+                raise
+            progress.say(f"[VERRUN] Test methods moved and found in the approved reports: {len(verified)}")
+            return []
         reductions = []
         for group, known in sorted(baseline.items()):
             difference = compare_inventory(known, self.inventories.get(group, {}))
@@ -908,7 +954,10 @@ class Quality:
         self.ran = {}
         self.suite_names = {}
         self.inventories = {}
+        preserve = task.get("kind") == "refactor" and task.get("verification") == "preserve"
         checks = [check for check in options["checks"] if required(check, task)]
+        if preserve and (derived or edited) and options.get("module_layout") and len(checks) > 1:
+            checks = module_check_order(options, task, checks)
         records = list(derived or [])
         failed_first = next((record["gate"] for record in records if not record["passed"] and "reason" not in record), None)
         if failed_first:

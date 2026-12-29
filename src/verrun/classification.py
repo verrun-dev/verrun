@@ -205,3 +205,17 @@ def check_consistency(rules: FileRules) -> None:
     for name in rules.documentation_files:
         if not name.endswith(rules.documentation_extensions):
             raise ValueError(f"[classification].documentation_files: {name} has no documentation extension")
+
+
+def build_descriptor(quality, path):
+    """A named build input at the project root or exactly one configured module root."""
+    if not quality.get("modules") and quality.get("red", {}).get("selector_kind") != "jvm_class":
+        return False
+    from .technologies._jvm_coverage import BUILD_METADATA, is_build_descriptor
+    from .kernel.config_primitives import module_for
+    module = module_for(quality, path) if quality.get("modules") else ""
+    relative = path.removeprefix(module + "/") if module else path
+    # Descriptor names are only writable directly at that root. The catalogue has its own exact subpath.
+    if relative.rsplit("/", 1)[-1] in BUILD_METADATA:
+        return relative in BUILD_METADATA
+    return is_build_descriptor(relative)

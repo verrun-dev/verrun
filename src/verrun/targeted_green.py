@@ -45,7 +45,7 @@ def accounted_red(accepted, cases, failures):
 def failure(quality, task, workspace, evidence):
     """Return a stop record for a blocked build environment or a fresh test failure."""
     rule = quality.cfg["quality"]["red"]
-    argv, reports = red_command(task, rule)
+    argv, reports = red_command(task, rule, quality.cfg["quality"])
     uses = rule.get("uses", ())
     counts = dict(tests=0, failures=0, errors=0, skipped=0)
     evidence.mkdir(mode=0o700)

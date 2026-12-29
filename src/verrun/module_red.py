@@ -3,6 +3,7 @@ from pathlib import PurePosixPath
 
 from .class_evidence import RequiredClass
 from .core import json_sha, require
+from .kernel.config_primitives import module_for
 from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .quality import module_of, red_file
@@ -14,10 +15,32 @@ def integration_test(path):
     return bool(integration_input(path))
 
 
+def _layout(options, module):
+    return next((entry for entry in options.get("module_layout", ()) if entry["path"] == module), None)
+
+
+def _source(path, module, roots):
+    """Class path below a declared source set, without the language folder."""
+    file = PurePosixPath(path)
+    if file.suffix not in {".java", ".kt"}:
+        return None
+    for root in roots:
+        base = PurePosixPath(module) / root
+        if base in file.parents:
+            parts = file.relative_to(base).with_suffix("").parts
+            if base.name not in {"java", "kotlin"}:
+                if len(parts) < 2 or parts[0] not in {"java", "kotlin"}:
+                    continue
+                parts = parts[1:]
+            return ".".join(parts)
+    return None
+
+
 def available(options):
     red = options.get("red", {})
     return (red.get("selector_kind") == "jvm_class" and len(options.get("modules", [])) > 1
-            and bool(options.get("integration_reports"))
+            and (bool(options.get("integration_reports"))
+                 or any(entry.get("integration_reports") for entry in options.get("module_layout", ())))
             and red.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
             and red.get("report_identity", "default") == "default"
             and red.get("reports", "").startswith("{module}/")
@@ -37,13 +60,16 @@ def report_group(options, module, patterns):
 def primary_group(options, task):
     paths = task.get("test_files") or ()
     if (task.get("verification") != "red" or not available(options)
-            or len({path.split("/", 1)[0] for path in paths}) < 2):
+            or len({module_for(options, path) for path in paths}) < 2):
         return None
     primary = red_file(paths, task["red_suite"], "jvm_class")
-    module = primary.split("/", 1)[0]
-    reports = options["integration_reports"]
+    module = module_for(options, primary)
     unit = options["red"]["reports"].replace("{module}", module)
-    require(unit not in reports and not integration_test(primary), "Select a unit test for cross-module RED")
+    if entry := _layout(options, module):
+        require(unit in entry.get("unit_reports", ()) and _source(primary, module, entry.get("unit_sources", ())),
+                "Select a unit test for cross-module RED")
+    require(module and unit not in options.get("integration_reports", ()) and not integration_test(primary),
+            "Select a unit test for cross-module RED")
     return report_group(options, module, [unit])
 
 
@@ -69,20 +95,24 @@ def companions(options, task):
         return set()
     paths = task["test_files"]
     primary = red_file(paths, task["red_suite"], "jvm_class")
-    module = primary.split("/", 1)[0]
+    module = module_for(options, primary)
     found = {}
     for path in paths:
         if path == primary:
             continue
-        file = PurePosixPath(path)
-        other = file.parts[0]
-        require(other != module and other in options["modules"] and len(file.parts) >= 5
-                and file.parts[1] == "src" and file.parts[2] in {"test", "it", "integrationTest"}
-                and file.parts[3] in {"java", "kotlin"} and file.suffix in {".java", ".kt"}
-                and integration_test(path),
+        other = module_for(options, path)
+        entry = _layout(options, other)
+        if entry:
+            owner = _source(path, other, entry.get("integration_sources", ()))
+            shared = _source(path, other, entry.get("unit_sources", ()))
+            reports = entry.get("integration_reports", ())
+        else:
+            owner = _source(path, other, ("src/test", "src/it", "src/integrationTest"))
+            shared = True
+            reports = options.get("integration_reports", ())
+        require(other and other != module and owner and (not shared or integration_test(path)),
                 f"Cross-module RED needs a separate integration test in another module: {path}")
-        owner = ".".join(file.with_suffix("").parts[4:])
-        group = report_group(options, other, options["integration_reports"])
+        group = report_group(options, other, reports)
         item = RequiredClass(path, group, other, owner)
         require(item.identity not in found, f"Ambiguous integration test class {owner} in {other}")
         found[item.identity] = item
