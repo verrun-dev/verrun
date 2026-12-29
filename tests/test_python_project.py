@@ -559,6 +559,7 @@ class ManualProposalTest(PythonProject):
         prior = self.state()
         self.assertIn("final", prior["approvals"])
         folder = self.root / ".verrun/local/F001"
+        receipt = (folder / "SUMMARY.md").read_bytes()
         before = (folder / "state.json").read_bytes()
         shown = self.ok("worktree", "F001")
         self.assertIn("--output build/red.xml tests/test_calc.py", shown)
@@ -576,6 +577,7 @@ class ManualProposalTest(PythonProject):
             self.assertEqual(code, 1, output)
             self.assertEqual(before, (folder / "state.json").read_bytes())
             self.assertFalse((folder / "attempts").exists())
+            self.assertEqual((folder / "SUMMARY.md").read_bytes(), receipt)
             self.assertEqual((self.records, self.models.stages), ([], []))
 
         code, output = self.cli(*args, tty=True, answer=False)
@@ -587,6 +589,8 @@ class ManualProposalTest(PythonProject):
         self.assertEqual(data["adoption"]["commit"], proposal)
         archive = folder / data["adoption"]["archive"]
         self.assertEqual((archive / "state.json").read_bytes(), before)
+        self.assertEqual((archive / "SUMMARY.md").read_bytes(), receipt)
+        self.assertFalse((folder / "SUMMARY.md").exists())
         self.assertTrue((archive / prior["exported_diff"]["path"]).is_file())
         self.assertIn(proposal, data["autonomy"]["takeover"][-1]["note"])
         self.assertEqual(self.models.stages, ["final-review"])
@@ -598,6 +602,7 @@ class ManualProposalTest(PythonProject):
         self.ok("approve", "F001")
         self.assertEqual(self.state()["stage"], "COMPLETED")
         self.assertIn(proposal, self.ok("report", "F001"))
+        self.assertIn(self.state()["verified_candidate"][:12], (folder / "SUMMARY.md").read_text())
         self.assertEqual(self.git("rev-parse", "HEAD"), prior["baseline"]["commit"])
         self.assertEqual(self.git("-C", str(tree), "rev-parse", "HEAD"), proposal)
 
@@ -666,6 +671,7 @@ class ReverifyTest(PythonProject):
         self.ok("commit", "F001")
         original = self.root / ".verrun/local/F001/state.json"
         old_bytes = original.read_bytes()
+        receipt = original.with_name("SUMMARY.md").read_bytes()
         stages = list(self.models.stages)
         with tempfile.TemporaryDirectory() as temporary:
             other = Path(temporary) / "candidate"
@@ -693,6 +699,8 @@ class ReverifyTest(PythonProject):
                 self.assertEqual((attempt["stage"], attempt["attempt_status"], attempt["approval"]),
                                  ("FINAL_APPROVAL_REQUIRED", "VERIFIED", "NOT_APPROVED"))
                 self.assertEqual(original.read_bytes(), old_bytes)
+                self.assertEqual(original.with_name("SUMMARY.md").read_bytes(), receipt)
+                self.assertFalse((original.parent / "attempts/2/SUMMARY.md").exists())
             finally:
                 self.git("worktree", "remove", str(other))
 

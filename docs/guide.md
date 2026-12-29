@@ -1125,7 +1125,7 @@ Provider scope and availability are verified with their official CLI capabilitie
 - **Tokens:** usage grouped by provider (`benchmark.tokens`) and by role (`benchmark.tokens_by_role`). Both views cover the same calls. Thinking is shown as part of the output, never added to it. Input, cache reads and cache writes are kept apart. Cache reads count per call, not as unique tokens. Each row shows how many calls reported usage.
 - **Files:** the unique files of the final candidate diff, by production, tests, documentation and other.
 
-Verrun also writes `.verrun/local/ID/SUMMARY.md` on final approval. It lists the actual changes, saved verification and an excerpt from the approved review when available. A later `verrun commit ID` updates the receipt with the local branch and commit. This uses existing evidence and makes no model call. If the file cannot be written, the approval and any commit still stand.
+Verrun also writes `.verrun/local/ID/SUMMARY.md` on final approval. It lists the actual changes, saved verification and an excerpt from the approved review when available. A later `verrun commit ID` updates the receipt with the local branch and commit. This uses existing evidence and makes no model call. A replacement proposal archives the previous receipt. A new verification attempt has no receipt until its own approval. If the file cannot be written, the approval and any commit still stand.
 
 A value that was never recorded is `null` in JSON and "not measured" in the text. Active time is never rebuilt from timestamps or from the summed model time. `report` saves `REPORT.md` and checks the task first. For a historical task, read its `state.json` and `*/result.json` instead.
 

@@ -120,6 +120,9 @@ def archive(flow):
         state = safe_path(directory, "state.json")
         require(state.is_file(), "Missing task state")
         copy(state, attempt / "state.json")
+        # Only the archived attempt may display the old approval after this handover.
+        if (attempt / "SUMMARY.md").is_file():
+            (directory / "SUMMARY.md").unlink(missing_ok=True)
         return attempt.relative_to(directory).as_posix()
     except OSError as error:
         raise Blocked("Could not archive the previous task attempt") from error

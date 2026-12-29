@@ -188,7 +188,8 @@ def production_attempt(flow, comparison, state_bytes, make_flow):
     # Copy immutable evidence and artifact files without importing or executing candidate code.
     for source in flow.state.directory.rglob("*"):
         relative = source.relative_to(flow.state.directory)
-        if relative.parts[0] in {"attempts", "state.json", "lock"}:
+        # A verified attempt still needs its own approval. Never copy the prior receipt.
+        if relative.parts[0] in {"attempts", "state.json", "lock", "SUMMARY.md"}:
             continue
         require(not source.is_symlink(), "Linked historical evidence")
         if source.is_file():
