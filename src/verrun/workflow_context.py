@@ -128,10 +128,10 @@ class PromptContext:
         unplanned = "".join(self.wording("refine-unplanned", name=name) + " "
                             for name in pipelines if name not in planned)
         red_selector, red_update_selector = refine_selectors(self.cfg["quality"]["red"])
-        wording = self.wording("refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
-                            red_selector=red_selector, red_update_selector=red_update_selector,
-                            marker=f"[{self.task['id']} regression]", **self.scope_wording())
-
+        wording = self.wording(
+            "refine", pipelines=", ".join(pipelines), unplanned=unplanned, planned=", ".join(planned),
+            red_selector=red_selector, red_update_selector=red_update_selector,
+            marker=f"[{self.task['id']} regression]", **self.scope_wording())
         if {".java", ".kt"}.intersection(self.cfg["file_rules"].source_extensions):
             wording += "\n\n" + self.wording("refine-jvm-split")
         return wording

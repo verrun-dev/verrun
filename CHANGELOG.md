@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Suggest a dependency order for large Java and Kotlin changes, keeping declared groups and their tests together. See the advice again with `verrun show` before approving any work.
 - Recognise custom Gradle test tasks in nested modules under their Java and Kotlin source roots. A contract test alone does not certify integration.
 - Verify each new test file when JUnit identifies source paths, including when a successful build is reused.
 - Require reports for tested Maven modules and integration evidence from each migration module or its consumers when the dependency graph is configured.

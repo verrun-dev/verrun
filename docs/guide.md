@@ -130,7 +130,11 @@ Permission covers this repository, task, build configuration, execution mode and
 For offline Java and Kotlin queues, see [isolated builds](controller.md#isolated-java-and-kotlin-builds).
 If setup or check review warns about `.mvn/maven.config`, review the contents for sensitive data and instructions before explicitly including the file in the workspace. Two .NET builds sharing a writable dependency cache take turns using it. Builds with separate caches can proceed independently.
 
-A scope can include up to 16 implementation files and 16 test files. More than 15 writable files in total require owner review. For large proposals, Verrun can group filenames and match common test names. Check dependencies, tests and risk before creating any tasks. Integrate each verified change before rechecking the next part against the new baseline. The suggestion creates no tasks and grants no approvals.
+A scope can include up to 16 implementation files and 16 test files. More than 15 writable files in total require owner review.
+
+For a large Java or Kotlin change, Verrun can suggest which part to build first. It uses configured module dependencies, explicit imports between existing files and groups the refiner describes in the specification. A group can describe new code before the files exist. For example, a service and its tests can depend on a pricing rule and its tests. Other projects keep filename-based suggestions.
+
+Read the suggestion with `verrun show F001` or look for `split_advice` in `verrun show F001 --json` after refinement. Each proposed part has room for up to 14 files plus a possible changelog. An incomplete module layout, conflicting prerequisites or an indivisible change that is too large can prevent a recommendation. A suggestion cannot prove that all dependencies are present. Check the tests and risk of each part, approve it separately, integrate the verified change and recheck the next part against the new baseline. Verrun creates no tasks and grants no approvals from the suggestion.
 
 The startup question shows planned calls, the worst case within the configured correction limits and the total you are authorising. Before refinement it uses the largest route. After refinement the default follows the actual route.
 

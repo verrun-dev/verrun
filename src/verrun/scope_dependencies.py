@@ -62,7 +62,7 @@ def _prerequisites(units, owners, options):
     return graph
 
 
-def order(paths, tests, options, limit, units=None):
+def order(paths, tests, options, limit, units=None, imports=()):
     """Order prerequisites before their consumers. No evidence comes from a shared basename."""
     owners = _modules(paths, options)
     if not units:
@@ -79,7 +79,12 @@ def order(paths, tests, options, limit, units=None):
             raise Unclear("Keep tests with their implementation")
         if len(files) > limit:
             raise Unclear("Narrow the largest unit without separating it from its tests")
-    sorter = TopologicalSorter(_prerequisites(units, owners, options))
+    graph = _prerequisites(units, owners, options)
+    unit_for = {path: name for name, (files, _) in units.items() for path in files}
+    for user, provider in imports:
+        if unit_for[user] != unit_for[provider]:
+            graph[unit_for[user]].add(unit_for[provider])
+    sorter = TopologicalSorter(graph)
     try:
         sorter.prepare()
     except CycleError:

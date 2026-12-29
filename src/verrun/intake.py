@@ -247,8 +247,13 @@ def scope_suggestion(root, cfg, detail, spec=None):
     if not jvm:
         return scope_advice.suggestion(implementation, tests)
     try:
+        from .discovery import _text as read_source
+        from .technologies import _jvm_split
+
         options = cfg["quality"]
-        parts = scope_dependencies.order(paths, set(tests), options, scope_advice.PART_SIZE, units)
+        sources = {p: read_source(root, p) for p in paths if p.endswith((".java", ".kt"))}
+        parts = scope_dependencies.order(paths, set(tests), options, scope_advice.PART_SIZE, units,
+                                         _jvm_split.imports(sources))
         if options.get("migrations"):
             scope_dependencies.check_migrations(parts, options,
                                                 {p for p in implementation if openapi.writable(cfg, p)},

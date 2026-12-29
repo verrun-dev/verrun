@@ -61,3 +61,23 @@ class DependencyOrderTest(unittest.TestCase):
     def test_no_prose_as_advice(self):
         for spec in ("## Problem\n- unit a: X.java", "## Dependencies\nA depends on B.", ""):
             self.assertIsNone(split.parse(spec))
+
+    def test_import_between_existing_java_and_kotlin_overrides_file_order(self):
+        from verrun.technologies import _jvm_split
+        sources = {
+            "a/Controller.java": "package api;\nimport billing.Amount;\nclass Controller {}",
+            "z/Amount.kt": "package billing\ndata class Amount(val price: Int)",
+            "b/Amount.kt": "package other\nclass Amount",
+        }
+        units = split.parse("## Dependencies\n- unit api: a/Controller.java, b/Amount.kt\n- unit money: z/Amount.kt")
+        edges = _jvm_split.imports(sources)
+        self.assertEqual(edges, {("a/Controller.java", "z/Amount.kt")})
+        self.assertEqual(split.order(list(sources), set(), {}, 14, units, edges)[0], ["z/Amount.kt"])
+        sources["b/Amount.kt"] = "package billing\nclass Amount"
+        with self.assertRaises(split.Unclear):
+            _jvm_split.imports(sources)
+
+    def test_naked_mentions_and_missing_files_are_never_imports(self):
+        from verrun.technologies import _jvm_split
+        self.assertEqual(_jvm_split.imports({"Api.java": "package api;\n// import billing.Amount;\nAmount amount;",
+                                             "Amount.kt": "package billing\nclass Amount", "New.kt": None}), set())
