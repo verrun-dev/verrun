@@ -22,6 +22,7 @@ from verrun import (
     discovery as discovery_mod,
     intake,
     module_red,
+    prompts,
     scope_advice,
     scope_dependencies,
     workflow_context,
@@ -619,6 +620,126 @@ class LargeDecompositionMatrixTest(unittest.TestCase):
         opts = {"modules": ["m"], "module_layout": [{"path": "m", "depends_on": []}]}
         with self.assertRaises(scope_dependencies.Unclear):
             scope_dependencies.order(impls + tests, set(tests), opts, scope_advice.PART_SIZE, imports=edges)
+
+    def test_qualified_package_reference_does_not_match_same_package_member_as_free_name(self):
+        sources = {
+            "x/Box.kt": "package x\nclass Box\n",
+            "y/Box.kt": "package y\nclass Box\n",
+            "x/BoxTest.kt": "package x\nclass BoxTest { val b = y.Box() }\n",
+        }
+        self.assertEqual(_jvm_split.imports(sources), {("x/BoxTest.kt", "y/Box.kt")})
+
+        # Unknown receiver must not match same-package Box as a free name.
+        unknown = {
+            "x/Box.kt": "package x\nclass Box\n",
+            "x/BoxTest.kt": "package x\nclass BoxTest { val b = other.Box() }\n",
+        }
+        self.assertEqual(_jvm_split.imports(unknown), set())
+
+        # Duplicate qualified type raises AmbiguousImport.
+        dup_y = {**sources, "y2/Box.kt": "package y\nclass Box\n"}
+        with self.assertRaises(_jvm_split.AmbiguousImport):
+            _jvm_split.imports(dup_y)
+
+        # Local object y shadowing package y is ambiguous: abstain/raise, never guess y/Box.kt silently.
+        shadowed = {**sources, "x/Y.kt": "package x\nobject y { fun Box() = 1 }\n"}
+        with self.assertRaises(_jvm_split.AmbiguousImport):
+            _jvm_split.imports(shadowed)
+
+    def test_mutually_dependent_targets_with_test_and_fourteen_independent_classes_order_cleanly(self):
+        sources = {
+            "m/src/main/kotlin/ex/A.kt": "package ex\nclass A(val b: B)\n",
+            "m/src/main/kotlin/ex/B.kt": "package ex\nclass B(val a: A)\n",
+            "m/src/test/kotlin/ex/ABTest.kt": "package ex\nclass ABTest { val a = A(B(null!!)); val b = B(a) }\n",
+        }
+        for i in range(14):
+            sources[f"m/src/main/kotlin/ex/C{i}.kt"] = f"package ex\nclass C{i}\n"
+        paths = sorted(sources)
+        tests = {"m/src/test/kotlin/ex/ABTest.kt"}
+        opts = {"modules": ["m"], "module_layout": [{"path": "m", "depends_on": []}]}
+        parts = scope_dependencies.order(paths, tests, opts, scope_advice.PART_SIZE, imports=_jvm_split.imports(sources))
+        flat = [p for part in parts for p in part]
+        self.assertEqual(sorted(flat), paths)
+        self.assertEqual(len(flat), len(set(flat)))
+        self.assertTrue(all(len(part) <= scope_advice.PART_SIZE and any(p not in tests for p in part) for part in parts))
+        part_of = {p: i for i, part in enumerate(parts) for p in part}
+        self.assertEqual(part_of["m/src/main/kotlin/ex/A.kt"], part_of["m/src/main/kotlin/ex/B.kt"])
+        self.assertEqual(part_of["m/src/main/kotlin/ex/A.kt"], part_of["m/src/test/kotlin/ex/ABTest.kt"])
+
+    def test_root_maven_surefire_only_rejects_integration_test_and_accepts_with_failsafe(self):
+        root_surefire_only = {
+            "build_directories": ["target"],
+            "checks": [{"name": "MAVEN", "argv": ["mvn", "test"],
+                        "reports": {"unit": "target/surefire-reports/TEST-*.xml"}}],
+        }
+        it_path = "src/it/kotlin/pkg/OrderIT.kt"
+        with self.assertRaises(scope_dependencies.Unclear):
+            scope_dependencies.check_integration_evidence(
+                [["src/main/kotlin/pkg/Order.kt", it_path]], {it_path}, root_surefire_only)
+
+        mig_opts = {**root_surefire_only, "migrations": [{"tool": "flyway", "locations": ["src/main/resources/db/migration"]}]}
+        with self.assertRaises(scope_dependencies.Unclear):
+            scope_dependencies.check_migrations(
+                [["src/main/resources/db/migration/V1__init.sql", it_path]], mig_opts, set(), {it_path})
+
+        root_with_failsafe = {
+            "build_directories": ["target"],
+            "checks": [{"name": "MAVEN", "argv": ["mvn", "verify"],
+                        "reports": {"unit": "target/surefire-reports/TEST-*.xml",
+                                    "it": "target/failsafe-reports/TEST-*.xml"}}],
+        }
+        scope_dependencies.check_integration_evidence(
+            [["src/main/kotlin/pkg/Order.kt", it_path]], {it_path}, root_with_failsafe)
+
+        # End-to-end intake.scope_suggestion on a root Maven repo (>15 files, Surefire-only).
+        root_repo = self.root / "root-mvn"
+        _write_files(root_repo, {
+            ".verrun/verrun.toml": """
+schema_version = 2
+project = "root-mvn"
+default_pipeline = "standard"
+[workspace]
+files = ["pom.xml", "CHANGELOG.md"]
+prefixes = ["src/"]
+[classification]
+source_extensions = [".kt"]
+production_directories = ["src/main"]
+test_directories = ["src/test", "src/it"]
+documentation_extensions = [".md"]
+documentation_files = ["CHANGELOG.md"]
+documentation_directories = []
+[quality]
+diff = ["git", "diff", "--check"]
+build_directories = ["target"]
+[quality.red]
+argv = ["mvn", "test", "-Dtest={class}"]
+reports = "target/surefire-reports/TEST-*.xml"
+selector_kind = "jvm_class"
+failure_types = ["org.opentest4j.AssertionFailedError"]
+[[quality.checks]]
+name = "MAVEN"
+argv = ["mvn", "test"]
+reports = { unit = "target/surefire-reports/TEST-*.xml" }
+""",
+            "pom.xml": "<project/>\n",
+            "CHANGELOG.md": "# Log\n",
+            **{f"src/main/kotlin/pkg/Mod{i}.kt": f"package pkg\nclass Mod{i}\n" for i in range(8)},
+            **{f"src/test/kotlin/pkg/Mod{i}Test.kt": f"package pkg\nclass Mod{i}Test {{ val x = Mod{i}() }}\n" for i in range(8)},
+            it_path: "package pkg\nclass OrderIT { val x = Mod0() }\n",
+        })
+        _git_commit_all(root_repo)
+        cfg = load_config(root_repo / ".verrun/verrun.toml", include_local=False)
+        advice = intake.scope_suggestion(root_repo, cfg, {
+            "implementation_files": [f"src/main/kotlin/pkg/Mod{i}.kt" for i in range(8)],
+            "test_files": [f"src/test/kotlin/pkg/Mod{i}Test.kt" for i in range(8)] + [it_path],
+        })
+        self.assertTrue(advice.startswith("No split suggested."), advice)
+
+    def test_refine_before_whole_lines_once_and_plan_files_insert_without_append_only(self):
+        self.assertIn("before (exact whole lines together once)", prompts.read("refine"))
+        plan_files = prompts.read("plan-files")
+        self.assertNotIn("append only", plan_files.casefold())
+        self.assertIn("without changing existing lines", plan_files)
 
 
 if __name__ == "__main__":
