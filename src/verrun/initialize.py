@@ -317,7 +317,8 @@ def offer_checks(root, ask, out, accept=False):
     shared = safe_path(root, SHARED)
     if shared.exists() and not context_only(root):
         return False
-    matches = run_proposals(root, candidates(root), tracked(root))
+    names = candidates(root)
+    matches = run_proposals(root, names, tracked(root))
     if isinstance(matches, str):
         out(f"No build and test checks are proposed for this repository: {matches}.\n")
         return False
@@ -350,6 +351,16 @@ def offer_checks(root, ask, out, accept=False):
             return False
         found = choices[answer]
     load_config_text(found["text"])  # before anyone is asked
+    proposed = tomllib.loads(found["text"])
+    quality = proposed["quality"]
+    # A recogniser can decline a build whose integration reports are mandatory.
+    # Do not offer a different check that the repository gate would immediately reject.
+    if "pom.xml" in names or "build.gradle" in names or "build.gradle.kts" in names:
+        from .verification_coverage import repository
+        coverage = repository(root, names)
+        if coverage.required and (problem := coverage.setup_problem(quality["checks"])):
+            out(f"These checks cannot verify the repository. {problem}.")
+            return False
     out(ui.heading(f"Proposed build and test checks · this looks like {found['shape']}"))
     for line in found["evidence"]:
         reason = "  because: " + line
@@ -359,10 +370,8 @@ def offer_checks(root, ask, out, accept=False):
     out("\n".join("    " + (ui.heading(line) if line.startswith("[") else line)
                   for line in found["text"].splitlines()))
     from .technologies._jvm_workspace import options_warning
-    proposed = tomllib.loads(found["text"])
     if warning := options_warning(root, proposed):
         out(ui.badge("warn", warning))
-    quality = proposed["quality"]
     folders = list(quality.get("build_directories", []))
     folders.extend(path[:-1] for path in quality.get("build_paths", []) if path.endswith("/"))
     unignored = [folder for folder in dict.fromkeys(folders)
@@ -370,6 +379,15 @@ def offer_checks(root, ask, out, accept=False):
     if unignored:
         out(f"\n  Note: Git does not ignore {', '.join(folder + '/' for folder in unignored)} here. Add "
             f"{'it' if len(unignored) == 1 else 'them'} to .gitignore before the first task.")
+    from .technologies._jvm_coverage import keeps_integration_enabled
+    enable_integration = any(keeps_integration_enabled(check) for check in quality["checks"])
+    if enable_integration:
+        out(ui.badge("warn", "Maven Failsafe has skipITs=true. The proposed full check enables integration tests "
+                     "with -DskipITs=false. They may start containers or use external services. "
+                     "Saving the settings runs no tests and leaves the POM unchanged."))
+        if accept or ask is None:
+            out("Run verrun init interactively to approve this override. Nothing was accepted.")
+            return False
     if ask is None and not accept:
         out(f"\nNot accepted: nobody can answer here. Run {command(root)} init in a terminal to accept it, or "
             f"{command(root)} init --accept-proposal to accept it as shown.\n")
@@ -383,7 +401,8 @@ def offer_checks(root, ask, out, accept=False):
         out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
-    elif not ui.ask_yes_no(ask, f"Write this to {SHARED}?", out=out):
+    elif not ui.ask_yes_no(ask, (f"Enable integration tests for full checks and write this to {SHARED}?"
+                                 if enable_integration else f"Write this to {SHARED}?"), out=out):
         out("Not accepted. The repository gets settings for reading and drafting only.\n")
         return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),

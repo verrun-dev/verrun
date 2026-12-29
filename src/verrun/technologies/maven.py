@@ -2,13 +2,12 @@
 import re
 
 from verrun.proposal_common import starter_documents
-from verrun.technologies._maven_modules import maven_proposal
+from verrun.technologies._maven_modules import integration_options, maven_proposal
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as migration_proposal
-from verrun.technologies._pom import (SKIP_LITERAL, SKIP_PROPERTY, SUREFIRE, failsafe_caution, maven_layout,
-                                      maven_reports)
+from verrun.technologies._pom import SUREFIRE, failsafe_caution, maven_layout, maven_reports
 
 __all__ = ["recognise"]
 ORDER = 10
@@ -127,11 +126,7 @@ def _ordinary(root, names, read, project, tracked):
 
     try:
         projects = maven_layout(candidates & inventory, read_pom)
-        skips = {metadata.skip_its for metadata in projects.values()}
-        if "literal" in skips:
-            return SKIP_LITERAL
-        if "property" in skips:
-            return SKIP_PROPERTY
+        integration = integration_options(projects)
         enterprise = maven_reports(projects, inventory)
     except ValueError as error:
         return str(error)
@@ -142,7 +137,7 @@ def _ordinary(root, names, read, project, tracked):
         return "it has a pom.xml and no Kotlin or Java tests under src/test"
     version, tag = metadata.version, metadata.property_name
     kotlin = [KOTLIN_IN_PROCESS] if ".kt" in extensions else []
-    verify = ["mvn", "-B", "-ntp", *kotlin, "clean", "verify"]
+    verify = ["mvn", "-B", "-ntp", *kotlin, *integration, "clean", "verify"]
     untested = [module for module in modules if module not in tested]
     evidence = [(f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),

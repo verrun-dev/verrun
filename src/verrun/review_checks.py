@@ -415,7 +415,11 @@ def _review(root, engine, ask, as_json, out):
     result = accepted_coverage.describe("MANUAL CONFIGURATION" if problem else "UNVERIFIED", problem)
     if not as_json:
         out(verification_coverage.text(result))
-    today = today_of(root, accepted, ask=ask, as_json=as_json, out=out)
+    # A review of existing settings must never introduce an opt-in integration override.
+    if accepted_coverage.skip_override and problem:
+        today = problem
+    else:
+        today = today_of(root, accepted, ask=ask, as_json=as_json, out=out)
     if isinstance(today, tuple):
         kind, reason, matches = today
         if as_json:

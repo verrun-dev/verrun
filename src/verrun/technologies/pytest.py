@@ -5,7 +5,7 @@ import re
 import tomllib
 
 from verrun.proposal_common import ROOT_FILES, starter_documents
-from verrun.technologies._python import imports, parse, test_layout
+from verrun.technologies._python import auxiliary_tests, imports, parse, test_layout
 from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
@@ -121,6 +121,8 @@ def recognise(root, names, read, project, tracked):
     if "src" in tops and not pythonpath:
         runner += ["-o", "pythonpath=src"]
     reason = "pytest is declared or imported by the project" if declared else "Top-level test functions can run with pytest"
+    if note := auxiliary_tests(names, folder, tops):
+        return note
     return propose(PythonProject(
         runner="pytest", root=root, name=project, folder=folder, production=production,
         workspace_files=(*ROOT_FILES, *BUILD_FILES), build_directories=("build", "__pycache__", ".pytest_cache"),

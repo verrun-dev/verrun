@@ -721,6 +721,8 @@ Init lists languages, build files, CI, source and tests. It distinguishes comman
 
 If several build configurations match, select the one you want by number. A project can use both unittest and pytest, for example. Even `--accept-proposal` needs an explicit choice when several match. Init preserves an existing build configuration. If you decline a proposal or none matches, init writes **Context only** settings (`build_verification = "unsupported"`) for reading and drafting. Add the missing build prerequisite (such as a lockfile or `.config/nextest.toml`, or pass `VERRUN_TECHNOLOGIES=dist:entry` for a trusted external plugin) and run `verrun init` again to upgrade that file in place, or configure [the build checks](#the-build-checks-are-configuration) manually.
 
+In a Maven or Gradle application, Python helper tests under `scripts/`, `tools/` or `tooling/` alone cannot verify the application. Check that the proposed modules and report paths cover the backend. If the Maven Failsafe property `skipITs` is true, interactive setup offers to include `-DskipITs=false` in the full check. Agree only if you want integration tests to run, including any containers or external services they use. Enter declines. Neither `--accept-proposal` nor a check review can introduce this override. A literal skip in the plugin configuration needs a POM change.
+
 For a large checkout, compare `[workspace]` with the files your build reads, including shared libraries, build logic and fixtures. Check the test report groups for every module you expect to run. Verify those settings with `verrun check`, then narrow the first request to one area.
 
 ```sh

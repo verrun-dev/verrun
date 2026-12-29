@@ -5,6 +5,35 @@ import sys
 from verrun.proposal_common import CUT
 
 
+def auxiliary_tests(names, folder, sources):
+    """A Python tooling directory alone is not a build for a JVM application.
+
+    Require the root build, a source set and its own build descriptor. An incidental
+    POM or a Kotlin example alone must not hide a Python project.
+    """
+    # The Python adapters currently classify a whole top-level directory as tests.
+    # Never offer that layout when it would swallow a nested application's source.
+    if (any(name.startswith((folder + "/tests/", folder + "/test/")) for name in names)
+            and any(name.startswith(folder + "/src/") and name.endswith(".py") for name in names)):
+        return f"Python sources and tests under {folder}/ need separate directories in the configuration"
+    tools = {"scripts", "tools", "tooling"}
+    if "src" in sources or (folder not in tools and not set(sources) <= tools):
+        return None
+    files = set(names)
+    gradle = {"build.gradle", "build.gradle.kts"}
+    builds = (gradle if files.intersection(gradle) else set()) | (files & {"pom.xml"})
+    if not builds:
+        return None
+    for name in names:
+        prefix, marker, path = name.rpartition("src/main/")
+        if not marker or (prefix and not prefix.endswith("/")) or not path.endswith((".kt", ".java")):
+            continue
+        if any(prefix + build in files for build in builds):
+            return (f"Python tests in {folder}/ do not verify the Kotlin or Java application "
+                    "built from the repository root")
+    return None
+
+
 def parse(text):
     """The parsed module, or None when the text is not Python. Only parsed code counts as evidence."""
     try:

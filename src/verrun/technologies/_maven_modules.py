@@ -34,18 +34,24 @@ def with_layout(result, graph, integration_tasks, other_units=()):
     return dict(result, text=result["text"] + "\n".join(lines))
 
 
+def integration_options(projects):
+    """Only a property can be overridden. Init requires explicit approval before saving it."""
+    skips = {metadata.skip_its for metadata in projects.values()}
+    if "literal" in skips:
+        raise ValueError(_pom.SKIP_LITERAL)
+    return ["-DskipITs=false"] if "property" in skips else []
+
+
 def _nested(root, names, read, project, inventory, descriptors, rules, kotlin_option):
     modules, parents, metadata, sources, reports = _pom.nested_layout(descriptors, names, inventory)
-    for data in metadata.values():
-        if data.skip_its:
-            raise ValueError(_pom.SKIP_LITERAL if data.skip_its == "literal" else _pom.SKIP_PROPERTY)
+    integration = integration_options(metadata)
     runner = ["mvn", "-B", "-ntp", *([kotlin_option] if ".kt" in sources[1] else [])]
     return propose(JvmProject(
         tool="Maven", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
         sources=sources, build_files=["pom.xml", *sorted(m + "/pom.xml" for m in parents if m)],
         build_directories=["target"], cache_env="MAVEN_REPO_LOCAL",
         red=[*runner, "-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false", "clean", "test",
-             "-Dtest={class}"], verify=[*runner, "clean", "verify"], report=_pom.SUREFIRE, reports=reports,
+             "-Dtest={class}"], verify=[*runner, *integration, "clean", "verify"], report=_pom.SUREFIRE, reports=reports,
         java=metadata[""].version, uses=["maven"], red_output=["BUILD FAILURE", "There are test failures"],
         test_roots=[m + "/src/it" for m in modules if m + "/" + _pom.FAILSAFE in reports.values()],
         summary="Nested Maven modules: " + ", ".join(modules),

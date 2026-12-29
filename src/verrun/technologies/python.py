@@ -3,7 +3,7 @@ import ast
 import re
 
 from verrun.proposal_common import ROOT_FILES, starter_documents
-from verrun.technologies._python import imports, parse, test_layout
+from verrun.technologies._python import auxiliary_tests, imports, parse, test_layout
 from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
@@ -117,6 +117,8 @@ def recognise(root, names, read, project, tracked):
     evidence.extend(source_notes)
     if parallel:
         evidence.append(PARALLEL_EVIDENCE)
+    if reason := auxiliary_tests(names, folder, tops):
+        return reason
     return propose(PythonProject(
         runner="unittest", root=root, name=project, folder=folder, production=production,
         workspace_files=(*ROOT_FILES[:1], *PYTHON_BUILD_FILES, *ROOT_FILES[1:]),
