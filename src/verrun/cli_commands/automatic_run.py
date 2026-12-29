@@ -107,16 +107,19 @@ def can_confirm_interruption(*, at_terminal, auto_person, interactive):
     return bool(at_terminal and (interactive if auto_person is None else auto_person))
 
 
-def budget_for(limit, refinement, *, planned, security_review):
+def budget_for(limit, refinement, *, planned, security_review, cfg=None):
     """The total model-call limit for an automatic run over the task's history."""
     if limit is not None:
         return limit
     if not refinement:
-        return STANDARD_EXTENDED
-    files = set(refinement.get("test_files") or []) | set(refinement.get("implementation_files") or [])
-    if len(files) >= LARGE_SCOPE or security_review:
-        return STANDARD_EXTENDED if planned else FAST_EXTENDED
-    return STANDARD_CALLS if planned else FAST_CALLS
+        _, worst = budget_hint.call_bounds(cfg or {}, planned=True, security_review=True,
+                                           has_tests=True, verification="green")
+        return worst
+    has_tests = bool(refinement.get("test_files"))
+    verification = refinement.get("verification") or "red"
+    _, worst = budget_hint.call_bounds(cfg or {}, planned=planned, security_review=security_review,
+                                       has_tests=has_tests, verification=verification)
+    return worst
 
 
 def budget_prompt(task_id, *, current, required, too_low=None, used_or_reserved=None, extra=None, reason=None):
@@ -182,7 +185,14 @@ def build_permit_question(flow, limit, shared_path):
     quality = flow.cfg["quality"]
     checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
                                                  *quality["checks"]])
-    budget = f"limit {limit}" if limit is not None else DEFAULT_BUDGET
+    bounds = budget_hint.task_call_bounds(flow)
+    effective_limit = limit if limit is not None else (bounds[1] if bounds else None)
+    if bounds is not None:
+        planned_total, worst_total = bounds
+        budget = (f"planned {planned_total}, worst case {worst_total} within correction limits "
+                  f"(limit {effective_limit})")
+    else:
+        budget = f"limit {limit}" if limit is not None else DEFAULT_BUDGET
     return (f"\n{flow.task['id']} · Build checks in {progress.printable(str(flow.root))}\n"
             f"  {shared_path} · RED, {checks}\n"
             f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
@@ -219,9 +229,11 @@ class AutomaticRun:
         if self.limit is not None:
             return self.limit
         detail = flow.data.get("refinement")
+        cfg = getattr(flow, "cfg", None)
         if not detail:
-            return STANDARD_EXTENDED
-        return budget_for(None, detail, planned=flow.planned(), security_review=flow.security_review())
+            return budget_for(None, None, planned=True, security_review=True, cfg=cfg)
+        return budget_for(None, detail, planned=flow.planned(), security_review=flow.security_review(),
+                          cfg=cfg)
 
     def flags(self):
         """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""

@@ -85,17 +85,17 @@ class AutomaticRunTest(unittest.TestCase):
         # One over ceiling: refused.
         self.assertFalse(run.within(flow, extra=1))
 
-        # Default budgets for unrefined, normal, and 4+ files / security.
-        self.assertEqual(ar.budget_for(None, None, planned=False, security_review=False), 26)
+        # Default budgets are worst-case M within correction limits (k=2, red route).
+        self.assertEqual(ar.budget_for(None, None, planned=False, security_review=False), 57)
         self.assertEqual(ar.budget_for(None, {"test_files": ["t.py"], "implementation_files": ["a.py"]},
-                                       planned=False, security_review=False), 8)
+                                       planned=False, security_review=False), 34)
         self.assertEqual(ar.budget_for(None, {"test_files": ["t.py"], "implementation_files": ["a.py"]},
-                                       planned=True, security_review=False), 18)
+                                       planned=True, security_review=False), 47)
         self.assertEqual(ar.budget_for(None, {"test_files": ["t1.py", "t2.py"],
                                               "implementation_files": ["a.py", "b.py"]},
-                                       planned=False, security_review=False), 11)
+                                       planned=False, security_review=False), 34)
         self.assertEqual(ar.budget_for(None, {"test_files": ["t.py"], "implementation_files": ["a.py"]},
-                                       planned=True, security_review=True), 26)
+                                       planned=True, security_review=True), 55)
         # Explicit limit always wins.
         self.assertEqual(ar.budget_for(7, {"test_files": ["t.py"], "implementation_files": ["a.py"]},
                                        planned=True, security_review=True), 7)

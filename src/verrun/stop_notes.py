@@ -15,6 +15,20 @@ STATIC_STOPS = (
     ("review_evidence", ("Independent review requires more evidence", "Final review requires more evidence",
                          "Final security review requires more evidence")),
 )
+# Text fallbacks for newer stable stop codes when reading older state.json events without an explicit "code" field.
+CODE_FALLBACK_STOPS = (
+    ("configuration_required", ("CONFIGURATION_REQUIRED:",)),
+    ("missing_evidence", ("MISSING_EVIDENCE:", "GREEN did not run and pass every test that failed in RED")),
+    ("environment_failure", ("ENVIRONMENT_FAILURE:", "A required Java runtime is unavailable",
+                             "Build environment or dependency resolution is blocked",
+                             "RED could not run: build environment or dependency resolution is blocked",
+                             "Characterisation checks need every configured build runtime")),
+    ("invalid_model_answer", ("Deliverable fields or task/input hashes differ",
+                              "Invalid agent verdict for this assignment",
+                              "Missing agent report",
+                              "Agent returned invalid report payload",
+                              "Provider returned a different model from the requested identifier")),
+)
 # The gate name comes first, so this is looked for in the first line only: later lines quote the build.
 BASELINE_FAILED = " also fails without this task's changes: the approved source does not build "
 
@@ -29,6 +43,9 @@ def exhausted(quota, at):
 
 def stop_reason(event):
     """Group the controller's notes without printing arbitrary diagnostics or model text."""
+    code = event.get("code")
+    if isinstance(code, str) and code:
+        return code
     note = event.get("note")
     if not isinstance(note, str) or not note.strip():
         return "not_recorded"
@@ -49,7 +66,7 @@ def stop_reason(event):
     failure = note.rsplit(": ", 1)[-1]
     if failure in ("quota", "timeout", "process_error", "model_unavailable", "authentication", "permission"):
         return failure
-    for reason, openings in STATIC_STOPS:
+    for reason, openings in (*STATIC_STOPS, *CODE_FALLBACK_STOPS):
         if note.startswith(openings):
             return reason
     if BASELINE_FAILED in note.split("\n", 1)[0]:

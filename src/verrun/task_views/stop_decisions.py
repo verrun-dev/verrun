@@ -40,6 +40,104 @@ MODEL_STAGES = frozenset(STAGE_CALLS)
 BUILD_STAGES = frozenset({"RED_VERIFICATION", "GREEN_VERIFICATION"})
 
 
+INVALID_ANSWER_RETRY_STAGES = frozenset({
+    "PLANNING", "CHANGES_REQUIRED", "PLAN_READY", "PLAN_REVIEW", "FINAL_REVIEW",
+})
+NEW_TEST_MISSING_EVIDENCE_PREFIXES = (
+    "MISSING_EVIDENCE: no new test method confirmed for ",
+    "MISSING_EVIDENCE: GREEN did not confirm the new test method ",
+    "MISSING_EVIDENCE: GREEN did not confirm a new test method in ",
+    "MISSING_EVIDENCE: GREEN did not confirm any executed new test in ",
+    "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests.",
+)
+TARGETED_GREEN_FAILURE_PREFIX = "TARGETED-GREEN reported "
+
+
+def is_new_test_missing_evidence(reason):
+    """True only for unambiguous new-test discovery failures, never integration or RED-IN-GREEN stops."""
+    if not isinstance(reason, str):
+        return False
+    return reason.startswith(NEW_TEST_MISSING_EVIDENCE_PREFIXES)
+
+
+def is_targeted_green_failure(reason):
+    """True only for parsed TARGETED-GREEN assertion/error failures, never environment stops."""
+    if not isinstance(reason, str):
+        return False
+    return reason.startswith(TARGETED_GREEN_FAILURE_PREFIX)
+
+
+REFINEMENT_VALIDATION_OPENINGS = (
+    "Invalid context input: ",
+    "Invalid repository path",
+    "Unsafe path",
+    "Path is inside a folder listed in build_directories: ",
+    "Writer path is outside allowed project inputs: ",
+    "Invalid refinement ",
+    "Invalid or oversized refined specification",
+    "Refined specification ",
+    "Refinement did not produce ",
+    "Verification preserve ",
+    "A refactoring that preserves behaviour ",
+    "Selected pipeline does not exist",
+    "Security work requires independent adversarial tests",
+    "OpenAPI reference inputs are closed to writers",
+    "OpenAPI edits require an existing contract in the source snapshot: ",
+    "Test and production scope must be separate",
+    "A ready specification requires ",
+    "Test files need a check that reports tests:",
+    "Test files must belong to a configured module",
+    "RED requires ",
+    "A characterisation suite requires ",
+    "Cross-module RED ",
+    "Integration test package must match its path: ",
+    "RED suite ",
+    "Characterisation suite ",
+    "Test selector ",
+    "Deliverable fields or task/input hashes differ",
+    "Invalid agent verdict for this assignment",
+    "Missing agent report",
+    "Agent returned invalid report payload",
+)
+
+
+def is_recoverable_refinement_refusal(reason, code=None):
+    """True for refinement validation refusals that may safely receive one automatic retry."""
+    if not isinstance(reason, str) or not reason.strip():
+        return False
+    if (reason == TITLE_REQUIRED
+            or reason.startswith(OVER_LIMIT)
+            or reason.startswith("Selected pipeline does not satisfy the task risk:")
+            or "credential-shaped" in reason.lower()
+            or reason.startswith(("Cached deliverable digest differs", "Saved refusal no longer applies",
+                                  "Source changed during execution", "Provider returned a different model"))
+            or reason.startswith("Approving ")
+            or reason.startswith("No profile configured")):
+        return False
+    if code in {"invalid_model_answer", "refinement_scope"} or " is written by derived " in reason:
+        return True
+    return reason.startswith(REFINEMENT_VALIDATION_OPENINGS)
+
+
+SPECIFIC_STOP_CODES = frozenset({
+    "configuration_required",
+    "missing_evidence",
+    "environment_failure",
+    "baseline_failed",
+    "outside_scope",
+    "review_evidence",
+    "invalid_model_answer",
+    "model_unavailable",
+    "authentication",
+    "permission",
+})
+
+
+def requires_cross_provider(cfg, pipeline):
+    """A task-wide override assigns every remaining writer and reviewer to the same provider."""
+    return cfg["pipelines"][pipeline].get("independence", "provider") == "provider"
+
+
 @dataclass(frozen=True)
 class Stop:
     """What the decisions here may know of a task. Each default reports nothing."""
@@ -59,6 +157,14 @@ class Stop:
     unknown_outcome: bool = False    # an interrupted model call has unknown outcome and is unclarified
     active_run: bool = False         # a live worker/controller owns this task right now
     saved_missing_title: bool = False  # the refused refinement is still available for replay
+    event_code: str | None = None    # stable code persisted on the stopping event, when present
+
+
+def effective_reason_code(stop):
+    """Resolve the stopping event's stable reason code, falling back to note text for older state.json."""
+    if stop.stage not in INTERRUPTED:
+        return None
+    return stop_reason({"code": stop.event_code, "note": stop.reason})
 
 
 def advised_step(stop):
@@ -94,6 +200,10 @@ def after_stop(stop):
         return "limit"
     if replayed_answer(stop):
         return "fresh_answer"
+    if stage == "BLOCKED":
+        reason_code = effective_reason_code(stop)
+        if reason_code in SPECIFIC_STOP_CODES:
+            return reason_code
     return "resume" if stage in {"PAUSED", "CANCELLED"} else "fix_and_resume"
 
 
@@ -111,6 +221,10 @@ def stop_code(stop):
         return "call_limit"
     if stop.approval:
         return "approval"
+    if stop.stage == "BLOCKED":
+        reason_code = effective_reason_code(stop)
+        if reason_code in SPECIFIC_STOP_CODES:
+            return reason_code
     if stop.stage in INTERRUPTED:
         return stop.stage.lower()
     return None
@@ -396,14 +510,27 @@ def continuation_decision(
             return decide("autonomous", "recheck_candidate", "zero_call_recheck")
         return retry("retry_agent_once", "retry_agent_with_preapproved_calls")
 
+    # Bounded one-shot retries for completed calls with unusable answers or clear candidate/test defects.
+    if stop.stage == "BLOCKED":
+        reason_code = effective_reason_code(stop)
+        if reason_code == "invalid_model_answer" and stop.resume_stage in INVALID_ANSWER_RETRY_STAGES:
+            return retry("retry_invalid_answer_once", "retry_invalid_answer_with_preapproved_calls")
+        if (stop.resume_stage == "GREEN_VERIFICATION" and is_new_test_missing_evidence(stop.reason)):
+            return retry("correct_new_test_evidence_once", "correct_new_test_evidence_with_preapproved_calls")
+        if (stop.resume_stage == "GREEN_VERIFICATION" and is_targeted_green_failure(stop.reason)):
+            return retry("correct_targeted_green_once", "correct_targeted_green_with_preapproved_calls")
+        if (stop.resume_stage == "REFINING"
+                and is_recoverable_refinement_refusal(stop.reason, reason_code)):
+            return retry("retry_refinement_once", "retry_refinement_with_preapproved_calls")
+
     # Budget/call-limit pauses: only allowed within a pre-approved extra-call ceiling.
     if step == "raise_limit" and stop.stage == "PAUSED":
         if calls_needed is not None and 0 < calls_needed <= preapproved_extra_calls:
             return decide("preapproved_budget", "consume_preapproved_calls", "within_preapproved_call_ceiling")
         return decide("owner_required", None, "call_ceiling_exceeded")
 
-    # A single retry only on an unambiguous provider timeout; build timeouts, unidentified timeouts
-    # and all other failures stop for the owner.
+    # Interrupted calls, provider timeouts, build timeouts, unidentified timeouts and process errors
+    # always require an owner decision at an interactive terminal (hard M6 / interruption rule).
     if stop.stage == "FAILED":
         failure = (stop.reason or "").rsplit(": ", 1)[-1]
         if failure == "timeout":
@@ -413,9 +540,7 @@ def continuation_decision(
                 roles, message = _review_failures(stop.reason)
                 if not message:
                     return decide("owner_required", None, "unidentified_timeout_requires_owner")
-                if roles and needed > 0:
-                    needed = max(needed, len(roles))
-                return retry("retry_after_timeout", "retry_timeout_with_preapproved_calls")
+                return decide("owner_required", None, "provider_timeout_requires_owner")
             return decide("owner_required", None, "unidentified_timeout_requires_owner")
         return decide("owner_required", None, "process_error_requires_owner")
 

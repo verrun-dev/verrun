@@ -310,17 +310,17 @@ class DefaultBudgetTest(AutoRun):
                 return security
 
         flow = Task()
-        for planned, base, margin in ((False, 8, 3), (True, 18, 8)):
+        for planned, base, with_security in ((False, 34, 38), (True, 47, 55)):
             security = False
             files = flow.data["refinement"]["implementation_files"]
             self.assertEqual(auto.budget(flow), base)
             files.append("c.py")
-            self.assertEqual(auto.budget(flow), base + margin)
+            self.assertEqual(auto.budget(flow), base)
             security = True
-            self.assertEqual(auto.budget(flow), base + margin)
+            self.assertEqual(auto.budget(flow), with_security)
             self.assertEqual(app.Auto("run --auto --max-calls 6", 6).budget(flow), 6)
             files.pop()
-            self.assertEqual(auto.budget(flow), base + margin)
+            self.assertEqual(auto.budget(flow), with_security)
 
     def test_a_plan_review_that_wants_changes_gets_one_revision_and_its_new_reviews(self):
         # F001's shape: risk security, three plan reviewers, one of them required a change. Four calls beyond
@@ -331,7 +331,7 @@ class DefaultBudgetTest(AutoRun):
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual((self.asked, self.model_questions), ([], []), "nobody was asked")
         self.assertEqual(sorted(self.stages()[1:9]), ["consolidate", "plan"] + ["rereview"] * 3 + ["review"] * 3)
-        self.assertIn("4 model calls beyond the 8 approved · allowed within the limit of 26 · why: "
+        self.assertIn("4 model calls beyond the 8 approved · allowed within the limit of 55 · why: "
                       "the plan review by ", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 4)
 
@@ -341,8 +341,8 @@ class DefaultBudgetTest(AutoRun):
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.committed()), (0, True), output)
         self.assertEqual(self.stages().count("correct"), 1)
-        self.assertIn("3 model calls beyond the 6 approved · allowed within the limit of 18", output)
-        self.assertIn("2 model calls beyond the 6 approved · allowed within the limit of 18", output)
+        self.assertIn("3 model calls beyond the 6 approved · allowed within the limit of 47", output)
+        self.assertIn("2 model calls beyond the 6 approved · allowed within the limit of 47", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 5)
         self.assertEqual(self.state()["autonomy"]["raised_call_limit"], [])
         self.assertIn("final", self.state()["approvals"])
@@ -383,7 +383,7 @@ class DefaultBudgetTest(AutoRun):
         self.assertEqual((code, self.state()["stage"], self.committed()), (0, "COMPLETED", True), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "final-review"])
         self.assertEqual(len(builds), 2)
-        self.assertIn("1 model call beyond the 3 approved · allowed within the limit of 8", output)
+        self.assertIn("1 model call beyond the 3 approved · allowed within the limit of 34", output)
         self.assertEqual(self.state()["model_calls"]["extra"], 1)
 
     def test_a_review_that_wants_changes_gets_one_correction_and_its_review(self):
@@ -391,7 +391,7 @@ class DefaultBudgetTest(AutoRun):
         code, output = self.auto(*NEW)
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "final-review", "correct", "final-review"])
-        self.assertIn("2 model calls beyond the 3 approved · allowed within the limit of 8", output)
+        self.assertIn("2 model calls beyond the 3 approved · allowed within the limit of 34", output)
 
     def test_fast_never_starts_a_correction_without_room_for_its_review_even_on_resume(self):
         self.fail_the_first_build()  # one correction before GREEN, then two requested by review
@@ -405,14 +405,14 @@ class DefaultBudgetTest(AutoRun):
             return result
 
         self.providers.invoke = invoke
-        code, output = self.auto(*NEW)
+        code, output = self.auto(*NEW, "--max-calls", "8")
         self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
         self.assertEqual(len(reviews), 2)
         self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "final-review",
                                          "correct", "final-review"])
         self.assertIn("Model call limit reached", output)
         self.assertNotIn("final", self.state()["approvals"])
-        code, output = self.auto("resume", "F001", "--auto")
+        code, output = self.auto("resume", "F001", "--auto", "--max-calls", "8")
         self.assertEqual((code, self.committed()), (app.STOPPED, False), output)
         self.assertEqual(len(self.stages()), 7, "resume does not grant a fresh budget")
 

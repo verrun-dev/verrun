@@ -134,6 +134,85 @@ def step_commands(step):
     return commands
 
 
+def _cache_accounting(provider, runs):
+    """Describe whether cached tokens are counted separately from or included in input_tokens."""
+    has_anthropic_cache = any(
+        isinstance((r.get("usage") or {}), dict)
+        and ("cache_read_input_tokens" in r.get("usage", {}) or "cache_creation_input_tokens" in r.get("usage", {}))
+        for r in runs
+    )
+    has_openai_cache = any(
+        isinstance((r.get("usage") or {}), dict) and "cached_input_tokens" in r.get("usage", {})
+        for r in runs
+    )
+    if has_anthropic_cache or provider == "claude":
+        return "separate_from_input"
+    if has_openai_cache or provider == "codex":
+        return "included_in_input"
+    return "none"
+
+
+def provider_token_summary(runs, totals):
+    """Enrich metrics.tokens(runs) with cache accounting semantics and missing-measurement counts."""
+    by_provider = {}
+    for record in runs or ():
+        name = record.get("provider") or "unknown"
+        by_provider.setdefault(name, []).append(record)
+    summary = {}
+    for provider, values in (totals or {}).items():
+        group = by_provider.get(provider, ())
+        calls = values["calls"]
+        reported = values["calls_with_usage"]
+        summary[provider] = {
+            **values,
+            "calls_without_usage": max(0, calls - reported),
+            "cache_accounting": _cache_accounting(provider, group),
+        }
+    return summary
+
+
+def token_usage_lines(token_usage):
+    """Format per-provider token usage, explicitly marking cache accounting and missing reports."""
+    lines = []
+    for provider, item in sorted((token_usage or {}).items()):
+        calls = item.get("calls", 0)
+        reported = item.get("calls_with_usage", 0)
+        missing = item.get("calls_without_usage", max(0, calls - reported))
+        if not reported:
+            noun = "call" if calls == 1 else "calls"
+            lines.append(f"{provider}: unreported ({calls} {noun} without token data)")
+            continue
+        parts = []
+        if item.get("input") is not None:
+            parts.append(f"in {item['input']:,}")
+        if item.get("output") is not None:
+            parts.append(f"out {item['output']:,}")
+        cache_read = item.get("cache_read")
+        cache_write = item.get("cache_write")
+        accounting = item.get("cache_accounting")
+        if accounting == "separate_from_input":
+            cache_bits = []
+            if cache_read is not None:
+                cache_bits.append(f"read {cache_read:,}")
+            if cache_write is not None:
+                cache_bits.append(f"write {cache_write:,}")
+            if cache_bits:
+                parts.append(f"cache {'/'.join(cache_bits)} (separate from input)")
+            else:
+                parts.append("cache separate from input")
+        elif accounting == "included_in_input":
+            if cache_read is not None:
+                parts.append(f"cached {cache_read:,} (included in input)")
+            else:
+                parts.append("cache included in input")
+        elif cache_read is not None:
+            parts.append(f"cache read {cache_read:,}")
+        if missing:
+            parts.append(f"{missing}/{calls} calls without token data")
+        lines.append(f"{provider}: {' · '.join(parts)}")
+    return lines
+
+
 def status_text(info, detail=None, *, full=False, colour=False):
     """The status block. `full` adds the approved scope, `detail` the identities behind --verbose.
     colour: the labels Stopped and Next in the colour of STOPPED and NEXT of the stop block."""
@@ -187,6 +266,8 @@ def status_text(info, detail=None, *, full=False, colour=False):
         if usage["reused_checks"]:
             text += f" · {usage['reused_checks']} build check{'s' * (usage['reused_checks'] != 1)} reused"
         pairs.append(("Model use", text))
+    if info.get("token_usage"):
+        pairs.append(("Tokens", token_usage_lines(info["token_usage"])))
     if info.get("derived_files"):
         found = info["derived_files"]
         pairs.append(("Files", [*(printable(path) for path in found["writer"]),

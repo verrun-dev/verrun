@@ -109,6 +109,15 @@ class StopFacts:
     def reason(self):
         return stopped_reason(self._data)
 
+    @cached_property
+    def event_code(self):
+        if self.stage in INTERRUPTED and self._data.get("events"):
+            event = next((e for e in reversed(self._data["events"])
+                          if e["to"] == self.stage and e["from"] != e["to"]), self._data["events"][-1])
+            code = event.get("code")
+            return code if isinstance(code, str) and code else None
+        return None
+
     @property
     def task_id(self):
         return self._flow.task["id"]
@@ -296,6 +305,50 @@ def raise_limit_step(stop_hint, *, cmd):
             "commands": [cmd("resume", "--auto", "--max-calls", "N")]}
 
 
+SPECIFIC_ACTIONS = {
+    "configuration_required": (
+        "Check .verrun/verrun.toml so the required check or report group is configured, then resume.",
+        ("resume",), True,
+    ),
+    "missing_evidence": (
+        "Check test discovery and configured reports for the missing evidence, then resume.",
+        ("resume",), True,
+    ),
+    "environment_failure": (
+        "Restore the required build runtime, Docker or JDK, then resume without spending a model call.",
+        ("resume",), True,
+    ),
+    "baseline_failed": (
+        "Fix the build failure on the unchanged source, then resume before any model call.",
+        ("resume",), True,
+    ),
+    "outside_scope": (
+        "Add the needed files to the specification scope and approve the baseline again.",
+        ("approve", "--baseline"), False,
+    ),
+    "review_evidence": (
+        "Inspect the local review report and evidence, then resume the review.",
+        ("resume",), True,
+    ),
+    "invalid_model_answer": (
+        "The completed model answer did not match the deliverable contract. Request a fresh answer.",
+        ("resume", "--retry-agent"), True,
+    ),
+    "model_unavailable": (
+        "Check that the configured model ID is available for the provider, then resume.",
+        ("resume",), True,
+    ),
+    "authentication": (
+        "Run setup to sign in to the provider, then resume from the saved checkpoint.",
+        ("resume",), True,
+    ),
+    "permission": (
+        "Check provider permissions and workspace access, then resume.",
+        ("resume",), True,
+    ),
+}
+
+
 def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retry_fn, stage_fn, planned_fn):
     """The next step as every client shows it, dispatched from stop_decisions.advised_step."""
     step = stop_decisions.advised_step(stop)
@@ -325,6 +378,9 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return limit_fn()
     if step == "fresh_answer":
         return retry_fn(stop)
+    if action := SPECIFIC_ACTIONS.get(step):
+        text, args, live = action
+        return {"text": text, "commands": [cmd(args[0], *args[1:], live=live)]}
     if step in {"resume", "fix_and_resume"}:
         text = ("Continue from the saved checkpoint." if step == "resume"
                 else "Fix what stopped it, then continue from the saved checkpoint.")

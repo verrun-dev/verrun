@@ -1,0 +1,156 @@
+"""Regression tests for stable stop codes, cause + single action advice, and views/workflow decoupling."""
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from types import SimpleNamespace
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+from verrun import stop_notes
+from verrun.cli_commands import task_stops
+from verrun.kernel.errors import Blocked, require
+from verrun.providers import ProcessFailure, SignInRequired
+from verrun.task_views import next_steps, stop_decisions
+
+
+class FakeState:
+    def __init__(self, stage="IMPLEMENTATION"):
+        self.data = {"stage": stage, "events": []}
+        self.saved = 0
+
+    def move(self, stage, note):
+        self.data["events"].append({"from": self.data["stage"], "to": stage, "note": note})
+        self.data["stage"] = stage
+
+    def save(self):
+        self.saved += 1
+
+
+def make_flow(stage="IMPLEMENTATION"):
+    state = FakeState(stage)
+    return SimpleNamespace(data=state.data, state=state, providers=SimpleNamespace(cancel=SimpleNamespace(set=lambda: None)),
+                           task={"id": "F001"})
+
+
+class BlockedCodeTest(unittest.TestCase):
+    def test_blocked_and_require_carry_optional_code(self):
+        default = Blocked("plain stop")
+        self.assertIsNone(default.code)
+        coded = Blocked("missing config", code="configuration_required")
+        self.assertEqual((str(coded), coded.code), ("missing config", "configuration_required"))
+        with self.assertRaises(Blocked) as ctx:
+            require(False, "no proof", code="missing_evidence")
+        self.assertEqual((str(ctx.exception), ctx.exception.code), ("no proof", "missing_evidence"))
+
+    def test_task_stops_persists_event_code_for_failures_and_owner_stops(self):
+        flow = make_flow("GREEN_VERIFICATION")
+        stopped = task_stops.record_failure(
+            flow, "run", Blocked("CONFIGURATION_REQUIRED: missing report", code="configuration_required")
+        )
+        self.assertTrue(stopped)
+        self.assertEqual(flow.data["events"][-1]["code"], "configuration_required")
+
+        plain = make_flow("GREEN_VERIFICATION")
+        task_stops.record_failure(plain, "run", Blocked("generic failure"))
+        self.assertNotIn("code", plain.data["events"][-1])
+
+        timed_out = make_flow("IMPLEMENTATION")
+        task_stops.record_failure(timed_out, "run", ProcessFailure("timeout", "developer"))
+        self.assertEqual(timed_out.data["events"][-1]["code"], "timeout")
+
+        signed_out = make_flow("PLANNING")
+        task_stops.record_failure(signed_out, "run", SignInRequired("codex"))
+        self.assertEqual(signed_out.data["events"][-1]["code"], "authentication")
+
+        paused = make_flow("IMPLEMENTATION")
+        task_stops.request_stop(paused, "pause")
+        self.assertEqual(paused.data["events"][-1]["code"], "owner")
+
+        interrupted = make_flow("IMPLEMENTATION")
+        task_stops.record_interrupt(interrupted)
+        self.assertEqual(interrupted.data["events"][-1]["code"], "owner")
+
+
+class StopReasonCodeFirstTest(unittest.TestCase):
+    def test_event_code_wins_over_note_text_and_old_notes_still_fall_back(self):
+        self.assertEqual(stop_notes.stop_reason({"code": "configuration_required", "note": "custom"}),
+                         "configuration_required")
+        self.assertEqual(stop_notes.stop_reason({"code": "missing_evidence"}), "missing_evidence")
+        # Legacy state.json fallback without "code"
+        for note, expected in (
+            ("CONFIGURATION_REQUIRED: foo.py needs integration evidence", "configuration_required"),
+            ("MISSING_EVIDENCE: GREEN did not confirm a new test method", "missing_evidence"),
+            ("GREEN did not run and pass every test that failed in RED. Missing: test_a", "missing_evidence"),
+            ("ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable", "environment_failure"),
+            ("A required Java runtime is unavailable", "environment_failure"),
+            ("Build environment or dependency resolution is blocked; inspect local evidence", "environment_failure"),
+            ("RED could not run: build environment or dependency resolution is blocked", "environment_failure"),
+            ("Characterisation checks need every configured build runtime", "environment_failure"),
+            ("Deliverable fields or task/input hashes differ", "invalid_model_answer"),
+            ("Invalid agent verdict for this assignment", "invalid_model_answer"),
+            ("Missing agent report", "invalid_model_answer"),
+            ("Agent returned invalid report payload", "invalid_model_answer"),
+            ("Completely unknown private stop", "other"),
+        ):
+            with self.subTest(note=note):
+                self.assertEqual(stop_notes.stop_reason({"note": note}), expected)
+
+
+class ClientStopCodeAndSingleActionTest(unittest.TestCase):
+    def _step(self, stop):
+        cmd = lambda verb, *extra, live=False: " ".join(["./verrun", verb, "F001", *extra])
+        return next_steps.following_step(
+            stop,
+            cmd=cmd,
+            baseline_fn=lambda: {"text": "baseline", "commands": [cmd("approve", "--baseline")]},
+            quota_fn=lambda: {"text": "quota", "commands": [cmd("status")]},
+            raise_fn=lambda hint: {"text": "raise", "commands": [cmd("resume", "--auto", "--max-calls", "N")]},
+            limit_fn=lambda: {"text": "limit", "commands": [cmd("diff")]},
+            retry_fn=lambda s: {"text": "retry", "commands": [cmd("resume", "--retry-agent")]},
+            stage_fn=lambda: {"text": "stage", "commands": [cmd("run")]},
+            planned_fn=lambda: "standard",
+        )
+
+    def test_specific_codes_expose_stable_code_cause_and_single_action(self):
+        cases = (
+            ("configuration_required", "CONFIGURATION_REQUIRED: bad check", "resume"),
+            ("missing_evidence", "MISSING_EVIDENCE: report absent", "resume"),
+            ("environment_failure", "ENVIRONMENT_FAILURE: docker down", "resume"),
+            ("invalid_model_answer", "Missing agent report", "--retry-agent"),
+            ("baseline_failed", "UNITTEST also fails without this task's changes: the approved source does not build here", "resume"),
+            ("outside_scope", "src/x.py is outside the approved scope", "--baseline"),
+            ("review_evidence", "Independent review requires more evidence", "resume"),
+            ("model_unavailable", "codex: model_unavailable", "resume"),
+            ("authentication", "codex: authentication", "resume"),
+            ("permission", "codex: permission", "resume"),
+        )
+        for code, note, expected_fragment in cases:
+            with self.subTest(code=code):
+                stop = stop_decisions.Stop("BLOCKED", "GREEN_VERIFICATION", note, "F001", event_code=code)
+                self.assertEqual(stop_decisions.stop_code(stop), code)
+                step = self._step(stop)
+                self.assertEqual(len(step["commands"]), 1, f"{code} should offer one concrete command")
+                self.assertIn(expected_fragment, step["commands"][0])
+                self.assertTrue(step["text"].strip())
+                self.assertNotEqual(step["text"], "Fix what stopped it, then continue from the saved checkpoint.")
+
+    def test_legacy_note_without_event_code_still_produces_specific_stop_code(self):
+        stop = stop_decisions.Stop("BLOCKED", "GREEN_VERIFICATION", "CONFIGURATION_REQUIRED: missing check", "F001")
+        self.assertEqual(stop_decisions.stop_code(stop), "configuration_required")
+
+
+class ViewsImportDecouplingTest(unittest.TestCase):
+    def test_importing_views_does_not_import_workflow(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c",
+             f"import sys; sys.path.insert(0, {str(SRC)!r}); import verrun.views; "
+             "assert 'verrun.workflow' not in sys.modules, 'verrun.workflow was imported by verrun.views'"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

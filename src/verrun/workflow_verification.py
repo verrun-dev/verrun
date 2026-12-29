@@ -16,6 +16,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
                       red_file, red_file_new, required)
 from .providers import redact
 from .rules import OWNER
+from .task_views.stop_decisions import Stop, continuation_decision
 from .verification import build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -156,7 +157,7 @@ class Verification:
             checks = [check for check in options["checks"] if required(check, self.task)]
             if problem := integration.setup_problem(checks):
                 raise Blocked(f"CONFIGURATION_REQUIRED: {paths[0]} needs integration evidence. "
-                              f"Check .verrun/verrun.toml. {problem}")
+                              f"Check .verrun/verrun.toml. {problem}", code="configuration_required")
 
     def migration_gate(self, edits, *, ask=False):
         base = self.data["baseline"]
@@ -345,7 +346,8 @@ class Verification:
                 results = baseline()
             if self.quality.integration_patterns is not None:
                 require(not any(r.get("environment_failure") for r in results),
-                        "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable")
+                        "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable",
+                        code="environment_failure")
             # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
             # against the original. Only a passing candidate needs the complete baseline inventory.
             require(checkpoints.reusable({"records": results}, "green") and
@@ -437,17 +439,26 @@ class Verification:
         return failure
 
     def can_correct_focused(self, failure):
-        """One ordinary implementation correction, only within an existing automatic budget."""
+        """One ordinary implementation correction across risk levels when covered by the automatic budget."""
         if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
                 and failure["gate"] == targeted_green.GATE and "red_passed" in failure
                 and not failure.get("environment_failure") and self.red_route()
-                and self.data["refinement"].get("risk") == "low" and not self.security_review()
                 and not self.task.get("test_updates") and self.data["corrections"] == 0
                 and self.cfg["verrun"]["max_correction_iterations"] > 0
                 and self.calls_made() + 1 + self.final_reviews() <= self.call_limit):
             return False
         _, extra = self.beyond_approved([self.call("correct", self.implementation_role())])
-        return not extra or bool(self.extra_allowed and self.extra_allowed(len(extra)))
+        if extra and not bool(self.extra_allowed and self.extra_allowed(len(extra))):
+            return False
+        reason = (f"{failure['gate']} reported {failure['failures']} failures and "
+                  f"{failure['errors']} errors in the approved RED selection on the candidate.")
+        decision = continuation_decision(
+            Stop("BLOCKED", resume_stage="GREEN_VERIFICATION", reason=reason, task_id=self.task["id"]),
+            calls_remaining_in_allowance=0 if extra else 1 + self.final_reviews(),
+            preapproved_extra_calls=(1 + self.final_reviews()) if extra else 0,
+            calls_needed=1 + self.final_reviews(),
+        )
+        return decision.action in {"correct_targeted_green_once", "correct_targeted_green_with_preapproved_calls"}
 
     def handle_focused_failure(self, records, failure):
         if self.can_correct_focused(failure):
@@ -463,7 +474,8 @@ class Verification:
             reason = (f"{failure['gate']} reported {failure['failures']} failures and "
                       f"{failure['errors']} errors in the approved RED selection on the candidate.")
         raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
-                      f"after resolving the failure. No model retry was made. Evidence: {evidence}")
+                      f"after resolving the failure. No model retry was made. Evidence: {evidence}",
+                      code="environment_failure" if failure.get("environment_failure") else None)
 
     def _derive_for_green(self, tree, evidence, original, edits, migration, integration):
         """Only validated derived files become part of the candidate and its checkpoint key."""
@@ -565,8 +577,10 @@ class Verification:
         integration = self.integration_coverage(edits, migration=migration)
         checks = [check for check in options["checks"] if required(check, self.task)]
         if integration and green:
-            require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}")
-            require(engine, "MISSING_EVIDENCE: integration requires engine-collected reports")
+            require(not (problem := integration.setup_problem(checks)), f"CONFIGURATION_REQUIRED: {problem}",
+                    code="configuration_required")
+            require(engine, "MISSING_EVIDENCE: integration requires engine-collected reports",
+                    code="missing_evidence")
         if engine:
             self.quality.integration_patterns = set(integration.required.values()) if integration else None
         runtime_identity = self.quality.runtime_identity(self.root) if engine else None
@@ -654,7 +668,8 @@ class Verification:
                                else self.green_with_inventory(candidate, directory, evidence, runtime_identity))
             if characterisation:
                 require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
-                        "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
+                        "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
+                        code="environment_failure")
             # A failed focused precheck stops before the integration build can run.
             if integration and green and not focused_stop:
                 records.append(run_evidence.integration_record(
@@ -756,7 +771,8 @@ class Verification:
             if record not in self.data["gates"]:
                 self.data["gates"].append(record)
             require(record.get("integration_status") != "ENVIRONMENT_FAILURE",
-                    "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
+                    "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
+                    code="environment_failure")
         self.data.pop("tests_first_stale", None)
         self.state.save()
         return None

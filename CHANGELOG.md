@@ -14,6 +14,14 @@
 - Propose uncached Gradle test runs, include custom integration tasks and detect missing module reports.
 - Show the failing test and its recorded assertion before missing integration reports. Delivery still requires the reports.
 
+- Add stable stop codes on `Blocked` events (`configuration_required`, `missing_evidence`, `environment_failure`, `invalid_model_answer`, and existing stop categories) with specific causes and a single concrete next action in `status`, while keeping legacy `state.json` fallback and unknown stops classified as `other`.
+
+- Remove the `views` -> `workflow` import cycle by moving `requires_cross_provider` into `task_views/stop_decisions.py` and importing shared helpers directly.
+
+- Compute and show planned and worst-case model call counts within correction limits at startup (`--auto` uses the worst-case ceiling unless an explicit lower `--max-calls` is given) and display per-provider token usage with cache accounting differences and missing-measurement markers in `status`.
+
+- Route bounded one-shot automatic self-repair in `--auto` through `continuation_decision` for completed invalid planner/reviewer answers, empty writer proposals, recoverable refinement validation errors, unconfirmed new-test discovery in GREEN, and first unambiguous `TARGETED-GREEN` failures across risk levels. Timeouts, process errors, unknown outcomes, environment/setup errors, and missing mandatory integration reports never retry automatically.
+
 ## 0.5.0b1 (beta 1), 2026-12-29
 
 **Upgrading from 0.4.0.** The approval rules and model prompts changed. Run `verrun status ID` for each open task and review its next step. Renew the baseline with `verrun approve ID --baseline` only when prompted, or refine again if requested. After an interrupted model call, only the owner can authorise another call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.

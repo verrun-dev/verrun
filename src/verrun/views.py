@@ -14,7 +14,7 @@ import time
 
 from pathlib import Path
 
-from . import budget_hint, call_budget, chosen, commit, delivery
+from . import budget_hint, call_budget, chosen, commit, delivery, status_views
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
@@ -24,10 +24,11 @@ from . import scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import blocking_findings, candidate_digest, shown_finding
-from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota
+from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota, tokens
 from .timing import read_timing
-from .workflow import (REFUSED_BATCH, TESTS_FIRST, implementation_findings, requires_cross_provider,
-                       test_writer_first)
+from .call_budget import REFUSED_BATCH
+from .finding_routing import implementation_findings, test_writer_first
+from .workflow_verification import TESTS_FIRST
 
 # Keep the same view functions available to the CLI, controller and existing callers.
 from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,
@@ -38,7 +39,7 @@ from .task_views import approvals, next_steps, operator_status, stop_decisions
 from .workflow_steps import model_roles
 from .task_views.next_steps import AUTOMATIC, BY_OWNER, DRIFT, FRESH_ANSWER, LIMIT_STOPS, LIVE, NO_NEW_CORRECTION, is_drift, limit_stop, one_line, pending_approval, stopped_reason
 from .task_views.stop_decisions import (ASKS_ANEW, ASKS_ANEW_END, REPLAYS, WRONG_LINES, WRONG_LINES_END,
-                                        asks_again, quota_returned)
+                                        asks_again, quota_returned, requires_cross_provider)
 from .status_views import (QUOTA_WINDOWS, baseline_text, duration, epoch, list_text, quota_text, rows, status_text,
                            step_commands, stop_block_text, tests_first_text, timing_rows, when)
 
@@ -624,6 +625,7 @@ def status(flow, attention=None, *, settled=False):
                         "allowed_by": data.get("extra_calls_by"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
+        "token_usage": status_views.provider_token_summary(data.get("runs", []), tokens(data.get("runs", []))),
         "quota": latest_quota(data.get("runs", [])),
         "stopped": printable(resolved["stopped"]),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
@@ -921,7 +923,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
     if calls is not None and kind in {"baseline", "new source baseline"}:
-        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto))
+        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto,
+                                               bounds=budget_hint.task_call_bounds(flow)))
     return approvals.render(heading, name, pairs, binding, verbose=verbose, colour=colour)
 
 

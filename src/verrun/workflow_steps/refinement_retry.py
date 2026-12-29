@@ -5,7 +5,8 @@ import json
 import re
 
 from ..call_budget import LimitReached
-from ..intake import MissingTitle
+from ..intake import MissingTitle, OversizedScope
+from ..task_views.stop_decisions import Stop, continuation_decision
 
 
 # The refusal of a refined specification that lacks required sections, as validate_refinement words it.
@@ -20,6 +21,7 @@ class Refusal:
     reason: str
     sections: str = ""
     keep_draft: bool = False
+    general_validation: bool = False
 
     def advice(self, length=None):
         if self.sections:
@@ -31,6 +33,10 @@ class Refusal:
                     + "A title is at most 60 characters on one line, with no final period. "
                     "Write the whole specification again: everything else of it must stay as it is, "
                     "only the title changes.")
+        if self.general_validation:
+            return (f"{self.reason}. Write the whole specification again and fix this validation error. "
+                    "Keep every valid section and path unchanged; if required information is missing, use "
+                    "needs_clarification and ask the owner.")
         return (f"{self.reason}. Write the whole specification again. For ready, list the files the change "
                 "requires in implementation_files. If the scope is unclear, use needs_clarification "
                 "and ask what is missing. Do not invent a file to make the list nonempty.")
@@ -45,6 +51,15 @@ def refusal(error, *, automatic):
         return Refusal(reason, keep_draft=True)
     if reason == EMPTY_IMPLEMENTATION:
         return Refusal(reason)
+    if automatic and not isinstance(error, OversizedScope):
+        code = getattr(error, "code", None)
+        decision = continuation_decision(
+            Stop("BLOCKED", resume_stage="REFINING", reason=reason, event_code=code),
+            calls_remaining_in_allowance=1,
+            calls_needed=1,
+        )
+        if decision.action in {"retry_refinement_once", "retry_invalid_answer_once"}:
+            return Refusal(reason, keep_draft=True, general_validation=True)
     return None
 
 
