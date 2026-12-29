@@ -48,6 +48,7 @@ from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
 from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, review_progress,
                              suggestion_reuse)
+from .workflow_steps.red_feedback import still_lost
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
 from .workflow_plan import PlanRound
@@ -1439,7 +1440,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if stage == "correct" and (said := red_in_green.diagnosis(self.data, self.candidate_hash(), report,
                                                                   self.shown(path))):
             raise Blocked(said, code=red_in_green.CODE)
-        raise Blocked(self.empty_correction_stop(path, stage), code="writer_no_changes")
+        lost = still_lost(self.data.get("red_feedback")) if stage == "tests" else ""
+        raise Blocked(f"{self.empty_correction_stop(path, stage)} {lost}".rstrip(), code="writer_no_changes")
 
     def auto_recheck_due(self):
         """An --auto run tests an empty answer to failed build checks itself, once per task and under the rules of

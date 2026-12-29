@@ -7,6 +7,10 @@ from ..evidence.inventory import logical_name
 from ..quality import identity_text, red_file_new
 
 CASE = re.compile(r"\[\d+\]")  # a report that names one case of a parameterised test by its number and arguments alone
+NO_CHANGES = "The test writer proposed no file changes. Propose changes in the approved tests."
+LOST = "Tests that failed in the accepted RED are missing or no longer fail before the fix: "
+PUT_BACK = (". Put each one back under the same module, suite, class and name, failing on its own assertion before the "
+            "fix, and keep the correction that was asked for.")
 
 
 def feedback(record, task, manifest):
@@ -51,6 +55,17 @@ def lost_tests(accepted, now):
 
 def lost_feedback(lost):
     more = f" and {len(lost) - 10} more" if len(lost) > 10 else ""
-    return (f"Tests that failed in the accepted RED are missing or no longer fail before the fix: "
-            f"{'; '.join(lost[:10])}{more}. Put each one back under the same module, suite, class and name, failing on "
-            "its own assertion before the fix, and keep the correction that was asked for.")
+    return f"{LOST}{'; '.join(lost[:10])}{more}{PUT_BACK}"
+
+
+def still_lost(feedback):
+    """What the owner reads after an answer without changes to that feedback, or nothing when it was about another matter."""
+    names = (feedback or "").partition(LOST)[2].partition(PUT_BACK)[0]
+    return f"{LOST}{names}. GREEN does not run without them." if names else ""
+
+
+def asked_again(feedback):
+    """The feedback after an answer without changes. What the writer was asked to correct is still what is wrong: without
+    it this answer and each later one would be asked for without a reason."""
+    reason = (feedback or "").partition(". ")[2].removeprefix(NO_CHANGES).strip()  # after "Correction 1 of 2"
+    return f"{NO_CHANGES} {reason}".strip()
