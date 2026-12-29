@@ -19,11 +19,29 @@ from ..source_requirements import SourceRequired
 KEPT_STAGES = {"COMPLETED", "PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}
 
 
+def _event_code(error):
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and code:
+        return code
+    if isinstance(error, ProcessFailure) and error.kind:
+        return error.kind
+    if isinstance(error, SignInRequired):
+        return "authentication"
+    return None
+
+
+def _record_event_code(flow, code):
+    if code and flow.data["events"]:
+        flow.data["events"][-1]["code"] = code
+        flow.state.save()
+
+
 def request_stop(flow, command):
     """Pause or cancel as the owner typed it. Stopping approves nothing, so no baseline is checked first."""
     if flow.data["stage"] == "COMPLETED":
         raise Blocked("Task already completed")
     flow.state.move("PAUSED" if command == "pause" else "CANCELLED", "Requested from terminal")
+    _record_event_code(flow, "owner")
 
 
 def record_interrupt(flow):
@@ -32,6 +50,7 @@ def record_interrupt(flow):
     if flow.data["stage"] != "COMPLETED":
         # An approved task stays approved: only the commit or the cleanup after it was interrupted.
         flow.state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
+        _record_event_code(flow, "owner")
 
 
 def stops_task(flow, command, error):
@@ -62,6 +81,7 @@ def record_failure(flow, command, error):
         stage = stop_stage(error)
         if flow.data["stage"] != stage or not flow.data["events"]:
             flow.state.move(stage, str(error))
+            _record_event_code(flow, _event_code(error))
     else:
         print(f"{ui.error_tag()} {error}", file=sys.stderr)
     if isinstance(error, ProcessFailure) and error.kind == "quota":

@@ -161,9 +161,7 @@ def read_agents(root):
     return {"text": data[:AGENTS_LIMIT].decode("utf-8", errors="ignore") if cut else text, "cut": cut}
 
 
-def requires_cross_provider(cfg, pipeline):
-    """A task-wide override assigns every remaining writer and reviewer to the same provider."""
-    return cfg["pipelines"][pipeline].get("independence", "provider") == "provider"
+from .task_views.stop_decisions import requires_cross_provider
 
 
 def require_quota(local, model):
@@ -248,10 +246,11 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
                                  + plain_lines(result.process.stdout))
         raise ProcessFailure(fault, role, result.process)
     require(not result.model or result.model == model["model"],
-            "Provider returned a different model from the requested identifier")
+            "Provider returned a different model from the requested identifier",
+            code="invalid_model_answer")
     require(tree_signature(work) == signature, "Agent wrote to its read-only review snapshot")
     payload = dict(result.data or {})
-    require(isinstance(payload.get("report"), str), "Missing agent report")
+    require(isinstance(payload.get("report"), str), "Missing agent report", code="invalid_model_answer")
     try:
         json.dumps(payload, ensure_ascii=False).encode()
     except UnicodeEncodeError as error:  # half a surrogate pair: JSON can escape it, no file can hold it
@@ -603,7 +602,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     self.state.save()
                     raise Blocked(f"The refiner was asked twice and both specifications were refused. "
                                   f"First: {refused[0]}. Second: {refused[1]}. "
-                                  f"{cli()} resume {self.task['id']} asks the refiner again") from None
+                                  f"{cli()} resume {self.task['id']} asks the refiner again",
+                                  code="refinement_format") from None
                 progress.say(f"[VERRUN] REFINING · specification refused, asked again: {error}")
                 length = draft = None
                 if issue.keep_draft:
@@ -945,10 +945,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 payload[field] = payload[field] is True  # no untrusted text or truthy substitutes
         require(required - optional <= set(payload) <= required
                 and all(payload.get(k) == v for k, v in binding.items()),
-                "Deliverable fields or task/input hashes differ")
+                "Deliverable fields or task/input hashes differ",
+                code="invalid_model_answer")
         verdict = payload.get("verdict")
         require(isinstance(verdict, str) and verdict in stage_verdicts_with_scope(binding["stage"]),
-                "Invalid agent verdict for this assignment")
+                "Invalid agent verdict for this assignment",
+                code="invalid_model_answer")
         if verdict == "SCOPE_REQUIRED":
             return  # a request is verified against the live checkpoint and never replayed as a delivery
         require(not payload.get("scope_request") and not payload.get("test_updates"),
@@ -1053,14 +1055,16 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                          or stage == "correct" and not payload["changes"] and self.auto_recheck_due()
                          or stage == "correct" and not payload["changes"] and bool(self.data.get(PENDING_IMPLEMENTATION))
                          or stage == "tests" and self.updates_may_suffice())
-            require(payload["changes"] or hand_over, self.empty_correction_stop(artifact["path"], stage))
+            require(payload["changes"] or hand_over, self.empty_correction_stop(artifact["path"], stage),
+                    code="writer_no_changes")
             allowed = allowed if payload["changes"] else ()
         validate_result(payload, binding, stage, allowed)
         if stage == "refine":
             try:
                 validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
             except (RefusedTestUpdate, OversizedScope) as error:
-                raise Blocked(f"{error}. A resume replays this saved answer: add --retry-agent to ask again") from None
+                raise Blocked(f"{error}. A resume replays this saved answer: add --retry-agent to ask again",
+                              code="refinement_scope") from None
         if cached:
             # Recorded for the status view only: a saved result that made a model call unnecessary.
             self.data.setdefault("reused", []).append(stage)
@@ -1092,7 +1096,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                       f"The approved files are {', '.join(approved) or 'none'}. No correction or plan revision was "
                       f"started or counted and no model call was made.\n"
                       f"Next: add the files to the scope in the specification and run {cli()} approve {key} "
-                      f"--baseline, or {cli()} cancel {key}.")
+                      f"--baseline, or {cli()} cancel {key}.", code="outside_scope")
 
     def owner_next(self):
         key = self.task["id"]
@@ -1224,7 +1228,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         proof = "Characterisation did not pass" if self.preserve_route() else "RED assertion was not demonstrated"
         if self.task.get("verification") == "green":
             proof = "GREEN test proposal rejected"
-        require(used < budget, f"{proof} after {used} test correction(s). {reason}")
+        require(used < budget, f"{proof} after {used} test correction(s). {reason}", code="red_limit")
         if failed is not None:
             note = self.seen_before("red", self.candidate_hash(), failure_signature(failed),
                                     f"the corrected tests are the same as before and the RED check fails the same way. {reason}")
@@ -1308,7 +1312,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 *build_said,
                 f"  Evidence: {self.shown(record['evidence'])}",
                 "  Fix the build environment, then resume the task as shown under Next: the build checks run "
-                "again before any model is called."])))
+                "again before any model is called."])), code="baseline_failed")
 
     def quality_summary(self):
         """What the final reviewer reads about the checks: the latest GREEN that passed for the exact verified

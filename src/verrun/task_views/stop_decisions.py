@@ -40,6 +40,25 @@ MODEL_STAGES = frozenset(STAGE_CALLS)
 BUILD_STAGES = frozenset({"RED_VERIFICATION", "GREEN_VERIFICATION"})
 
 
+SPECIFIC_STOP_CODES = frozenset({
+    "configuration_required",
+    "missing_evidence",
+    "environment_failure",
+    "baseline_failed",
+    "outside_scope",
+    "review_evidence",
+    "invalid_model_answer",
+    "model_unavailable",
+    "authentication",
+    "permission",
+})
+
+
+def requires_cross_provider(cfg, pipeline):
+    """A task-wide override assigns every remaining writer and reviewer to the same provider."""
+    return cfg["pipelines"][pipeline].get("independence", "provider") == "provider"
+
+
 @dataclass(frozen=True)
 class Stop:
     """What the decisions here may know of a task. Each default reports nothing."""
@@ -59,6 +78,14 @@ class Stop:
     unknown_outcome: bool = False    # an interrupted model call has unknown outcome and is unclarified
     active_run: bool = False         # a live worker/controller owns this task right now
     saved_missing_title: bool = False  # the refused refinement is still available for replay
+    event_code: str | None = None    # stable code persisted on the stopping event, when present
+
+
+def effective_reason_code(stop):
+    """Resolve the stopping event's stable reason code, falling back to note text for older state.json."""
+    if stop.stage not in INTERRUPTED:
+        return None
+    return stop_reason({"code": stop.event_code, "note": stop.reason})
 
 
 def advised_step(stop):
@@ -94,6 +121,10 @@ def after_stop(stop):
         return "limit"
     if replayed_answer(stop):
         return "fresh_answer"
+    if stage == "BLOCKED":
+        reason_code = effective_reason_code(stop)
+        if reason_code in SPECIFIC_STOP_CODES:
+            return reason_code
     return "resume" if stage in {"PAUSED", "CANCELLED"} else "fix_and_resume"
 
 
@@ -111,6 +142,10 @@ def stop_code(stop):
         return "call_limit"
     if stop.approval:
         return "approval"
+    if stop.stage == "BLOCKED":
+        reason_code = effective_reason_code(stop)
+        if reason_code in SPECIFIC_STOP_CODES:
+            return reason_code
     if stop.stage in INTERRUPTED:
         return stop.stage.lower()
     return None

@@ -91,7 +91,8 @@ def write_tests(flow):
             flow.retry_tests(str(error), proposal=result["changes"])
             return
         require(not any(r.get("missing") or r.get("environment_failure") for r in before),
-                "Characterisation checks need every configured build runtime")
+                "Characterisation checks need every configured build runtime",
+                code="environment_failure")
         if not all(r["passed"] for r in before):
             flow.stop_when_the_source_fails(before)
             flow.retry_tests("Characterisation tests must pass on unchanged production code. "
@@ -128,9 +129,11 @@ def verify_red(flow):
     records = flow.quality_run("red")
     require(records, "RED assertion was not demonstrated")
     require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
-            "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence")
+            "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
+            code="environment_failure")
     require(not any(r.get("environment_failure") for r in records),
-            "RED could not run: build environment or dependency resolution is blocked; inspect local evidence")
+            "RED could not run: build environment or dependency resolution is blocked; inspect local evidence",
+            code="environment_failure")
     if not all(r["passed"] for r in records):
         record = next(r for r in records if not r["passed"])
         reason, limit = feedback(record, flow.task, flow.data["baseline"]["manifest"])
@@ -215,12 +218,13 @@ def write_implementation(flow):
         require(any(re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*$", "", name) in report for name in reported_names),
                 f"The implementation writer changed nothing and its report names none of the failing tests "
                 f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
-                "add --retry-agent to ask again.")
+                "add --retry-agent to ask again.", code="writer_no_changes")
         require(not flow.in_updated_tests(failing),
                 f"The implementation writer says that a change of existing test lines approved with the scope is "
                 f"wrong ({names}). Read {flow.shown(result['artifact']['path'])}. Nobody changes those lines but "
                 f"you: correct them in {flow.spec_path.relative_to(flow.root).as_posix()} and run {cli()} approve {flow.task['id']} "
-                f"--baseline, or {cli()} resume {flow.task['id']} --retry-agent to ask the writer again.")
+                f"--baseline, or {cli()} resume {flow.task['id']} --retry-agent to ask the writer again.",
+                code="owner")
         flow.tests_back("The checks failed on these tests, and the implementation writer attributes the failure "
                         f"to the tests.\n\n{correcting}\n\nThe implementation writer's finding:\n{report}",
                         f"Correction {flow.data['corrections'] - flow.review_corrections()}/"
@@ -258,15 +262,21 @@ def verify_green(flow):
     if integration := next((record for record in records
                             if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]
                             and record["integration_status"] != integration_failure.UNIT_FAILURE), None):
+        status_code = {
+            "CONFIGURATION_REQUIRED": "configuration_required",
+            "MISSING_EVIDENCE": "missing_evidence",
+            "ENVIRONMENT_FAILURE": "environment_failure",
+        }.get(integration["integration_status"])
         raise Blocked(f"{integration['integration_status']}: {integration['reason']}. "
-                      f"Evidence: {flow.shown(integration['evidence'])}")
+                      f"Evidence: {flow.shown(integration['evidence'])}", code=status_code)
     require(not any(r.get("missing") and not r["passed"] for r in records),
-            "A required Java runtime is unavailable")
+            "A required Java runtime is unavailable", code="environment_failure")
     if failure := next((r for r in records if not r["passed"] and r.get("targeted_evidence")), None):
         flow.handle_focused_failure(records, failure)
         return
     require(not any(r.get("environment_failure") for r in records),
-            "Build environment or dependency resolution is blocked; inspect local evidence")
+            "Build environment or dependency resolution is blocked; inspect local evidence",
+            code="environment_failure")
     if lacking := next((r for r in records if r["gate"] == "RED-IN-GREEN" and not r["passed"]), None):
         names, name = [printable(item) for item in lacking["absent"]], flow.task["id"]
         more = f" and {len(names) - 10} more" if len(names) > 10 else ""
@@ -275,7 +285,7 @@ def verify_green(flow):
             "Each must pass in a build check under the same module, suite, class and name. No writer was asked "
             "for a correction: the owner decides. If the build left the test out, such as for a missing JDK, "
             f"fix that and run {cli()} resume {name}: the checks run again without a model call. Otherwise "
-            f"{cli()} cancel {name}. Evidence: {flow.shown(lacking['evidence'])}")
+            f"{cli()} cancel {name}. Evidence: {flow.shown(lacking['evidence'])}", code="missing_evidence")
     if records and all(r["passed"] for r in records):
         if flow.preserve_route():
             flow.require_preserved_tests(records, before)
@@ -296,4 +306,5 @@ def verify_green(flow):
             return  # tests_back kept the new tests, and only implementation corrections use --recheck
         if rebuild_failed:
             # The automatic rebuild failed too: stop as an empty correction does, with the same message.
-            raise Blocked(flow.empty_correction_stop(flow.data["auto_recheck"]["artifact"]))
+            raise Blocked(flow.empty_correction_stop(flow.data["auto_recheck"]["artifact"]),
+                          code="writer_no_changes")

@@ -139,7 +139,7 @@ class ReviewRounds:
             for role in stalled:
                 reviews.pop(role)
             raise Blocked("Independent review requires more evidence. Inspect the latest local reports"
-                          + (self.wrong_update_way() or "."))
+                          + (self.wrong_update_way() or "."), code="review_evidence")
         return reviews
 
     def show_findings(self, review):
@@ -321,7 +321,8 @@ class ReviewRounds:
                         return
                 else:
                     require(security["verdict"] == "APPROVED",
-                            "Final security review requires more evidence" + self.wrong_update_way())
+                            "Final security review requires more evidence" + self.wrong_update_way(),
+                            code="review_evidence")
                     self.data["security_final_review"] = security
                     self.state.save()
         result = review("code_reviewer", code_context)
@@ -349,4 +350,4 @@ class ReviewRounds:
             self.correction(self.correction_reason(result), tests=result.get("test_changes"),
                             source="The final review requires changes.", review=True, item=result)
         else:
-            raise Blocked("Final review requires more evidence" + self.wrong_update_way())
+            raise Blocked("Final review requires more evidence" + self.wrong_update_way(), code="review_evidence")

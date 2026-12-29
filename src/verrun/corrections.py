@@ -60,7 +60,8 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     if found is not None and used >= budget:
         flow.data["blocking_review"]["at_limit"] = True
         flow.say_findings(found, NO_CORRECTION)
-    require(used < budget and not flow.progress_tests(), "Correction limit reached; inspect the evidence")
+    require(used < budget and not flow.progress_tests(), "Correction limit reached; inspect the evidence",
+            code="correction_limit")
     left = (implementation_findings(flow.task, blocking_findings(item), guess=flagged, updated=updated)
             if tests and flow.test_route() and item else [])
     if extend:

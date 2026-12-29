@@ -13,7 +13,7 @@ class LimitReached(Unauthorized):
     """The next call would take the task past the --max-calls the owner typed. Nothing started."""
 
     def __init__(self, made, limit):
-        super().__init__(f"Model call limit reached: {made} of {limit} used")
+        super().__init__(f"Model call limit reached: {made} of {limit} used", code="model_call_limit")
         self.made, self.limit = made, limit
 
 
@@ -142,7 +142,8 @@ def require_crashes_clarified(flow):
     if not (confirm and flow.timer.confirm_extra_calls(lambda: confirm(crashes))):
         raise Unauthorized(
             f"An earlier model call was interrupted with unknown outcome: {names}. "
-            "Resume at an interactive terminal to confirm before starting another call."
+            "Resume at an interactive terminal to confirm before starting another call.",
+            code="unknown_outcome",
         )
     recorded = list(flow.data.get("clarified_unfinished") or ())
     for run, _ in crashes:
@@ -284,7 +285,8 @@ def spend(flow, calls, because=None, *, reserve=False, defer_start=False):
             names = ", ".join(f"{call['stage']} by {call['role']} on {call['provider']}/{call['model']}"
                               for call in extra)
             raise Unauthorized(f"Waiting for your yes to {len(extra)} model call{'s' * (len(extra) > 1)} beyond "
-                               f"the {approved} approved with the scope: {names}. Why: {reason}")
+                               f"the {approved} approved with the scope: {names}. Why: {reason}",
+                               code="extra_calls")
         for call in extra:
             planned[call["stage"]] = planned.get(call["stage"], 0) + 1
         allowance["extra"] += len(extra)
