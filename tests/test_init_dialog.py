@@ -813,6 +813,11 @@ class NarrowTest(Repository):
         return [line for line in shown.splitlines()
                 if len(line.rstrip()) > columns and line.strip() not in whole and launcher not in line]
 
+    def commands_of(self, repo):
+        """What Verrun would run in the repository, one command a line, from every proposal for it."""
+        found = initialize.run_proposals(repo, initialize.candidates(repo), initialize.tracked(repo))
+        return [line for item in found for line in item["commands"]]
+
     def draft(self, columns, *answers):
         """The offer of a draft, from its question to the last answer. The draft comes from no model."""
         repo = self.python(f"calc-{columns}-{len(answers)}", readme=None, agents=None)
@@ -853,20 +858,30 @@ class NarrowTest(Repository):
         _, shown, _ = self.init(repo, [("Your choice", "1"), ("What should agents know about this project?", ""),
                                        ("Create these files?", "y"), (SAVE, "y")], columns=50)
         files = {line.strip() for name in self.files(repo) for line in (repo / name).read_text().splitlines()}
-        self.assertEqual(self.wide(shown, 50, files), [])
+        command = f"  Checks        {self.commands_of(repo)[0]}"
+        self.assertIn(command + "\n", shown)
+        self.assertEqual(self.wide(shown, 50, files | {command.strip()}), [])
         self.assertIn("Documents README.md (present) · AGENTS.md (present)", flat(shown))
+
+    def test_a_command_to_copy_stays_on_one_line_however_long_the_path_to_verrun_is(self):
+        found = initialize.discover(self.python())
+        for length in (0, 25, 40, 60, 120):
+            for columns in (50, 80, 120):
+                launcher = f"/{'x' * length}/verrun"
+                with self.subTest(length=length, columns=columns):
+                    _, shown, _ = at_screen(lambda ask: print(initialize.terminal_overview(found, launcher, False)), [],
+                                            columns=columns)
+                    self.assertIn(f"  Details    {launcher} init --verbose", shown)
+                    self.assertTrue(flat(shown).endswith("file lists and examples"), shown)
 
     def test_the_choice_between_builds_and_what_git_does_not_ignore(self):
         repo = self.python()
         (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
-        commands = [line for item in initialize.run_proposals(repo, initialize.candidates(repo), initialize.tracked(repo))
-                    for line in item["commands"]]
         _, shown, _ = self.init(repo, [("Choose a proposal", "2"), (SAVE, "n")], columns=50)
         prompt = "› Choose a proposal (1-2 or name, Enter to skip): 2"  # one column too wide with its typed answer
-        self.assertEqual(self.wide(shown, 50, [*commands, prompt]), [])
+        self.assertEqual(self.wide(shown, 50, [*self.commands_of(repo), prompt]), [])
         self.assertIn("Git does not ignore build/, .pytest_cache/ here. Add them to .gitignore before the first task.",
                       flat(shown))
-
 
     def test_colours_take_no_room_in_a_line(self):
         for answer in ("y", "n"):

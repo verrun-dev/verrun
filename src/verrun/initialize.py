@@ -705,9 +705,9 @@ def terminal_overview(found, launcher, verbose):
     if found["skipped"]:
         lines.append("  " + ui.badge("warn", f"{len(found['skipped'])} files skipped during discovery"))
     if not verbose:
-        details = f"{launcher} init --verbose"
-        lines.append(fitted(f"  Details    {details}  ·  file lists and examples", below)
-                     .replace(details, ui.heading(details)))
+        details, about = f"{launcher} init --verbose", "file lists and examples"
+        beside = len(f"  Details    {details}  ·  {about}") <= ui.width()  # or below: the command stays on one line
+        lines.append("  Details    " + ui.heading(details) + ("  ·  " if beside else "\n" + below) + about)
         return "\n".join(lines)
     for title, names in (("Build files", groups["build"]), ("CI", groups["ci"]), ("Tests", groups["tests"]),
                          ("Source", groups["sources"]), ("Evidence read", found["texts"]), ("Skipped", found["skipped"])):
@@ -1261,8 +1261,9 @@ def offer_starter(root, ask, out, written):
     for name in new:
         safe_path(root, name)  # a refusal comes before anything is shown
     out(fitted(f"\nThese files would be written for {module.STARTER}. Nothing is run, downloaded or committed."))
-    for text in project_start.plan(root.name, files, kept, BUILD_FILES):
-        out(fitted(text, " " * 16))
+    *rows, dependencies = project_start.plan(root.name, files, kept, BUILD_FILES)
+    for text in [*rows, fitted(dependencies, " " * 16)]:  # file names and commands stay on one line each
+        out(text)
     for name, text in new.items():
         out(f"\n----- {name} -----")
         out(text.rstrip("\n"))

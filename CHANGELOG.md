@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Break the sentences of `init` between words where the window is narrower, also in the text you approve a model call on. Files and commands stay as they are.
+- Break the sentences of `init` between words where the window is narrower, also in the text you approve a model call on. Files and commands to copy stay as they are.
 - Keep `.verrun/verrun.toml` as it is when someone creates, changes or deletes it while `init` waits for your answer. Init then stops, says what happened and saves nothing.
 - Leave a build that cannot verify the repository, such as Python tests beside a Maven build, out of the choice `init` gives at a terminal, and name it. If one build is left, `init` proposes it directly.
 - Say at `Continue to setup now?` in `init` what setup does there and what Enter does. Enter goes on to setup when the build checks are saved and a consent is missing, and ends `init` otherwise. A no is no longer shown as a warning: it names the one command that fits, and exit code 1 where that applies.
