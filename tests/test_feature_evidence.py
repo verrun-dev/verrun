@@ -833,6 +833,30 @@ class PriceTest {
         self.extra["second"].append(("demo.TaxCheck", "tax"))
         self.run_green(2)
 
+    def test_invocation_or_display_labels_do_not_hide_an_unreported_sibling_class(self):
+        path = "payments/src/test/kotlin/demo/RateTest.kt"
+        for method in ("@ParameterizedTest @ValueSource(ints=[1]) fun missed(i:Int) {}",
+                       '@Test @DisplayName("refund") fun missed() {}', "@RepeatedTest(2) fun missed() {}"):
+            with self.subTest(method=method):
+                self.files({path: "package demo\nclass RateTest { @Test fun ok() {} }\n"
+                                  "class ReturnPostgresCheck { " + method + " }"})
+                self.extra["second"] = [("demo.RateTest", "ok")]
+                self.reject("RateTest.kt")
+        self.extra["second"].append(("demo.ReturnPostgresCheck", "missed"))
+        self.run_green(2)
+
+    def test_custom_labels_need_class_proof_without_assuming_the_reported_method_name(self):
+        path = "payments/src/test/kotlin/demo/RateTest.kt"
+        self.options["checks"][0]["reports"]["second"] = "payments/build/test-results/test/TEST-*.xml"
+        self.options["red"]["reports"] = "{module}/build/test-results/test/TEST-*.xml"
+        self.files({path: 'package demo\nclass RateTest { @Test fun ok() {} }\n'
+                          'class RefundCheck { @Test @DisplayName("refund") fun missed() {} }\n'
+                          'class Helper { /* @Test */ }'})
+        self.extra["second"] = [("demo.RateTest", "ok()")]
+        self.reject("RateTest.kt")
+        self.extra["second"].append(("demo.RefundCheck", "refund"))
+        self.run_green(2)
+
     def test_custom_gradle_source_set_needs_its_own_module_and_matching_task_report(self):
         path = "orders/src/intTest/java/demo/ReservationFlowIT.java"
         reports = self.options["checks"][0]["reports"]

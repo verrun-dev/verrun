@@ -213,6 +213,19 @@ documentation_directories = []
         self.assertIsNone(verification_coverage.task_coverage(
             self.root, options, manifest, {}, {"production_changed": True}))
 
+    def test_a_custom_unit_task_cannot_substitute_for_integration_proof(self):
+        for task in ("unitTest", "testDebugUnitTest", "smoke"):
+            with self.subTest(task=task):
+                pattern = f"build/test-results/{task}/TEST-*.xml"
+                options = {"checks": [{"name": "CHECK", "reports": {"unit": pattern}}]}
+                found = verification_coverage.Coverage(["Testcontainers dependency"], {"unit": pattern})
+                self.assertTrue(verification_coverage.integration_requirements(found, options))
+                self.assertIn("integration_reports", found.setup_problem(options["checks"]))
+                registered = verification_coverage.Coverage(["Testcontainers dependency"])
+                verification_coverage.integration_requirements(
+                    registered, {**options, "integration_reports": [pattern]})
+                self.assertIsNone(registered.setup_problem(options["checks"]))
+
     def test_gradle_custom_test_task_without_report_is_not_verified(self):
         self.put("build.gradle.kts", 'tasks.register<Test>("intTest")\n')
         self.settings({"unit": GRADLE_UNIT}, {GRADLE_UNIT: REPORT})

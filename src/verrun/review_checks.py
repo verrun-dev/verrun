@@ -343,6 +343,7 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 
 
 def _review(root, engine, ask, as_json, out):
+    from .technologies._jvm_coverage import removes_integration_reports
     from .technologies._jvm_workspace import options_removal_warning, options_warning
 
     path = root / SHARED
@@ -405,8 +406,11 @@ def _review(root, engine, ask, as_json, out):
     verification_coverage.integration_requirements(coverage, {**accepted_quality, **todays["quality"]})
     downgrade = coverage.setup_problem(proposed_checks)
     proposed_reports = {c["name"]: set(c.get("reports", {}).values()) for c in proposed_checks}
-    if any(verification_coverage.INTEGRATION_PATTERN.search(pattern) and pattern not in proposed_reports[c["name"]]
-           for c in accepted_checks if c["name"] in proposed_reports for pattern in c.get("reports", {}).values()):
+    removes_extra = any(verification_coverage.EXTRA_TEST_PATTERN.search(pattern)
+                        and pattern not in proposed_reports[c["name"]]
+                        for c in accepted_checks if c["name"] in proposed_reports
+                        for pattern in c.get("reports", {}).values())
+    if removes_extra or removes_integration_reports(accepted_checks, proposed_checks):
         downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
     if not downgrade and reclassifies_tests(root, accepted, todays):
         downgrade = "Today's proposal could reclassify accepted tests as production code"

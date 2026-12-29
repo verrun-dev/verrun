@@ -271,6 +271,32 @@ def _jvm_reports(options, task, records):
     return reports
 
 
+def _annotated_classes(source):
+    """Count test annotations by top-level class even when report labels obscure method names."""
+    from .technologies._jvm_methods import ANNOTATION, CLASS, NON_CODE, TEST
+
+    code = ANNOTATION.sub(r"\1 ", NON_CODE.sub(" ", source))
+    counts = {}
+    depth = start = 0
+    for brace in re.finditer(r"[{}]", code):
+        if brace[0] == "{":
+            if not depth:
+                header = code[start:brace.start()]
+                names = CLASS.findall(header)
+                start = brace.end()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth:
+                continue
+            body = code[start:brace.start()]
+            start = brace.end()
+            if names and not re.search(r"\babstract\b", header):
+                owner = declared_suite_name(names[-1], code) or names[-1]
+                counts[owner] = len(TEST.findall(body))
+    return counts
+
+
 def _jvm_owners(path, text, before):
     """A source may contain several concrete test classes and unrelated fixtures."""
     from .technologies._jvm_methods import integration_test_owners
@@ -279,7 +305,13 @@ def _jvm_owners(path, text, before):
     if owners:
         return owners
     owner = test_owner(path, text) if is_integration_path(path) else unit_owner(path, text)
-    return (owner,) if owner else ()
+    if not owner:
+        return ()
+    # A matching filename must not let an unreported sibling disappear. Only
+    # the class is inferred here. Method evidence still uses the original source.
+    prior = _annotated_classes(before)
+    changed = sorted(name for name, count in _annotated_classes(text).items() if count > prior.get(name, 0))
+    return changed or (owner,)
 
 
 def _supplementary_red(task):

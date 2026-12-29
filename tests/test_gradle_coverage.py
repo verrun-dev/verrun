@@ -103,6 +103,16 @@ tasks.register('functionalTest', Test) { }
                 if "functionalTest" in build:
                     self.assertIn("inventory/build/test-results/functionalTest/TEST-*.xml", task.required.values())
 
+    def test_undecidable_root_task_cannot_disappear_from_the_candidate_check(self):
+        self.put(MODULES)
+        manifest = {name: {"kind": "F"} for name in MODULES}
+        reports = {"inventory": "inventory/" + UNIT, "money": "money/" + UNIT}
+        options = {"checks": [{"name": "GRADLE", "reports": reports}]}
+        edits = {"build.gradle.kts": 'tasks.register<Test>("intTest")'}
+        found = coverage.task_coverage(self.root, options, manifest, edits, {})
+        self.assertIsNotNone(found)
+        self.assertIn("manual report configuration", found.setup_problem(options["checks"]))
+
     def test_no_extra_tasks_for_comments_examples_unit_configuration_or_unrelated_tasks(self):
         script = """
 // task itest(type: Test) {}

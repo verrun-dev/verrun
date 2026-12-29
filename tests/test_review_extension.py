@@ -225,6 +225,8 @@ class ReviewExtensionTest(unittest.TestCase):
         contract, migration = "src/api.yaml", "db/002.sql"
         flow.cfg["contracts"] = {"openapi": {contract: "authoritative_editable"}}
         flow.cfg["quality"]["migrations"] = [{"locations": ["db"]}]
+        # A valid setup allows this test to reach the separate owner-approval rule.
+        flow.cfg["quality"]["integration_reports"] = ["build/tests.xml"]
         detail = flow.data["refinement"]
         detail["test_files"] = ["tests/test_api.py"]
         for files in ([contract], [migration], [contract, "other/002.sql"], [contract, migration]):

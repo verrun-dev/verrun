@@ -61,7 +61,9 @@ def evidence_problem(coverage, checks, configured):
 
 
 INTEGRATION_GATE = "INTEGRATION-EVIDENCE"
-INTEGRATION_PATTERN = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/(?!test/)[a-zA-Z0-9_][a-zA-Z0-9_.-]*)/")
+# Discover arbitrary test tasks, but never infer integration proof from a unit-only variant.
+INTEGRATION_PATTERN = re.compile(r"(?:^|/)(?:failsafe-reports|test-results/(?:integrationTest|intTest))/")
+EXTRA_TEST_PATTERN = re.compile(r"(?:^|/)test-results/(?!test/)[a-zA-Z0-9_][a-zA-Z0-9_.-]*/")
 DOCKER_UNAVAILABLE = re.compile(
     r"could not find a valid Docker environment|previous attempts to find a Docker environment failed|"
     r"cannot connect to the Docker daemon|Docker daemon is not running|Docker is not available|"
@@ -86,7 +88,7 @@ def integration_requirements(found, options, *, migration=False):
         found.problem = found.problem or "Register required integration_reports or configure IT discovery"
     # Do not turn an ordinary unit failure into an integration stop. Only a missing
     # required unit group needs this gate in a build without integration tests.
-    return active or bool(found.required and found.setup_problem(options["checks"]))
+    return active or bool(found.problem or found.required and found.setup_problem(options["checks"]))
 
 
 def first_failure(records):

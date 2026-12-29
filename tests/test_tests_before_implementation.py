@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_verrun
 from test_verrun import PROD_PATH, TEST_PATH, expected_test
-from verrun import prompts, views
+from verrun import class_evidence, prompts, views
+from verrun.evidence.inventory import MethodId
 from verrun.core import Blocked
 from verrun.quality import Quality, required
 from verrun.workflow import TESTS_FIRST
@@ -86,6 +87,11 @@ class Runner(Quality):
             added = ((workspace / TEST_PATH).read_text() == test_verrun.expected_test(task["id"])
                      and "fun redaction(" not in (before / TEST_PATH).read_text())
             records[-1]["baseline_inventory"] = {"new_test_methods": int(added), "reduced": []}
+            if added:
+                # Match the scripted writer with its own class and method, as a real build must.
+                group = "MAVEN-JAVA-21-shop-dsl"
+                item = class_evidence.RequiredClass(TEST_PATH, group, "shop-dsl", "T")
+                class_evidence.record(evidence, [item], {}, {group: {MethodId("shop-dsl", "T", "redaction"): 1}})
         return records
 
 

@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import test_verrun as legacy
 from test_auto_run import AutoRun, NEW
-from verrun import main
+from verrun import class_evidence, main
+from verrun.evidence.inventory import MethodId
 
 EXTRA = legacy.PROD_PATH.replace("P.kt", "Helper.kt")
 CREATE = {"operation": "create_file", "path": EXTRA, "reason": "Share the encoder"}
@@ -146,17 +147,22 @@ class ScopeRequests(AutoRun):
         if mixed:
             entries.append(CREATE)
             self.providers.detail.update(verification="green", red_suite=None)
-            original_green = self.gates.green
+        original_green = self.gates.green
 
-            def green(task, workspace, evidence, before, edited):
-                records = original_green(task, workspace, evidence, before, edited)
-                added = {p for p in task["test_files"] if (workspace / p).is_file()
-                         and "fun redaction(" in (workspace / p).read_text()
-                         and (not (before / p).exists() or "fun redaction(" not in (before / p).read_text())}
+        def green(task, workspace, evidence, before, edited):
+            records = original_green(task, workspace, evidence, before, edited)
+            added = {p for p in task["test_files"] if (workspace / p).is_file()
+                     and "fun redaction(" in (workspace / p).read_text()
+                     and (not (before / p).exists() or "fun redaction(" not in (before / p).read_text())}
+            if mixed:
                 records[-1]["baseline_inventory"] = {"new_test_methods": len(added), "reduced": []}
-                return records
+            group = "MAVEN-JAVA-21-shop-dsl"
+            classes = [class_evidence.RequiredClass(p, group, "shop-dsl", Path(p).stem) for p in added]
+            methods = {MethodId(item.module, item.owner, "redaction"): 1 for item in classes}
+            class_evidence.record(evidence, classes, {}, {group: methods})
+            return records
 
-            self.gates.green = green
+        self.gates.green = green
         original = self.providers.invoke
 
         def invoke(role, model, prompt, cwd, schema):
