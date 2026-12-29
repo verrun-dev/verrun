@@ -5,7 +5,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from verrun.proposal_common import CUT, TOO_LONG
-from verrun.technologies._jvm import nested_sources, validate_graph
+from verrun.technologies._jvm import jvm_sources, nested_sources, validate_graph
 
 
 @dataclass(frozen=True)
@@ -314,6 +314,9 @@ def describe_coverage(names, read, found):
         else:
             projects = maven_layout(names, read)
             reports = maven_reports(projects, names)
+            if not reports and len(projects) > 1:
+                _, _, tested = jvm_sources(names, None, projects[""].modules)
+                reports = {module: module + "/" + SUREFIRE for module in tested}
         found.signals.append("Maven Surefire")
         if any(project.testcontainers for project in projects.values()):
             found.signals.append("Testcontainers dependency")

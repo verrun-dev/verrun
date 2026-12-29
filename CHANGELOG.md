@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require reports for tested Maven modules and integration evidence from each migration module or its consumers when the dependency graph is configured.
 - Verify helpers and setup in transferred JVM tests, accept intact Kotlin private helpers and recognise approved moves between report groups in the same module.
 - Route a confirmed Maven production compilation failure to correction when the unchanged source passes. Delivery still requires fresh integration reports.
 - Require owner confirmation before another model call after a cancelled review with an unknown outcome, including on older tasks.

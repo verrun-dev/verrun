@@ -3,7 +3,7 @@ from .evidence import DEFAULT_FORMAT
 from .evidence.groups import report_key
 from .quality import red_command
 from .targeted_green import accounted_red
-from .verification_coverage import INTEGRATION_PATTERN
+from .verification_coverage import INTEGRATION_PATTERN, explicit_integrations
 
 UNIT_FAILURE = "UNIT_TEST_FAILURE"
 COMPILE_FAILURE = "COMPILATION_FAILURE"
@@ -48,7 +48,7 @@ def known_unit_failure(task, options, accepted, coverage, checks, records, cases
             or not set(coverage.required.values()).issubset(reports.values())):
         return None
     _, unit = red_command(task, rule)
-    if unit in options.get("integration_reports", ()) or INTEGRATION_PATTERN.search(unit):
+    if unit in explicit_integrations(options) or INTEGRATION_PATTERN.search(unit):
         return None
     details = record.get("failure_details", ())
     types = rule.get("failure_types")

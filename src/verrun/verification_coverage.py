@@ -72,16 +72,37 @@ DOCKER_UNAVAILABLE = re.compile(
     r"(?:Cannot run program |command not found:? )[\"']?docker|docker: (?:command )?not found", re.I)
 
 
+def explicit_integrations(options):
+    return set(options.get("integration_reports", ())).union(
+        report for row in options.get("module_layout", ()) for report in row.get("integration_reports", ()))
+
+
+def integration_groups(options, required):
+    return explicit_integrations(options) | {report for report in required if INTEGRATION_PATTERN.search(report)}
+
+
+def migration_problem(options, required, paths):
+    """Each migration needs a report from its own module or one of its consumers."""
+    from .kernel.config_primitives import module_consumers, module_for
+
+    tested = {module_for(options, report) for report in integration_groups(options, required)}
+    for module in sorted({module_for(options, name) for name in paths}):
+        if module and tested.isdisjoint(module_consumers(options, {module})):
+            return f"Configure integration_reports for {module} or a module that depends on it"
+    return None
+
+
 def integration_requirements(found, options, *, migration=False):
     from .technologies._jvm_coverage import INTEGRATION_SIGNALS
 
-    reports = options.get("integration_reports", [])
-    found.required.update({pattern: pattern for pattern in reports})
-    declared = {pattern for check in options["checks"] for pattern in check.get("reports", {}).values()
-                if INTEGRATION_PATTERN.search(pattern)}
-    for pattern in sorted(declared - set(found.required.values())):
+    declared = (pattern for check in options["checks"] for pattern in check.get("reports", {}).values())
+    reports = integration_groups(options, declared)
+    for pattern in sorted(reports - set(found.required.values())):
         found.required[pattern] = pattern
     signals = INTEGRATION_SIGNALS | {"Testcontainers dependency"}
+    units = {report for row in options.get("module_layout", ()) for report in row.get("unit_reports", ())}
+    if conflict := units & reports:
+        found.problem = found.problem or "A unit group cannot also verify integration: " + ", ".join(sorted(conflict))
     has_integration = bool(reports) or any(INTEGRATION_PATTERN.search(pattern) for pattern in found.required.values())
     active = migration or bool(options.get("migrations")) or has_integration or bool(signals.intersection(found.signals))
     if active and not has_integration:
@@ -110,7 +131,7 @@ def task_coverage(root, options, manifest, edits, task, *, migration=False):
     from .technologies._jvm_coverage import integration_input
 
     names = {name for name, entry in manifest.items() if entry["kind"] != "M"}
-    reports = options.get("integration_reports", [])
+    reports = explicit_integrations(options)
     relevant = migration or any(integration_input(name) for name in edits)
     if not (relevant or task.get("production_changed") or reports and edits):
         return None
@@ -122,7 +143,16 @@ def task_coverage(root, options, manifest, edits, task, *, migration=False):
     found = Coverage(sorted(set(approved.signals) | set(proposed.signals)),
                      {pattern: pattern for pattern in sorted(required)}, approved.problem or proposed.problem,
                      sorted(set(approved.skip_override) | set(proposed.skip_override)))
-    return found if integration_requirements(found, options, migration=migration) else None
+    if not integration_requirements(found, options, migration=migration):
+        return None
+    if migration and not found.problem:
+        from .kernel.config_primitives import complete_layout
+        if complete_layout(options):
+            from .migrations import registered_scope
+            paths = registered_scope(root, options, manifest, planned=task.get("implementation_files") or (),
+                                     edits=edits or None)
+            found.problem = migration_problem(options, found.required.values(), paths)
+    return found
 
 
 def task_evidence(coverage, checks, records, evidence):
