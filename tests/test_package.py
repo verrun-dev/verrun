@@ -83,6 +83,58 @@ class PackageTest(unittest.TestCase):
                        for path in repo.rglob("*") if ".git" not in path.relative_to(repo).parts)
         self.assertEqual(after, before, "nothing was written, moved or reinterpreted")
 
+    def test_init_after_deletion_ignores_legacy_local_state_and_warns_about_tracked_files(self):
+        repo = self.repository("kotlin-restart")
+        for name, body in {
+            ".gitignore": "/.ai-factory/\n", "README.md": "# Demo", "AGENTS.md": "Demo rules",
+            "pom.xml": "<project/>", "src/test/kotlin/ExampleTest.kt": "class ExampleTest",
+            ".verrun/verrun.toml": "old custom checks", ".verrun/PROJECT.md": "project rules",
+        }.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        subprocess.run(["git", "add", "."], cwd=repo, env=self.env, check=True)
+
+        def index():
+            return subprocess.check_output(["git", "ls-files", "--stage"], cwd=repo, env=self.env)
+
+        before = index()
+        shutil.rmtree(repo / ".verrun")
+        old = repo / ".ai-factory"
+        (old / "local/tasks").mkdir(parents=True)
+        (old / "factory.local.toml").write_text("private marker")
+        (old / "local/tasks/F001").write_text("old task")
+
+        def command(*args):
+            return subprocess.run([str(VERRUN), *args], cwd=repo, capture_output=True, text=True,
+                                  env=self.env, stdin=subprocess.DEVNULL, timeout=60)
+
+        status = command("status")
+        self.assertIn("init", status.stderr)
+        self.assertNotIn("git mv", status.stderr)
+        result = command("init", "--accept-proposal")
+        self.assertNotIn("settings from Factory", result.stderr)
+        flat = " ".join(result.stdout.split())
+        self.assertIn("Git still tracks", flat)
+        self.assertIn("custom checks", flat)
+        self.assertLess(flat.index("Git still tracks"), flat.index("Accepted with"))
+        self.assertIn("MAVEN", (repo / ".verrun/verrun.toml").read_text())
+        self.assertNotIn("private marker", result.stdout + result.stderr + (repo / ".verrun/verrun.local.toml").read_text())
+        self.assertFalse((repo / ".verrun/local/tasks/F001").exists())
+        self.assertFalse((repo / ".verrun/PROJECT.md").exists())
+        self.assertEqual((old / "factory.local.toml").read_text(), "private marker")
+        self.assertEqual((old / "local/tasks/F001").read_text(), "old task")
+        self.assertEqual(before, index())
+
+    def test_dangling_factory_marker_does_not_silently_start_a_fresh_project(self):
+        repo = self.repository("dangling")
+        (repo / ".ai-factory").mkdir()
+        (repo / ".ai-factory/factory.toml").symlink_to("gone")
+        result = subprocess.run([str(VERRUN), "init"], cwd=repo, capture_output=True, text=True, env=self.env,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((repo / ".verrun").exists())
+
     def test_a_moved_repository_is_an_ordinary_verrun_repository(self):
         repo = self.repository("moved")
         (repo / ".verrun").mkdir()

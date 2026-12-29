@@ -1307,7 +1307,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         print(progress.banner(sys.stdout) if ui.enabled() else progress.WORDMARK + "\n\n", end="")
     if args.command == "init":
         require(standing is not None, "init works on a Git repository. Run it from inside one, or run git init first.")
-        require((root / ".verrun").exists() or not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
+        if not (root / initialize.SHARED).is_file():
+            initialize.check_earlier_settings(root)
         if args.review_checks:
             if args.json:
                 return review_checks.run(root, ROOT, as_json=True)
@@ -1326,8 +1327,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         if code is not None:
             return code
         args.command = "setup"
-    if not (root / ".verrun/verrun.toml").is_file():
-        require(not (root / initialize.EARLIER).is_dir(), initialize.earlier_settings(root))
+    if not (root / initialize.SHARED).is_file():
+        initialize.check_earlier_settings(root)
         raise Blocked(f"Verrun is not set up in {root}. Start with: {initialize.command(root, ROOT)} init")
     if initialize.context_only(root):
         if args.command == "setup":

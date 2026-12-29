@@ -1,6 +1,12 @@
 # Moving a repository from Factory to Verrun
 
-Verrun was developed as "AI Software Factory" inside the httpkt repository and renamed once, in 0.1.0. Nothing is read under the old names, and nothing is converted behind your back: in a repository that still has `.ai-factory/`, every Verrun command stops, says so and changes nothing.
+Verrun was developed as "AI Software Factory" inside the httpkt repository and renamed once, in 0.1.0. If Verrun has no shared settings and finds `.ai-factory/factory.toml`, it stops and explains how to migrate. It leaves Factory files untouched.
+
+## Starting fresh
+
+If only local Factory files remain, run `verrun init`. It leaves the old local data in place. Old consents, tasks and approvals stay separate.
+
+Deleting a tracked `.verrun/` directory leaves deletions in Git. A new `init` proposes settings based on the current project. Review `git diff -- .verrun` for custom checks, policies and documents that you want to keep. Git can recover tracked files from the index. It cannot restore ignored task data.
 
 ## What changed
 

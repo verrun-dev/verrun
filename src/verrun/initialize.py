@@ -36,6 +36,29 @@ SHARED = ".verrun/verrun.toml"
 EARLIER = ".ai-factory"  # the folder of Factory, the name this tool had before it was Verrun
 
 
+def check_earlier_settings(root):
+    """Only a shared Factory configuration requires migration. Never open its personal state."""
+    folder = root / EARLIER
+    require(not folder.is_symlink(), f"Cannot check the old settings through a symlink: {EARLIER}")
+    try:
+        (folder / "factory.toml").lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        raise Blocked(f"Cannot check {EARLIER}/factory.toml: {error.strerror}") from error
+    raise Blocked(earlier_settings(root))
+
+
+def warn_on_restart(root, out):
+    """Distinguish a missing tracked setup from a first install, without loading deleted settings."""
+    if (root / SHARED).exists():
+        return
+    if git(root, "ls-files", "--deleted", "-z", "--", SHARED).stdout:
+        out(ui.wrap("Git still tracks the deleted .verrun/verrun.toml. A fresh init proposes new settings. "
+                    "It cannot recover custom checks, role files or project documents. "
+                    "Review git diff -- .verrun before committing."))
+
+
 def earlier_settings(root):
     """What to say in a repository that still has Factory's folder: Verrun reads and changes nothing in it."""
     return (f"{root} has settings from Factory, the earlier name of Verrun, in {EARLIER}/. Verrun does not read "
@@ -1268,6 +1291,7 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     out(terminal_overview(found, command(root, engine), verbose) if ui.terminal() and not ui.in_ci()
         else overview_text(found))
     out("")
+    warn_on_restart(root, out)
     proposed = offer_checks(root, ask, out, accept)
     settings = prepare_settings(root, engine, out)
     if proposed:
