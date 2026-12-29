@@ -101,6 +101,10 @@ def retirement_candidates(flow, entries, used):
     return stale, gone
 
 
+STALE_REASON = f"No use saved in {lessons.LESSONS_PATH} for at least {lessons.STALE_TASK_WINDOW} tasks"
+STALE_NOTE = "These lessons may still have appeared in prompts. Usage counts change only when you save an update."
+
+
 def announce(flow):
     """Completion leaves the repository unchanged. Point the owner at the optional review."""
     data = flow.data
@@ -111,8 +115,7 @@ def announce(flow):
     used = usage(data, pinned)
     stale, gone = retirement_candidates(flow, pinned, used)
     if stale:
-        progress.say(f"[VERRUN] No recorded use in {lessons.STALE_TASK_WINDOW} tasks · "
-                     + ", ".join(item["id"] for item in stale))
+        progress.say(f"[VERRUN] {STALE_REASON} · " + ", ".join(item["id"] for item in stale) + "\n" + STALE_NOTE)
     if gone:
         progress.say("[VERRUN] Names no file among the source files this task began with · "
                      + ", ".join(item["id"] for item in gone))
@@ -133,7 +136,7 @@ def offer_retirement(flow, draft, used, confirm):
         return
     lines = []
     if stale:
-        lines.append(f"No recorded use in {lessons.STALE_TASK_WINDOW} tasks")
+        lines.extend([STALE_REASON, STALE_NOTE])
         lines.extend(f"  {item['id']} · {item['title']} · {item['rule']}" for item in stale)
     missing = [item for item in gone if item not in stale]
     if missing:

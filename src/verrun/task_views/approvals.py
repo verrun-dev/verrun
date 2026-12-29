@@ -5,14 +5,18 @@ source identity, the exported diff and the approved test updates, and declines w
 binding. What is here turns those facts into the labelled rows the owner reads, one function per approval,
 each returning its heading and its rows in order. `render` makes the text from them.
 
-Nothing here checks a binding or decides an approval. The functions take what they show as arguments,
+Nothing here decides an approval. The functions take what they show as arguments,
 `command` and `mention_lines` among them, so this module imports nothing from `views`.
 """
 import json
 
+from .. import lessons
 from ..candidate_views import (candidate_text, changes, gate_lines, latest_gates, note_lines, returned_text, review_lines,
                                source_changes)
+from ..core import Blocked, json_sha
+from ..log_safety import redact_history
 from ..progress import BOLD, BOLD_YELLOW
+from ..providers import redact
 from ..status_views import rows, when
 from ..verification import TESTS_FIRST
 
@@ -35,6 +39,28 @@ def relocation_lines(scope):
         yield f"Move test: {label(move['from'])} -> " + ", ".join(map(label, move["to"]))
 
 
+def lesson_lines(data, binding):
+    """Show the pool bound to this task. Never substitute the checkout's current advice."""
+    pinned = data.get("lesson_context")
+    if not pinned:
+        return []
+    hidden = "Repository lessons unavailable for this approval."
+    if (not isinstance(pinned, list) or len(pinned) > lessons.MAX_ACTIVE_LESSONS
+            or json_sha(pinned) != binding.get("lesson_context_sha256")):
+        return [hidden]
+    lines = ["Repository lessons for this task (untrusted advice). Each role can receive up to five matches."]
+    for item in pinned:
+        try:
+            card = lessons.validate_lesson(item)
+        except (Blocked, ValueError):
+            # Validation errors can themselves quote untrusted input.
+            lines.append(hidden)
+            continue
+        line = f"  [{card['id']}] {', '.join(card['roles'])} · {card['title']} · {card['rule']}"
+        lines.append(line if redact(redact_history(line)) == line else hidden)
+    return lines
+
+
 def automatic_scope(flow, name, binding, calls, existing, *, file_name, mention_lines):
     """The short scope approval of an automatic run that changes existing test lines.
 
@@ -43,7 +69,8 @@ def automatic_scope(flow, name, binding, calls, existing, *, file_name, mention_
     scope = binding["scope"]
     paths = ", ".join(map(file_name, scope["test_files"] + scope["implementation_files"]))
     return "\n".join([f"{name} · {binding['pipeline']} · {binding['risk']} · {scope['verification']}",
-                      f"Scope · {paths}", *relocation_lines(scope), *mention_lines(flow), *existing,
+                      f"Scope · {paths}", *relocation_lines(scope), *mention_lines(flow),
+                      *lesson_lines(flow.data, binding), *existing,
                       f"Approving also says yes to these {len(calls)} model calls within the task limit."])
 
 
@@ -101,6 +128,7 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines):
         subject.append(f"Commit title: {title}")
     subject.append(f"Source: commit {binding['baseline_commit'][:10]} plus the working tree as it is now "
                    f"({len(data['baseline']['manifest'])} files in scope)")
+    subject += lesson_lines(data, binding)
     subject += existing
     if flow.planned():
         after = ["The plan is drafted and reviewed independently.",
