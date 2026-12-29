@@ -491,3 +491,18 @@ class SetupTest(Checkout):
                 self.assertIn("Providers to use", self.setup("codex", "y", "y", "1"))
                 saved = tomllib.loads(self.file.read_text())["verrun"]
                 self.assertEqual((saved.get("lessons", True), saved["subscription_confirmed"]), (choices[-1] == "on", True))
+
+    def test_lessons_alone_keep_provider_selection_even_with_a_custom_project_example(self):
+        example = self.root / onboarding.EXAMPLE_FILE
+        example.write_text(onboarding.GENERIC_STARTER + '\n[display]\nworktree = "on"\n')
+        for choices in (("off",), ("off", "on")):
+            with self.subTest(choices=choices):
+                self.file.unlink(missing_ok=True)
+                for choice in choices:
+                    self.ok("config", "lessons", choice)
+                self.assertIn("Providers to use", self.setup("codex", "y", "y", "1"))
+                saved = tomllib.loads(self.file.read_text())
+                self.assertEqual(saved["verrun"].get("lessons", True), choices[-1] == "on")
+                self.assertTrue(saved["verrun"]["subscription_confirmed"])
+                self.assertNotIn("display", saved)
+                self.assertFalse(onboarding.untouched(self.root, self.file.read_text()))

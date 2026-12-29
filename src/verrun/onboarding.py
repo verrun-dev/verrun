@@ -94,7 +94,10 @@ def untouched(root, text):
         # [init] is the model init was told to remember for drafting documents. It says nothing about which
         # providers the tasks use, so a file with only that added is still the starter.
         own = {name: value for name, value in tomllib.loads(text).items() if name != "init"}
-        return plain(own) == plain(tomllib.loads(starter_text(root)))
+        # Before init has made a local file, config lessons starts from an empty header.
+        # A repository example may add display settings that were never copied here.
+        saved = plain(own)
+        return saved == plain(tomllib.loads(GENERIC_STARTER)) or saved == plain(tomllib.loads(starter_text(root)))
     except tomllib.TOMLDecodeError:
         return False
 

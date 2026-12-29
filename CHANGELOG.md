@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choosing lessons on or off before the first setup keeps provider selection available even when the project supplies a custom settings example.
 - Keep a concurrent change to your permissions when init, setup or config saves personal settings.
 - Explain which task stops a batch, which work can proceed and how to continue. The JSON preview checks required source against the same evidence as the run.
 - Leave repository lessons out of new tasks in one checkout with `verrun config lessons off`. Started tasks and approvals keep their original choice.
@@ -44,7 +45,6 @@
 
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 
-- Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.
 - Include a tracked root OpenAPI or Swagger file in JVM build copies when tests reference it by a literal path.
 - Explain failed or skipped tests in `check` before suggesting that integration reports might be missing.
 
@@ -55,7 +55,6 @@
 
 - Show the delivery choices once more if you type `y` at a blocked startup check. Only `r` requests a new check.
 
-- Explain missing subscription consent immediately and let you go back with `b` before saving incomplete setup.
 
 - Keep nested `.env*` paths out of task copies and delivery checks, even when Git tracks them.
 
