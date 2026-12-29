@@ -250,9 +250,10 @@ class Verification:
         return green_requirements.new_method_scope(self.task, manifest, additions, needs_new_test_method)
 
     def reported_files(self, scope):
+        rules = self.cfg["file_rules"]
         return green_requirements.reported_files(
             scope, self.data["baseline"]["manifest"], self.cfg["quality"].get("red", {}).get("report_identity"),
-            self.cfg["file_rules"].test_name)
+            rules.test_name if rules.test_patterns else rules.writable_test)
 
     def check_feature_tests(self, records, evidence):
         if not all(r["passed"] for r in records):

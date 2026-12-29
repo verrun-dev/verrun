@@ -357,6 +357,27 @@ class AdapterAcceptanceTest(unittest.TestCase):
         self.assertTrue(green[-1]["passed"])
         self.assertEqual(green[-1]["baseline_inventory"]["new_test_methods"], 1)
 
+    def test_directory_adapter_with_exact_paths_proves_both_new_files(self):
+        def configure(text):
+            return text.replace('selector_kind = "file_path"',
+                                'selector_kind = "file_path"\nreport_identity = "classname_path"')
+
+        def check(name, pattern):
+            return run_demo_workflow(
+                self._repo(name), self.installed,
+                test_edits={"tests/pzero.demo": "def test_zero(): assert price(0) == 0\n",
+                            "tests/vat.demo": NEW_TEST},
+                impl_edits={"src/price.demo": NEW_IMPL}, pattern=pattern,
+                owner=lambda path, cwd: path.relative_to(cwd).as_posix(), configure=configure,
+            )
+
+        with self.assertRaisesRegex(Blocked, "tests/vat.demo") as failure:
+            check("omitted", "p*.demo")
+        self.assertEqual(failure.exception.code, "missing_evidence")
+        completed, _, _, made = check("both", "*.demo")
+        self.assertEqual(completed.data["stage"], "COMPLETED")
+        self.assertTrue(made)
+
     def test_real_test_failure_reaches_correction_with_failure_details_and_recovers(self):
         repo = self._repo("correction")
         flow, provider, _, made = run_demo_workflow(
