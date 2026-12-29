@@ -266,11 +266,13 @@ def fresh_attempt(flow, comparison, state_bytes, make_flow, confirm):
     """Fresh human-bound RED/GREEN/inventory and review; never reuse previous approvals or call a writer."""
     baseline, edits = fresh_candidate(flow, comparison)
     number, path = reserve(flow.state.directory)
-    # Start a genuinely empty workflow. Keep only the refinement whose inputs and policy still match.
+    # Start with the matching refinement and its lessons, never with the old approvals or evidence.
     state = State(path, deepcopy(flow.task), flow.pipeline)
     state.data.update(stage="REFINED", refinement=deepcopy(flow.data["refinement"]), attempt=number,
                       attempt_status="RUNNING", approval="NOT_APPROVED", source_state_sha256=sha(state_bytes),
                       intervention="hand_edit")
+    if "lesson_context" in flow.data:  # [] means declined. An older task can have no key at all.
+        state.data["lesson_context"] = deepcopy(flow.data["lesson_context"])
     state.save()
     new = make_flow(state)
     status, reason = "PARKED_HUMAN", "Fresh verification did not pass all gates and review"
