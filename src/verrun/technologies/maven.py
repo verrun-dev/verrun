@@ -2,6 +2,7 @@
 import re
 
 from verrun.proposal_common import starter_documents
+from verrun.technologies._maven_modules import maven_proposal
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
@@ -108,6 +109,10 @@ def starter(project, about):
 
 
 def recognise(root, names, read, project, tracked):
+    return maven_proposal(root, names, read, project, tracked, _ordinary, JVM_RULES, KOTLIN_IN_PROCESS)
+
+
+def _ordinary(root, names, read, project, tracked):
     if "pom.xml" not in names:
         return None
     build = getattr(names, "_read_build", read)

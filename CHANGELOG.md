@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Propose per-module sources, reports and local dependencies for supported multi-module projects. Nested builds still need independent setup checks.
+- Bind cross-module regression tests to their own report groups and run independent checks for affected modules and their consumers first during preserve. Final verification still requires every configured check.
+- Allow individual existing build descriptors in the approved project scope with human approval.
+- Reject writer insertions inside existing annotated Java and Kotlin tests. Use an approved test update to change their bodies.
+
 - Check Testcontainers and required report groups up front in check and init --review-checks. Missing setup can now stop check before a task starts.
 - Check planned migrations before scope approval and suggest conventional versioned Flyway locations at init.
 - Require evidence for new JVM tests even when their file names do not follow discovery conventions.

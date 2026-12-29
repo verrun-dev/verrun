@@ -5,6 +5,7 @@ import re
 from verrun.proposal_common import CUT, TOO_LONG, starter_documents
 from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS,
                                          blanked, gradle_layout, gradle_modules, gradle_reports, without_comments)
+from verrun.technologies._gradle_modules import gradle_proposal
 from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
@@ -78,6 +79,10 @@ def uses_installed_gradle(root, names, read, known):
 
 
 def recognise(root, names, read, project, tracked):
+    return gradle_proposal(root, names, read, project, tracked, _ordinary, JVM_RULES, GRADLE_WRAPPER)
+
+
+def _ordinary(root, names, read, project, tracked):
     """tracked: every file Git tracks or would track, when the caller knows more than the names it may read."""
     settings = [name for name in GRADLE_SETTINGS if name in names]
     builds = [name for name in GRADLE_BUILDS if name in names]
