@@ -49,5 +49,5 @@ create: none
 add_tests: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt
 change_tests: none
 Implementation files (create or modify): shop-dsl/src/main/kotlin/com/example/shop/dsl/Path.kt.
-Changes: create (new file), modify (existing file), add_tests (append only to existing test file), change_tests (controller-applied replacement or approved delete_files transfer source).
+Changes: create (new file), modify (existing file), add_tests (insert lines in existing test file without changing existing lines), change_tests (controller-applied replacement or approved delete_files transfer source).
 If a required file or test-line change falls outside these groups, return SCOPE_REQUIRED with plan_files empty.

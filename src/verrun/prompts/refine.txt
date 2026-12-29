@@ -25,7 +25,7 @@ Name only necessary writes, including both ends of move_block. Include every tes
 
 6. Existing test lines
 Default test_updates to []. Only the controller replaces existing lines for exact, owner-approved changes where changed requirements invalidate assertions. No new tests here. Minimize edits; never weaken a test. Use test_moves for approved transfers.
-Each entry needs path in test_files, before, after (no trailing whitespace), reason (one line, at most 300 characters), phase. At most 5 entries, each text at most 40 lines and 2,000 characters.
+Each entry needs path in test_files, before (exact whole lines together once), after (no trailing whitespace), reason (one line, at most 300 characters), phase. At most 5 entries, each text at most 40 lines and 2,000 characters.
 For RED proof via a failing changed assertion, put ${marker} in its failure message argument and let red_suite be ${red_update_selector} (before_red runs before RED). Use before_green for every other change. Existing line changes require a pipeline with a plan stage: ${planned}.
 
 7. Risk and pipeline
