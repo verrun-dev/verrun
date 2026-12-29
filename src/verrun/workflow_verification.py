@@ -513,12 +513,24 @@ class Verification:
         require(not written, "Focused GREEN command wrote files outside build outputs")
         return failure
 
+    def focused_updates_approved(self, failure):
+        """Only complete failures in existing tests with the owner's exact edits may be disputed."""
+        updates = self.task.get("test_updates") or []
+        if updates != ((self.data.get("refinement") or {}).get("test_updates") or []):
+            return False
+        if not updates:
+            return True
+        failing = self.failed_tests([failure])
+        return (self.data["approvals"].get("baseline", {}).get("actor") == OWNER
+                and self.has_approval("baseline") and not failure["errors"]
+                and len(failing) == failure["failures"] and self.in_updated_tests(failing))
+
     def can_correct_focused(self, failure):
         """One ordinary implementation correction across risk levels when covered by the automatic budget."""
         if not (self.auto and self.call_limit is not None and self.data.get("model_calls")
                 and failure["gate"] == targeted_green.GATE and "red_passed" in failure
                 and not failure.get("environment_failure") and self.red_route()
-                and not self.task.get("test_updates") and self.data["corrections"] == 0
+                and self.data["corrections"] == 0 and self.focused_updates_approved(failure)
                 and self.cfg["verrun"]["max_correction_iterations"] > 0
                 and self.calls_made() + 1 + self.final_reviews() <= self.call_limit):
             return False
@@ -532,7 +544,9 @@ class Verification:
 
     def handle_focused_failure(self, records, failure):
         if self.can_correct_focused(failure):
-            self.correction(self.green_evidence(records), failed=records)
+            # A dispute about a changed expectation goes back to its owner, never the test writer.
+            failing = self.failed_tests([failure]) if self.task.get("test_updates") else None
+            self.correction(self.green_evidence(records), failed=records, failing=failing)
             progress.say(f"[CHECK] {failure['gate']} · {failure['red_passed']}/{len(self.data['red_tests'])} "
                          "original RED tests passed · correcting implementation before full GREEN")
             return

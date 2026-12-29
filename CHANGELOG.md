@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Allow one budgeted implementation correction when a focused check fails only in existing RED tests in files with owner-approved test updates.
 - Redact credentials split across Unicode line and paragraph separators in saved history and JSON logs.
 - Separate read-only refinement context from writable candidates, structure prompt assembly into testable sections, and make large multi-module JVM split advice deterministic with same-package edges and integration-report checks.
 

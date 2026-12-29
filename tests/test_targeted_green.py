@@ -13,6 +13,7 @@ from verrun.build_execution import BuildPermit, LocalExecution, OPERATIONS, setu
 from verrun.core import Blocked, State, load_config, read_manifest
 from verrun.providers import ProcessFailure, ProcessResult
 from verrun.quality import Quality
+from verrun.rules import OWNER
 from verrun.targeted_green import failure, selected_file
 from verrun.workflow import Workflow
 
@@ -46,14 +47,18 @@ class AccountedRedTest(unittest.TestCase):
                 self.assertFalse(accounted_red(accepted, [failed, (second, status)], 1))
 
 
-class TargetedGreenTest(unittest.TestCase):
+class FocusedFixture(unittest.TestCase):
+    existing = "value = 0\n"
+    candidate = "regression = True\n"
+    update = None
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
         for name in (SOURCE, TEST):
             (root / name).parent.mkdir(exist_ok=True)
-            (root / name).write_text("value = 0\n")
+            (root / name).write_text(self.existing if name == TEST else "value = 0\n")
         cfg = load_config(Path(__file__).parent / "fixtures/python-project/.verrun/verrun.toml", include_local=False)
         task = {"id": "F001", "directory": ".verrun/local/tasks/F001"}
         local = root / cfg["verrun"]["local_directory"]
@@ -63,7 +68,9 @@ class TargetedGreenTest(unittest.TestCase):
         state.data.update(baseline=baseline, task_hash="spec", stage="RED_VERIFICATION",
                           refinement=dict(outcome="ready", risk="low", verification="red", red_suite="test_calc",
                                           test_files=[TEST], implementation_files=[SOURCE]),
-                          edits={TEST: "regression = True\n"})
+                          edits={TEST: self.existing if self.update else self.candidate})
+        if self.update:
+            state.data["refinement"]["test_updates"] = [self.update]
         self.permit = BuildPermit(root, task["id"], setup_digest(cfg), "command")
         self.execution = LocalExecution(root / "scratch")
         self.quality = Quality(cfg, root=root, task_id=task["id"], permit=self.permit, execution=self.execution)
@@ -71,6 +78,8 @@ class TargetedGreenTest(unittest.TestCase):
         self.flow.diff_text = Mock(return_value="candidate diff")
         self.flow.data["policy_hash"] = self.flow.policy_hash()
         self.approve()
+        if self.update:
+            self.flow.data["approvals"]["baseline"]["actor"] = OWNER
         state.save()
         self.enterContext(patch("verrun.workflow.identity", return_value=baseline))
         self.enterContext(patch.object(self.execution, "runtime_identity",
@@ -99,7 +108,7 @@ class TargetedGreenTest(unittest.TestCase):
         focused = label == FOCUSED
         if focused:
             self.assertEqual((cwd / SOURCE).read_text(), FIXED)
-            self.assertEqual((cwd / TEST).read_text(), "regression = True\n")
+            self.assertEqual((cwd / TEST).read_text(), self.candidate)
             self.assertEqual(argv[-1], TEST)
             self.assertFalse((cwd / "build/red.xml").exists())
             if self.outcome == "compiler":
@@ -149,6 +158,60 @@ class TargetedGreenTest(unittest.TestCase):
             return result
         self.execution.run.side_effect = run
 
+
+class UpdatedAssertionTest(FocusedFixture):
+    existing = "def test_sum():\n    assert value == 0\n"
+    candidate = 'def test_sum():\n    assert value == 1, "[F001 regression] wrong sum"\n'
+    update = dict(path=TEST, before=existing.splitlines()[1], after=candidate.splitlines()[1],
+                  reason="The required sum changed", phase="before_red")
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.flow.task["test_updates"], [self.update])
+        self.assertEqual(self.flow.data["edits"][TEST], self.candidate)
+        self.automatic_regression()
+
+    def test_owner_approved_existing_red_can_return_to_developer_once(self):
+        self.flow.implement("GREEN_VERIFICATION")
+        data = self.flow.data
+        self.assertEqual((data["stage"], data["corrections"]), ("IMPLEMENTATION", 1))
+        self.assertTrue(self.flow.in_updated_tests(data["test_failures"]))
+        self.assertEqual(data["edits"][TEST], self.candidate)
+        self.assertFalse(data.get("verified_candidate"))
+        data["stage"] = "GREEN_VERIFICATION"
+        with self.assertRaisesRegex(Blocked, FOCUSED):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(data["corrections"], 1)
+
+    def test_automatic_approval_cannot_authorize_retry_of_existing_assertion(self):
+        self.flow.data["approvals"]["baseline"]["actor"] = "automatic"
+        with self.assertRaisesRegex(Blocked, FOCUSED):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 0)
+
+    def test_stale_approval_or_incomplete_failure_list_still_stops(self):
+        record = dict(gate=FOCUSED, red_passed=0, failures=1, errors=0,
+                      failure_details=[dict(suite="test_calc", test="Calc.test_sum")])
+        with patch.dict(self.flow.data["approvals"]["baseline"], binding={}):
+            self.assertFalse(self.flow.can_correct_focused(record))
+        self.assertFalse(self.flow.can_correct_focused(dict(record, failures=2)))
+        self.assertFalse(self.flow.can_correct_focused(dict(record, failures=2,
+                                                            failure_details=record["failure_details"] * 2)))
+        self.assertFalse(self.flow.can_correct_focused(dict(record, errors=1)))
+        new_test = dict(suite="test_calc", test="Calc.test_new")
+        self.assertFalse(self.flow.can_correct_focused(dict(record, failure_details=[new_test])))
+        with patch.dict(self.flow.task, test_updates=[dict(self.update, after="other")]):
+            self.assertFalse(self.flow.can_correct_focused(record))
+
+    def test_unapproved_edit_never_reaches_correction(self):
+        self.flow.data["edits"][TEST] = self.candidate.replace("== 1", "== 2")
+        with self.assertRaisesRegex(Blocked, "approved test file"):
+            self.flow.implement("GREEN_VERIFICATION")
+        self.assertEqual(self.flow.data["corrections"], 0)
+        self.assertFalse(self.calls)
+
+
+class TargetedGreenTest(FocusedFixture):
     def test_auto_routes_only_the_original_assertions_to_one_bounded_correction(self):
         self.automatic_regression()
         self.flow.implement("GREEN_VERIFICATION")
