@@ -678,7 +678,7 @@ When that check fails, Verrun also says what the configured commands lack, found
 
 On an interactive terminal, yellow marks questions, magenta identifies file paths, and bold cyan marks commands to run. Command examples from project files stay plain. Green marks success and red marks failure. Set `NO_COLOR` to keep the labels and layout without colour.
 
-Use `verrun init --verbose` to see the file lists and where command examples came from. Both views show the complete proposed settings before asking to save them. Enter declines that proposal. At the later setup question, Enter starts setup.
+Use `verrun init --verbose` to see the file lists and where command examples came from. Both views show the complete proposed settings before asking to save them. In a terminal, the lines above `Save these build checks?` say what each answer does, and the question names what Enter does. There Enter means not now: the checks are not saved, and the repository gets a reading-only setup. At the later setup question, Enter starts setup.
 
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Say what `y` and Enter do right above the build checks question in `init`, and name what Enter does beside it.
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 
 - Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.

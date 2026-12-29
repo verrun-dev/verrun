@@ -4,6 +4,8 @@ The fake `codex` answers the same commands the adapter sends to the real one: --
 login, debug models --bundled and exec. It never calls a model; it records every command in calls.jsonl next to
 itself, so a test can count model calls and sign-in attempts, and read the prompt that would have been sent.
 """
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -14,12 +16,15 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 VERRUN = ROOT / "verrun"
 # A two-module Maven library as a project that uses Verrun: settings, role instructions and policies.
 PROJECT = Path(__file__).resolve().parent / "fixtures/maven-project"
 sys.path.insert(0, str(ROOT / "src"))  # verrun, as the CLI imports it
+
+from verrun import progress  # noqa: E402
 
 FAKE_CODEX = r'''
 import json, sys, pathlib
@@ -132,6 +137,49 @@ def open_terminal():
     while select.select([master], [], [], 0)[0]:
         os.read(master, 65536)
     return os.dup(master), os.dup(slave)
+
+
+class Screen(StringIO):
+    """Standard output that says it is a terminal, for a command that runs inside the test process."""
+    def isatty(self):
+        return True
+
+
+def at_screen(action, answers, *, columns=100, environment=None):
+    """Call action(ask) with standard output as a terminal of that width, and answer its questions in order.
+
+    answers: (text the question contains, answer) pairs. An exception class is raised at its question, as Ctrl-C
+    or the end of input would be, and a function is called while the question waits and returns the answer.
+    Returns what the action returned, everything shown with each answer in its place, and for each question the
+    text shown since the answer before it."""
+    screen, pending, before, start = Screen(), list(answers), [], 0
+
+    def ask(question):
+        nonlocal start
+        shown = screen.getvalue()
+        before.append(shown[start:])
+        if not pending:
+            raise AssertionError(f"an unexpected question: {question!r}\n{shown}")
+        expected, answer = pending.pop(0)
+        if expected not in " ".join(question.split()):
+            raise AssertionError(f"expected {expected!r}, but init asked {question!r}\n{shown}")
+        screen.write(question)
+        start = len(screen.getvalue())
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            raise answer
+        if callable(answer):
+            answer = answer()
+        screen.write(answer + "\n")
+        start = len(screen.getvalue())
+        return answer
+
+    settings = {key: value for key, value in os.environ.items() if key not in progress.CI_VARIABLES}
+    settings.update(TERM="xterm", COLUMNS=str(columns), LINES="40", NO_COLOR="1", **(environment or {}))
+    with patch.dict(os.environ, settings, clear=True), redirect_stdout(screen):
+        result = action(ask)
+    if pending:
+        raise AssertionError(f"never asked: {pending[0][0]!r}\n{screen.getvalue()}")
+    return result, screen.getvalue(), before
 
 
 INTERRUPT = object()  # as an answer: Ctrl-C at that question instead of a typed line

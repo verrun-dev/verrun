@@ -28,7 +28,7 @@ def converse(argv, cwd, environment, answers, timeout=60, interrupt_when=None):
     project they use, the proposal is declined, which leaves the reading-only settings they are written for.
     test_proposal.py covers the proposal."""
     return support.converse(argv, cwd, environment, answers, timeout, interrupt_when,
-                            whenever=[("Write this to .verrun/verrun.toml?", "n")])
+                            whenever=[("Save these build checks?", "n")])
 
 DRAFT_BOTH = [("Draft now or write yourself?", "d"), ("Model: ", "1"),
               ("Remember", "y"), ("Run this model call?", "y")]
@@ -641,13 +641,13 @@ class InitToSetupTest(Repositories):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         code, out = support.converse([str(VERRUN), "init"], repo, {**self.env, "NO_COLOR": "1"}, [
             ("Your choice", "1"), ("What should agents know", ""), ("Create these files?", "yes"),
-            ("Write this to .verrun/verrun.toml?", "yes"), ("Continue to setup now?", "y"),
+            ("Save these build checks?", "yes"), ("Continue to setup now?", "y"),
             ("Providers to use", "y"), ("Providers to use", ""), ("Use your existing subscriptions", "yes"),
             (f"Write {onboarding.LOCAL_FILE}?", "yes"), ("Where should candidate diffs open?", "1"),
             ("check now?", "n")])
         self.assertEqual(code, 0, out)
         self.assertNotIn("\x1b", out)
-        order = ["Verrun init · words", "Create these files?", "Write this to .verrun/verrun.toml?",
+        order = ["Verrun init · words", "Create these files?", "Save these build checks?",
                  "✓ Init complete · .verrun/verrun.toml written", "Continue to setup now?", "Verrun setup · words",
                  "Did you mean all signed-in providers", "✓ Setup complete", "check now?"]
         positions = [out.replace("\n  ", " ").index(item) for item in order]

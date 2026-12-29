@@ -56,14 +56,15 @@ def single_line(value):
     return text if text.isprintable() else "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
-def prompt_text(text, *, default=None):
-    """Show only an actual default. The owner still answers through the original input reader."""
+def prompt_text(text, *, default=None, enter=None):
+    """Show only an actual default, as what Enter does where the question has words for it (enter), otherwise as
+    Yes or No. The owner still answers through the original input reader."""
     if not terminal() or in_ci():
         return text
     label = style(text, progress.BOLD_YELLOW)
-    if default is None:
+    if default is None and enter is None:
         return label
-    hint = "(Enter = " + ("Yes" if default else "No") + ")"
+    hint = "(Enter = " + (enter or ("Yes" if default else "No")) + ")"
     gap = "\n  " if len(text.split("\n")[-1]) + len(hint) + 7 > width() else "  "
     return label + gap + heading(hint) + "  >"
 
@@ -242,8 +243,9 @@ def next_steps(lines):
     return "\n".join(result)
 
 
-def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_back=False):
-    """Only an explicit yes or an offered yes default can grant permission. Back, when offered, returns None."""
+def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_back=False, enter=None):
+    """Only an explicit yes or an offered yes default can grant permission. Back, when offered, returns None.
+    enter: what Enter does here in a few words. It names the default and never changes it."""
     if ask is None:
         return False
     options = "Y/n" if default else "y/N"
@@ -251,7 +253,7 @@ def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_bac
         options += "/b"
     prompt = wrap(f"? {question.rstrip('?')}? [{options}]:", "  ")
     for attempt in range(attempts + 1):
-        answer = ask(prompt_text(prompt, default=default) + " ").strip().lower()
+        answer = ask(prompt_text(prompt, default=default, enter=enter) + " ").strip().lower()
         if not answer:
             return default
         if answer in {"y", "yes", "n", "no"}:
@@ -259,7 +261,8 @@ def ask_yes_no(ask, question, *, default=False, out=print, attempts=2, allow_bac
         if allow_back and answer in {"b", "back"}:
             return None
         choices = "y, n or b" if allow_back else "y or n"
-        hint = f"Answer {choices} (Enter = {'yes' if default else 'no'})." if attempt < attempts else "No answer accepted."
+        hint = (f"Answer {choices} (Enter = {enter or ('yes' if default else 'no')})." if attempt < attempts
+                else "No answer accepted.")
         out(style(f"  ↳ {hint}", progress.YELLOW))
     return False
 

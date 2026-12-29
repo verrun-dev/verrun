@@ -19,7 +19,7 @@ from verrun.core import VerrunError
 from verrun.proposal import propose
 
 MARK = "[F078 regression]"
-SETTINGS_QUESTION = "Write this to .verrun/verrun.toml?"
+SETTINGS_QUESTION = "Save these build checks?"
 DRAFT_QUESTION = "Draft now or write yourself?"
 AGENTS_QUESTION = "What should agents know about this project?"
 CONFIRM = "Create these files? [y/N]"

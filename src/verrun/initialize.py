@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import init_display, progress, project_start, prompts, proposal_runtime, ui
+from . import init_dialog, init_display, progress, project_start, prompts, proposal_runtime, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_runtime import run_proposal, run_proposals
@@ -424,10 +424,13 @@ def offer_checks(root, ask, out, accept=False):
         out("  Verrun also runs the check for one test class or file.")
     if accept:
         out("Accepted with --accept-proposal.")
-    elif not ui.ask_yes_no(ask, (f"Enable integration tests for full checks and write this to {SHARED}?"
-                                 if enable_integration else f"Write this to {SHARED}?"), out=out):
-        out("Not accepted. The repository gets settings for reading and drafting only.\n")
-        return False
+    else:
+        if ui.terminal():
+            out(init_dialog.checks_rows(SHARED, reading_only=shared.exists()) + "\n")
+        if not ui.ask_yes_no(ask, init_dialog.checks_question(enable_integration), out=out,
+                             enter=init_dialog.NOT_NOW):
+            out(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
+            return False
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
     atomic_write(shared, found["text"].encode(), 0o644)

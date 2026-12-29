@@ -16,7 +16,7 @@ from init_support import VERRUN, calls, python_repository, tools
 from verrun import onboarding, progress
 
 ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-DECLINE = [("Write this to .verrun/verrun.toml?", "n")]  # init's build proposal, where it makes one
+DECLINE = [("Save these build checks?", "n")]  # init's build proposal, where it makes one
 SETUP = [("Model: ", "2"), ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y")]
 
 

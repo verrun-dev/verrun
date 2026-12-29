@@ -81,10 +81,10 @@ class InteractiveStyleTest(unittest.TestCase):
                 self.assertIn("verrun check", evidence)
                 self.assertNotIn("\x1b", evidence)
                 args = [str(VERRUN), "init"] + (["--verbose"] if mode == "verbose" else [])
-                code, raw = converse(args, repo, env, [("Write this to", "y"), ("Continue to setup now?", "n")],
-                                     timeout=20)
+                question = "Save these build checks?"
+                code, raw = converse(args, repo, env, [(question, "y"), ("Continue to setup now?", "n")], timeout=20)
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-                self.assertIn("(Enter = No)", plain)
+                self.assertIn("(Enter = not now)", plain)
                 self.assertIn("(Enter = Yes)", plain)
                 self.assertEqual(plain.count(f"{VERRUN} setup"), 1)
                 self.assertIn(progress.BOLD_CYAN + str(VERRUN) + " setup", raw)
@@ -96,7 +96,7 @@ class InteractiveStyleTest(unittest.TestCase):
                     self.assertIn("verrun check", plain)
                     self.assertIn("src/calc/__init__.py", plain)
                 saved = (repo / initialize.SHARED).read_text()
-                self.assertIn("\n".join("    " + line for line in saved.splitlines()), plain.split("Write this to")[0])
+                self.assertIn("\n".join("    " + line for line in saved.splitlines()), plain.split(question)[0])
                 self.assertNotIn("\x1b", saved)
                 texts.append(saved)
             self.assertEqual(*texts)
