@@ -145,7 +145,8 @@ def verify(evidence, required, edits, *, options, sources):
                if not isinstance(item, PossibleReport) or (item.path, item.module, item.owner) not in found]
     if missing:
         raise MissingTestMethod("MISSING_EVIDENCE: no new test method confirmed for " + ", ".join(missing)
-                                + ". Check class discovery, package, module and the configured report group.")
+                                + ". Check class discovery, package, module and the configured report group.",
+                                code="missing_evidence")
 
     if not sources or options.get("red", {}).get("report_identity", "default") != "default":
         return
@@ -177,5 +178,6 @@ def verify(evidence, required, edits, *, options, sources):
             if match is None:
                 raise MissingTestMethod(
                     f"MISSING_EVIDENCE: GREEN did not confirm the new test method {owner}.{label} "
-                    f"in module {item.module or '<root>'}, report group {item.group} ({item.path}).")
+                    f"in module {item.module or '<root>'}, report group {item.group} ({item.path}).",
+                    code="missing_evidence")
             hashes.remove(match)

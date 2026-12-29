@@ -8,7 +8,7 @@
 - Verify helpers and setup in transferred JVM tests, accept intact Kotlin private helpers and recognise approved moves between report groups in the same module.
 - Route a confirmed Maven or Gradle production compilation failure to correction when the unchanged source passes. Delivery still requires fresh integration reports.
 - Require owner confirmation before another model call after a cancelled review with an unknown outcome, including on older tasks.
-- Show the completed build and its evidence folder when GREEN stops because a baseline test is missing, including after a module transfer.
+- Show the completed build and its evidence folder when GREEN stops because a new or existing test is missing, including after a module transfer.
 - Propose per-module sources, reports and local dependencies for supported multi-module projects.
 - Discover literal nested Maven and Gradle modules and show changes to the dependency graph during setup review.
 - Transfer intact Java and Kotlin tests across modules with explicit human approval of source removals and method destinations, full report comparison and local Git delivery.

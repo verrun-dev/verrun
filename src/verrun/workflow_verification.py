@@ -1,5 +1,6 @@
 """Verification for the task workflow."""
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import tempfile
@@ -309,6 +310,21 @@ class Verification:
             if not item["passed"] and (first := first_failure(item)):
                 progress.say(f"  first failure: {first}")
 
+    @contextmanager
+    def _inventory_check(self, records, evidence, fingerprint):
+        """Keep the actual build result even when its test evidence falls short."""
+        try:
+            yield
+        except Blocked as error:
+            if error.code != "missing_evidence":
+                raise
+            # The command passed but the report comparison did not. Never checkpoint this run.
+            failed = {"gate": "TEST INVENTORY", "passed": False}
+            self._record_checks([*records, failed], evidence, fingerprint())
+            self.state.save()
+            kind = class_evidence.MissingTestMethod if isinstance(error, class_evidence.MissingTestMethod) else Blocked
+            raise kind(f"{error}. Evidence: {self.shown(evidence.name)}", code=error.code) from error
+
     def green_with_inventory(self, candidate, directory, evidence, runtime, *, fingerprint, moves=None):
         """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
         options = self.cfg["quality"]
@@ -366,17 +382,9 @@ class Verification:
             # No candidate tests ran. Never present the original reports as a passed comparison.
             next(r for r in records if not r["passed"])["compile_baseline"] = "baseline-inventory"
             return records
-        try:
+        with self._inventory_check(records, evidence, fingerprint):
             reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
                        else self.quality.compare_baseline_inventory(known))
-        except Blocked as error:
-            if error.code != "missing_evidence":
-                raise
-            # The command passed but the report comparison did not. Never checkpoint this run.
-            failed = {"gate": "TEST INVENTORY", "passed": False}
-            self._record_checks([*records, failed], evidence, fingerprint())
-            self.state.save()
-            raise Blocked(f"{error}. Evidence: {self.shown(evidence.name)}", code=error.code) from error
         records[-1]["baseline_inventory"] = {
             "evidence": "baseline-inventory",
             "reduced": reduced,
@@ -393,8 +401,9 @@ class Verification:
             if scope := self.new_method_scope():
                 each = self.reported_files(scope)
                 inventory = records[-1]["baseline_inventory"]
-                inventory["new_test_methods"] = new_test_methods(
-                    scope, known, self.quality.inventories, classes=classes, each=each)
+                with self._inventory_check(records, evidence, fingerprint):
+                    inventory["new_test_methods"] = new_test_methods(
+                        scope, known, self.quality.inventories, classes=classes, each=each)
                 if each:
                     inventory["reported_test_files"] = each
         if classes:
@@ -725,7 +734,8 @@ class Verification:
                     integration, checks, records, evidence, task=self.task, options=options,
                     accepted=accepted, cases=self.quality.cases))
             if green or characterisation:
-                self.check_feature_tests(records, evidence)
+                with self._inventory_check(records, evidence, fingerprint):
+                    self.check_feature_tests(records, evidence)
             if stage in {TESTS_FIRST_STAGE, "red"}:
                 tree.verify()
             if run_decisions.needs_negative_red(stage, accepted, records, engine=engine):

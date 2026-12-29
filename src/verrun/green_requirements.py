@@ -52,7 +52,7 @@ def require_method_count(records, *, each=()):
     count = inventory.get("new_test_methods")
     require(type(count) is int and count > 0,
             "MISSING_EVIDENCE: GREEN did not confirm a new test method for the proposed tests. "
-            "Check test discovery, file names and required test reports before retrying.")
+            "Check test discovery, file names and required test reports before retrying.", code="missing_evidence")
 
 
 def require_mapped_jvm_tests(options, task, manifest, edits, additions, classes):

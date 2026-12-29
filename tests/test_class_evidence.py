@@ -40,8 +40,14 @@ class ClassEvidenceTest(unittest.TestCase):
         return [dict(gate="UNITTEST", passed=True, exit_code=0, reports={"tests": counts}, **counts)]
 
     def test_second_class_must_run_even_when_a_new_method_was_reported(self):
-        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*RateChecks.py"):
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*RateChecks.py") as failed:
             self.fixture.run_green(1)
+        self.assertEqual(failed.exception.code, "missing_evidence")
+        build, inventory = self.flow.data["gates"][-2:]
+        self.assertTrue(build["passed"])
+        self.assertEqual(inventory["gate"], "TEST INVENTORY")
+        self.assertFalse(inventory["passed"])
+        self.assertIn(inventory["evidence"], str(failed.exception))
         self.assertFalse(self.flow.data.get("quality_checkpoints"))
         self.assertNotIn("verified_candidate", self.flow.data)
 
@@ -58,8 +64,9 @@ class ClassEvidenceTest(unittest.TestCase):
         record = self.fixture.run_green(1)
         self.assertEqual(record["baseline_inventory"]["new_test_methods"], 1)
         self.owners = []
-        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method"):
+        with self.assertRaisesRegex(Blocked, "MISSING_EVIDENCE.*new test method") as failed:
             self.fixture.run_green(2)
+        self.assertEqual(failed.exception.code, "missing_evidence")
 
     def test_helper_needs_no_test_and_nested_class_counts_but_replay_needs_proof(self):
         self.owners.append("RateChecks$Nested")
