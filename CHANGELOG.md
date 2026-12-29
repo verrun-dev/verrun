@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Return a missing new test file promised in the plan to the test writer within the correction limit. Recheck the plan at verification, import and approval.
+- Offer only lessons from the final code review of the approved candidate after a correction.
+- Tell the developer to cover untested acceptance criteria and preserve public contracts. Corrections now explain how to edit newly created files in the current candidate.
 - Keep `.verrun/verrun.toml` as it is when someone creates, changes or deletes it while `init` waits for your answer. Init then stops, says what happened and saves nothing.
 - Leave a build that cannot verify the repository, such as Python tests beside a Maven build, out of the choice `init` gives at a terminal, and name it. If one build is left, `init` proposes it directly.
 - Say at `Continue to setup now?` in `init` what setup does there and what Enter does. Enter goes on to setup when the build checks are saved and a consent is missing, and ends `init` otherwise. A no is no longer shown as a warning: it names the one command that fits, and exit code 1 where that applies.

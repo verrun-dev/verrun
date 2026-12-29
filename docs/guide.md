@@ -259,7 +259,7 @@ Lessons about the files of the task come first. For the refiner, which has no ap
 
 Verrun then looks for nearby lessons. For production and test files it considers other source files in the same directory. This keeps advice about `src/db/` out of a task confined to `src/api/`. For other paths it considers the same top folder, nearest first. A lesson whose files are all missing can still match a task that brings one of them back.
 
-After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
+Only the final code review of the approved candidate can propose lessons. If a correction replaces a rejected candidate, its earlier suggestions are discarded. After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
 To review later, run `verrun approve ID --lessons` at a terminal. The review groups proposals and usage updates from that task in one diff. You can include retirement of lessons unused for 30 tasks or lessons whose paths were all absent from the task's starting sources. Verrun checks for files added by the task and excludes lessons used by the task or changed since it began. Confirm the final diff to write the file. Commit it separately to share it with others.
 
