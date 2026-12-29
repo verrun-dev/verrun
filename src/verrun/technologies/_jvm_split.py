@@ -19,7 +19,7 @@ def imports(sources):
     for path, text in sources.items():
         if not text or not path.endswith((".java", ".kt")):
             continue
-        code = NON_CODE.sub(" ", text)
+        code = NON_CODE.sub(" ", text.replace("\r\n", "\n"))
         uses[path] = _IMPORT.findall(code)
         package = _PACKAGE.search(code)
         if not package:

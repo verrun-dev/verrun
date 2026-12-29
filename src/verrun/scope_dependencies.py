@@ -92,13 +92,17 @@ def order(paths, tests, options, limit, units=None, imports=()):
     parts = []
     while sorter.is_active():
         ready = sorter.get_ready()
-        # A separate wave keeps consumers out of the first change. Pack independent peers only.
+        # Keep independent peers together before combining adjacent groups that fit.
         wave = []
         for files in sorted(sorted(units[name][0]) for name in ready):
             if not wave or len(wave[-1]) + len(files) > limit:
                 wave.append([])
             wave[-1].extend(files)
-        parts.extend(wave)
+        for group in wave:
+            if parts and len(parts[-1]) + len(group) <= limit:
+                parts[-1].extend(group)
+            else:
+                parts.append(group)
         sorter.done(*ready)
     return parts
 

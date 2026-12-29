@@ -20,14 +20,14 @@ class DependencyOrderTest(unittest.TestCase):
         files = [f"{m}/src/{kind}/{name}" for m in ("a", "z", "z/core")
                  for kind, name in (("main", "Order.java"), ("test", "OrderTest.kt"))]
         for paths in (files, files[::-1]):
-            parts = split.order(paths, set(files[1::2]), cfg, 14)
+            parts = split.order(paths, set(files[1::2]), cfg, 2)
             self.assertEqual(parts, [files[2:4], files[4:], files[:2]])
 
     def test_module_order_beats_lexical_order_even_with_explicit_units(self):
         cfg = layout({"a": ["z"], "z": []})
         files = ["a/A.java", "z/A.java"]
         units = split.parse("## Dependencies\n- unit api: a/A.java\n- unit core: z/A.java")
-        self.assertEqual(split.order(files, set(), cfg, 14, units), [[files[1]], [files[0]]])
+        self.assertEqual(split.order(files, set(), cfg, 1, units), [[files[1]], [files[0]]])
 
     def test_order_new_units_and_keep_tests_with_their_implementation(self):
         lines = ["- unit api after ports, rules: A.kt, ApiIT.java",
@@ -38,7 +38,7 @@ class DependencyOrderTest(unittest.TestCase):
         for sequence in (lines, lines[::-1]):
             units = split.parse("## Dependencies\n" + "\n".join(sequence) + "\n## Out of scope\nNone")
             self.assertEqual(split.order(files[::-1], {"ZTest.kt", "TestSupport.kt", "MTest.kt", "ApiIT.java"},
-                                         {}, 14, units), expected)
+                                         {}, 3, units), expected)
 
     def test_no_guess_for_missing_module_or_missing_dependency(self):
         files = ["a/A.kt", "z/B.kt"]
@@ -72,7 +72,7 @@ class DependencyOrderTest(unittest.TestCase):
         units = split.parse("## Dependencies\n- unit api: a/Controller.java, b/Amount.kt\n- unit money: z/Amount.kt")
         edges = _jvm_split.imports(sources)
         self.assertEqual(edges, {("a/Controller.java", "z/Amount.kt")})
-        self.assertEqual(split.order(list(sources), set(), {}, 14, units, edges)[0], ["z/Amount.kt"])
+        self.assertEqual(split.order(list(sources), set(), {}, 2, units, edges)[0], ["z/Amount.kt"])
         sources["b/Amount.kt"] = "package billing\nclass Amount"
         with self.assertRaises(_jvm_split.AmbiguousImport):
             _jvm_split.imports(sources)
@@ -81,3 +81,15 @@ class DependencyOrderTest(unittest.TestCase):
         from verrun.technologies import _jvm_split
         self.assertEqual(_jvm_split.imports({"Api.java": "package api;\n// import billing.Amount;\nAmount amount;",
                                              "Amount.kt": "package billing\nclass Amount", "New.kt": None}), set())
+
+    def test_adjacent_dependency_layers_fit_in_two_reviewable_parts(self):
+        modules = ["money", "rules", "invoice", "web"]
+        cfg = layout({name: modules[max(0, i - 1):i] for i, name in enumerate(modules)})
+        files = [f"{module}/src/F{i}.kt" for module in modules for i in range(7)]
+        self.assertEqual(split.order(files[::-1], set(), cfg, 14), [files[:14], files[14:]])
+
+    def test_crlf_and_aliases_keep_the_same_qualified_import_edge(self):
+        from verrun.technologies import _jvm_split
+        sources = {"a.kt": "package api\r\nimport billing.Amount as Price\r\nclass Controller\r\n",
+                   "b.java": "package billing;\r\npublic record Amount(int value) {}\r\n"}
+        self.assertEqual(_jvm_split.imports(sources), {("a.kt", "b.java")})
