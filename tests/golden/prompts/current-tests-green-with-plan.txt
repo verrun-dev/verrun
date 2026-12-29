@@ -40,7 +40,7 @@ Edit only: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt. Return sma
 
 Cover acceptance criteria across approved test files using the approved plan's names and signatures. With existing test tools, exercise the public interface and include a boundary case that could break a required rule. Assert observable behavior unless structure is required. Preserve existing assertions and leave test_updates.phase replacements to the controller. Request missing scope with SCOPE_REQUIRED before proposing edits.
 
-Add independent tests without modifying existing lines. No RED check applies: new tests need not fail or compile beforehand, and need no RED marker. Write the tests the approved plan describes, through the public API. For internal changes exercise existing callers with boundary inputs and explicit expected results. For new APIs name declarations directly, never through reflection or string lookups. Every existing test must still pass. Do not implement production.
+Add independent tests. For existing test files, every after preserves before and only adds lines. This task has no RED check. New tests need not fail or compile beforehand, and need no RED marker. Write the tests the approved plan describes, through the public API. For internal changes exercise existing callers with boundary inputs and explicit expected results. For new APIs name new declarations directly in source, never through reflection, compiler metadata or string lookups. Every existing test must still pass. Do not implement production.
 
 Test locations (baseline data only, no additional edit permissions)
 {"targets":[{"file":"shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt","baseline":"existing","module":"shop-dsl"}]}

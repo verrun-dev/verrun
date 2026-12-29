@@ -142,7 +142,7 @@ class PromptFixture(unittest.TestCase):
                     "Learning candidates": flow.wording("final-review-learning"), **context}
         return context
 
-    def render(self, name):
+    def variant(self, name):
         stage, role, pipeline, detail, plan, allowed, context = VARIANTS[name]
         task = None
         if detail is None and stage != "refine":
@@ -166,7 +166,50 @@ class PromptFixture(unittest.TestCase):
             flow.data["correction_reason"] = context["Correct exactly this"]
         binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
                    "plan_hash": flow.data.get("plan", {}).get("sha256"), "diff_hash": None, "stage": stage}
+        return flow, stage, role, binding, allowed, context
+
+    def render(self, name):
+        flow, stage, role, binding, allowed, context = self.variant(name)
         return flow.compact_prompt(stage, role, binding, allowed, dict(context)).encode()
+
+
+class PromptSegmentsTest(PromptFixture):
+    def test_prompt_breakdown_separates_common_rules_role_task_and_project_evidence(self):
+        detail = refinement()
+        flow = self.flow("standard", detail, plan=True)
+        flow.data.update({
+            PROMPT_CONTEXT: CONTEXT_LEVEL,
+            "agents": flow.read_agents(),
+            "baseline": {"fingerprint": "f" * 64, "manifest": {TEST_FILE: {"kind": "F"}, PROD_FILE: {"kind": "F"}}},
+        })
+        bd = flow.prompt_breakdown("review", "architect", (), flow.review_context("review", "architect"))
+        self.assertEqual(set(bd), {"common_rules", "role_task", "project_evidence"})
+        common = "\n\n".join(bd["common_rules"])
+        role = "\n\n".join(bd["role_task"])
+        evidence = "\n\n".join(bd["project_evidence"])
+        self.assertIn("Return verdict", common)
+        self.assertIn("credential-shaped text", common)
+        self.assertIn("Synthetic instructions for architect", role)
+        self.assertIn("Review only this stage.", role)
+        self.assertIn("Canonical specification:", evidence)
+        self.assertIn("Current plan:", evidence)
+
+    def test_single_categorized_sequence_matches_prompt_bytes_without_duplication(self):
+        (self.root / "AGENTS.md").write_text("Regel æøå — ÆØÅ\n", encoding="utf-8")
+        for name in VARIANTS:
+            with self.subTest(variant=name):
+                flow, stage, role, binding, allowed, ctx = self.variant(name)
+                real_bytes = flow.compact_prompt(stage, role, binding, allowed, dict(ctx)).encode("utf-8")
+                segments = flow.prompt_segments(stage, role, allowed, dict(ctx))
+                self.assertEqual("\n\n".join(text for _, text in segments).encode("utf-8"), real_bytes)
+                bd = flow.prompt_breakdown(stage, role, allowed, dict(ctx))
+                all_parts = [p for parts in bd.values() for p in parts]
+                self.assertEqual(len(all_parts), len(segments))
+                seg_total = sum(len(p.encode("utf-8")) for p in all_parts) + 2 * (len(all_parts) - 1)
+                self.assertEqual(seg_total, len(real_bytes))
+                non_empty = ["\n\n".join(v).encode("utf-8") for v in bd.values() if v]
+                grouped_total = sum(len(b) for b in non_empty) + 2 * (len(non_empty) - 1)
+                self.assertEqual(grouped_total, len(real_bytes))
 
 
 class WriterMapTest(PromptFixture):

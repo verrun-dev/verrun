@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,9 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "tests"))
 
-import test_prompts
 from verrun import (
     discovery as discovery_mod,
     intake,
@@ -159,72 +156,11 @@ locations = ["{loc}"]
     return load_config(root / ".verrun/verrun.toml", include_local=False)
 
 
-class PromptSeparationAndFilterTest(test_prompts.PromptFixture):
-    def test_prompt_breakdown_separates_common_rules_role_task_and_project_evidence(self):
-        detail = test_prompts.refinement()
-        flow = self.flow("standard", detail, plan=True)
-        flow.data.update({
-            workflow_context.PROMPT_CONTEXT: workflow_context.CONTEXT_LEVEL,
-            "agents": flow.read_agents(),
-            "baseline": {"fingerprint": "f" * 64, "manifest": {test_prompts.TEST_FILE: {"kind": "F"}, test_prompts.PROD_FILE: {"kind": "F"}}},
-        })
-        binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
-                   "plan_hash": flow.data["plan"]["sha256"], "diff_hash": None, "stage": "review"}
-        bd = flow.prompt_breakdown("review", "architect", (), flow.review_context("review", "architect"))
-        self.assertEqual(set(bd), {"common_rules", "role_task", "project_evidence"})
-        common = "\n\n".join(bd["common_rules"])
-        role = "\n\n".join(bd["role_task"])
-        evidence = "\n\n".join(bd["project_evidence"])
-        self.assertIn("Return verdict", common)
-        self.assertIn("credential-shaped text", common)
-        self.assertIn("Synthetic instructions for architect", role)
-        self.assertIn("Review only this stage.", role)
-        self.assertIn("Canonical specification:", evidence)
-        self.assertIn("Current plan:", evidence)
-
-    def test_single_categorized_sequence_matches_prompt_bytes_without_duplication(self):
-        (self.root / "AGENTS.md").write_text("Regel æøå — ÆØÅ\n", encoding="utf-8")
-        for name in test_prompts.VARIANTS:
-            stage, role, pipeline, detail, plan, allowed, context = test_prompts.VARIANTS[name]
-            with self.subTest(variant=name):
-                task = None
-                if detail is None and stage != "refine":
-                    task = {"id": "F900", "directory": "tasks/F900", "spec": "SPEC.md",
-                            "test_files": [test_prompts.TEST_FILE], "implementation_files": [test_prompts.PROD_FILE]}
-                flow = self.flow(pipeline, detail, plan, task)
-                ctx = dict(context)
-                if name.startswith(test_prompts.CURRENT):
-                    flow.data.update({
-                        workflow_context.PROMPT_CONTEXT: workflow_context.CONTEXT_LEVEL,
-                        "agents": flow.read_agents(),
-                        "baseline": {"fingerprint": "f" * 64,
-                                     "manifest": {test_prompts.TEST_FILE: {"kind": "F"},
-                                                  test_prompts.PROD_FILE: {"kind": "F"}}},
-                    })
-                    ctx = self.run_context(flow, stage, role, ctx)
-                if name in {"review-progress", "progress-tests", "verify-regressions"}:
-                    flow.cfg["verrun"]["max_correction_iterations"] = 1
-                    history = [{"round": 1, "findings": ["A space must be encoded."]}]
-                    if name != "review-progress":
-                        history.append({"round": 2, "findings": ["Two spaces must both be encoded."],
-                                        "progress_tests": {test_prompts.TEST_FILE: "f" * 64}})
-                        flow.data["correction_reason"] = "Cover repeated spaces."
-                    flow.data.update(correction_history=history, review_corrections=len(history))
-                if name == "tests-correction":
-                    flow.data["correction_reason"] = ctx["Correct exactly this"]
-                binding = {"task_id": "F900", "baseline_commit": "0" * 40, "source_fingerprint": "f" * 64,
-                           "plan_hash": flow.data.get("plan", {}).get("sha256"), "diff_hash": None, "stage": stage}
-                real_bytes = flow.compact_prompt(stage, role, binding, allowed, dict(ctx)).encode("utf-8")
-                segments = flow.prompt_segments(stage, role, allowed, dict(ctx))
-                self.assertEqual("\n\n".join(text for _, text in segments).encode("utf-8"), real_bytes)
-                bd = flow.prompt_breakdown(stage, role, allowed, dict(ctx))
-                all_parts = [p for parts in bd.values() for p in parts]
-                self.assertEqual(len(all_parts), len(segments))
-                seg_total = sum(len(p.encode("utf-8")) for p in all_parts) + 2 * (len(all_parts) - 1)
-                self.assertEqual(seg_total, len(real_bytes))
-                non_empty = ["\n\n".join(v).encode("utf-8") for v in bd.values() if v]
-                grouped_total = sum(len(b) for b in non_empty) + 2 * (len(non_empty) - 1)
-                self.assertEqual(grouped_total, len(real_bytes))
+class DiscoveryFilterTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
 
     def test_kotlin_with_python_helper_separates_read_only_and_excludes_out_of_module_test(self):
         root = self.root / "kt-py"
@@ -620,6 +556,15 @@ class LargeDecompositionMatrixTest(unittest.TestCase):
         opts = {"modules": ["m"], "module_layout": [{"path": "m", "depends_on": []}]}
         with self.assertRaises(scope_dependencies.Unclear):
             scope_dependencies.order(impls + tests, set(tests), opts, scope_advice.PART_SIZE, imports=edges)
+
+    def test_qualified_type_needs_no_space_after_a_kotlin_colon(self):
+        declarations = {"x/Box.kt": "package x\nclass Box", "y/Box.kt": "package y\nclass Box"}
+        for body in ("class A(val b:y.Box)", "class A(val b: y.Box)",
+                     "fun box():y.Box = TODO()", "val b = y.Box.factory()" + ".next()" * 2000):
+            with self.subTest(body=body[:40]):
+                self.assertEqual(_jvm_split.imports({**declarations, "x/A.kt": "package x\n" + body}),
+                                 {("x/A.kt", "y/Box.kt")})
+        self.assertEqual(_jvm_split.imports({**declarations, "x/A.kt": "package x\nval b = this::y.Box"}), set())
 
     def test_qualified_package_reference_does_not_match_same_package_member_as_free_name(self):
         sources = {

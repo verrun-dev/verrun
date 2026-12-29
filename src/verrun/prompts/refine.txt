@@ -29,7 +29,7 @@ Each entry needs path in test_files, before (exact whole lines together once), a
 For RED proof via a failing changed assertion, put ${marker} in its failure message argument and let red_suite be ${red_update_selector} (before_red runs before RED). Use before_green for every other change. Existing line changes require a pipeline with a plan stage: ${planned}.
 
 7. Risk and pipeline
-Recommend one pipeline. Pipelines: ${pipelines}. ${unplanned}Risk security or deep needs a pipeline with a plan stage: ${planned}, which adds an independent security review. Set risk security for authentication, authorization, credentials, secrets, redaction, access control or encryption. Set risk deep for destructive database migrations.
+Recommend one pipeline. Pipelines: ${pipelines}. ${unplanned}Risk security or deep needs a pipeline with a plan stage: ${planned}. The controller then adds an independent security review. Set risk security for authentication, authorization, credentials, secrets, redaction, access control or encryption. Set risk deep for destructive database migrations.
 
 8. Other outcomes
 Leave test_files, implementation_files and test_updates empty, set verification to green and red_suite to null. Keep paths and findings within limits. Explain exceeded limits in Uncertainties and propose ordered, independently verifiable tasks. Never mark partial scope ready.

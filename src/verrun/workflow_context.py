@@ -139,15 +139,6 @@ class PromptContext:
             grouped[category].append(text)
         return grouped
 
-    def common_rules_parts(self, stage, role, allowed=(), context=None):
-        return self.prompt_breakdown(stage, role, allowed, context)["common_rules"]
-
-    def role_task_parts(self, stage, role, allowed=(), context=None):
-        return self.prompt_breakdown(stage, role, allowed, context)["role_task"]
-
-    def project_evidence_parts(self, stage, role, allowed=(), context=None, *, lessons_used=None):
-        return self.prompt_breakdown(stage, role, allowed, context, lessons_used=lessons_used)["project_evidence"]
-
     def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
         prompt = "\n\n".join(text for _, text in self.prompt_segments(

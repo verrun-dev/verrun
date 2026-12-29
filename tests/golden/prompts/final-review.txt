@@ -33,11 +33,11 @@ Current plan:
 2. Fix the encoder.
 
 
-Review only this stage. Return verdict and concise findings; use UNVERIFIED only for missing evidence and BLOCKED only when no revision can help.
+Review only this stage. Return a verdict and concise findings. Use UNVERIFIED only for missing evidence and BLOCKED only when no revision or correction can help. Both stop the task.
 
-Reserve CHANGES_REQUIRED for a concrete defect, violated requirement, security issue or missing required test evidence. Cite evidence and state what fails. Style, naming preferences and extra tests for already-proven behavior are notes. On later rounds verify earlier findings without reopening resolved ones over preferences.
+In every round, reserve CHANGES_REQUIRED for a concrete defect, a violated requirement, a security issue or missing test evidence for required behavior. Always block security defects. For each blocker, cite the evidence and explain what fails or lacks proof. Treat preferences about naming, style, equivalent designs and extra tests for proven behavior as a note. On later rounds, check earlier findings against the current plan or diff and test evidence. Apply the same standard to new findings. Never reopen a finding over a preference.
 
-Return changes as an empty list. If findings have an edits field, list up to 8 plain repo-root paths (no "..") per blocker, omitting files reserved for engine test updates; use null for notes or when no file changes.
+This stage changes no files. Return changes as an empty list. If findings have an edits field, list up to 8 required repo-root paths (no "..") per blocker. Omit files only the controller may update. Use null for notes or when no file needs changes.
 
 Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer and the production changes are kept. Otherwise set it to false. In each blocking finding itself, state the violated rule and a concrete failing case, and a closely related case where relevant.
 

@@ -12,7 +12,7 @@ _PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;?[ \t]*$", re.M)
 _IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$", re.M)
 _WILDCARD = re.compile(r"^[ \t]*import[ \t]+([\w.]+)\.\*[ \t]*;?[ \t]*$", re.M)
 _TOKEN = re.compile(r"[{}]|\b(?:(private)\s+)?(?:(?:open|final|abstract|sealed|data|value|enum|inner|public|internal|protected|static|strictfp)\s+)*(?:class|interface|record|object|typealias)\s+(\w+)")
-_QUALIFIED = re.compile(r"(?<![.\w:])([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)+)")
+_QUALIFIED = re.compile(r"(?<![.\w])(?<!::)([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)+)")
 _MEMBER = re.compile(r"(?:\?\.|\.|::)\s*[A-Za-z_]\w*")
 _IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
 
@@ -47,7 +47,12 @@ def imports(sources):
                 declarations.setdefault(f"{pkg}.{token[2]}", set()).add(path)
 
     by_package = {}
+    qualified_types = {}
     for qualified, owners in declarations.items():
+        node = qualified_types
+        for part in qualified.split("."):
+            node = node.setdefault(part, {})
+        node[None] = owners
         pkg, _, simple = qualified.rpartition(".")
         by_package.setdefault(pkg, {})[simple] = owners
 
@@ -64,13 +69,16 @@ def imports(sources):
         pkg_decls = by_package.get(pkg, {}) if pkg else {}
         wildcards = sorted(set(wildcard_uses[path]))
         for chain in sorted(set(qualified_uses[path])):
-            parts = chain.split(".")
-            for end in range(2, len(parts) + 1):
-                prefix = ".".join(parts[:end])
-                matches = declarations.get(prefix)
-                if not matches:
+            # Stop at the first member outside the package tree. Rebuilding every
+            # prefix of a long method chain would take quadratic time.
+            head = chain.partition(".")[0]
+            node = qualified_types
+            for part in chain.split("."):
+                if part not in node:
+                    break
+                node = node[part]
+                if not (matches := node.get(None)):
                     continue
-                head = parts[0]
                 if (head in shadowed or head in pkg_decls
                         or any(head in by_package.get(wpkg, {}) for wpkg in wildcards)):
                     raise AmbiguousImport("Identify which module provides each imported type")
