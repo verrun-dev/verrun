@@ -360,17 +360,35 @@ class EndingTest(Repository):
         self.assertNotIn("recognises", shown)
         self.assertNotIn("⚠", shown)
 
-    def test_saved_checks_wait_for_setup_only_until_setup_is_done(self):
+    def test_saved_permissions_promise_no_more_than_that_they_are_configured(self):
         repo = self.python()
         _, shown, _ = self.init(repo, [(SAVE, "y")])
-        self.assertIn("Verrun can run complete tasks in this repository once setup has checked your providers",
-                      flat(shown))
+        self.assertIn("Verrun can run complete tasks in this repository once setup has checked your providers and saved "
+                      "your consents, and the repository has a first commit to start from.", flat(shown))
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c",
+                        "commit.gpgsign=false", "commit", "-q", "-m", "First"], check=True)
+        _, shown, _ = self.init(repo, [])
+        self.assertIn("once setup has checked your providers and saved your consents.", flat(shown))
         local = repo / onboarding.LOCAL_FILE
         local.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
         self.assertFalse(initialize.setup_needed(repo, initialize.ENGINE))
         _, shown, _ = self.init(repo, [])
-        self.assertIn("Verrun can run complete tasks in this repository.\n", shown)
-        self.assertNotIn("once setup", shown)
+        self.assertIn("Build checks and permissions are configured.\n", shown, "init has checked no sign-in")
+        self.assertNotIn("can run complete tasks", shown)
+
+    def test_everything_after_the_answer_breaks_between_words_in_a_narrow_window(self):
+        for answer in ("n", "y"):
+            with self.subTest(answer=answer):
+                _, shown, _ = self.init(self.python(f"calc-{answer}"), [(SAVE, answer)], columns=50)
+                end = after_last_answer(shown)
+                wide = [line for line in end.splitlines() if len(line) > 50 and line.strip() != f"{self.verrun} init"]
+                self.assertEqual(wide, [])
+        self.assertIn("✓ Init complete · .verrun/verrun.toml written\n", end)
+
+    def test_the_closing_status_keeps_its_words_and_its_mark_when_it_is_broken(self):
+        _, shown, _ = self.init(self.python(), [(SAVE, "n")], columns=50)
+        self.assertIn("✓ Init complete · reading only, build checks left\n  for later\n", shown)
 
     def test_a_no_to_the_starter_changes_nothing_and_is_no_failure(self):
         repo = self.empty()

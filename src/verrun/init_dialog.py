@@ -37,8 +37,16 @@ CHECKS_LEFT = ("Build checks left for later. Until they are saved, Verrun can on
 
 
 def fitted(text, continuation=""):
-    """Wrapped to the window at a terminal. Redirected output keeps a sentence on one line."""
-    return ui.wrap(text, continuation) if ui.terminal() else text
+    """Broken between words where the window is narrower. Redirected output keeps a sentence on one line."""
+    if not ui.terminal() or max(map(ui.visible_length, text.split("\n"))) <= ui.width():
+        return text
+    return ui.wrap(text, continuation)
+
+
+def status(kind, title, detail):
+    """The status line that ends init. Wrapped before its mark and title are styled."""
+    line = fitted(f"{ui.BADGES[kind][0]} {title} · {detail}", "  ")
+    return ui.badge(kind, title) + line[2 + len(title):]
 
 
 def rows(choices):
@@ -73,9 +81,12 @@ def checks_rows(shared, *, reading_only, unread=0):
     return rows(choices)
 
 
-def can_run(setup_done):
-    return "Verrun can run complete tasks in this repository" + (
-        "." if setup_done else " once setup has checked your providers and saved your consents.")
+def can_run(setup_done, committed):
+    """Saved permissions prove no sign-in, and init checks none: after setup it promises no more than what is saved."""
+    if setup_done:
+        return "Build checks and permissions are configured."
+    return ("Verrun can run complete tasks in this repository once setup has checked your providers and saved your "
+            "consents" + ("." if committed else ", and the repository has a first commit to start from."))
 
 
 def cannot_run(decision):

@@ -300,7 +300,7 @@ def ensure_ignored(root, out):
     if missing:
         text = before + ("" if not before or before.endswith("\n") else "\n") + "\n".join(missing) + "\n"
         atomic_write(path, text.encode(), 0o644)
-        out(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}")
+        out(init_dialog.fitted(f"  {ui.path(IGNORE_FILE)}  · added {'  '.join(missing)}", "    "))
     for name in names:
         require(ignored(root, name), f"Git does not ignore {name} even with {IGNORE_FILE}: another rule or a "
                                      "tracked file keeps it in version control. Nothing personal was written.")
@@ -495,7 +495,8 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     if happened := save_checks(shared, before, found["text"]):
         return changed(happened)
     if ui.terminal():
-        out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.path(SHARED) + "  ·  Review and commit this file.")
+        saved = init_dialog.fitted(f"Saved  {ui.path(SHARED)}  ·  Review and commit this file.", "       ")
+        out(ui.style("Saved", progress.GREEN_BOLD) + saved.removeprefix("Saved"))
     else:
         out(ui.file_status("written", SHARED) + "  · Read it through and commit it.\n")
     return Checks.SAVED
@@ -1271,9 +1272,13 @@ def offer_starter(root, ask, out, written):
     return "written"
 
 
+def committed(root):
+    return git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0
+
+
 def report_commit(root, engine, started, out):
     """After a starter was written into a repository with no commit yet: how to commit it."""
-    if started and git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode:
+    if started and not committed(root):
         if not context_only(root):
             out("\nYou can check this starter now.")
         out("Commit the new files before the first task.")
@@ -1311,12 +1316,13 @@ def summary(root, engine, found, settings, cfg, decision, *, chain=False):
                   else [ui.wrap(f"Write {names} yourself, or run init again for a draft.")])  # the command comes below
     else:
         lines += ["", ui.style("Documentation and personal settings are ready.", progress.GREEN_BOLD)]
-    lines.append(ui.wrap(init_dialog.can_run(setup_done) if full else init_dialog.cannot_run(decision)))
+    lines.append(ui.wrap(init_dialog.can_run(setup_done, committed(root)) if full
+                         else init_dialog.cannot_run(decision)))
     complete = not missing or chain
     detail = ui.fmt_path(SHARED) + (" kept" if settings[SHARED] == "kept" else " written")
     if not full:
         kind, title, waiting, again = init_dialog.ENDINGS[decision]
-        lines += ["", ui.footer(kind, title, waiting), ui.wrap(again), ui.command(f"{cmd} init")]
+        lines += ["", init_dialog.status(kind, title, waiting), ui.wrap(again), ui.command(f"{cmd} init")]
     elif complete:
         lines += ["", ui.footer("ok", "Init complete", detail)]
     else:
