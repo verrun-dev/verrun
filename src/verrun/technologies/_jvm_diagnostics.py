@@ -129,3 +129,64 @@ def matches_test_source(diagnostics, tests, *, envelope, location):
                 return False
         found = True
     return found
+
+
+_GRADLE_TASK = re.compile(r"((?::[\w.-]+)*):compile(Java|Kotlin)")
+_JAVAC = re.compile(r"(/[^:]+\.java):[1-9]\d*: error: .+")
+_KOTLINC = re.compile(r"e: file://(/[^:]+\.kt):[1-9]\d*:[1-9]\d* .+")
+
+
+def gradle_locations(text):
+    """For the correction prompt only. A location alone cannot authorize correction."""
+    return [line for raw in text.splitlines() if len(raw) <= 600 and (line := raw.strip())
+            and (_JAVAC.fullmatch(line) or _KOTLINC.fullmatch(line))]
+
+
+def _javac_errors(lines, paths):
+    """Every reported error must have a location, the source echo and a caret."""
+    if not lines:
+        return False
+    count = 0
+    pending = iter(lines[:-1])
+    for line in pending:
+        if count and line.startswith(("symbol: ", "location: ", "required: ", "found: ", "reason: ")):
+            continue
+        hit = _JAVAC.fullmatch(line)
+        if not hit or hit[1] not in paths or not next(pending, "") or next(pending, "") != "^":
+            return False
+        count += 1
+    return count > 0 and lines[-1] == f"{count} error" + ("s" if count > 1 else "")
+
+
+def gradle_compile_failure(streams, root, changed):
+    """Recognise only complete plain Gradle failures with the conventional module path."""
+    out, err = streams
+    failed = re.findall(r"^> Task (\S+) FAILED[ \t]*$", out, re.M)
+    if len(failed) != 1 or not (task := _GRADLE_TASK.fullmatch(failed[0])):
+        return False
+    if any(line.strip() and not line.startswith((
+            "> Task ", "Welcome to Gradle ", "Here are the highlights", " - ", "For more details see ",
+            "To honour the JVM settings ", "Daemon will be stopped ", "[Incubating] Problems report "))
+            and not re.fullmatch(r"\d+ actionable tasks?: .+", line) for line in out.splitlines()):
+        return False
+    diagnostic, _, failure = err.partition("FAILURE: Build failed with an exception.")
+    reason, _, advice = failure.partition("* Try:")
+    if not re.fullmatch(r"(?:> (?:Run with |Check your code |Get more help )[^\n]+\n)+\s*"
+                        r"BUILD FAILED in [\d.hms ]+", advice.strip()):
+        return False
+    lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
+    details = [line.strip() for line in reason.splitlines() if line.strip()]
+    if (not lines or any(len(line) > 600 for line in lines) or len(details) < 3
+            or details[0] != "* What went wrong:" or not re.fullmatch(
+                rf"Execution failed for task '{re.escape(task[0])}'(?: \(registered by [^()]+\))?\.", details[1])):
+        return False
+    module = task[1].lstrip(":").replace(":", "/")
+    prefix = (module + "/" if module else "") + f"src/main/{task[2].lower()}/"
+    paths = {str(root / name) for name in changed if name.startswith(prefix)}
+    if task[2] == "Java":
+        return (details[2] == "> Compilation failed; see the compiler output below."
+                and details[3:] == lines and _javac_errors(lines, paths))
+    return (details[2:] == [
+        "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
+        "> Compilation error. See log for more details"]
+        and all((hit := _KOTLINC.fullmatch(line)) and hit[1] in paths for line in lines))

@@ -253,6 +253,9 @@ class BuildProfile:
         return bool(summary) and self.syntax_diagnostics(streams) == summary
 
     def production_compile_failure(self, streams, root, changed):
+        if self.summary_kind == "gradle" and changed:
+            from .technologies._jvm_diagnostics import gradle_compile_failure
+            return gradle_compile_failure(streams, root, changed)
         if self.summary_kind != "maven" or not changed:
             return False
         from .technologies._jvm_diagnostics import production_compile_failure
@@ -273,7 +276,8 @@ class BuildProfile:
             return [line for text in streams for line in lines(text) if line.startswith("[ERROR] ")][:limit]
         if self.summary_kind == "gradle":
             block = next((match[1] for text in streams if (match := GRADLE_BLOCK.search(text))), "")
-            return lines(block)[:limit]
+            from .technologies._jvm_diagnostics import gradle_locations
+            return (gradle_locations(streams[1].partition("FAILURE:")[0]) + lines(block))[:limit]
         return (lines(streams[1]) or lines(streams[0]))[-limit:]
 
 

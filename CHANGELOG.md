@@ -5,10 +5,9 @@
 - Verify each new test file when JUnit identifies source paths, including when a successful build is reused.
 - Require reports for tested Maven modules and integration evidence from each migration module or its consumers when the dependency graph is configured.
 - Verify helpers and setup in transferred JVM tests, accept intact Kotlin private helpers and recognise approved moves between report groups in the same module.
-- Route a confirmed Maven production compilation failure to correction when the unchanged source passes. Delivery still requires fresh integration reports.
+- Route a confirmed Maven or Gradle production compilation failure to correction when the unchanged source passes. Delivery still requires fresh integration reports.
 - Require owner confirmation before another model call after a cancelled review with an unknown outcome, including on older tasks.
 - Show the completed build and its evidence folder when GREEN stops because a baseline test is missing, including after a module transfer.
-
 - Propose per-module sources, reports and local dependencies for supported multi-module projects.
 - Discover literal nested Maven and Gradle modules and show changes to the dependency graph during setup review.
 - Transfer intact Java and Kotlin tests across modules with explicit human approval of source removals and method destinations, full report comparison and local Git delivery.
