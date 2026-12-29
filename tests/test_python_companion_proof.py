@@ -38,6 +38,20 @@ class PythonCompanionProofTest(unittest.TestCase):
         self.assertEqual(gates[-1]["evidence"], gates[-2]["evidence"])
         self.assertFalse(self.flow.data.get("quality_checkpoints"))
 
+    def test_retry_after_a_missing_test_reuses_only_the_baseline(self):
+        for attempt in (1, 2):
+            with self.assertRaisesRegex(Blocked, r"other_test\.py") as caught:
+                self.fixture.check()
+            self.assertEqual(caught.exception.code, "missing_evidence")
+            gates = self.flow.data["gates"]
+            self.assertEqual(sum(item["gate"] == "TEST INVENTORY" for item in gates), attempt)
+            self.assertFalse(gates[-1]["passed"])
+            self.assertNotIn("baseline_inventory", gates[-2])
+            self.assertFalse(self.flow.data.get("quality_checkpoints"))
+        reused = self.flow.data.get("reused", [])
+        self.assertEqual(reused.count("check:baseline-inventory"), 1)
+        self.assertNotIn("check:green", reused)
+
     def test_preserve_requires_both_new_modules_and_reuses_only_the_proved_checkpoint(self):
         with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
             self.fixture.check()
