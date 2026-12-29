@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.
+- Include a tracked root OpenAPI or Swagger file in JVM build copies when tests reference it by a literal path.
+- Explain failed or skipped tests in `check` before suggesting that integration reports might be missing.
+
 - Show plan revisions and separate budget starts from saved planning calls in `report --stats`.
 - Retain the completed build and its logs when test class or RED confirmation evidence is missing.
 - Let verified integration regressions use the existing correction budget before a fresh full check.

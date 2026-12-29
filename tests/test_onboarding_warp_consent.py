@@ -226,6 +226,42 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         machine = _synthetic_machine(providers=("codex", "claude", "gemini"), local_present=True)
         return self._run_setup(root, answers, machine=machine, **options)
 
+    def test_back_at_claude_question_corrects_subscription_before_any_save(self):
+        root = _make_repo(self.parent, "back-early")
+        code, said, prompts = self.warp_setup(root, ["", "", "b", "y", "y", "y", "1"],
+                                              local_text=onboarding.starter_text(root))
+        flat = " ".join(said.split())
+        self.assertEqual(code, 0, said)
+        self.assertLess(flat.index("b returns to the subscription question"), flat.index("Allow Verrun"))
+        self.assertEqual(sum("Use your existing subscriptions" in p for p in prompts), 2)
+        self.assertEqual(flat.count("Proposed changes"), 1)
+        saved = load_config(root / ".verrun/verrun.toml")["verrun"]
+        self.assertTrue(saved["subscription_confirmed"] and saved["claude_authorized"])
+
+    def test_saved_partial_setup_explains_the_exact_next_answers(self):
+        root = _make_repo(self.parent, "partial")
+        code, said, _ = self.warp_setup(root, ["", "", "y", "y", "1"],
+                                       local_text=onboarding.starter_text(root))
+        flat = " ".join(said.split())
+        self.assertEqual(code, 1)
+        self.assertIn("Save with cloud calls blocked?", flat)
+        self.assertIn("Claude is already authorized", flat)
+        self.assertIn("press Enter to keep it", flat)
+        saved = load_config(root / ".verrun/verrun.toml")["verrun"]
+        self.assertFalse(saved["subscription_confirmed"])
+        self.assertTrue(saved["claude_authorized"])
+
+    def test_enter_through_setup_explains_which_permissions_are_missing(self):
+        root = _make_repo(self.parent, "enter")
+        starter = onboarding.starter_text(root)
+        code, said, _ = self.warp_setup(root, ["", "", "", "1"], local_text=starter)
+        self.assertEqual(code, 1)
+        flat = " ".join(said.split())
+        self.assertIn("No personal settings are needed for these roles", flat)
+        self.assertIn("Cloud calls still need permission", flat)
+        self.assertIn("Claude also needs a separate yes", flat)
+        self.assertEqual((root / onboarding.LOCAL_FILE).read_text(), starter)
+
     def test_warp_enter_then_claude_yes_can_be_corrected_before_saving(self):
         root = _make_repo(self.parent, "backend")
         starter = onboarding.starter_text(root)

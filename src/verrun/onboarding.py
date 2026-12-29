@@ -171,7 +171,8 @@ def evaluate_setup_outcome(root, current_cfg, final_cfg, *, changed_consents=Non
         save_question = f"Save {target} roles without subscription and Claude permission?"
     elif missing_sub:
         blocked_notice = f"{target} calls through Verrun will stay blocked until you give permission."
-        save_question = f"Save {target} roles without subscription permission?"
+        save_question = ("Save with cloud calls blocked?" if changed.get("claude_authorized")
+                         else f"Save {target} roles without subscription permission?")
     else:
         blocked_notice = "Claude calls through Verrun will stay blocked until you authorize Claude."
         save_question = f"Save {target} roles without Claude permission?"
@@ -682,29 +683,56 @@ def save_local(root, before, text, *, shared_before=None):
     atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
-def consent_changes(cfg, yes, out=print):
-    """The consents to save after asking about each one: only those whose answer changes what is saved.
-
-    Claude is asked about only when a role runs on Claude, or when Claude was authorized before.
-    """
-    claude = any(item["provider"] == "claude" for item in cfg["roles"].values())
-    changes = {}
-    for name, (give, take_back) in CONSENTS.items():
-        current = cfg["verrun"].get(name, False)
-        if name == "subscription_confirmed" and not current and used_providers(cfg) == ["local"]:
-            continue
-        if name == "claude_authorized" and not (claude or current):
-            continue
-        if name == "claude_authorized" and current:
-            out(ui.wrap("Enter keeps your Claude permission. Answer y to revoke it.", indent="  "))
-        if yes(take_back if current else give):
-            changes[name] = not current
-        if name == "subscription_confirmed" and not changes.get(name, current) and used_providers(cfg) != ["local"]:
+def consent_changes(cfg, ask, out=print):
+    """Collect independent permissions. Going back discards only this unsaved round."""
+    settings = cfg["verrun"]
+    providers = used_providers(cfg)
+    cloud = providers != ["local"]
+    claude = "claude" in providers
+    subscription = settings.get("subscription_confirmed", False)
+    authorized = settings.get("claude_authorized", False)
+    while True:
+        changes = {}
+        if cloud or subscription:
+            if cloud and not subscription:
+                out(ui.wrap("All cloud providers need this permission. Enter leaves cloud calls off.", indent="  "))
+            if ui.ask_yes_no(ask, CONSENTS["subscription_confirmed"][subscription], out=out):
+                changes["subscription_confirmed"] = not subscription
+        blocked = cloud and not changes.get("subscription_confirmed", subscription)
+        if blocked:
             warning = "Cloud calls are blocked without subscription permission."
             if claude:
                 warning += " Claude permission alone cannot enable them."
             out(ui.style(ui.wrap("⚠ " + warning, indent="  "), progress.YELLOW))
-    return changes
+        if claude or authorized:
+            if blocked:
+                out(ui.wrap("b returns to the subscription question.", indent="  "))
+            if authorized:
+                out(ui.wrap("Enter keeps your Claude permission. Answer y to revoke it.", indent="  "))
+            answer = ui.ask_yes_no(ask, CONSENTS["claude_authorized"][authorized], out=out, allow_back=blocked)
+            if answer is None:
+                continue
+            if answer:
+                changes["claude_authorized"] = not authorized
+        return changes
+
+
+def consent_guidance(found):
+    """Explain how to finish setup based on what was actually saved."""
+    if set(found["used"]) == {"local"}:
+        return []
+    lines = []
+    if not found["subscription_confirmed"]:
+        lines.append("Run setup again and answer y to the subscription question, or add --subscription-only "
+                     "to each live command.")
+        if "claude" in found["used"]:
+            if found["claude_authorized"]:
+                lines.append("Claude is already authorized. At the revoke question, press Enter to keep it.")
+            else:
+                lines.append("Claude also needs a separate yes. The subscription flag alone cannot authorize it.")
+    elif "claude" in found["used"] and not found["claude_authorized"]:
+        lines.append("Run setup again. Press Enter to keep subscription permission, then answer y to allow Claude.")
+    return lines
 
 
 def with_consents(text, changes):
@@ -882,7 +910,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out("\n" + ui.heading("Consents"))
         out(ui.wrap("Verify in each account that paid overages, purchased credits and extra usage are off. "
                     "Enter always answers no.", indent="  "))
-        return consent_changes(settings, yes, out)
+        return consent_changes(settings, ask, out)
 
     def save_roles(current, proposed, role_text, *, sections=(), reduced=()):
         """Back starts with the selected roles and the original consents. Only save a confirmed preview."""
@@ -894,8 +922,10 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                     return True
             elif text == (existing if starter else "\n".join(LOCAL_HEADER) + "\n") or (
                     starter and tomllib.loads(text) == tomllib.loads(existing)):
-                out(ui.wrap("The shared defaults fit this machine. No personal settings are needed."
+                out(ui.wrap("No personal settings are needed for these roles."
                             + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
+                if missing_consents(proposed["verrun"], used_providers(proposed)):
+                    out(ui.wrap(f"Cloud calls still need permission. You can run {cli()} check without it."))
                 return True
             final_cfg = validated(root, text)
             outcome = evaluate_setup_outcome(root, current, final_cfg, changed_consents=changes)
@@ -1030,8 +1060,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out("\n" + ui.footer("warn", "Setup incomplete"))
         for problem in open_points:
             out(ui.wrap(problem, indent="  "))
-        if not found["subscription_confirmed"] and found["used"] != ["local"]:
-            out(ui.wrap("Run setup again and answer y to the subscription question, or add --subscription-only "
-                        "to each live command.", indent="  "))
+        for line in consent_guidance(found):
+            out(ui.wrap(line, indent="  "))
     out(ui.next_steps(next_steps(found)))
     return 0 if complete else 1
