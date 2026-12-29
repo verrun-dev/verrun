@@ -6,7 +6,8 @@ from verrun.proposal_common import CUT, TOO_LONG, starter_documents
 from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS,
                                          blanked, gradle_layout, gradle_modules, gradle_reports, without_comments)
 from verrun.technologies._gradle_modules import gradle_proposal
-from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources, root_contracts
+from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_contracts import root_contracts
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as liquibase_proposal

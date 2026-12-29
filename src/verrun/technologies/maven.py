@@ -3,7 +3,8 @@ import re
 
 from verrun.proposal_common import starter_documents
 from verrun.technologies._maven_modules import integration_options, maven_proposal
-from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources, root_contracts
+from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm_contracts import root_contracts
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as migration_proposal
