@@ -191,6 +191,17 @@ class StageWordingTest(test_prompts.PromptFixture):
                      "a proof that belongs to another one is not missing"):
             self.assertIn(part, text)
 
+    def test_boundary_probes_follow_the_approved_contract_across_test_routes(self):
+        for name in ("tests-red", "tests-green-with-plan", "tests-green-without-plan-stage", "tests-preserve"):
+            text = self.render(name).decode()
+            self.assertIn("a boundary case that could break a required rule", text)
+            self.assertIn("existing test tools", text)
+        self.assertNotIn("a boundary case", self.render("implement").decode())
+        review = prompts.read("final-review-notes")
+        self.assertIn("one counterexample", review)
+        self.assertIn("method calls alone", review)
+        self.assertIn("within scope", review)
+
     def test_a_rereview_gives_status_in_its_field_and_keeps_the_report_for_its_reader(self):
         text = prompts.read("rereview-earlier")
         self.assertIn("Give its status in previous_findings", text)

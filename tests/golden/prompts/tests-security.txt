@@ -35,7 +35,7 @@ Current plan:
 
 Edit only: shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt. Return small changes as {path,before,after}, with exact unique anchors. At most 24 changes. A new file is one change with empty before and at most 32768 characters. For existing files, before and after together may contain at most 16000 characters per change. No trailing whitespace: git diff --check must pass. In the report, give each changed file one line with its path and the acceptance criteria and finding IDs it serves, such as AC1 or CR-001.
 
-Cover the complete use case across approved test files. Take what to prove from the acceptance criteria, and names and signatures from the approved plan. Assert observable behavior; test internal structure only where the specification requires it. Preserve existing assertions and leave every approved test_updates.phase replacement to the controller. Request missing scope with SCOPE_REQUIRED before proposing any edits.
+Cover the acceptance criteria across approved test files using the approved plan's names and signatures. With existing test tools, exercise the requested public interface and include a boundary case that could break a required rule (such as a combined total or a delimiter in input). Assert observable behavior unless structure is required. Preserve existing assertions. Leave test_updates.phase replacements to the controller. Request missing scope with SCOPE_REQUIRED before proposing edits.
 
 Include adversarial regression cases for the approved security boundary.
 

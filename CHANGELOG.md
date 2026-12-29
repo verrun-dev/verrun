@@ -2,8 +2,8 @@
 
 ## Unreleased
 
+- Ask test writers to probe a required rule at its boundary and reviewers to distinguish method tests from protocol coverage.
 - Keep an approval summary with its original attempt when replacing or reverifying a candidate.
-
 - Give test and implementation writers the most specific configured module, including nested Maven and Gradle projects.
 - Check new Python companion tests after RED and during preserve. Match new Go and C# test files to the reports for their packages and classes.
 - Accept marked failures from multiple approved files when the Go profile runs the entire module and the selected file fails too.
