@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remind test writers to restore missing additions on retry. Plan reviewers keep the full test strategy when resolving earlier findings.
 - Recheck saved GREEN evidence before final approval without running the build again.
 - A Fast task can ask to start again with a reviewed plan when existing tests must change. You approve the switch and the exact replacements together.
 - Show the same source requirement and next step in the terminal and JSON previews of run-all when the first eligible task needs an earlier change.

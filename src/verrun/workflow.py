@@ -1371,7 +1371,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             self.data["edits"] = kept
         for key in ("red_feedback", "dropped_tests", "test_failures", "green_correction"):
             self.data.pop(key, None)
-        self.data["correction_reason"] = reason + (f"\n\nThe rejected test proposal:\n{rejected}" if rejected else "")
+        # "Missing" stays true when a later proposal is refused: the GREEN route keeps those tests in the snapshot.
+        self.data["correction_reason"] = reason + (
+            "\n\nYour earlier additions to existing test files. Send again every one that is missing from the snapshot, "
+            f"corrected where that is needed:\n{rejected}" if rejected else "")
         self.state.move("TEST_IMPLEMENTATION", note)
 
     def recheck_refusal(self):
