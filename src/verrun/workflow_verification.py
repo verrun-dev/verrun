@@ -404,6 +404,9 @@ class Verification:
             # No candidate tests ran. Never present the original reports as a passed comparison.
             next(r for r in records if not r["passed"])["compile_baseline"] = "baseline-inventory"
             return records
+        failing = next((r for r in records if r.get("test_failure")), None)
+        if failing and integration_failure.explained_by_candidate(self.task, failing, known, self.quality.cases):
+            failing["tests_baseline"] = "baseline-inventory"
         with self._inventory_check(records, evidence, fingerprint):
             reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
                        else self.quality.compare_baseline_inventory(known))
@@ -732,6 +735,9 @@ class Verification:
                     task = {**self.task, "red_tests": accepted} if accepted else self.task
                     contents = edits if characterisation else self.data["edits"]
                     results = self.quality.green(task, work, evidence, original, {} if native else contents, *made)
+                    if green and integration and native:
+                        integration_failure.mark_test_failure(
+                            options, integration, checks, results, self.quality.cases, accepted, evidence)
                     tree.verify()
                     return results
 
