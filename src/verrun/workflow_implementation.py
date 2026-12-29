@@ -14,7 +14,7 @@ from .cli import cli
 from .core import Blocked, require, sha, writer_edits
 from .task_views import stop_decisions as sd
 from .task_views.stop_decisions import Stop
-from .workflow_steps.red_feedback import feedback, lost_feedback, lost_tests
+from .workflow_steps.red_feedback import asked_again, feedback, lost_feedback, lost_tests
 from .workflow_verification import printable
 
 
@@ -78,8 +78,7 @@ def write_tests(flow):
                         task_id=flow.task["id"], event_code="writer_no_changes")
             if flow.allow_auto_continuation(stop, key=key, calls_needed=needed):
                 # An empty proposal consumes one ordinary test correction, including on resume.
-                flow.retry_tests("The test writer proposed no file changes. Propose changes in the approved tests.",
-                                 proposal=[])
+                flow.retry_tests(asked_again(flow.data.get("red_feedback")), proposal=[])
                 return
         raise
     if previous := flow.progress_tests():

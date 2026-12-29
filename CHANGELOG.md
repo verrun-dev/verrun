@@ -9,6 +9,7 @@
 - Let `resume --from-commit` import a local commit in a task where Verrun itself added `CHANGELOG.md` to the scope.
 - Tell you when GREEN still fails on a test RED accepted and the developer's report names it, and show how to correct the test or the code yourself through `worktree`.
 - Say whether a RED test missing in GREEN was skipped, ran only in another place or is in no test report.
+- Keep the reason for a test correction when `--auto` asks the test writer once more after an answer without changes, and name a lost RED test when the task stops there.
 
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 

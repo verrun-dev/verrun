@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_verrun as legacy
 from test_mixed_findings import PRODUCTION, TEST_ONLY, MixedFixture, mixed
-from verrun.workflow_steps.red_feedback import lost_tests
+from verrun.task_views import stop_decisions
+from verrun.workflow_steps.red_feedback import NO_CHANGES, asked_again, lost_feedback, lost_tests, still_lost
 
 
 def red(name, module="shop", owner="com.example.OrderTest", suite=None):
@@ -45,6 +46,25 @@ class LostTests(unittest.TestCase):
                 changed = [red(before), red(other.replace("-1", "-5"))]
                 self.assertEqual(lost_tests(accepted, changed), [])
                 self.assertEqual(len(lost_tests(accepted, [red(before)])), 1, "one failing case fewer is a loss")
+
+
+class AskedAgain(unittest.TestCase):
+    def test_an_answer_without_changes_keeps_the_reason_it_was_asked_with(self):
+        reason = "Every test passed before the fix. Nothing was shown."
+        again = asked_again(f"Correction 1 of 3. {reason}")
+        self.assertEqual(again, f"{NO_CHANGES} {reason}")
+        self.assertEqual(asked_again(f"Correction 2 of 3. {again}"), again, "said once, however often it is asked")
+        self.assertEqual(asked_again(None), NO_CHANGES)
+
+    def test_only_a_request_to_put_tests_back_names_lost_tests(self):
+        lost = [f"shop com.example.OrderTest.case{n}" for n in range(12)]
+        for feedback in (f"Correction 1 of 2. {lost_feedback(lost)}", asked_again(f"Correction 1 of 2. {lost_feedback(lost)}")):
+            said = still_lost(feedback)
+            self.assertIn("OrderTest.case0; ", said)
+            self.assertIn("OrderTest.case9 and 2 more. ", said)
+            self.assertNotIn("Put each one back", said, "that was said to the writer, not to the owner")
+        for feedback in (None, "", "Correction 1 of 2. Every test passed before the fix."):
+            self.assertEqual(still_lost(feedback), "")
 
 
 class ReviewAsksForBetterTests(MixedFixture):
@@ -92,6 +112,49 @@ class ReviewAsksForBetterTests(MixedFixture):
         self.assertNotIn("verified_candidate", flow.data)
         self.assertEqual(flow.data["red_tests"], [REFUSED, KEPT], "the accepted RED is kept as it was")
         self.assertIn("set_aside", flow.data, "the production changes wait unchanged")
+
+    def no_changes_from(self, first, last=99):
+        """The test writer's answers with these numbers propose nothing. The first one after the refused RED is 3."""
+        original = self.providers.invoke
+
+        def invoke(role, *args):
+            result = original(role, *args)
+            if result.data["stage"] == "tests" and first <= self.providers.count("tests") <= last:
+                result.data.update(report="The tests are as they should be.\n", changes=[])
+            return result
+
+        self.providers.invoke = invoke
+
+    def test_a_writer_asked_again_after_an_empty_answer_still_reads_which_test_is_missing(self):
+        flow = self.begin(TEST_ONLY, reds=([REFUSED, KEPT], [REFUSED], [REFUSED, KEPT]))
+        flow.auto, flow.call_limit = True, 20
+        self.no_changes_from(3, 3)
+        _, error = self.drive(flow)
+        self.finished(flow, error)
+        self.assertEqual(self.after_first_review(), ["tests", "tests", "tests", "final-review"])
+        again = self.prompts("tests")[-1]
+        self.assertIn("proposed no file changes", again)
+        self.assertIn("shop com.example.OrderTest.keepsNoRefusedOrder", again, "the reason is not lost on the way")
+
+    def stops_without_changes(self, calls, *, auto):
+        flow = self.begin(TEST_ONLY, reds=([REFUSED, KEPT], [REFUSED]))
+        flow.auto, flow.call_limit = auto, 20 if auto else None
+        self.no_changes_from(3)
+        _, error = self.drive(flow)
+        self.assertIsNotNone(error, "the task stops")
+        self.assertEqual((error.code, self.after_first_review()), ("writer_no_changes", calls))
+        self.assertIn("shop com.example.OrderTest.keepsNoRefusedOrder", str(error), "the owner reads which test it is about")
+        self.assertNotIn("refusesAnEmptyOrder", str(error))
+        stop = stop_decisions.Stop("BLOCKED", "TEST_IMPLEMENTATION", str(error), "F001", event_code=error.code)
+        self.assertEqual(stop_decisions.replayed_answer(stop), "writer", "the way on is a fresh answer, as before")
+        self.assertEqual(self.gates.calls.count("green"), 1, "only the GREEN before the review ran")
+        self.assertIn("keepsNoRefusedOrder", flow.data["red_feedback"], "a fresh answer is asked for with the reason")
+
+    def test_the_stop_after_an_empty_answer_names_the_missing_test(self):
+        self.stops_without_changes(["tests", "tests"], auto=False)
+
+    def test_the_stop_of_an_automatic_run_names_the_missing_test_too(self):
+        self.stops_without_changes(["tests", "tests", "tests"], auto=True)
 
     def test_an_interruption_does_not_forget_the_accepted_red(self):
         flow = self.waiting(self.begin(TEST_ONLY, reds=([REFUSED, KEPT], [REFUSED], [REFUSED, KEPT])))
