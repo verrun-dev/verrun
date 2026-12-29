@@ -190,6 +190,22 @@ class NewTaskTest(Checkout):
 class ResumeTest(Checkout):
     """A task reads the choice once, as its refinement starts. A resume goes on with what the task began with."""
 
+    def test_manual_resume_warns_before_repeating_interrupted_refinement_with_pinned_advice(self):
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self.card()
+        self.agents.before["refine"] = interrupt
+        self.ok(*NEW[:3])
+        self.cli("refine", "F001")
+        self.assertEqual(self.state()["resume_stage"], "REFINING")
+        self.terminal = True
+        self.ok("config", "lessons", "off")
+        self.agents.told.clear()
+        output = self.ok("resume", "F001")
+        self.assertEqual(self.agents.told, WITH[:1])
+        self.assertEqual(output.count("started with repository lessons on"), 1, output)
+
     def interrupted(self):
         """Started and approved by the owner, and then stopped with Ctrl-C while the developer works."""
         def ctrl_c():

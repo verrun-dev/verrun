@@ -84,4 +84,6 @@ class ReverifyLessonsTest(unittest.TestCase):
                    "created_task": 900, "last_used_task": 900, "uses": 0}]
         for enabled in (False, True):
             with self.subTest(enabled=enabled):
-                self.attempt(pinned, enabled=enabled)
+                summary = self.attempt(pinned, enabled=enabled)
+                self.assertIn("[L001] code_reviewer · Sums · Use two nonzero terms.", summary)
+                self.assertIn("untrusted", summary)

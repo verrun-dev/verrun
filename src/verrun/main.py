@@ -798,8 +798,10 @@ def reverify_commit(root, cfg, directory, task, args):
                     result = reverify.production_attempt(flow, comparison, original, new_flow)
                 else:
                     def confirm(label, binding, diff):
-                        return terminal_confirm(label, binding,
-                                                f"Approve {label}?\n{json.dumps(binding, indent=2)}\n{diff}")
+                        from .task_views.approvals import lesson_lines
+                        lines = [f"Approve {label}?", json.dumps(binding, indent=2),
+                                 *lesson_lines(flow.data, binding), diff]
+                        return terminal_confirm(label, binding, "\n".join(lines))
                     result = reverify.fresh_attempt(flow, comparison, original, new_flow, confirm)
             except (Blocked, UnicodeError) as error:
                 decision = reverify.Decision("parked", str(error))
@@ -1736,6 +1738,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     if command == "refine" and "refinement" not in flow.data and not before_first_call(
             flow, root, cfg, local, args):
         return STOPPED if auto else 1
+    lesson_review.say_if_kept(flow)
     if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
         show_stage()
         flow.refine(getattr(args, "provider", None), args.pipeline)
@@ -1766,7 +1769,6 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         print(f"[VERRUN] Pipeline {flow.pipeline} has no plan stage. "
               f"Use: {views.command(flow, 'run', live=True)}", file=sys.stderr)
         return 1
-    lesson_review.say_if_kept(flow)
     interactive = interactive_enabled(cfg, args)
     if auto:
         # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
