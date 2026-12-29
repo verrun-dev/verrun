@@ -6,7 +6,7 @@ from verrun.proposal_common import CUT, TOO_LONG, starter_documents
 from verrun.technologies._gradle import (GRADLE_BUILDS, GRADLE_REPORTS, GRADLE_SETTINGS,
                                          blanked, gradle_layout, gradle_modules, gradle_reports, without_comments)
 from verrun.technologies._gradle_modules import gradle_proposal
-from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources
+from verrun.technologies._jvm import JVM, RED_NOTES, jvm_sources, resources, root_contracts
 from verrun.technologies._jvm_adapter import JvmProject, JvmRules, propose
 from verrun.technologies._jvm_test_rules import class_rules
 from verrun.technologies._spring_liquibase import proposal as liquibase_proposal
@@ -21,7 +21,7 @@ GRADLE_WRAPPER = ("gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle
 GRADLE_FOLDERS = ["build", ".gradle"]  # where Gradle writes in a project folder; the Kotlin plugin adds .kotlin
 GRADLE_RUNS_ON = 17  # the oldest JDK a current Gradle itself starts on; an older toolchain is found by Gradle
 UNREADABLE = "its {name} could not be read: it is no plain text, or it holds text that looks like a credential"
-JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, liquibase_proposal)
+JVM_RULES = JvmRules(JVM, RED_NOTES, resources, class_rules, liquibase_proposal, root_contracts)
 
 STARTER_SCRIPTS = {
     "settings.gradle.kts": 'rootProject.name = "words"\n',
@@ -174,6 +174,7 @@ def _ordinary(root, names, read, project, tracked):
         evidence.append("Gradle runs " + ", ".join(additional) + " explicitly and verifies separate test reports")
     return propose(JvmProject(
         tool="Gradle", root=root, name=project, names=names, inventory=known, read=source, modules=modules,
+        input_roots=[(module + "/" if module else "") + "src/" + task for module, task in tasks],
         sources=sources, build_files=(*settings, *builds, "gradle.properties", "gradlew"),
         build_directories=folders, cache_env="GRADLE_USER_HOME",
         red=[*runner, ":{module}:test" if modules else "test", "--tests", "{suite}"],

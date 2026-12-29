@@ -22,6 +22,7 @@ class JvmRules:
     resources: Callable
     class_rules: Callable
     migrations: Callable
+    contracts: Callable | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,6 +50,7 @@ class JvmProject:
     reports: Mapping[str, str] | None = None  # named reports of the check, in place of one per tested module
     uses: Sequence[str] = ()
     red_output: Sequence[str] = ()
+    input_roots: Sequence[str] = ()  # extra test sources already covered by the build
     test_roots: Sequence[str] = ()  # extra test sources in modules with a separate report
 
 
@@ -76,6 +78,8 @@ def propose(project, rules):
     # Classification's '*' is exactly one directory. Do not open undeclared siblings at deeper levels.
     roots = bases if any("/" in module for module in modules) else ["*/"] if modules else [""]
     test_roots = [base + "src/test" for base in roots] + list(project.test_roots)
+    inputs = (*project.test_roots, *project.input_roots)
+    contracts = rules.contracts(project.names, bases, inputs) if rules.contracts else []
     lines = header(project.name) + [
         "[quality]", f"diff = {array(DIFF)}", *optional("modules", modules),
         f"build_directories = {array(project.build_directories)}",
@@ -87,12 +91,13 @@ def propose(project, rules):
         "[[quality.checks]]", f"name = {json.dumps(check)}", f"argv = {array(project.verify)}", *java, *uses,
         *(named or report_lines(tested, project.report)), "",
         *test_classes, *migrations,
-        "[workspace]", f"files = {array(existing(project.root, (*project.build_files, *ROOT_FILES)))}",
+        "[workspace]", f"files = {array(existing(project.root, (*project.build_files, *ROOT_FILES, *contracts)))}",
         f"prefixes = {array(project.prefixes or (bases if modules else ['src/']))}", "",
         *classification(project.root, [*extensions, *added], [base + "src/main" for base in roots], test_roots)]
     counted = (f"{len(tests)} {' and '.join(rules.languages[extension] for extension in extensions)} test "
                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}")
     evidence = [project.summary, counted, *project.evidence, *migration_notes, *([said] if said else []),
+                *([f"Tests reference {', '.join(contracts)} as read-only workspace input"] if contracts else []),
                 *project.closing_evidence]
     return {"shape": f"a {project.tool} project", "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(project.verify)]}
