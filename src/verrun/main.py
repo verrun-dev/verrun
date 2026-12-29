@@ -1728,6 +1728,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
         show_stage()
         flow.refine(getattr(args, "provider", None), args.pipeline)
+        flow.collect_runs()
         if auto:
             flow.call_limit = auto.budget(flow)
             progress.say(f"[VERRUN] {flow.pipeline} · up to {flow.call_limit} model calls for this task")

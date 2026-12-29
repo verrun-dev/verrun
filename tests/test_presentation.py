@@ -1289,6 +1289,12 @@ class BenchmarkTest(unittest.TestCase):
 
 
 class StatusTest(Presentation):
+    def test_refine_summary_includes_the_call_that_just_finished(self):
+        self.ok("new", "bug", "Keep path encoding stable")
+        summary = self.ok("refine", "F001")
+        self.assertIn("1s in recorded model calls", summary)
+        self.assertIn("1 call so far (refine 1)", summary)
+
     def test_live_status_reads_new_model_results_without_writing_state(self):
         self.refined()
         self.ok("approve", "F001")
