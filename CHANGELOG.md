@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask the developer to correct a candidate before GREEN if it leaves every production file in the approved plan unchanged.
+
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 
 - Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.
