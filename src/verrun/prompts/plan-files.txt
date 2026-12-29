@@ -1,9 +1,9 @@
-Declare the files this plan writes in the answer field plan_files: one entry per file, each with exactly a path and a change. List every file the plan writes and none that it only reads.
-Test scope by operation (none means no files). The test writer may create new files in the create group. In existing test files it may only add lines, never replace them. A transfer explicitly approved in delete_files uses change_tests for removing the source and create for the destination. Only the controller applies the exact approved replacements in change_tests.
+Declare written files in plan_files as {path, change} (none that are only read).
+Test files by operation (read-only tests included; none means no test files):
 Read only: $read_only
 create: $create
 add_tests: $add_tests
 change_tests: $change_tests
-The implementation writer may write only these files: $implementation_files.
-The change of an entry is one of: create (a new file), modify (an existing file that is changed), add_tests (an existing test file that gets new lines while all current lines stay), change_tests (an existing test file in which a current line is changed or removed).
-If the plan must write a file, or change an existing test line, that does not fit these groups, scope is missing: answer SCOPE_REQUIRED with plan_files empty instead of declaring it here. The owner can then approve the addition and the work continues.
+Implementation files (create or modify): $implementation_files.
+Changes: create (new file), modify (existing file), add_tests (insert lines in existing test file without changing existing lines), change_tests (controller-applied replacement or approved delete_files transfer source).
+If a required file or test-line change falls outside these groups, return SCOPE_REQUIRED with plan_files empty.

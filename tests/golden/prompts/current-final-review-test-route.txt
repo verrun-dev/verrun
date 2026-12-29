@@ -28,7 +28,7 @@ Return empty scope_request and test_updates lists unless a missing file or exact
 
 Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only ASCII
 
-Use the approved plan and any explicit scope additions together. Request missing files with SCOPE_REQUIRED. For a large refactor keep both ends of each move_block in scope.
+Use the approved plan and scope additions together. Request missing files with SCOPE_REQUIRED; keep both ends of each move_block in scope.
 Current plan:
 # Plan
 
@@ -36,11 +36,11 @@ Current plan:
 2. Fix the encoder.
 
 
-Review only this stage. Return verdict and actionable, concise findings. Use UNVERIFIED only for missing evidence and BLOCKED only when no revision or correction can help: both stop the task.
+Review only this stage. Return verdict and concise findings; use UNVERIFIED only for missing evidence and BLOCKED only when no revision can help.
 
-In every round, reserve CHANGES_REQUIRED for a concrete defect, a violated requirement, a security issue or missing test evidence for required behavior. Always block security defects. For each blocker, cite the evidence and explain what fails or which required case lacks proof. Treat preferences about naming, style, equivalent designs and extra tests for behavior already demonstrated as a note. On later rounds, check earlier findings against the current plan, or the current diff and test evidence. Apply the same standard to new findings. Never reopen a resolved finding over a preference.
+Reserve CHANGES_REQUIRED for a concrete defect, violated requirement, security issue or missing required test evidence. Cite evidence and state what fails. Style, naming preferences and extra tests for already-proven behavior are notes. On later rounds verify earlier findings without reopening resolved ones over preferences.
 
-This stage changes no files: return changes as an empty list. If your findings have an edits field, list in it, for each blocking finding, the repository paths that must change to resolve it: at most 8 plain paths from the repository root, without "..". Cite other files in the text alone. Leave out of edits a test file whose existing lines only the engine may change (an approved test update). Use null for a note or when no file must change.
+Return changes as an empty list. If findings have an edits field, list up to 8 plain repo-root paths (no "..") per blocker, omitting files reserved for engine test updates; use null for notes or when no file changes.
 
 Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer and the production changes are kept. Otherwise set it to false. In each blocking finding itself, state the violated rule and a concrete failing case, and a closely related case where relevant.
 

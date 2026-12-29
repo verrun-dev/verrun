@@ -60,7 +60,11 @@ def context(flow, role, evidence, used):
     paths = [path for key in ("paths", "test_files", "implementation_files") for path in detail.get(key, ())]
     leads = []
     if role == "refiner":
-        for key in ("Existing tests to inspect (unapproved)", "Suggested context paths"):
+        for key in (
+            "Existing tests to inspect (unapproved)",
+            "Suggested context paths",
+            "Read-only context paths (closed to implementation_files and test_files; use paths only)",
+        ):
             paths.extend(evidence.get(key, "").splitlines())
         leads = secondary_leads(evidence, existing(flow))
     selected, text = lessons.select_lessons(

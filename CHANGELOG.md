@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Separate read-only refinement context from writable candidates, structure prompt assembly into testable sections, and make large multi-module JVM split advice deterministic with same-package edges and integration-report checks.
+
 - Stop unregistered Spring Liquibase changes when a YAML or JSON changelog or formatted SQL identifies the migration.
 - Ask the developer to correct a candidate before GREEN if it leaves every production file in the approved plan unchanged.
 
