@@ -36,8 +36,8 @@ def integration_input(name):
 
 def unit_methods(text, path, owner, suite_name):
     """Identify every test in a sibling unit suite, or return no evidence for an ambiguous declaration."""
-    from ._jvm_methods import NON_CODE, declarations
-    from ._jvm_test_rules import JUNIT_METHOD
+    from verrun.technologies._jvm_methods import NON_CODE, declarations
+    from verrun.technologies._jvm_test_rules import JUNIT_METHOD
 
     source = NON_CODE.sub(" ", text)
     if suite_name(PurePosixPath(path).stem, source) != owner:
