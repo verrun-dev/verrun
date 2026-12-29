@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 
+from . import plan_metrics
 from .classification import CATEGORIES
 from .correction_metrics import reason_counts
 from .commit import candidate_evidence
@@ -421,6 +422,7 @@ def saved_task(path):
             "seconds": seconds if type(seconds) in (int, float) and math.isfinite(seconds) else None,
             "corrections": corrections, "test_corrections": tested if type(tested) is int else None,
             "correction_reasons": reason_counts(history if isinstance(history, list) else []),
+            "plan_record": plan_metrics.task_record(data, scope_band),
             **autonomy_of(data)}
 
 
@@ -511,6 +513,7 @@ def stats(local, last=None):
         counts[task["kind"]] += 1
         counts["completed_without_stop"] += task["kind"] == "completed" and not task["stopped"]
     counts.update(breakdown(found, unreadable))
+    counts["plan_rounds"] = plan_metrics.summarize([task["plan_record"] for task in found])
     runs = [record for task in found for record in task["runs"]]
     stages = Counter(stage if isinstance(stage, str) and stage and stage.isprintable() else "unknown"
                      for stage in (record.get("stage") for record in runs))
@@ -582,6 +585,8 @@ def breakdown_lines(tasks, calls):
         rate = "-" if row["percent"] is None else f"{row['percent']}%"
         lines.append(f"| {band} | {row['completed']} | {row['total']} | {rate} |")
     lines.append(f"Scope not recorded: {tasks['scope_not_recorded']}")
+    if "plan_rounds" in tasks:
+        lines.extend(plan_metrics.summary_lines(tasks["plan_rounds"]))
     return lines
 
 
