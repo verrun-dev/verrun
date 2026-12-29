@@ -19,7 +19,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
 from .providers import redact
 from .log_safety import printable
 from .rules import OWNER
-from .task_views.stop_decisions import Stop, is_new_test_missing_evidence
+from .task_views.stop_decisions import Stop
 from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -332,9 +332,9 @@ class Verification:
         try:
             yield
         except Blocked as error:
-            # Some discovery checks still signal a missing new test by their diagnostic alone.
+            # Some checks name missing evidence by their diagnostic alone. What a writer may correct is decided later.
             if error.code != "missing_evidence" and not (
-                    error.code is None and is_new_test_missing_evidence(str(error))):
+                    error.code is None and str(error).startswith("MISSING_EVIDENCE:")):
                 raise
             # The command passed but the report comparison did not. Never checkpoint this run.
             failed = {"gate": "TEST INVENTORY", "passed": False}
@@ -412,9 +412,9 @@ class Verification:
             "reduced": reduced,
             **({"moves": json_sha(moves)} if moves else {}),
         }
-        classes = self.required_test_classes(records=records)
-        if all(record["passed"] for record in records):
-            with self._inventory_check(records, evidence, fingerprint):
+        with self._inventory_check(records, evidence, fingerprint):
+            classes = self.required_test_classes(records=records)
+            if all(record["passed"] for record in records):
                 module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
                                           records[-1]["baseline_inventory"])
                 if inputs := self.python_proof_inputs():

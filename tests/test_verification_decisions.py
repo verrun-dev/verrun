@@ -9,7 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import test_feature_evidence as jvm
 import test_green_method_proof as python
 from verrun import class_evidence, feature_evidence
+from verrun.core import read_manifest
 from verrun.kernel import Blocked, sha
+from verrun.task_views import stop_decisions as sd
 from verrun.verification.run_decisions import compile_sources
 from verrun.verification.run_evidence import require_baseline
 from verrun.verification_coverage import Coverage
@@ -101,6 +103,84 @@ class VerificationDecisionsTest(unittest.TestCase):
             with self.subTest(stage=stage, engine=engine, accepted=accepted):
                 self.assertFalse(needs_negative_red(stage, accepted, [], engine=engine))
                 self.assertFalse(needs_negative_red(stage, accepted, self.passing, engine=engine))
+
+
+class PassedBuildWithoutProofTest(unittest.TestCase):
+    """A completed build stays in the history when its proof falls short. It is no pass, and the owner goes on."""
+
+    def start(self, fixtures):
+        self.doCleanups()  # Each fixture replaces the build, so the one before it must let go first.
+        fixture = fixtures()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        return fixture, fixture.flow
+
+    def stop(self, flow, reason):
+        flow.data["policy_hash"] = flow.policy_hash()
+        with self.assertRaisesRegex(Blocked, reason) as caught:
+            flow.quality_run("green")
+        return sd.Stop("BLOCKED", "GREEN_VERIFICATION", str(caught.exception), event_code=caught.exception.code)
+
+    def recorded(self, flow):
+        candidate = flow.candidate_hash()
+        return RecordedRuns(flow).passed("green", candidate, candidate)
+
+    def assert_kept_for_the_owner(self, flow, stop, build):
+        self.assertEqual([(gate["gate"], gate["passed"]) for gate in flow.data["gates"]],
+                         [(build, True), ("TEST INVENTORY", False)])
+        self.assertIn(flow.shown(flow.data["gates"][0]["evidence"]), stop.reason)
+        self.assertEqual(stop.event_code, "missing_evidence")
+        self.assertIsNone(self.recorded(flow))
+        self.assertFalse(flow.data.get("quality_checkpoints"))
+        advice = sd.continuation_decision(stop, calls_remaining_in_allowance=10, calls_needed=1)
+        self.assertEqual((advice.category, advice.action), ("owner_required", None))
+
+    def test_a_red_test_that_the_full_build_did_not_confirm_can_be_built_again_by_the_owner(self):
+        fixture, flow = self.start(jvm.FeatureEvidenceTest)
+        fixture.cross_module()
+        # The accepted RED test passes, but only in a report outside the unit reports of its own module.
+        fixture.options["checks"][0]["reports"]["unrelated"] = "payments/target/other/TEST-*.xml"
+        fixture.extra["unrelated"], fixture.extra["second"] = fixture.extra["second"], []
+        stop = self.stop(flow, "^MISSING_EVIDENCE: full build did not confirm the RED tests in CHECK-second")
+        self.assert_kept_for_the_owner(flow, stop, "CHECK")
+        fixture.extra["second"] = fixture.extra["unrelated"]
+        self.assertEqual(flow.quality_run("green"), self.recorded(flow)[1])
+
+    def test_an_approved_update_that_did_not_run_keeps_the_build_too(self):
+        fixture, flow = self.start(python.GreenMethodProofTest)
+        source = python.OLD.replace("Rate", "Rate(unittest.TestCase)")
+        (flow.root / python.TEST).write_text("import unittest\n" + source)
+        fingerprint, manifest = read_manifest(flow.root, [python.TEST, python.SOURCE])
+        flow.data["baseline"].update(fingerprint=fingerprint, manifest=manifest)
+        del flow.data["edits"][python.TEST]
+        flow.data["refinement"] = {"test_updates": [python.UPDATE]}
+        flow.use_test_updates()
+        fixture.base_methods = [("tests/test_elsewhere.py", "test_old")]
+        stop = self.stop(flow, "^MISSING_EVIDENCE: GREEN did not run the updated test in .*Rate.test_old")
+        self.assert_kept_for_the_owner(flow, stop, "UNITTEST")
+
+    def test_a_test_file_that_no_report_can_be_tied_to_keeps_the_build_too(self):
+        gradle, kotlin = "orders/src/intTest/java/demo/FlowIT.java", "payments/src/integrationTest/kotlin/demo/Cases.kt"
+        renamed = ("package demo\nclass CardIT { @Test fun debit() {} }\n"
+                   'class WireIT { @Test @JvmName("changed") fun pay() {} }')
+        for reason, files in (("expected an edited integration test", {jvm.FIRST: jvm.source("PriceTest")}),
+                              ("no matching report group", {gradle: jvm.source("FlowIT")}),
+                              (f"{kotlin} has no matching class declaration", {kotlin: renamed})):
+            with self.subTest(reason=reason):
+                fixture, flow = self.start(jvm.FeatureEvidenceTest)
+                if jvm.FIRST in files:
+                    fixture.cross_module()  # RED spans two modules, but the integration test was never written.
+                    flow.data["edits"] = files
+                else:
+                    fixture.files(files)
+                self.assert_kept_for_the_owner(flow, self.stop(flow, f"^MISSING_EVIDENCE: {reason}"), "CHECK")
+
+    def test_a_missing_report_setup_still_stops_as_configuration(self):
+        fixture, flow = self.start(jvm.FeatureEvidenceTest)
+        path = "payments/src/test/java/demo/ITSecurity.java"
+        fixture.files({jvm.FIRST: jvm.source("PriceTest"), path: jvm.source("ITSecurity")})
+        stop = self.stop(flow, "^CONFIGURATION_REQUIRED: No matching integration report")
+        self.assertEqual(sd.effective_reason_code(stop), "configuration_required")
 
 
 class OlderEvidenceTest(unittest.TestCase):
