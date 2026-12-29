@@ -26,6 +26,9 @@ Verrun runs the task, and the code here is what the task changes.
   `sys.path` before it imports `verrun`, as `tests/test_check.py` does, and depends on no other test file
   and on no timing.
 - A change a user can see gets one line in `CHANGELOG.md`: name that file in `implementation_files`.
+- Text to save, log or put in a prompt: drop control characters but keep line breaks, tabs and no-break
+  spaces, run `redact_history`, join lines, run `redact`, cut last.
+- New text in `docs/` says when it holds: command, pipeline, risk level, terminal or `--auto`. Check the code.
 
 ## Guarded files
 

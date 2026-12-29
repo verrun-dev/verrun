@@ -1,0 +1,26 @@
+# Repository lessons learned from completed tasks. Commit this file.
+schema_version = 1
+
+[[lessons]]
+id = "L001"
+task_id = "F073"
+title = "Redact before joining lines, again after, then cut"
+rule = "Text that is saved, logged or put in a prompt: drop control characters but keep line breaks, tabs and no-break spaces, run redact_history, join whitespace, run redact, cut last. After joining, redaction misses a value split over two lines. Test that, and a label with its value on the next line."
+roles = ["planner", "orchestrator", "test_writer", "developer", "documentation", "architect", "tester", "code_reviewer", "security_reviewer"]
+paths = ["src/verrun/quality.py", "src/verrun/workflow.py", "src/verrun/log_safety.py"]
+status = "active"
+created_task = 96
+last_used_task = 96
+uses = 0
+
+[[lessons]]
+id = "L002"
+task_id = "F069"
+title = "Say when a sentence in the docs holds"
+rule = "Each new sentence in docs/ must say when it holds: which command, pipeline, risk level, terminal or --auto case. Check it against the branch in the code it describes, and name the exceptions instead of writing every, always or only."
+roles = ["planner", "orchestrator", "test_writer", "developer", "documentation", "architect", "tester", "code_reviewer", "security_reviewer"]
+paths = ["docs/"]
+status = "active"
+created_task = 96
+last_used_task = 96
+uses = 0
