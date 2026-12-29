@@ -190,3 +190,4 @@ def verify_python_proof(evidence, root, manifest, edits, updates=()):
     require(isinstance(proof, dict) and proof.get("version") == 1,
             "MISSING_EVIDENCE: saved GREEN checkpoint lacks Python per-file test proof. Rerun GREEN.")
     _check_python_with_proof(root, manifest, edits, proof, updates=updates)
+    return proof

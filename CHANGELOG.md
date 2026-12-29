@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask only for missing permissions in setup. Saving an unfinished setup and revoking a permission now require an explicit choice.
+- Ask for evidence from every newly planned Python test module when GREEN reports test origins, including on resume.
 - List files promised by the approved plan but missing from the verified diff at final approval. Optional files in scope stay out of the warning.
 - Return a missing new test file promised in the plan to the test writer within the correction limit. Recheck the plan at verification, import and approval.
 - Offer only lessons from the final code review of the approved candidate after a correction.

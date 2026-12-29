@@ -7,8 +7,20 @@ from dataclasses import dataclass
 
 from . import class_evidence, feature_evidence
 from .test_selectors import PATH_IDENTITIES, reports_path
-from .core import require
+from .core import json_sha, require
 from .verification_coverage import INTEGRATION_GATE
+
+
+def require_planned_python_tests(declared, manifest, edits, proof):
+    """When GREEN reports source paths, require a discovery in each promised new test module."""
+    if not declared or not proof or not proof.get("has_origins"):
+        return
+    created = {entry["path"] for entry in declared if entry["change"] == "create"}
+    reported = set(proof.get("added_origin_path_hashes") or ())
+    for path in sorted(created.intersection(feature_evidence.new_python_tests(manifest, edits))):
+        require(json_sha(["py-path", path]) in reported,
+                f"MISSING_EVIDENCE: GREEN did not run a new test in the planned test file {path}.",
+                code="missing_evidence")
 
 
 def required_classes(options, task, manifest, edits, added_classes, records):
