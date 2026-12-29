@@ -809,7 +809,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             pending.pop_all()  # keep the call record once the model starts, however it ends
             self.session.append(stage)
             result, payload, report = answer(self.providers, role, model, prompt, work, schema, run_dir, record,
-                                             signature)
+                                             signature, allowed)
             # The engine knows which call this answer came from. A value the model gave itself is kept, so that a
             # different one is refused below.
             payload = {**binding, **payload}

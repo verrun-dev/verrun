@@ -103,7 +103,28 @@ def recorded_call(run_dir, record, work, model, timer, shown):
                                       "provider's log may hold a credential and could be neither cleaned nor removed")
 
 
-def answer(providers, role, model, prompt, work, schema, run_dir, record, signature):
+def snapshot_edits(changes, work, allowed):
+    """Translate only exact spellings of this call's approved paths, before validation and caching.
+
+    Do not resolve or clean a path supplied by a writer. Every other spelling still reaches the
+    ordinary refusal checks. Leave the provider's original answer and all edit text untouched.
+    """
+    if not allowed or not isinstance(changes, list) or not work.is_absolute():
+        return changes
+    aliases = {f"{work}/{path}": path for path in allowed}
+    edits = []
+    for change in changes:
+        if isinstance(change, dict):
+            change = change.copy()
+            for key in (("path", "source_path") if change.get("op") == "move_block" else ("path",)):
+                value = change.get(key)
+                if isinstance(value, str) and value in aliases:
+                    change[key] = aliases[value]
+        edits.append(change)
+    return edits
+
+
+def answer(providers, role, model, prompt, work, schema, run_dir, record, signature, allowed=()):
     """One start of the provider's CLI, inside recorded_call: its logs saved redacted, what it reported about the
     call recorded, the copy it read checked for writing, and its report redacted as it may be saved.
     Returns the provider's result, its answer and that report."""
@@ -133,4 +154,6 @@ def answer(providers, role, model, prompt, work, schema, run_dir, record, signat
         json.dumps(payload, ensure_ascii=False).encode()
     except UnicodeEncodeError as error:  # half a surrogate pair: JSON can escape it, no file can hold it
         raise Blocked("The answer holds text that is not valid Unicode") from error
+    if "changes" in payload:
+        payload["changes"] = snapshot_edits(payload["changes"], work, allowed)
     return result, payload, log_safety.redact_saved(payload["report"])
