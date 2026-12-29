@@ -17,7 +17,7 @@ import sys
 import unicodedata
 import warnings
 
-from . import migrations, openapi, source_requirements, state_reset
+from . import migrations, module_red, openapi, source_requirements, state_reset
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
 from .classification import build_descriptor
 from .cli import cli
@@ -991,7 +991,12 @@ class Rules:
             require(deleted_files(self.data) == removed, "Missing approved source deletion")
         if not self.test_updates():
             return  # no line changes: apply let only added lines through
+        late = {item.path for item in module_red.late_units(self.cfg["quality"], self.task)}
         for path in self.task["test_files"]:
+            if path in late:
+                require(self.with_updates(path) == self.data["edits"].get(path),
+                        f"{path} allows only the approved before_green changes")
+                continue
             if not safe_path(self.root, path).is_file() or not self.test_updates(path) and path not in self.data["edits"]:
                 continue
             require(only_adds_lines(self.with_updates(path), self.data["edits"].get(path, "")),
@@ -1181,6 +1186,7 @@ class Rules:
         require(not errors, "New Python tests must compile: " + ", ".join(errors))
 
     def apply(self, result, *, tests):
+        late = {item.path for item in module_red.late_units(self.cfg["quality"], self.task)} if tests else set()
         proposed = {}
         hunks = result.get("contract_hunks", [])
         anchored = {}
@@ -1190,6 +1196,7 @@ class Rules:
             anchored = {change["path"]: change["content"] for change in reconstructed}
         for change in result["changes"]:
             name, contents = change["path"], change["content"]
+            require(name not in late, f"{name} allows only the approved before_green changes")
             owner = derived_owner(self.cfg, name)
             require(owner is None, f"{name} is written by derived {owner}; change the sources it follows from")
             openapi.allow_edit(self.cfg, name, tests=tests)

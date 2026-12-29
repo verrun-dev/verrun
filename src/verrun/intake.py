@@ -493,10 +493,13 @@ def validate_scope(root, cfg, detail):
         valid = valid_selector(suite, tests, kind)
         if allows_multiple_test_folders(cfg["quality"]):
             require(valid, f"{label} requires the path of one approved test file")
-        elif red and valid and len(test_modules) > 1 and module_red.available(cfg["quality"]):
+        elif red and valid and len(test_modules) > 1 and (
+                module_red.available(cfg["quality"]) or module_red.late_units(cfg["quality"], detail)):
             pipeline = cfg["pipelines"].get(detail.get("pipeline"))
             require(pipeline is not None and pipeline.get("plan", True),
                     "Cross-module RED requires a pipeline with a reviewed plan")
+            for item in module_red.late_units(cfg["quality"], detail):
+                validate_late_unit(root, item, detail["test_updates"])
             for item in module_red.companions(cfg["quality"], detail):
                 name = declared_suite(root, item.path)
                 require(name is None or name == item.owner,
@@ -510,6 +513,25 @@ def validate_scope(root, cfg, detail):
         label = "RED" if red else "Characterisation"
         require(not SELECTOR_KINDS[kind].declared_name or declared is None or suite == declared,
                 f"{label} suite must be the full name of the test suite: {declared}")
+
+
+def validate_late_unit(root, item, updates):
+    """The exception covers changed assertions in existing tests, never a new test in another module."""
+    from .technologies._jvm_methods import NON_CODE, declarations
+    from .technologies._jvm_test_rules import JUNIT_METHOD
+
+    def methods(text):
+        source = NON_CODE.sub(" ", text)
+        names = declarations(text, item.owner, surefire=True)
+        require(declared_suite_name(Path(item.path).stem, source) == item.owner
+                and names and len(names) == len(JUNIT_METHOD.findall(source)),
+                f"Cross-module before_green needs existing unit tests matching {item.path}")
+        return names
+
+    original = safe_path(root, item.path).read_text()
+    changed = with_test_updates(item.path, original, [u for u in updates if u["path"] == item.path])
+    require(methods(original) == methods(changed),
+            f"Cross-module before_green cannot change the set of tests in {item.path}")
 
 
 class RefusedTestUpdate(Blocked):
