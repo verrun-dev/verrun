@@ -112,7 +112,10 @@ verrun init
 # 2. If you generated a starter in a fresh repo, make the initial commit first
 git status --short
 # Review and stage the intended files, then commit them
-git add -A && git commit -m "Start the project"
+git add --interactive
+git diff --cached --name-only
+# Stop if private files are listed
+git commit -m "Start the project"
 
 # 3. Verify provider CLIs, assign roles, and save local account consents
 verrun setup

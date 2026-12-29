@@ -323,6 +323,12 @@ def ready(found):
     return found["ready"]
 
 
+def first_commit_steps(message):
+    """An untracked file may be private, even in a project with a brand new .gitignore."""
+    return ["git status --short", "git add --interactive", "git diff --cached --name-only",
+            f'git commit -m "{message}"']
+
+
 def next_steps(found):
     """The one recommendation, as commands: install, check again, sign in to agy, run setup, or follow the
     repository: commit the files first, then check, then start a task."""
@@ -343,7 +349,7 @@ def next_steps(found):
     new = f'{cli()} new "Describe your change" --auto'
     repository = found.get("repository") or {}
     if repository.get("commit") is False:
-        return ["git add -A", 'git commit -m "Initial commit"', f"{cli()} check"]
+        return [*first_commit_steps("Initial commit"), f"{cli()} check"]
     if repository.get("commit") is True and not repository.get("tasks"):
         return [f"{cli()} check", new]
     return [new]

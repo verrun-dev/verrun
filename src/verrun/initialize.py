@@ -29,7 +29,7 @@ from .display import Display
 from .init_dialog import Checks, fitted
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
 from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
-                         override_lines, starter_text, untouched, used_providers, with_setting)
+                         first_commit_steps, override_lines, starter_text, untouched, used_providers, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
 ENGINE = Path(__file__).resolve().parents[2]  # the checkout Verrun runs from: its provider interfaces
@@ -1302,7 +1302,9 @@ def report_commit(root, engine, started, out):
         if not context_only(root):
             out("\nYou can check this starter now.")
         out("Commit the new files before the first task.")
-        out(ui.cmd_block([("git add -A", ""), ('git commit -m "Start the project"', "")]))
+        out(fitted("Use add untracked to select project files. Leave out .env files and personal settings. "
+                   "Check the staged names before committing."))
+        out(ui.cmd_block((line, "") for line in first_commit_steps("Start the project")))
         if not context_only(root):
             out(fitted("After setup, describe the first task. Nothing is registered before you have read the result."))
             out(ui.command(f'{command(root, engine)} new feature "What you want" --describe'))

@@ -47,7 +47,8 @@ def git(root, *args):
 class NextStepTest(unittest.TestCase):
     def test_no_commit_commits_first_then_check(self):
         steps = onboarding.next_steps(found_with({"commit": False, "tasks": False}))
-        self.assertEqual(steps, ["git add -A", 'git commit -m "Initial commit"', f"{cli()} check"],
+        self.assertEqual(steps, ["git status --short", "git add --interactive",
+                                 "git diff --cached --name-only", 'git commit -m "Initial commit"', f"{cli()} check"],
                          f"{MARK}: with no commit the files are committed first, then checked")
         self.assertEqual([step for step in steps if " new " in step], [],
                          f"{MARK}: no task can start before the first commit")

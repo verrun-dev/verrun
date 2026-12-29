@@ -142,7 +142,12 @@ class AcceptanceTest(Starter):
         self.assertEqual(found["shape"], "a Python project tested with unittest", f"{MARK} as a Python project")
         self.assertFalse(self.has_commit(repo), f"{MARK} init commits nothing")
         lines = [line.strip() for line in text.splitlines()]
-        self.assertIn("git add -A", lines, f"{MARK} the add command is shown without a commit\n{text}")
+        self.assertNotIn("git add -A", text)
+        self.assertIn("git add --interactive", lines)
+        self.assertIn("git diff --cached --name-only", lines)
+        self.assertIn(".env", text)
+        self.assertLess(lines.index("git add --interactive"), lines.index("git diff --cached --name-only"))
+        self.assertLess(lines.index("git diff --cached --name-only"), lines.index(COMMIT_LINE))
         self.assertIn(COMMIT_LINE, lines, f"{MARK} the commit command is shown without a commit\n{text}")
         self.assertIn("before the first task", text, f"{MARK} why the files must be committed")
         status = lines.index("Status")
@@ -434,7 +439,7 @@ class CommitLinesTest(Starter):
         repo = self.repository(files={"README.md": "# Words\n"})
         _, text, _ = self.run_init(repo, ["1", "", "n"])
         self.assertNotIn(COMMIT_LINE, text, f"{MARK} no commit lines when nothing was written\n{text}")
-        self.assertNotIn("git add -A", text, f"{MARK} no add line when nothing was written\n{text}")
+        self.assertNotIn("git add --interactive", text, f"{MARK} no add line when nothing was written\n{text}")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ Verrun (Verified Run) is a command-line tool for making changes in a Git reposit
 
 > **[Verrun 0.5.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.5.0b1)** can correct a plan that names an unapproved file, verify a change to an existing assertion and check that a Java or Kotlin refactor keeps the expected tests in each module. [See all changes](CHANGELOG.md#050b1-beta-1-2026-12-29).
 >
-> **Upgrading with open tasks?** The approval rules changed. Run `verrun status ID` for each task and review the requested approval before continuing. After an interrupted model call, only you can authorise the next call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.
+> **Upgrading with open tasks?** This release changes guarded engine code and model prompts. Run `verrun status ID` for each task and review the requested approval before continuing. Approving a new baseline resets the task’s earlier approvals. After an interrupted model call, only you can authorise the next call with `verrun resume ID` at an interactive terminal. The interrupted call still counts.
 
 [Quick start](#quick-start) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
@@ -33,7 +33,7 @@ verrun init
 
 Check the detected build, modules and test commands. Type `y` to save a correct proposal. Continue to setup to choose providers and permissions. If you left setup early, run `verrun setup`. For cloud models, Enter at the subscription question declines access. Authorising Claude separately still requires subscription permission.
 
-**2. Verify the starting point.** Skip this check if you just ran it during setup. It runs the project's checks in a copy without calling a model.
+**2. Verify the starting point.** Skip this check if you ran it at the end of interactive `verrun init`. After a standalone `verrun setup`, run it separately. It runs the project's checks in a copy without calling a model.
 
 ```sh
 verrun check
@@ -170,7 +170,7 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 - **No idea what to start with?** `verrun suggest` shows up to three distinct choices with one model call. Use `verrun suggest --limit 5` for up to five. Type a number to start one or press Enter to finish. You can then choose automatic approvals.
 - **Is one sentence too little?** Add `--describe` to `verrun new`, or type `d1` instead of `1` after `verrun suggest`. Answer the short questions, change what you like and register the result. Nothing is saved and no model is called before you say yes.
 - **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check the [verified files](docs/controller.md#offline-batch-checks) before starting. Later release notes can coexist with a changelog Verrun added to scope automatically. Use `--depends-on F001` for ordering alone.
-- **README.md or AGENTS.md missing?** `init` needs both and offers to draft them with one model call. You see the text before it is saved. In a repository without source code it first asks up to five short questions about what the project is for and what it will be built with.
+- **README.md or AGENTS.md missing?** Interactive `init` lets you continue to setup and offers to draft missing or empty documents with one model call. You see the text before it is saved. In a repository without source code it first asks up to five short questions about what the project is for and what it will be built with.
 - **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine. The [plugin walkthrough](docs/plugin-quickstart.md#6-where-to-start-when-extending-the-engine) says which file to edit for a technology, report format, selector kind or build profile.
 - **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.
 - **Costs.** Calls count against your subscription. Purchased credits and extra usage are settings in your provider account, so check them first. Verrun limits the number of calls, not their size.
@@ -186,7 +186,7 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 | Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
 | Automate a task after allowing its build checks | `verrun new bug "..." --auto`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
-| Continue a task that stopped | `verrun resume F001` |
+| Continue a task that stopped | `verrun status F001`, then `verrun resume F001` when indicated |
 | Go on after a stop on uncommitted files | Fix the files and answer `r`, or answer `p` for a patch. See [when it stops before the first call](#when-it-stops-before-the-first-call) |
 | Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
 | Follow the change in your IDE while Verrun works | `verrun worktree F001` |

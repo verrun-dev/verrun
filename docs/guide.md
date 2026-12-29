@@ -206,7 +206,7 @@ Replace the placeholder N in a budget command with your chosen total before runn
 
 Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.
 
-The planner receives the approved file names and allowed operations. In an automatic run, a mistaken declaration can get one correction before independent review if the remaining budget covers the round. The planner must stay within the approved files or request the necessary additions together. Only the owner can approve more access. After approval, planning resumes with the new scope.
+The planner receives the approved file names and allowed operations. Before independent review, a plan outside the approved scope can get one correction in manual and automatic runs if the remaining budget covers the round. An automatic run also checks the operation on each file. Check `verrun status ID` for the next step. Use `verrun resume ID` for a pending correction or `verrun resume ID --retry-agent` for a fresh plan if the correction failed. The planner must stay within the approved files or request the necessary additions together. Only the owner can approve more access. After approval, planning resumes with the new scope.
 
 When work needs another file or an exact test change, a model can return `SCOPE_REQUIRED` with up to eight entries in `scope_request`. Verrun validates the paths, operations, reasons and any `test_updates` against the project rules. An interactive automatic run shows the addition. Answer `y` to bind the extended scope to your approval and continue in the same command. Existing work and open findings stay with the task. New tests still go through the required verification. A pending request consumes no correction round. If it pauses, use `verrun approve ID` followed by `verrun resume ID --auto`.
 
@@ -345,9 +345,9 @@ Each screen says what you approve, why, what earlier approvals are kept, and wha
 | Scope | After refinement | The specification, the files that may change, each [existing test line that changes](#changing-existing-tests), risk, pipeline and review independence. For a change under `src/main` Verrun adds `CHANGELOG.md` to those files when the [classification](#which-files-are-code-tests-and-documentation) rules let a writer change it, so the entry is written, reviewed and approved with the code |
 | Plan | After independent plan review. Not in `fast`, which has no plan stage | The exact reviewed plan and the notes of its reviewers |
 | Final | After the build checks and final review | The exact verified candidate diff |
-| New baseline | When the source, the specification or the Verrun rules changed after an approval | The current working tree as the new starting point. Lists what changed, keeps the refined specification, resets earlier approvals of that task |
+| New baseline | When the source, the specification or the Verrun rules changed after an approval | The current working tree as the new starting point. Lists what changed and resets the task’s earlier approvals. A still-valid refinement is kept |
 
-The text you read is built from the same identity that is stored with the approval. `--verbose` prints that identity as well. Nothing approves on your behalf, and approving the final candidate does not apply it: use `verrun commit ID` for a local commit on its own branch, or `verrun diff ID` and `git apply`, when you want the change.
+The text you read is built from the same identity that is stored with the approval. `--verbose` prints that identity as well. In manual use, you approve each stage. Approving the final candidate does not apply it. Use `verrun commit ID` for a local commit on its own branch, or `verrun diff ID` and `git apply`, when you want the change.
 
 You answer with `y`, `yes` or `approve`, in any letter case. Enter, `n` and anything else decline. The question is read from the terminal itself, never from a pipe or an agent, and keys pressed before the question appeared are discarded, so a `y` typed by habit during a long run approves nothing.
 
@@ -363,7 +363,7 @@ A test writer only adds lines to an existing test file, so a failing test can ne
 
 - **You approve the lines.** The scope approval shows each change as a diff with its reason, whole, and so do a new baseline approval and `verrun show ID`. `--auto` never approves them by itself: at a terminal, with interactive use on, an automatic run asks you at the scope approval and stores your yes as yours; anywhere else it stops and names `verrun approve ID`. Such a task always gets a pipeline with a reviewed plan.
 - **The engine applies the approved replacement.** Set `test_updates.phase` to `before_red` only in the selected RED test file, with the regression marker in a failure message string literal. Use `before_green` for replacements that should wait until after RED. Without a phase, Verrun looks for the marker in the selected file. No model gets write access to an existing test line, and before GREEN and at the final approval Verrun checks that every other existing line of the test files is still there.
-- **The reviewers judge it.** They see the list and are asked whether each change follows from a requirement and still checks what stays. If one is wrong, the task stops for you: correct the specification and run `verrun approve ID --baseline`.
+- **The reviewers judge it.** They see the list and are asked whether each change follows from a requirement and still checks what stays. If one is wrong, the task stops for you: correct the specification and run `verrun status ID`. If the refinement is still valid, `verrun approve ID --baseline` keeps it and resets prior approvals. Otherwise follow `verrun refine ID` to refresh the scope before approval.
 
 For example, suppose orders now earn three points per euro instead of two. The refiner can propose changing the one-euro expectation from 2 to 3 with `before_red` and the twenty-euro expectation from 40 to 60 with `before_green`. A single approval covers both exact changes. The negative control replays the original RED test text against the old code. GREEN runs both new expectations and the unchanged zero-value case. Any additional unapproved edit invalidates the proof.
 
@@ -700,7 +700,7 @@ In a terminal, the lines above `Save these build checks?` say what each answer d
 Use the same three steps in a new Git repository or an existing checkout. Run the commands from the project root.
 
 1. **Run `verrun init`.** Choose a starter if the repository is empty. Review the proposed commands, paths and reports before accepting the shared settings. Continue to setup to select providers and save your personal consents. If you defer setup, run `verrun setup` before asking for a model call.
-2. **Run `verrun check`.** You can accept this step at the end of setup or run it separately. It runs the configured build and tests in a temporary copy. It makes no model call. Review project commands before running them because the copy uses your account's permissions.
+2. **Run `verrun check`.** If you continued into setup from interactive `init` and accepted the check there, skip this step. After a standalone `setup`, run the check separately. It runs the configured build and tests in a temporary copy. It makes no model call. Review project commands before running them because the copy uses your account's permissions.
 3. **Run `verrun suggest` or `verrun new`.** Start from a Git commit. In a terminal, pick a numbered suggestion and answer `y` to start it with `--auto`, or press Enter at the selection prompt to finish without registering anything. For a request you already know, try `verrun new "Add a line counter beside the word counter" --auto`. The command shows its call limit and asks for permission to run project checks.
 
 ### Starting from an empty repository
@@ -728,10 +728,12 @@ The last question is whether its tests should also use a real PostgreSQL. A yes 
 
 Press Enter to skip the starter. If `AGENTS.md` is missing, init asks what agents should know about the project. Review the files it displays and answer `y` to create them. Declining stops before settings are written. Existing documents are kept. A conflicting or ignored source, test or build file stops creation. Init checks again before writing and removes files it created if a conflict appears during the write. Creating the starter runs no build, downloads nothing and calls no model.
 
-You can check a starter before its first commit. This diagnostic run saves no readiness record or reusable baseline inventory. Inspect `git status` and the generated files, including `.verrun/verrun.toml`. Once you are happy with them, make the initial commit before step 3.
+You can check a starter before its first commit. This diagnostic run saves no readiness record or reusable baseline inventory. Inspect `git status` and the generated files, including `.verrun/verrun.toml`. Choose **add untracked** to stage only intended files. Leave out personal settings and environment files such as `.env.azure`. Check the staged names before making the initial commit.
 
 ```sh
-git add -A
+git add --interactive
+git diff --cached --name-only
+# Stop if the list includes any private files or unexpected changes
 git commit -m "Start the project"
 ```
 
@@ -745,7 +747,7 @@ If several build configurations match, select the one you want by number. A proj
 
 For Maven and Gradle projects, `init` checks for literal paths in Java and Kotlin tests. For example, `Path.of("..", "openapi.yaml")` in a top-level module can add the tracked root contract to the proposed workspace. This allows the build to read it. For computed paths or other filenames, check `[workspace].files` yourself. Existing projects can compare settings with `verrun init --review-checks`.
 
-In a Maven or Gradle application, Python helper tests under `scripts/`, `tools/` or `tooling/` alone cannot verify the application. Check that the proposed modules and report paths cover the backend. If the Maven Failsafe property `skipITs` is true, interactive setup offers to include `-DskipITs=false` in the full check. Agree only if you want integration tests to run, including any containers or external services they use. Enter declines. Neither `--accept-proposal` nor a check review can introduce this override. A literal skip in the plugin configuration needs a POM change.
+In a Maven or Gradle application, Python helper tests under `scripts/`, `tools/` or `tooling/` alone cannot verify the application. Check that the proposed modules and report paths cover the backend. If the Maven Failsafe property `skipITs` is true, interactive `verrun init` offers to include `-DskipITs=false` in the full check. Agree only if you want integration tests to run, including any containers or external services they use. Enter declines. Neither `--accept-proposal` nor a check review can introduce this override. A literal skip in the plugin configuration needs a POM change.
 
 For a large checkout, compare `[workspace]` with the files your build reads, including shared libraries, build logic and fixtures. Check the test report groups for every module you expect to run. Verify those settings with `verrun check`, then narrow the first request to one area.
 
@@ -767,7 +769,7 @@ When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself o
 
 You can continue to setup with documents outstanding: answer `y` at `Continue to setup now?`, or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
 
-In setup, enter provider names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Subscription use, Claude access and writing the proposed settings each have their own questions.
+In setup, enter provider names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Setup asks separately for missing permissions. A new file or changed roles need a final confirmation. For unchanged roles in your own settings, the last missing permission is saved at once.
 
 ### Without a terminal
 
@@ -1051,7 +1053,9 @@ subscription_confirmed = true   # your subscriptions may be used, with paid over
 claude_authorized = true        # Verrun may use your Claude subscription, until you revoke it
 ```
 
-Run `verrun setup` in a terminal. It asks only for permissions missing from the roles you chose. A Claude role needs both permissions. Enter never grants or revokes either. Both default to false and only the personal file can grant them. A shared `verrun.toml` that tries to grant them is refused.
+In a reading-only project, setup selects one drafting model and asks whether to revoke each saved permission. Enter keeps it. You review the changes before saving.
+
+With build checks configured, run `verrun setup` in a terminal. It asks only for permissions missing from the roles you chose. A Claude role needs both permissions. Enter never grants or revokes either. Both default to false and only the personal file can grant them. A shared `verrun.toml` that tries to grant them is refused.
 
 If you pressed Enter by mistake and then answered `y` for Claude, choose `back` at the unfinished setup question. Your provider choices and your Claude answer stay in place. Answer `y` to the subscription question only if you agree. A new file or changed roles require a final confirmation. For unchanged roles in your own settings, the last missing permission is saved as soon as you grant it.
 
