@@ -19,7 +19,7 @@ from .cli import cli
 from .evidence.groups import report_key
 from .core import (Blocked, VerrunError, build_folder_problem, build_output, enumerate_source, git_read,
                    identity, read_manifest, require, safe_path, snapshot)
-from .quality import Quality
+from .quality import Quality, only_skipped
 from .build_profiles import fetcher
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
@@ -134,6 +134,24 @@ def entry(record, check, evidence, suite_names=None):
             **({"integration_status": record["integration_status"]} if "integration_status" in record else {})}
 
 
+def report_problem(coverage, checks, records):
+    """Explain observed outcomes without treating reports from a failed check as proof."""
+    groups = [group for item in checks for group in item.get("groups", ())]
+    if failure := verification_coverage.first_failure(records):
+        unmatched = sorted({group["pattern"] for group in groups if not group["files"]})
+        return failure + (" · No report matched " + ", ".join(unmatched) if unmatched else "")
+    skipped = [group for group in groups if group["skipped"]]
+    if not skipped or not all(record["passed"] or only_skipped(record) for record in records):
+        return None
+    # A later check may not have run after the first skipped test.
+    received = {group["pattern"] for group in groups if group["files"] and group["tests"]}
+    if set(coverage.required.values()) - received:
+        return None
+    total = sum(group["skipped"] for group in skipped)
+    counts = ", ".join(f"{group['skipped']} in {group['label']}" for group in skipped)
+    return f"{total} skipped test{'' if total == 1 else 's'} · {counts}"
+
+
 def source_identity(root, cfg):
     """A starter can be checked before its first commit. It cannot seed a task checkpoint."""
     try:
@@ -229,7 +247,10 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                     integration_status, problem = verification_coverage.task_evidence(
                         coverage, options["checks"], records, evidence)
                 if problem:
-                    found["stopped"] = f"{integration_status}: {problem}"
+                    reason = None
+                    if integration_status == "MISSING_EVIDENCE" and not found["stopped"]:
+                        reason = report_problem(coverage, found["checks"], records)
+                    found["stopped"] = reason or f"{integration_status}: {problem}"
             try:
                 quality.compare(work)
             except VerrunError as error:
@@ -310,8 +331,9 @@ def check_lines(item, *, badges=False):
 def text(found):
     lines = [""]
     coverage = found.get("verification_coverage")
-    failure_first = (coverage and coverage["status"] == "MISSING_EVIDENCE"
-                     and any(item.get("failures") for item in found["checks"]))
+    test_failed = any(item.get("failures") for item in found["checks"])
+    test_skipped = any(group["skipped"] for item in found["checks"] for group in item.get("groups", ()))
+    failure_first = coverage and coverage["status"] == "MISSING_EVIDENCE" and (test_failed or test_skipped)
     if coverage and not failure_first:
         lines += [verification_coverage.text(coverage), ""]
     lines += [ui.heading("Source"), "  Workspace only · no model call, no task, no RED or GREEN evidence",
@@ -341,8 +363,8 @@ def text(found):
             lines += ["  Make the first commit, then run this check again to save the baseline.",
                       ui.command(f"{cli()} check")]
         return "\n".join(lines)
-    if any((group.get("problem") or "").startswith(EMPTY_GROUP) for item in found["checks"]
-           for group in item.get("groups", ())):
+    if not test_failed and any((group.get("problem") or "").startswith(EMPTY_GROUP)
+                               for item in found["checks"] for group in item.get("groups", ())):
         lines += ["The checks may differ from today's proposal.", ui.command(f"{cli()} init --review-checks")]
     lines.append(ui.footer("error", "Check failed", summary, rule=True))
     return "\n".join(lines)

@@ -192,6 +192,90 @@ documentation_directories = []
         self.assertEqual(result["verification_coverage"]["status"], "MISSING_EVIDENCE")
         self.assertIn("expected 400 but was 200", result["stopped"])
 
+    def test_failed_build_names_the_test_and_the_absent_report_without_blame_for_passing_groups(self):
+        self.pom()
+        other = "target/other/failsafe-reports/TEST-*.xml"
+        broken = ('<testsuite name="ContractTest" tests="2" failures="0" errors="1" skipped="1">'
+                  '<testcase name="endpoints"><error message="contract missing"/></testcase>'
+                  '<testcase name="later"><skipped/></testcase></testsuite>')
+        self.settings({"other": other, "unit": UNIT, "integration": IT}, {other: REPORT, UNIT: broken})
+        path = self.root / ".verrun/verrun.toml"
+        settings = path.read_text()
+        script = tomllib.loads(settings)["quality"]["checks"][0]["argv"][-1]
+        path.write_text(settings.replace(json.dumps(script), json.dumps(script + "\nraise SystemExit(1)")))
+        code, out, err = self.cli("check", "--json")
+        self.assertEqual(code, 1, out + err)
+        found = json.loads(out)
+        self.assertFalse(found["passed"])
+        self.assertEqual(found["checks"][0]["exit_code"], 1)
+        self.assertEqual(found["verification_coverage"]["status"], "MISSING_EVIDENCE")
+        self.assertIn(other, found["verification_coverage"]["required_reports"].values())
+        self.assertIn("ContractTest.endpoints · contract missing", found["stopped"])
+        self.assertIn(IT, found["stopped"])
+        self.assertNotIn(other, found["stopped"])
+        self.assertNotIn(UNIT, found["stopped"])
+        code, out, err = self.cli("check")
+        self.assertEqual(code, 1, out + err)
+        self.assertLess(out.index("contract missing"), out.index("MISSING_EVIDENCE"))
+        self.assertIn("1 failed · 1 skipped", out)
+        self.assertIn("no report matched " + IT, out)
+        self.assertNotIn("--review-checks", out)
+
+    def test_three_module_build_reports_skips_when_every_report_is_present(self):
+        def skipped(count):
+            cases = "".join(f'<testcase name="case{i}"><skipped/></testcase>' for i in range(count))
+            return (f'<testsuite name="Fixture" tests="{count + 1}" failures="0" errors="0" skipped="{count}">'
+                    f'<testcase name="passed"/>{cases}</testsuite>')
+
+        self.put("pom.xml", "<project><modules><module>app</module><module>lib</module>"
+                 "<module>model</module></modules></project>")
+        plugin = PLUGIN.format(phase="", config="")
+        self.put("app/pom.xml", f"<project><build><plugins>{plugin}</plugins></build></project>")
+        self.put("lib/pom.xml", "<project/>")
+        self.put("model/pom.xml", "<project/>")
+        for module in ("app", "lib"):
+            self.put(module + "/src/test/java/OneTest.java", "class OneTest {}")
+        groups = {"app-unit": "app/" + UNIT, "lib-unit": "lib/" + UNIT, "app-integration": "app/" + IT}
+        self.settings(groups, {"app/" + UNIT: skipped(2), "lib/" + UNIT: REPORT, "app/" + IT: skipped(12)})
+        path = self.root / ".verrun/verrun.toml"
+        path.write_text(path.read_text().replace("[quality]", '[quality]\nmodules = ["app", "lib", "model"]')
+                        .replace('prefixes = ["src/"]', 'prefixes = ["src/", "app/", "lib/", "model/"]'))
+        code, out, err = self.cli("check", "--json")
+        self.assertEqual(code, 1, out + err)
+        found = json.loads(out)
+        self.assertFalse(found["passed"])
+        self.assertEqual(found["checks"][0]["exit_code"], 0)
+        self.assertEqual(found["verification_coverage"]["status"], "MISSING_EVIDENCE")
+        self.assertEqual(found["verification_coverage"]["required_reports"], groups)
+        self.assertIn("14 skipped tests", found["stopped"])
+        self.assertIn("2 in app-unit", found["stopped"])
+        self.assertIn("12 in app-integration", found["stopped"])
+        self.assertNotIn("lib", found["stopped"])
+        self.assertNotIn("missing", found["stopped"].lower())
+        code, out, err = self.cli("check")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(out.count("14 skipped tests"), 1)
+        self.assertNotIn("--review-checks", out)
+
+    def test_skips_cannot_explain_away_a_missing_report(self):
+        self.pom()
+        skipped = REPORT.replace('skipped="0"', 'skipped="1"').replace(
+            '<testcase name="t"/>', '<testcase name="t"><skipped/></testcase>')
+        self.settings({"unit": UNIT, "integration": IT}, {UNIT: skipped})
+        code, out, err = self.cli("check", "--json")
+        self.assertEqual(code, 1, out + err)
+        found = json.loads(out)
+        self.assertEqual(found["verification_coverage"]["status"], "MISSING_EVIDENCE")
+        self.assertIn(IT, found["stopped"])
+
+    def test_missing_report_without_a_test_failure_still_suggests_reviewing_checks(self):
+        self.pom()
+        self.settings({"unit": UNIT, "integration": IT}, {UNIT: REPORT})
+        code, out, err = self.cli("check")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("MISSING_EVIDENCE", out)
+        self.assertIn("--review-checks", out)
+
     def test_missing_gradle_module_is_named_even_when_a_sibling_passes(self):
         self.put("settings.gradle.kts", 'include("inventory", "money")')
         for module in ("inventory", "money"):
