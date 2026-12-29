@@ -23,7 +23,7 @@ from test_log_redaction import LogRedactionFixture, bearer, event
 import test_red_in_green
 import test_resilience
 import test_verrun
-from verrun import workflow
+from verrun import log_safety, workflow
 from verrun.providers import ProcessFailure, redact
 from verrun.workflow import failure_text, log_text
 
@@ -357,7 +357,7 @@ class NativeLogTest(LogRedactionFixture):
         self.assertEqual(before, after, f"{MARK} every descriptor is closed")
 
     def test_an_interruption_while_the_log_is_cleaned_leaves_no_raw_log(self):
-        with patch.object(workflow, "saved_log", side_effect=lambda raw: self.interrupted(raw)):
+        with patch.object(log_safety, "saved_log", side_effect=lambda raw: self.interrupted(raw)):
             with self.assertRaises(KeyboardInterrupt):
                 self.flow.refine()
         self.assertFalse((self.folder / self.LOG).exists(), f"{MARK} the raw log is gone")
@@ -377,14 +377,14 @@ class NativeLogTest(LogRedactionFixture):
         def fails(path, *rest, **named):
             original(path, *rest, **named)
             raise PermissionError("no")
-        with self.only_the_log("atomic_write", workflow, OSError("full")), self.only_the_log("unlink", Path, OSError("no")), \
+        with self.only_the_log("atomic_write", log_safety, OSError("full")), self.only_the_log("unlink", Path, OSError("no")), \
                 patch.object(workflow.shutil, "rmtree", fails):
             with self.assertRaises(Exception) as raised:
                 self.flow.refine()
         self.assertIn("Delete ", str(raised.exception), f"{MARK} the owner is told")
 
     def test_a_log_that_cannot_be_replaced_is_removed(self):
-        with self.only_the_log("atomic_write", workflow, OSError("full")):
+        with self.only_the_log("atomic_write", log_safety, OSError("full")):
             self.assertIsNone(self.refine(), f"{MARK} the call goes on")
         self.assertFalse((self.folder / self.LOG).exists(), f"{MARK} no raw log stays")
         self.recorded()
@@ -394,7 +394,7 @@ class NativeLogTest(LogRedactionFixture):
             with self.subTest(error=bool(error)):
                 self.setUp()
                 self.error = error
-                with self.only_the_log("atomic_write", workflow, OSError("full")), \
+                with self.only_the_log("atomic_write", log_safety, OSError("full")), \
                         self.only_the_log("unlink", Path, OSError("no")):
                     try:
                         self.flow.refine()

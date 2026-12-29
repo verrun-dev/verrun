@@ -16,9 +16,10 @@ from .core import derived_owner, writer_edits
 from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_test_method, new_test_methods,
                       red_file, red_file_new, required)
 from .providers import redact
+from .log_safety import printable
 from .rules import OWNER
 from .task_views.stop_decisions import Stop
-from .verification import build_workspace, run_decisions, run_evidence, single_red
+from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
@@ -33,10 +34,6 @@ def whitespace_line(records, names):
         return f"whitespace · failed · {', '.join(failed)}"
     return f"whitespace · passed · {len(records)} file{'s' * (len(records) != 1)}"
 
-def printable(text, keep=""):
-    """Text from a test report for the terminal: a character the terminal would act on becomes a ?. The spaces that
-    numbers are written with in some languages stay."""
-    return "".join(c if c in keep or c in "\u00a0\u202f" or c.isprintable() else "?" for c in str(text))
 
 def failure_text(item):
     """One failed test: its class, name, whether it failed an assertion or stopped on an error, and why."""
@@ -48,8 +45,6 @@ def failure_text(item):
 def first_failure(record):
     found = (record.get("failure_details") or [None])[0]
     return failure_text(found) if found else None
-
-TESTS_FIRST = "TESTS-BEFORE-IMPLEMENTATION"
 
 TESTS_FIRST_STAGE = "preview"
 

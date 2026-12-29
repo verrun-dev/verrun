@@ -28,7 +28,7 @@ from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota, t
 from .timing import read_timing
 from .call_budget import REFUSED_BATCH
 from .finding_routing import implementation_findings, test_writer_first
-from .workflow_verification import TESTS_FIRST
+from .verification import TESTS_FIRST
 
 # Keep the same view functions available to the CLI, controller and existing callers.
 from .candidate_views import (candidate, candidate_text, changes, changes_text, derived_groups, gate_lines,

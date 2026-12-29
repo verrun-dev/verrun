@@ -210,7 +210,7 @@ class EscapeInsideTheValueTest(LogRedactionFixture):
 class SavedLogTest(LogRedactionFixture):
     def test_a_redaction_that_fails_withholds_all_three_logs(self):
         self.output(event("auth " + bearer() + "\t" + token()) + "\n")
-        with patch("verrun.workflow.log_text", side_effect=RecursionError("synthetic")):
+        with patch("verrun.log_safety.log_text", side_effect=RecursionError("synthetic")):
             error = self.refine()
         self.assertIsNone(error, f"{GUARD} the task goes on (raised {type(error).__name__})")
         for name, data in self.saved_logs():

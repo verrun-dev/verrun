@@ -1,7 +1,4 @@
-"""Saved log handling: redaction of text that is kept to be read later, and the cleaned copy of a provider's own log.
-
-workflow.py gives these names again. Its redact_history, saved_log and clean_native_log are thin wrappers that pass
-the helpers workflow names at the time of the call, so replacing one there still takes effect here."""
+"""Redact text for the terminal, saved history and provider logs."""
 import json
 import os
 import re
@@ -98,6 +95,12 @@ def broken_spans(text):
             yield match.start("user"), match.start("rest") + at + 1
 
 
+def printable(text, keep=""):
+    """Text from a test report for the terminal: a character the terminal would act on becomes a ?. The spaces that
+    numbers are written with in some languages stay."""
+    return "".join(c if c in keep or c in "\u00a0\u202f" or c.isprintable() else "?" for c in str(text))
+
+
 def redact_saved(text):
     """redact for text that is saved to be read later, where a credential can run over several lines."""
     spans = [(found.end("bearer") if found["bearer"] else found.start(), found.end())
@@ -110,7 +113,7 @@ def redact_saved(text):
     return "".join([*kept, text[position:]])
 
 
-def redact_history(text, *, redact_saved=redact_saved):
+def redact_history(text):
     """Redact saved evidence without altering whitespace outside credentials."""
     text = redact_saved(text)
     # Match Bearer values on a copy with single-character whitespace substitutions.
@@ -172,7 +175,7 @@ def log_text(text, clean=redact):
     return result
 
 
-def saved_log(raw, *, log_text=log_text, redact_saved=redact_saved):
+def saved_log(raw):
     """The bytes of a log file. Any failure of the redaction withholds the log instead of saving it raw."""
     try:
         return log_text(raw, redact_saved).encode()
@@ -191,7 +194,7 @@ def read_regular(path):
         os.close(descriptor)
 
 
-def clean_native_log(path, *, read_regular=read_regular, saved_log=saved_log, atomic_write=atomic_write):
+def clean_native_log(path):
     """Replace the log a provider wrote itself by its cleaned copy. Returns whether no raw log is left.
 
     No error gets out: the caller still has the record of the call to save and the snapshot to delete. An interruption

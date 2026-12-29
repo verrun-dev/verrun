@@ -29,7 +29,9 @@ from .rules import validate_findings
 from .suggest_menu import ACCEPTED, SHOWN, menu
 from .suggestion_records import FOLDER, REUSE_REASONS, saved_calls  # re-exported for existing callers
 from .test_selectors import suggest_selector
-from .workflow import AGENTS_LIMIT, answer, printable, read_agents, recorded_call, redact_saved, require_quota
+from .log_safety import printable, redact_saved
+from .model_call import answer, read_agents, recorded_call, require_quota
+from .workflow_context import AGENTS_LIMIT
 
 ROLE = "refiner"  # the role that turns a request into a specification also looks for requests: same model, same effort
 COMMITS, FIX_COMMITS = 30, 200  # recent commits in the prompt, and how far back fixes are looked for

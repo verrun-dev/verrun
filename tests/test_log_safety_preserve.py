@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import workflow
+from verrun import log_safety, workflow
 
 
 def bearer():
@@ -138,13 +138,13 @@ class SavedLogMaskingCharacterisationTest(unittest.TestCase):
 
 
 class RuntimeLookupRedactionTest(unittest.TestCase):
-    def test_patching_workflow_log_text_to_raise_withholds_saved_log(self):
-        with patch.object(workflow, "log_text", side_effect=RecursionError("synthetic")) as mock_log_text:
+    def test_patching_log_safety_log_text_to_raise_withholds_saved_log(self):
+        with patch.object(log_safety, "log_text", side_effect=RecursionError("synthetic")) as mock_log_text:
             saved = workflow.saved_log("harmless log output\n")
         self.assertEqual(mock_log_text.call_count, 1)
         self.assertEqual(saved, workflow.WITHHELD.encode("utf-8"))
 
-    def test_patching_workflow_redact_saved_updates_saved_log_and_redact_history(self):
+    def test_patching_log_safety_redact_saved_updates_saved_log_and_redact_history(self):
         sentinel = "CUSTOM_SENTINEL_MARKER"
         replacement = "[custom-masked]"
 
@@ -158,7 +158,7 @@ class RuntimeLookupRedactionTest(unittest.TestCase):
         history_text = "Summary\n\tindented " + sentinel + "\u00a0detail\n    trailing"
         expected_history = "Summary\n\tindented " + replacement + "\u00a0detail\n    trailing"
 
-        with patch.object(workflow, "redact_saved", side_effect=custom_redactor):
+        with patch.object(log_safety, "redact_saved", side_effect=custom_redactor):
             self.assertEqual(workflow.saved_log(raw_event), expected_event)
             self.assertEqual(workflow.redact_history(history_text), expected_history)
 
@@ -170,9 +170,9 @@ class RuntimeLookupRedactionTest(unittest.TestCase):
         self.assertFalse(tok in cleaned, "nonbreaking-space value must be masked in history")
         self.assertTrue(cleaned == expected, "surrounding tabs, newlines and nonbreaking spaces must stay intact")
 
-    def test_patching_workflow_redact_saved_to_raise_withholds_log_and_propagates_in_history(self):
+    def test_patching_log_safety_redact_saved_to_raise_withholds_log_and_propagates_in_history(self):
         failure = RuntimeError("synthetic redactor error")
-        with patch.object(workflow, "redact_saved", side_effect=failure):
+        with patch.object(log_safety, "redact_saved", side_effect=failure):
             self.assertEqual(workflow.saved_log("any log text\n"), workflow.WITHHELD.encode("utf-8"))
             with self.assertRaises(RuntimeError) as caught:
                 workflow.redact_history("any history text")
@@ -180,29 +180,29 @@ class RuntimeLookupRedactionTest(unittest.TestCase):
 
 
 class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
-    def test_patching_workflow_read_regular_to_refuse_regular_file_writes_withheld(self):
+    def test_patching_log_safety_read_regular_to_refuse_regular_file_writes_withheld(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "antigravity.log"
             log_path.write_bytes(("raw " + api_key() + "\n").encode("utf-8"))
-            with patch.object(workflow, "read_regular", side_effect=PermissionError("denied")) as mock_reader:
+            with patch.object(log_safety, "read_regular", side_effect=PermissionError("denied")) as mock_reader:
                 cleaned = workflow.clean_native_log(log_path)
             self.assertIs(cleaned, True)
             mock_reader.assert_called_once_with(log_path)
             self.assertTrue(log_path.read_bytes() == workflow.WITHHELD.encode("utf-8"),
                             "refused log must be replaced with the withheld marker")
 
-    def test_patching_workflow_saved_log_and_atomic_write_takes_effect(self):
+    def test_patching_log_safety_saved_log_and_atomic_write_takes_effect(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "antigravity.log"
             log_path.write_bytes(b"prefix \xff suffix\n")
-            with patch.object(workflow, "saved_log", return_value=b"[patched-saved-bytes]") as mock_saved:
+            with patch.object(log_safety, "saved_log", return_value=b"[patched-saved-bytes]") as mock_saved:
                 cleaned = workflow.clean_native_log(log_path)
             self.assertIs(cleaned, True)
             mock_saved.assert_called_once_with("prefix \ufffd suffix\n")
             self.assertEqual(log_path.read_bytes(), b"[patched-saved-bytes]")
 
             log_path.write_bytes(("key " + api_key() + "\n").encode("utf-8"))
-            with patch.object(workflow, "atomic_write") as mock_write:
+            with patch.object(log_safety, "atomic_write") as mock_write:
                 cleaned_again = workflow.clean_native_log(log_path)
             self.assertIs(cleaned_again, True)
             self.assertEqual(mock_write.call_count, 1)
@@ -213,7 +213,7 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "antigravity.log"
             log_path.write_bytes(("key " + api_key() + "\n").encode("utf-8"))
-            with patch.object(workflow, "atomic_write", side_effect=OSError("disk full")):
+            with patch.object(log_safety, "atomic_write", side_effect=OSError("disk full")):
                 self.assertIs(workflow.clean_native_log(log_path), True)
             self.assertFalse(os.path.lexists(log_path))
 
@@ -225,7 +225,7 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
                     raise OSError("unlink refused")
                 return real_unlink(candidate, *args, **kwargs)
 
-            with patch.object(workflow, "atomic_write", side_effect=OSError("disk full")), \
+            with patch.object(log_safety, "atomic_write", side_effect=OSError("disk full")), \
                     patch.object(Path, "unlink", refuse_log_unlink):
                 self.assertIs(workflow.clean_native_log(log_path), False)
             self.assertTrue(log_path.is_file())
@@ -234,7 +234,7 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "antigravity.log"
             log_path.write_bytes(("key " + api_key() + "\n").encode("utf-8"))
-            with patch.object(workflow, "saved_log", side_effect=KeyboardInterrupt("stop")):
+            with patch.object(log_safety, "saved_log", side_effect=KeyboardInterrupt("stop")):
                 with self.assertRaises(KeyboardInterrupt):
                     workflow.clean_native_log(log_path)
             self.assertFalse(os.path.lexists(log_path))
@@ -251,7 +251,7 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
             target.write_bytes(target_bytes)
             link = root / "antigravity.log"
             link.symlink_to(target)
-            with patch.object(workflow, "read_regular") as mock_reader:
+            with patch.object(log_safety, "read_regular") as mock_reader:
                 self.assertIs(workflow.clean_native_log(link), True)
             mock_reader.assert_not_called()
             self.assertFalse(os.path.lexists(link))
@@ -259,7 +259,7 @@ class NativeLogCleanupAndSafeFileTest(unittest.TestCase):
 
             dangling = root / "dangling.log"
             dangling.symlink_to(root / "never_created.txt")
-            with patch.object(workflow, "read_regular") as mock_reader:
+            with patch.object(log_safety, "read_regular") as mock_reader:
                 self.assertIs(workflow.clean_native_log(dangling), True)
             mock_reader.assert_not_called()
             self.assertFalse(os.path.lexists(dangling))

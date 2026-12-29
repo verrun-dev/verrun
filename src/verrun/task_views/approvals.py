@@ -14,7 +14,7 @@ from ..candidate_views import (candidate_text, gate_lines, latest_gates, note_li
                                source_changes)
 from ..progress import BOLD, BOLD_YELLOW
 from ..status_views import rows, when
-from ..workflow_verification import TESTS_FIRST
+from ..verification import TESTS_FIRST
 
 AUTO_RESULT = "This run can approve the verified result. No merge or push."
 
