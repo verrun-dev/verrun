@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Send a plan outside the approved scope back to the planner once in every run, ask once about a file it needs, and let `resume` continue a task that stopped there.
+- Give a new plan from `resume --retry-agent` its own correction when its text or declared files differ, and the same plan none.
+- Keep the automatic retry of an empty implementation answer when sign-in or quota refuses the call, and use its saved answer after an interruption without a new call.
+
 - Allow one budgeted implementation correction when a focused check fails only in existing RED tests in files with owner-approved test updates.
 - Redact credentials split across Unicode line and paragraph separators in saved history and JSON logs.
 - Separate read-only refinement context from writable candidates, structure prompt assembly into testable sections, and make large multi-module JVM split advice deterministic with same-package edges and integration-report checks.

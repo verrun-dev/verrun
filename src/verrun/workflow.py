@@ -1,4 +1,4 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from copy import copy, deepcopy
 import difflib
@@ -33,7 +33,7 @@ from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, 
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
-from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, effort_of, redact
+from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, SignInRequired, effort_of, redact
 from .core import derived_owner
 from .quality import Quality, failure_in_file, required
 from .rules import Rules, stage_verdicts_with_scope, validate_result
@@ -703,6 +703,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
         return prompt, schema_definition, cached, reuse
 
+    def answered(self, stage, role, allowed, context, *, edited=True):
+        """Whether exactly this call has a saved answer: the same context, binding, model and schema. Reading it starts
+        no call, so it needs no allowance."""
+        return self.saved_call(stage, role, self.model_for(role), {**self.binding(diff=edited), "stage": stage},
+                               allowed, context)[3]
+
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
         try:
@@ -730,7 +736,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     raise
             else:
                 raise
-        if stage in PLAN_STAGES and self.auto:
+        if stage in PLAN_STAGES:  # before the plan is saved: no later stage calls the planner again
             return plan_scope.repair(self, item, stage, role, context)
         return item
 
@@ -805,7 +811,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                                                 lambda path: self.shown(path.relative_to(self.state.directory))))
             # Persist the repair with the call charge. A failed sign-in or quota check spends neither.
             if rejected_plan is not None:
-                self.data["plan_scope_repair"] = {"stage": stage, "rejected": rejected_plan}
+                self.data["plan_scope_repair"] = {**(self.data.get("plan_scope_repair") or {}),
+                                                  "stage": stage, "rejected": rejected_plan}
             call_budget.record_start(self, stage)
             pending.pop_all()  # keep the call record once the model starts, however it ends
             self.session.append(stage)
@@ -876,6 +883,20 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             self.state.save()
             return True
         return False
+
+    @contextmanager
+    def continuation(self, key):
+        """The call of a retry that allow_auto_continuation allowed under `key`, or any other call with None.
+
+        A sign-in, a quota or an interruption that leaves it without an answer gives the retry back: a resume reads
+        the saved answer that led to it and asks again. A started call stays charged, and an unknown outcome still
+        waits for a person."""
+        try:
+            yield
+        except (ProcessFailure, SignInRequired, Unauthorized, KeyboardInterrupt):
+            if key:
+                self.data["auto_continuations"].pop(key, None)  # saved with the stop that follows
+            raise
 
     def calls_made(self):
         return call_budget.calls_made(self)
@@ -1691,8 +1712,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     self.state.move("TEST_IMPLEMENTATION",
                                     f"Specification approved; pipeline {self.pipeline} has no plan stage")
             elif stage == "PLANNING":
-                self.set_plan(self.invoke("plan", "planner",
-                                          context={**self.route_context(), **self.plan_files_context()}))
+                self.set_plan(self.invoke(
+                    "plan", "planner", context={**self.route_context(), **self.plan_files_context()},
+                    because="the plan has to cover the scope you added" if self.data.get("scope_extensions") else None))
                 self.remember_provider("planner")
                 self.data["review_round"] = "review"
                 self.state.move("PLAN_READY", "Initial plan available")

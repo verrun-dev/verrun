@@ -23,7 +23,7 @@ from uuid import uuid4
 from . import (budget_hint, check, commit, initialize, precheck, progress, readiness, review_checks, ui, use_case,
                use_case_editor, worktree, reverify)
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
-from . import delivery, scope_requests
+from . import delivery, plan_scope, scope_requests
 from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
@@ -1723,6 +1723,8 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
                 progress.say("[VERRUN] No extra correction approved. The review checkpoint is saved.")
                 return 1
         if extra is None:
+            if command == "resume":
+                plan_scope.reopen(flow)
             state.move(flow.data["resume_stage"], "Explicit resume")
         # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
         if not auto:
@@ -1778,6 +1780,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         flow.more_calls = ask_for_more(flow)
         if at_terminal():
             flow.confirm_revision = confirm_revision
+            flow.confirm_scope = confirm_scope
     if flow.data["stage"] == "REFINED" and not flow.has_approval("baseline"):
         show_stage()
         if not interactive:

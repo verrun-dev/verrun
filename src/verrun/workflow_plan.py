@@ -4,6 +4,7 @@ from .call_budget import Unauthorized
 from .core import Blocked, derived_owner, require
 from .corrections import NO_CORRECTION
 from .intake import unapproved_modified_files, unapproved_new_files, changed_existing_test_lines, plan_file_conflicts
+from .plan_scope import PlanConflict
 from .rules import blocking_findings, shown_finding
 from .workflow_context import REREVIEW_EARLIER
 
@@ -45,32 +46,29 @@ class PlanRound:
     def require_plan_in_scope(self):
         """Stops a plan that creates or modifies a file outside the approved scope, or that replaces or removes
         existing test lines, before any reviewer is called."""
+        self.check_plan(self.read_artifact(self.data["plan"]), self.declared_files())
+
+    def check_plan(self, plan, declared, way=""):
+        """The same stop for any plan text and declaration. way: a way on that is named before the others."""
         tests, implementation = self.task.get("test_files") or [], self.task.get("implementation_files") or []
         approved = [*tests, *implementation]
-        plan = self.read_artifact(self.data["plan"])
-        declared = self.declared_files()
         if declared is not None:
-            self.stop_on_declared_files(declared, tests, implementation, approved)
+            self.stop_on_declared_files(declared, tests, implementation, approved, way)
             return
-        outside = unapproved_new_files(self.root, plan, approved)
-        require(not outside,
-                f"The plan creates {', '.join(outside)}, which {'is' if len(outside) == 1 else 'are'} not among the "
-                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
-                f"{'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
-                f"approve {self.task['id']} --baseline, or cancel the task.")
-        modified = unapproved_modified_files(self.root, plan, approved)
-        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in modified]
-        require(not modified,
-                f"The plan modifies {', '.join(shown)}, which {'is' if len(modified) == 1 else 'are'} not among the "
-                f"files approved for this task ({', '.join(approved) or 'none'}). No review was started. Add "
-                f"{'it' if len(modified) == 1 else 'them'} to the scope in the specification and run "
-                f"approve {self.task['id']} --baseline, or cancel the task.")
+        for verb, find in (("creates", unapproved_new_files), ("modifies", unapproved_modified_files)):
+            if outside := find(self.root, plan, approved):
+                shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in outside]
+                raise PlanConflict(
+                    f"The plan {verb} {', '.join(shown)}, which {'is' if len(outside) == 1 else 'are'} not among the "
+                    f"files approved for this task ({', '.join(approved) or 'none'}).", way,
+                    f"Add {'it' if len(outside) == 1 else 'them'} to the scope in the specification and run "
+                    f"approve {self.task['id']} --baseline, or cancel the task.")
         changed = [path for path in changed_existing_test_lines(self.root, plan, tests) if not self.test_updates(path)
                    and path not in self.task.get("delete_files", ())]
-        shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
-        require(not changed,
-                f"The plan replaces or removes existing test lines in {', '.join(shown)}. {TEST_LINES_RULE} "
-                f"No review was started. {self.test_lines_ways()}")
+        if changed:
+            shown = ["".join(c if c.isprintable() else "?" for c in path[:200]) for path in changed]
+            raise PlanConflict(f"The plan replaces or removes existing test lines in {', '.join(shown)}. "
+                               f"{TEST_LINES_RULE}", way, self.test_lines_ways())
 
     def test_lines_ways(self):
         key = self.task["id"]
@@ -79,10 +77,10 @@ class PlanRound:
                 f"the small test change in a commit of your own and run approve {key} --baseline, or change the specification so the plan only adds tests and run "
                 f"approve {key} --baseline, or cancel the task.")
 
-    def stop_on_declared_files(self, declared, tests, implementation, approved):
+    def stop_on_declared_files(self, declared, tests, implementation, approved, way=""):
         """Stops, naming every conflict of the plan's declaration in one message, before any reviewer is called."""
-        require(all(not openapi.writable(self.cfg, entry["path"]) or entry["change"] == "modify"
-                    for entry in declared), "OpenAPI contracts require a modify plan with exact anchors")
+        if any(openapi.writable(self.cfg, entry["path"]) and entry["change"] != "modify" for entry in declared):
+            raise PlanConflict("OpenAPI contracts require a modify plan with exact anchors.", way)
         outside, test_lines, empty = plan_file_conflicts(self.root, declared, tests, implementation,
                                                          {item["path"] for item in self.test_updates()}
                                                          | set(self.task.get("delete_files", ())))
@@ -106,7 +104,7 @@ class PlanRound:
             reasons.append("The plan declares no file it writes.")
             ways.append(f"For the empty declaration: change the specification or the plan input, then run "
                         f"approve {key} --baseline, or cancel the task.")
-        raise Blocked(" ".join([*reasons, "No review was started.", *ways]))
+        raise PlanConflict(" ".join(reasons), way, *ways)
 
     def declared_files(self):
         """The files the current plan declares, or None without a declaration that belongs to this plan."""
