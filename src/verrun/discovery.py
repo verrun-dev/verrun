@@ -19,7 +19,9 @@ import subprocess
 import time
 
 from . import openapi, source_links
-from .core import Blocked, enumerate_source, git_read, safe_path
+from .classification import build_descriptor
+from .core import Blocked, derived_owner, enumerate_source, git_read, safe_path
+from .kernel.config_primitives import module_for
 from .layer_examples import (MIGRATION_HEADING, SETUP_HEADING, layer_words, migration_leads, setup_notes,
                              shown as _shown, vertical_examples)
 from .providers import redact
@@ -273,6 +275,33 @@ def snapshot_index(cfg, baseline):
     return index if len(index.encode()) <= 1024 else None
 
 
+def writable_test_candidate(cfg, path):
+    """Whether discovery may present path as a writable test candidate without widening scope."""
+    rules = cfg["file_rules"]
+    quality = cfg.get("quality", {})
+    modules = quality.get("modules") or ()
+    return (rules.writable_test(path)
+            and not build_descriptor(quality, path)
+            and openapi.authority(cfg, path) is None
+            and not (quality and derived_owner(cfg, path))
+            and (not modules or module_for(quality, path) in set(modules)))
+
+
+def writable_impl_candidate(cfg, path):
+    """Whether discovery may present path as a writable implementation or documentation candidate."""
+    rules = cfg["file_rules"]
+    quality = cfg.get("quality", {})
+    if quality and derived_owner(cfg, path) is not None:
+        return False
+    auth = openapi.authority(cfg, path)
+    if auth not in (None, "authoritative_editable"):
+        return False
+    return (rules.writable_production(path)
+            or rules.writable_documentation(path)
+            or openapi.writable(cfg, path)
+            or (build_descriptor(quality, path) and rules.category(path) != "test"))
+
+
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
     contracts = openapi.roots(cfg, names)
@@ -289,7 +318,10 @@ def discovery(root, cfg, task, spec):
                 continue
 
     def is_test(path):
-        return cfg["file_rules"].category(path) == "test"
+        return writable_test_candidate(cfg, path)
+
+    def is_writable(path):
+        return is_test(path) or writable_impl_candidate(cfg, path)
 
     terms = request_terms(spec)
     # Comparing names is exact and costs nothing, so every word of the request takes part. A search in the text
@@ -303,7 +335,7 @@ def discovery(root, cfg, task, spec):
         hits = _search(root, code, pattern)
     matches = hits or set()
     candidates = hits if hits is not None else [p for p in code if is_test(p)]
-    worded = _ranked_tests(root, cfg, code, candidates, searched) if searched else []
+    worded = [p for p in (_ranked_tests(root, cfg, code, candidates, searched) if searched else []) if is_test(p)]
     place = {path: number for number, path in enumerate(worded)}
     scores = NameScores(terms, layer_words(cfg), cfg.get("quality", {}).get("modules") or ())
 
@@ -311,13 +343,14 @@ def discovery(root, cfg, task, spec):
         # The module the request names comes before a second request word in the file name: two modules can
         # hold classes of the same name, and the request says which one it means. Then the words that name a
         # feature, then the words that name a layer.
-        return (-scores.module(path), -scores.own(path), -scores.name(path), place.get(path, len(worded)),
-                path not in matches, path)
+        return (-scores.module(path), -scores.own(path), -scores.name(path), not is_writable(path),
+                place.get(path, len(worded)), path not in matches, path)
 
     named = [p for p in code if scores.name(p) and not is_test(p)]
     # Links are followed from the files a feature word names, in the module the request names when it names
     # one. A request that shares only a layer word with the code, as one in another language, starts there.
-    seeds = [p for p in named if scores.own(p)] or named
+    writable_named = [p for p in named if writable_impl_candidate(cfg, p)] or named
+    seeds = [p for p in writable_named if scores.own(p)] or writable_named
     focus = max((scores.module(p) for p in seeds), default=0)
     core = sorted((p for p in seeds if scores.module(p) == focus), key=by_name)[:CORE]
     edges, first = _links(root, cfg, code, core, by_name, searching)
@@ -327,8 +360,8 @@ def discovery(root, cfg, task, spec):
         # word names, those with a layer word of the request before the others, then the links. A file that
         # only a layer word names is one of many: among those and the linked files the links decide.
         own, name, linked = scores.own(path), scores.name(path), weight.get(path, 0)
-        return (not (name or linked), -scores.module(path), -own, -name if own else 0, -linked, -name,
-                path not in matches, path)
+        return (not (name or linked), not is_writable(path), -scores.module(path), -own, -name if own else 0,
+                -linked, -name, path not in matches, path)
 
     ranked = sorted(code, key=by_tie)
     # A test that names a followed file is tied to the request by the source; one that only holds request

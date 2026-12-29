@@ -43,7 +43,7 @@ from .rules import blocking_findings, finding_registry_digest
 from .review_tracking import ReviewRound, approval_digests
 from .timing import TaskTimer
 from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_REVIEWS, PLAN_STAGES, PROMPT_CONTEXT,
-                               HANDOFFS, REREVIEW_EARLIER)
+                               HANDOFFS, READ_ONLY_CONTEXT_HEADING, REREVIEW_EARLIER, partition_refine_suggestions)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
 from .workflow_steps import build_recheck, model_roles, quality_evidence, review_progress, suggestion_reuse
@@ -456,7 +456,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
         # Discovery offers evidence only. The refiner must justify any write access separately.
-        tests = [path for path in suggestions if self.cfg["file_rules"].category(path) == "test"]
+        tests, other, read_only = partition_refine_suggestions(self.cfg, suggestions)
         baseline = self.data["baseline"]
         context = {}
         if index := snapshot_index(self.cfg, baseline):
@@ -477,9 +477,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 for label, path in check.get("reports", {}).items()})
         if tests:
             context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
-        other = [path for path in suggestions if path not in tests]
         if other:
             context["Suggested context paths"] = "\n".join(other)
+        if read_only:
+            context[READ_ONLY_CONTEXT_HEADING] = "\n".join(read_only)
         if hints := cochange.hints(self.root, self.cfg, self.data["baseline"], suggestions):
             context["Git co-change hints (untrusted paths to inspect, no write approval)"] = hints
         if unused and unused.get("item"):

@@ -213,7 +213,9 @@ def scope_suggestion(root, cfg, detail, spec=None):
     implementation = detail.get("implementation_files", [])
     tests = detail.get("test_files", [])
     if (not isinstance(implementation, list) or not isinstance(tests, list)
-            or len(implementation) + len(tests) > 64 or not cfg.get("file_rules") or not cfg.get("workspace")):
+            or len(implementation) > 64 or len(tests) > 64
+            or len(implementation) + len(tests) > 128
+            or not cfg.get("file_rules") or not cfg.get("workspace")):
         return hidden
     jvm = {".java", ".kt"}.intersection(cfg["file_rules"].source_extensions)
     try:
@@ -229,9 +231,9 @@ def scope_suggestion(root, cfg, detail, spec=None):
         paths = [p for group, _ in units.values() for p in group]
         if len(paths) <= scope_advice.SCOPE_REVIEW_FILES:
             return None
-    if (len(paths) > 64 or not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
+    if (len(paths) > 128 or not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
                 and not INVISIBLE.search(p) and redact(p) == p for p in paths)
-            or len(set(paths)) != len(paths) or sum(map(len, paths)) > 4096):
+            or len(set(paths)) != len(paths) or sum(map(len, paths)) > 16384):
         return hidden
     if advisory_only:
         tests = [p for p in paths if cfg["file_rules"].writable_test(p)]
@@ -254,10 +256,12 @@ def scope_suggestion(root, cfg, detail, spec=None):
         sources = {p: read_source(root, p) for p in paths if p.endswith((".java", ".kt"))}
         parts = scope_dependencies.order(paths, set(tests), options, scope_advice.PART_SIZE, units,
                                          _jvm_split.imports(sources))
+        integration = {p for p in tests if module_red.integration_test(p)}
+        scope_dependencies.check_integration_evidence(parts, set(tests), options, integration)
         if options.get("migrations"):
             scope_dependencies.check_migrations(parts, options,
                                                 {p for p in implementation if openapi.writable(cfg, p)},
-                                                {p for p in tests if module_red.integration_test(p)})
+                                                integration)
     except (scope_dependencies.Unclear, _jvm_split.AmbiguousImport) as error:
         inventory = "" if units else ". Ungrouped files · " + ", ".join(sorted(paths))
         return f"No split suggested. {error}{inventory}"

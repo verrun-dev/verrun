@@ -2,7 +2,7 @@
 import json
 import re
 from .core import assigned_role, json_sha, profile, project_document, writer_edits
-from . import lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
+from . import discovery, lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
 from .rules import stage_verdicts_with_scope
 from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
@@ -36,6 +36,20 @@ CONTEXT_LEVEL = HANDOFFS  # what a task refined by this engine gets
 USER_STAGES = PLAN_STAGES | PLAN_REVIEWS | {"final-review"}
 WRITER_STAGES = {"tests", "implement", "correct"}
 CRITERION = re.compile(r"\bAC-?\d{1,5}\b")
+
+
+READ_ONLY_CONTEXT_HEADING = "Read-only context paths (closed to implementation_files and test_files; use paths only)"
+
+
+def partition_refine_suggestions(cfg, suggestions):
+    """Split discovery suggestions into (tests, writable_context, read_only_context) before the first call."""
+    tests = [path for path in suggestions if discovery.writable_test_candidate(cfg, path)]
+    test_set = set(tests)
+    writable = [path for path in suggestions
+                if path not in test_set and discovery.writable_impl_candidate(cfg, path)]
+    writable_set = set(writable)
+    read_only = [path for path in suggestions if path not in test_set and path not in writable_set]
+    return tests, writable, read_only
 
 
 class PromptContext:
@@ -80,14 +94,90 @@ class PromptContext:
         found = self._scope_users[1]
         return f"{scope_users.HEADING}\n{found}" if found else None
 
+    def common_rules_parts(self, stage, role):
+        """Engine-owned rules shared by every stage and role."""
+        return [
+            self.wording("task", task=self.task["id"], stage=stage, role=role),
+            self.wording("rules"),
+            self.wording("identity"),
+            self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts_with_scope(stage)))),
+        ]
+
+    def role_task_parts(self, stage, role, allowed):
+        """Role instructions document and stage-specific duties."""
+        instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
+        duties = [project_document(self.root, instructions)[1].read_text()]
+        if stage == "refine":
+            duties.append(self.refine_wording())
+        else:
+            duties.append(self.wording("scope-request"))
+            if not self.planned() and "plan" not in self.data:
+                duties.append(self.wording("no-plan-stage"))
+            if stage in {"plan", "consolidate"}:
+                duties.append(self.wording("planning"))
+            elif stage in {"review", "rereview", "final-review"}:
+                duties.append(self.wording("review"))
+                if stage in PLAN_REVIEWS:
+                    duties.append(self.wording("plan-review-notes"))
+            elif allowed:
+                duties.append(self.wording("edit-contract", allowed=", ".join(allowed), max_hunks=MAX_EDIT_HUNKS,
+                                           max_new_file_chars=MAX_NEW_FILE_CHARS, max_edit_chars=MAX_EDIT_CHARS))
+                if any(openapi.writable(self.cfg, path) for path in allowed):
+                    duties.append("The model snapshot holds an outline at each OpenAPI contract path. Exact anchor hints "
+                                  "are JSON strings representing text in the original file. Use only unique nonempty "
+                                  f"anchors of at most {openapi.MAX_ANCHOR} UTF-8 bytes including replacement text. "
+                                  "Keep surrounding contract content intact.")
+                if stage == "tests":
+                    duties += [self.wording("tests"), *self.tests_wording(self.data.get("refinement", {"risk": "normal"}))]
+                else:
+                    duties.append(self.wording("implement"))
+                if stage == "tests" and self.data.get("correction_reason"):
+                    duties.append(self.wording("tests-correction"))
+                    if self.progress_tests():
+                        duties.append(self.wording("progress-tests"))
+                elif stage == "correct":
+                    duties.append(self.wording("correct"))
+        history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
+        if history and (field := self.progress_field()):
+            duties.append(self.wording("review-progress" if field == "previous_findings_resolved"
+                                       else "verify-regressions"))
+        return duties
+
+    def project_evidence_parts(self, stage, role, allowed, context, *, lessons_used=None):
+        """Project-bound evidence, scope snapshot, plan/review artifacts and dynamic stage context."""
+        evidence = [*filter(None, [self.agents_wording()]),
+                    self.wording("specification", specification=self.spec_path.read_text())]
+        if stage != "refine":
+            evidence += self.stage_wording(stage, allowed)
+        if self.gives_findings(stage, role):
+            if tracking := self.review_round(stage, role).context(details=self.carries(HANDOFFS)):
+                evidence.append(tracking)
+        if hints := lesson_review.context(self, role, context, lessons_used):
+            evidence.append("Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
+                            + hints)
+        for name, text in context.items():
+            evidence.append(f"{name}:\n{text}")
+        if stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history"):
+            evidence.append(self.history_wording())
+        return evidence
+
+    def prompt_breakdown(self, stage, role, binding, allowed=(), context=None, *, lessons_used=None):
+        """Return separated prompt parts for measurement and testing without altering prompt rendering."""
+        context = context or {}
+        return {
+            "common_rules": self.common_rules_parts(stage, role),
+            "role_task": self.role_task_parts(stage, role, allowed),
+            "project_evidence": self.project_evidence_parts(stage, role, allowed, context, lessons_used=lessons_used),
+        }
+
     def compact_prompt(self, stage, role, binding, allowed, context, report=True, *, lessons_used=None):
         """The prompt of one model call. The wording is in the engine's prompts folder; this chooses the parts."""
+        common = self.common_rules_parts(stage, role)
         instructions = profile(self.cfg, assigned_role(self.cfg, self.pipeline, role))["instructions"]
-        parts = [self.wording("task", task=self.task["id"], stage=stage, role=role), self.wording("rules"),
+        parts = [common[0], common[1],
                  project_document(self.root, instructions)[1].read_text(),
                  *filter(None, [self.agents_wording()]),  # absent: the prompt is byte for byte what it was
-                 self.wording("identity"),
-                 self.wording("verdict", verdicts=" or ".join(sorted(stage_verdicts_with_scope(stage)))),
+                 common[2], common[3],
                  self.wording("specification", specification=self.spec_path.read_text())]
         if stage == "refine":
             parts.append(self.refine_wording())

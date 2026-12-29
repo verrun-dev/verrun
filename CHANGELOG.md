@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Separate read-only refinement context from writable candidates, structure prompt assembly into testable sections, and make large multi-module JVM split advice deterministic with same-package edges and integration-report checks.
+
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 
 - Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.
