@@ -193,7 +193,10 @@ In a terminal, `--auto` asks for permission before the first check or model call
 offline on supported macOS and Linux systems. [`verrun serve --stdio`](docs/controller.md)
 lets an IDE inspect progress and request approval of the exact candidate.
 
-Fast allows 8 model calls and Standard 18. Four or more files in scope or a security review raise the limits to 11 and 26. The startup question shows the limits. An explicit `--max-calls` overrides them, including calls already made on the task. The example above allows seven in total.
+The startup question shows planned calls, the worst case within the correction limits and the limit you authorise.
+Before refinement it uses the largest route. After refinement the default follows the actual route.
+For example, a Fast bug fix with a RED test normally takes four calls and has a ceiling of 34 with the default settings.
+Use `--max-calls` to set your own total, including previous calls on this task. The example above limits it to seven.
 
 When a round would exceed the budget, Verrun saves the task before starting the round.
 For example, four calls already used, three approved calls still reserved and three new

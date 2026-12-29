@@ -4,6 +4,9 @@ Extracted from `metrics.py` so `task_views.stop_decisions` can classify stops wi
 reporting, suggestion or workflow modules. `metrics.py` re-exports every name here verbatim.
 """
 
+# Both the startup call ceiling and the retry decision must use the same hard cap.
+MAX_AUTO_CONTINUATIONS = 3
+
 # The controller's own fixed openings of a stop note, as intake.py, workflow.py and workflow_reviews.py word
 # them. Read after every older group, so a note that matched before still gets the same reason.
 STATIC_STOPS = (

@@ -326,6 +326,15 @@ class TargetedGreenTest(unittest.TestCase):
                 self.flow.implement("GREEN_VERIFICATION")
             self.assertEqual(self.flow.data["corrections"], 0)
 
+    def test_focused_correction_obeys_global_continuation_limit_and_interruption(self):
+        self.automatic_regression()
+        for change in ({"auto_continuations": {"first": "retry", "second": "retry", "third": "retry"}},
+                       {"runs": [{"unfinished": True, "artifact_directory": "old-call"}]}):
+            with self.subTest(change=change), patch.dict(self.flow.data, change):
+                with self.assertRaisesRegex(Blocked, "TARGETED-GREEN"):
+                    self.flow.implement("GREEN_VERIFICATION")
+                self.assertEqual(self.flow.data["corrections"], 0)
+
     def test_auto_allows_first_focused_correction_above_low_risk_when_budgeted(self):
         self.flow.data["refinement"]["risk"] = "security"
         self.approve()

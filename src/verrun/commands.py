@@ -60,16 +60,10 @@ AUTO_HELP = ("ask once at the terminal to run build checks before the first mode
              "approvals through a local commit on verrun/ID. Unattended checks require OS isolation. "
              "A change of existing test lines is asked of the owner at a terminal and stops the run elsewhere.")
 
-FAST_CALLS, STANDARD_CALLS = 8, 18
+DEFAULT_BUDGET = "calculated from the route and correction limits"
+MAX_CALLS_HELP = ("with --auto: total model calls for the task including prior calls, retries and "
+                  f"corrections. The default is {DEFAULT_BUDGET}.")
 
-LARGE_SCOPE = 4
-
-FAST_EXTENDED, STANDARD_EXTENDED = FAST_CALLS + 3, STANDARD_CALLS + 8
-
-DEFAULT_BUDGET = (f"Fast {FAST_CALLS}, Standard {STANDARD_CALLS} "
-                  f"({LARGE_SCOPE}+ files or security review: Fast {FAST_EXTENDED}, Standard {STANDARD_EXTENDED})")
-
-MAX_CALLS_HELP = f"with --auto: total model calls including retries and corrections (defaults: {DEFAULT_BUDGET})"
 
 class CommandParser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):

@@ -54,6 +54,14 @@ class HardInterruptionBarrierTest(unittest.TestCase):
                 )
                 self.assertEqual((d.category, d.action, d.condition), ("owner_required", None, expected))
 
+    def test_hard_stop_code_cannot_be_overridden_by_retryable_note(self):
+        for code in ("unknown_outcome", "cancelled", "process_error", "timeout", "owner",
+                     "environment_failure", "configuration_required", "baseline_failed"):
+            with self.subTest(code=code):
+                stop = sd.Stop("BLOCKED", "REFINING", "Invalid repository path", event_code=code)
+                decision = sd.continuation_decision(stop, preapproved_extra_calls=5)
+                self.assertEqual((decision.category, decision.action), ("owner_required", None))
+
     def test_environment_config_baseline_and_mandatory_integration_never_retry(self):
         cases = (
             sd.Stop("BLOCKED", "GREEN_VERIFICATION", "ENVIRONMENT_FAILURE: Docker unavailable",
@@ -140,6 +148,70 @@ class HardInterruptionBarrierTest(unittest.TestCase):
 
 
 class AutoSelfRepairIntegrationTest(autorun.AutoRun):
+    def cancel_review(self, *, invalidate_sibling=False):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        original = self.providers.invoke
+
+        def interrupted(role, *args):
+            result = original(role, *args)
+            if role == "tester":
+                raise ProcessFailure("cancelled", "fake")
+            if role == "architect" and invalidate_sibling:
+                return replace(result, data={**result.data, "report": None})
+            return result
+
+        self.providers.invoke = interrupted
+
+    def test_parallel_cancelled_review_never_disappears(self):
+        self.cancel_review()
+        code, output = self.auto(*autorun.NEW)
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("tests", self.stages())
+        self.assertNotIn("plan", self.state()["approvals"])
+        self.assertIn("cancelled", output)
+
+    def test_cancelled_review_prevents_repair_of_sibling(self):
+        self.cancel_review(invalidate_sibling=True)
+        code, output = self.auto(*autorun.NEW)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(self.stages().count("review"), 2)
+        self.assertFalse(self.state().get("auto_continuations"))
+
+    def test_provider_model_mismatch_never_buys_a_retry(self):
+        original = self.providers.invoke
+
+        def wrong_model(role, *args):
+            result = original(role, *args)
+            return replace(result, model="other-model") if role == "code_reviewer" else result
+
+        self.providers.invoke = wrong_model
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(self.stages().count("final-review"), 1)
+        self.assertFalse(self.state().get("auto_continuations"))
+
+    def check_no_spare_attempts(self, role, stage):
+        cfg = self.root / ".verrun/verrun.toml"
+        cfg.write_text(cfg.read_text().replace("max_correction_iterations = 2", "max_correction_iterations = 0"))
+        self.assertEqual(load_config(cfg)["verrun"]["max_correction_iterations"], 0)
+        original = self.providers.invoke
+
+        def always_empty(requested, *args):
+            result = original(requested, *args)
+            return replace(result, data={**result.data, "changes": []}) if requested == role else result
+
+        self.providers.invoke = always_empty
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertEqual(self.stages().count(stage), 1)
+        self.assertFalse(self.state().get("auto_continuations"))
+
+    def test_empty_implementation_cannot_bypass_zero_correction_limit(self):
+        self.check_no_spare_attempts("developer", "implement")
+
+    def test_empty_test_proposal_cannot_bypass_zero_correction_limit(self):
+        self.check_no_spare_attempts("test_writer", "tests")
+
     def test_invalid_completed_planner_answer_retries_once_and_stops_on_second(self):
         self.providers.detail.update(risk="normal", pipeline="standard")
         original = self.providers.invoke
@@ -255,6 +327,9 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
         code, output = self.auto(*autorun.NEW)
         self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
         self.assertEqual(len(refines), 2)
+        retry = self.providers.inputs[1]
+        self.assertIn("fix this validation error", retry)
+        self.assertNotIn("only the title changes", retry)
 
     def test_oversized_scope_and_generic_refiner_block_never_retry_in_auto(self):
         from verrun.intake import OversizedScope

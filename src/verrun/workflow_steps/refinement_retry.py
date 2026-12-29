@@ -27,7 +27,7 @@ class Refusal:
         if self.sections:
             return (f"{self.reason}. Missing sections: {self.sections}. Write the whole specification again, "
                     "with each missing section as its own ## heading.")
-        if self.keep_draft:
+        if self.keep_draft and not self.general_validation:
             return (f"{self.reason}. "
                     + (f"The refused title was {length} characters long. " if length is not None else "")
                     + "A title is at most 60 characters on one line, with no final period. "

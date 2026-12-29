@@ -15,7 +15,7 @@ import shlex
 
 from ..kernel import INTERRUPTED
 from ..scope_advice import OVER_LIMIT
-from ..stop_notes import exhausted, stop_reason
+from ..stop_notes import MAX_AUTO_CONTINUATIONS, exhausted, stop_reason
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
 TITLE_REQUIRED = "Invalid refinement title: a title is required"
@@ -393,7 +393,6 @@ def timeout_origin(data, *, stage, resume_stage, reason, providers=(), check_nam
     return "provider"
 
 
-MAX_AUTO_CONTINUATIONS = 3
 OWNER_INTERRUPTS = ("Interrupted by owner", "Requested from terminal")
 
 
@@ -459,6 +458,14 @@ def continuation_decision(
         return decide("owner_required", None, "owner_interrupted")
     if stop.unknown_outcome or (stop.reason or "").startswith(UNKNOWN_OUTCOME_PREFIX):
         return decide("owner_required", None, "unknown_outcome_requires_owner")
+    # An explicit hard stop takes precedence over legacy text resembling a retryable error.
+    if (stop.stage in {"BLOCKED", "PAUSED"} and stop.event_code
+            and stop.event_code in {"unknown_outcome", "cancelled", "owner", "timeout", "process_error",
+                                    "environment_failure", "configuration_required", "baseline_failed",
+                                    "baseline_changed", "permission", "authentication", "model_unavailable"}):
+        return decide("owner_required", None, f"{stop.event_code}_requires_owner")
+    if (stop.reason or "").startswith("Provider returned a different model"):
+        return decide("owner_required", None, "model_identity_mismatch")
     if stop.stage == "PAUSED" and (stop.reason or "").startswith("Waiting for your yes to") and not stop.budget:
         return decide("owner_required", None, "extra_calls_declined_requires_owner")
     if stop.requires_limit and step != "raise_limit":

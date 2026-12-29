@@ -9,8 +9,7 @@ from dataclasses import dataclass
 from ..build_execution import BuildPermit, IsolatedExecution, setup_digest
 from ..cli import cli
 from ..scope_advice import SCOPE_REVIEW_FILES as SCOPE_LIMIT_FILES
-from ..commands import (DEFAULT_BUDGET, FAST_CALLS, FAST_EXTENDED, LARGE_SCOPE, STANDARD_CALLS,
-                        STANDARD_EXTENDED)
+from ..commands import DEFAULT_BUDGET
 from ..core import Blocked, require
 from .. import budget_hint, progress, readiness
 from . import approval_rules
@@ -189,7 +188,8 @@ def build_permit_question(flow, limit, shared_path):
     effective_limit = limit if limit is not None else (bounds[1] if bounds else None)
     if bounds is not None:
         planned_total, worst_total = bounds
-        budget = (f"planned {planned_total}, worst case {worst_total} within correction limits "
+        basis = "before refinement, largest route: " if not flow.data.get("refinement") else ""
+        budget = (f"{basis}planned {planned_total}, worst case {worst_total} within correction limits "
                   f"(limit {effective_limit})")
     else:
         budget = f"limit {limit}" if limit is not None else DEFAULT_BUDGET

@@ -136,18 +136,10 @@ def step_commands(step):
 
 def _cache_accounting(provider, runs):
     """Describe whether cached tokens are counted separately from or included in input_tokens."""
-    has_anthropic_cache = any(
-        isinstance((r.get("usage") or {}), dict)
-        and ("cache_read_input_tokens" in r.get("usage", {}) or "cache_creation_input_tokens" in r.get("usage", {}))
-        for r in runs
-    )
-    has_openai_cache = any(
-        isinstance((r.get("usage") or {}), dict) and "cached_input_tokens" in r.get("usage", {})
-        for r in runs
-    )
-    if has_anthropic_cache or provider == "claude":
+    fields = {name for run in runs if isinstance(run.get("usage"), dict) for name in run["usage"]}
+    if provider == "claude" or fields & {"cache_read_input_tokens", "cache_creation_input_tokens"}:
         return "separate_from_input"
-    if has_openai_cache or provider == "codex":
+    if provider == "codex" or "cached_input_tokens" in fields:
         return "included_in_input"
     return "none"
 

@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from .stop_notes import MAX_AUTO_CONTINUATIONS
+
 CALL_LIMIT = re.compile(r"Model call limit reached: (\d+) of (\d+) used")
 EXTRA_CALLS = re.compile(r"Waiting for your yes to (\d+) model call")
 DEFAULT_CORRECTION_ITERATIONS = 2
-MAX_AUTO_CONTINUATIONS = 3
 
 
 def call_bounds(cfg, *, planned, security_review, has_tests=True, verification="red"):

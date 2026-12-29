@@ -1,6 +1,8 @@
 """Negative and boundary tests for worst-case call ceiling (N, M) and per-provider token display."""
 import json
 from pathlib import Path
+from contextlib import redirect_stdout
+from io import StringIO
 import shutil
 import sys
 import tempfile
@@ -10,7 +12,7 @@ import unittest
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from verrun import budget_hint, live_status, status_views, views
+from verrun import budget_hint, commands, live_status, status_views, views
 from verrun.cli_commands import automatic_run as ar
 from verrun.core import State, load_config
 from verrun.task_views import approvals
@@ -73,6 +75,18 @@ class CallBoundsFormulaTest(unittest.TestCase):
 
 
 class StartupDisplayTest(unittest.TestCase):
+    def test_command_help_explains_dynamic_defaults(self):
+        for command in ("new", "run", "resume"):
+            with self.subTest(command=command):
+                output = StringIO()
+                with self.assertRaises(SystemExit) as result, redirect_stdout(output):
+                    commands.build_parser().parse_args([command, "--help"])
+                self.assertEqual(result.exception.code, 0)
+                help_text = " ".join(output.getvalue().split())
+                self.assertIn("route and correction limits", help_text)
+                self.assertNotIn("Fast 8", help_text)
+
+
     def test_build_permit_question_shows_planned_and_worst_case_and_keeps_limit(self):
         flow = SimpleNamespace(
             task={"id": "F001", "kind": "feature", "test_files": ["tests/test_a.py"]},
@@ -112,6 +126,12 @@ class StartupDisplayTest(unittest.TestCase):
 
 
 class PerProviderTokenDisplayTest(unittest.TestCase):
+    def test_provider_usage_can_be_null_when_a_call_was_interrupted(self):
+        summary = live_status.provider_token_summary([{"provider": "codex", "usage": None}])
+        self.assertEqual(summary["codex"]["calls_without_usage"], 1)
+        self.assertEqual(summary["codex"]["cache_accounting"], "included_in_input")
+
+
     def test_summarizes_claude_and_codex_cache_accounting_and_marks_missing_usage(self):
         runs = [
             {"provider": "claude", "stage": "plan", "usage": {

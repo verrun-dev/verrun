@@ -7,8 +7,7 @@ if sys.version_info < (3, 11):
     sys.exit(f"Verrun needs Python 3.11 or newer. This is Python {sys.version.split()[0]}, the first python3 "
              "on your PATH. Install a newer one (on macOS: brew install python@3.13) and put it first on PATH.")
 
-from .commands import (AUTO_HELP, FAST_CALLS, STANDARD_CALLS, LARGE_SCOPE, FAST_EXTENDED, STANDARD_EXTENDED,
-                       DEFAULT_BUDGET, build_parser)
+from .commands import AUTO_HELP, DEFAULT_BUDGET, build_parser
 from copy import deepcopy
 from dataclasses import dataclass
 import json

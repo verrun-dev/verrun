@@ -88,6 +88,27 @@ class ReviewRounds:
         binding = {**self.binding(), "stage": stage}
         calls = self.reserve_reviews(stage, binding, {role: contexts[role] for role in pending},
                                      REVISED if stage == "rereview" else None)
+
+        def retry_invalid(role, error, reserved=0):
+            if not (self.auto and isinstance(error, Blocked) and error.code == "invalid_model_answer"):
+                raise error
+            key = f"invalid_answer:{stage}:{role}:{self.data.get('plan', {}).get('sha256', 'init')}"
+            stop = Stop("BLOCKED", resume_stage="PLAN_REVIEW", reason=str(error),
+                        task_id=self.task["id"], event_code="invalid_model_answer")
+            if not self.allow_auto_continuation(stop, key=key, calls_needed=1 + reserved):
+                raise error
+            progress.say(f"[VERRUN] {stage} · {role} returned an invalid completed answer ({error}); "
+                         "asking once more")
+            retry_context = {
+                **contexts[role],
+                "Previous response rejected": (
+                    f"Your previous review response was rejected ({error}). Return a complete, "
+                    "valid review matching the required schema."
+                ),
+            }
+            return self.invoke(stage, role, context=retry_context,
+                               because="previous completed review answer was invalid", reserved=False)
+
         if self.cfg["verrun"]["parallel_reviews"] and pending:
             pool = ThreadPoolExecutor(max_workers=len(pending))
             futures = {pool.submit(self.invoke, stage, role, context=contexts[role], reserved=role in calls): role
@@ -109,6 +130,11 @@ class ReviewRounds:
                 self.state.save()
             real = [(role, failed[role]) for role in pending if role in failed
                     and not (isinstance(failed[role], ProcessFailure) and failed[role].kind == "cancelled")]
+            # A cancelled worker did not deliver a review. Never retry a sibling while that
+            # interruption is outstanding, even when all other answers were usable.
+            if len(real) < len(failed):
+                raise next(error for error in failed.values()
+                           if isinstance(error, ProcessFailure) and error.kind == "cancelled")
             if len(real) > 1:
                 if all(isinstance(error, scope_requests.Requested) for _, error in real):
                     raise scope_requests.combined(error for _, error in real)
@@ -121,57 +147,19 @@ class ReviewRounds:
                 raise Blocked("Independent reviews failed: " + "; ".join(f"{role}: {error}" for role, error in real))
             if real:
                 role, error = real[0]
-                if self.auto and isinstance(error, Blocked) and error.code == "invalid_model_answer":
-                    key = f"invalid_answer:{stage}:{role}:{self.data.get('plan', {}).get('sha256', 'init')}"
-                    stop = Stop("BLOCKED", resume_stage="PLAN_REVIEW", reason=str(error),
-                                task_id=self.task["id"], event_code="invalid_model_answer")
-                    if self.allow_auto_continuation(stop, key=key, calls_needed=1):
-                        progress.say(f"[VERRUN] {stage} · {role} returned an invalid completed answer ({error}); "
-                                     "asking once more")
-                        retry_context = {
-                            **contexts[role],
-                            "Previous response rejected": (
-                                f"Your previous review response was rejected ({error}). Return a complete, "
-                                "valid review matching the required schema."
-                            ),
-                        }
-                        answer = self.invoke(stage, role, context=retry_context,
-                                             because="previous completed review answer was invalid", reserved=False)
-                        reviews[role] = self.track_review(stage, role, answer)
-                        self.data["reviews"][stage] = reviews
-                        self.state.save()
-                        real = []
-                if real:
-                    raise error
-            if failed and real:
-                raise next(iter(failed.values()))
+                reviews[role] = self.track_review(stage, role, retry_invalid(role, error))
+                self.data["reviews"][stage] = reviews
+                self.state.save()
         else:
             for role in pending:
                 extra_kw = {"reserved": True} if role in calls else {}
+                calls.discard(role)
                 try:
                     answer = self.invoke(stage, role, context=contexts[role],
                                          because=REVISED if stage == "rereview" else None, **extra_kw)
                 except Blocked as error:
-                    if self.auto and error.code == "invalid_model_answer":
-                        key = f"invalid_answer:{stage}:{role}:{self.data.get('plan', {}).get('sha256', 'init')}"
-                        stop = Stop("BLOCKED", resume_stage="PLAN_REVIEW", reason=str(error),
-                                    task_id=self.task["id"], event_code="invalid_model_answer")
-                        if self.allow_auto_continuation(stop, key=key, calls_needed=1):
-                            progress.say(f"[VERRUN] {stage} · {role} returned an invalid completed answer ({error}); "
-                                         "asking once more")
-                            retry_context = {
-                                **contexts[role],
-                                "Previous response rejected": (
-                                    f"Your previous review response was rejected ({error}). Return a complete, "
-                                    "valid review matching the required schema."
-                                ),
-                            }
-                            answer = self.invoke(stage, role, context=retry_context,
-                                                 because="previous completed review answer was invalid", reserved=False)
-                        else:
-                            raise
-                    else:
-                        raise
+                    # Other reviewers in this batch will draw on the existing reservation.
+                    answer = retry_invalid(role, error, reserved=len(calls))
                 reviews[role] = self.track_review(stage, role, answer)
                 self.data["reviews"][stage] = reviews
                 self.state.save()
@@ -331,7 +319,8 @@ class ReviewRounds:
                     key = f"invalid_answer:final-review:{role}:{binding['diff_hash']}"
                     stop = Stop("BLOCKED", resume_stage="FINAL_REVIEW", reason=str(error),
                                 task_id=self.task["id"], event_code="invalid_model_answer")
-                    if self.allow_auto_continuation(stop, key=key, calls_needed=1):
+                    remaining = int(role == "security_reviewer" and "code_reviewer" in reserved_final)
+                    if self.allow_auto_continuation(stop, key=key, calls_needed=1 + remaining):
                         progress.say(f"[VERRUN] final-review · {role} returned an invalid completed answer ({error}); "
                                      "asking once more")
                         retry_inputs = {
