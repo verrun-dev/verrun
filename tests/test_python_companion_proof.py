@@ -25,6 +25,19 @@ class PythonCompanionProofTest(unittest.TestCase):
         self.flow.data["edits"] = {fixtures.SOURCE: "value = 2\n", FIRST: CASE, SECOND: CASE}
         fixture.extra = [(FIRST, "test_price")]
 
+    def test_missing_test_is_recorded_once_with_the_passed_build_and_no_checkpoint(self):
+        with self.assertRaisesRegex(Blocked, r"other_test.py") as caught:
+            self.fixture.check()
+        self.assertEqual(caught.exception.code, "missing_evidence")
+        gates = self.flow.data["gates"]
+        self.assertEqual(sum(item["gate"] == "TEST INVENTORY" for item in gates), 1)
+        self.assertFalse(gates[-1]["passed"])
+        self.assertTrue(gates[-2]["passed"])
+        self.assertNotIn("baseline_inventory", gates[-2])
+        self.assertEqual(gates[-1]["candidate"], gates[-2]["candidate"])
+        self.assertEqual(gates[-1]["evidence"], gates[-2]["evidence"])
+        self.assertFalse(self.flow.data.get("quality_checkpoints"))
+
     def test_preserve_requires_both_new_modules_and_reuses_only_the_proved_checkpoint(self):
         with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
             self.fixture.check()

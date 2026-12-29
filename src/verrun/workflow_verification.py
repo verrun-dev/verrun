@@ -19,7 +19,7 @@ from .quality import (Quality, approved_text, ignore_build_outputs, needs_new_te
 from .providers import redact
 from .log_safety import printable
 from .rules import OWNER
-from .task_views.stop_decisions import Stop
+from .task_views.stop_decisions import Stop, is_new_test_missing_evidence
 from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
 from .test_selectors import SELECTOR_KINDS
 
@@ -332,7 +332,9 @@ class Verification:
         try:
             yield
         except Blocked as error:
-            if error.code != "missing_evidence":
+            # Some discovery checks still signal a missing new test by their diagnostic alone.
+            if error.code != "missing_evidence" and not (
+                    error.code is None and is_new_test_missing_evidence(str(error))):
                 raise
             # The command passed but the report comparison did not. Never checkpoint this run.
             failed = {"gate": "TEST INVENTORY", "passed": False}
@@ -343,7 +345,7 @@ class Verification:
             self._record_checks([*builds, failed], evidence, fingerprint())
             self.state.save()
             kind = class_evidence.MissingTestMethod if isinstance(error, class_evidence.MissingTestMethod) else Blocked
-            raise kind(f"{error}. Evidence: {self.shown(evidence.name)}", code=error.code) from error
+            raise kind(f"{error}. Evidence: {self.shown(evidence.name)}", code="missing_evidence") from error
 
     def green_with_inventory(self, candidate, directory, evidence, runtime, *, fingerprint, moves=None):
         """A new candidate always earns GREEN. Only the unchanged source inventory can travel between runs."""
@@ -412,14 +414,14 @@ class Verification:
         }
         classes = self.required_test_classes(records=records)
         if all(record["passed"] for record in records):
-            module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
-                                      records[-1]["baseline_inventory"])
-            if inputs := self.python_proof_inputs():
-                sources, updates = inputs
-                feature_evidence.check_python_methods(self.root, base["manifest"], sources, known,
-                                                      self.quality.inventories, updates, evidence=evidence)
-            if proof := self.new_method_scope():
-                with self._inventory_check(records, evidence, fingerprint):
+            with self._inventory_check(records, evidence, fingerprint):
+                module_red.record_primary(options, self.task, self.data.get("red_tests"), self.quality.cases,
+                                          records[-1]["baseline_inventory"])
+                if inputs := self.python_proof_inputs():
+                    sources, updates = inputs
+                    feature_evidence.check_python_methods(self.root, base["manifest"], sources, known,
+                                                          self.quality.inventories, updates, evidence=evidence)
+                if proof := self.new_method_scope():
                     proof.record(records[-1]["baseline_inventory"], known, self.quality.inventories,
                                  classes, new_test_method_files)
         if classes:
