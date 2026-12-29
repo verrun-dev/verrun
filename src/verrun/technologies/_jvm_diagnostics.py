@@ -1,4 +1,4 @@
-"""Recognise compiler diagnostics that agree with the supplied JVM test sources."""
+"""Recognise compiler diagnostics that agree with the supplied JVM sources."""
 import re
 
 
@@ -39,9 +39,35 @@ def red_diagnostic(streams, files, *, location, gradle):
     return None
 
 
-def syntax_diagnostics(streams, *, envelope, location):
-    """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
-    locations = {}
+_COMPILE_GOAL = re.compile(
+    r"\[ERROR\] Failed to execute goal (?:org\.jetbrains\.kotlin:kotlin-maven-plugin|"
+    r"org\.apache\.maven\.plugins:maven-compiler-plugin):[\w.-]+:compile "
+    r"(?:\([^)]+\) )?on project \S+: Compilation (?:failure|error):?(?: Compilation failure:)?")
+_PRODUCTION_LOCATION = re.compile(
+    r"\[ERROR\] (?:file://)?(?P<path>[^:]+\.(?:kt|java)): ?"
+    r"(?:\[\d+, ?\d+\]|\(\d+, ?\d+\)|\d+:\d+) .+")
+
+
+def production_compile_failure(streams, root, changed, *, envelope):
+    """Match a production compile goal and every diagnostic, never just the clipped summary."""
+    paths = {str(root / path) for path in changed if re.search(r"(?:^|/)src/main/(?:java|kotlin)/", path)}
+    found = goal = False
+    for line in diagnostic_lines(streams):
+        if len(line) > 600:
+            return False
+        if not goal and _COMPILE_GOAL.fullmatch(line):
+            goal = True
+        elif not line.startswith("[ERROR] Failed to execute goal ") and envelope.fullmatch(line):
+            continue
+        elif (hit := _PRODUCTION_LOCATION.fullmatch(line)) and hit["path"] in paths:
+            found = True
+        else:
+            return False
+    return found and goal
+
+
+def diagnostic_lines(streams):
+    """Exclude ordinary Maven framing, retaining unexpected output on either stream."""
     for stream in streams:
         for raw in stream.splitlines():
             line = " ".join(raw.split())
@@ -50,13 +76,20 @@ def syntax_diagnostics(streams, *, envelope, location):
             if line.startswith(("[INFO] ", "[WARNING] ", "Picked up JAVA_TOOL_OPTIONS:",
                                 "OpenJDK 64-Bit Server VM warning: Sharing is only supported")):
                 continue
-            if envelope.fullmatch(line):
-                continue
-            if len(line) > 600 or not location.fullmatch(line):
-                return []
-            locations[line] = None
-            if len(locations) > 8:
-                return []
+            yield line
+
+
+def syntax_diagnostics(streams, *, envelope, location):
+    """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
+    locations = {}
+    for line in diagnostic_lines(streams):
+        if envelope.fullmatch(line):
+            continue
+        if len(line) > 600 or not location.fullmatch(line):
+            return []
+        locations[line] = None
+        if len(locations) > 8:
+            return []
     return list(locations)
 
 

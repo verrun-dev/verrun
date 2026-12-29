@@ -341,7 +341,8 @@ def verify_green(flow):
         raise
     if integration := next((record for record in records
                             if record["gate"] == coverage.INTEGRATION_GATE and not record["passed"]
-                            and record["integration_status"] != integration_failure.UNIT_FAILURE), None):
+                            and record["integration_status"] not in
+                            (integration_failure.UNIT_FAILURE, integration_failure.COMPILE_FAILURE)), None):
         status_code = {
             "CONFIGURATION_REQUIRED": "configuration_required",
             "MISSING_EVIDENCE": "missing_evidence",

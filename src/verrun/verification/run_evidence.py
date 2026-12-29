@@ -4,9 +4,12 @@ from ..kernel import json_sha, require
 
 
 def integration_record(integration, checks, records, evidence, *, task, options, accepted, cases):
-    """Missing reports may identify a known failing unit test, never a verified integration."""
+    """Report a proven correction target separately from successful integration evidence."""
     status, problem = coverage.task_evidence(integration, checks, records, evidence)
-    if status == "MISSING_EVIDENCE" and accepted:
+    if status == "MISSING_EVIDENCE" and integration_failure.known_compile_failure(integration, checks, records):
+        status = integration_failure.COMPILE_FAILURE
+        problem = "Candidate compilation failed before tests ran. A full passing build is still required"
+    elif status == "MISSING_EVIDENCE" and accepted:
         unit = integration_failure.known_unit_failure(
             task, options, accepted, integration, checks, records, cases, evidence)
         if unit:

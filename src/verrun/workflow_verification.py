@@ -8,7 +8,7 @@ from .policy.candidate import deleted_files
 from .cli import cli
 from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manifest, require, safe_path, sha
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
-from . import feature_evidence, green_requirements, migration_evidence, module_red
+from . import feature_evidence, green_requirements, integration_failure, migration_evidence, module_red
 from . import verification_coverage as coverage
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
@@ -125,7 +125,7 @@ def parallel_green(candidate, quality, baseline, original):
             jobs[unchanged] = original
             for job in as_completed(jobs):
                 result = job.result()
-                if job is changed and (not result or not all(r["passed"] for r in result) or not quality.inventories):
+                if job is changed and not run_decisions.needs_inventory(result, quality.inventories):
                     return result, None
             return changed.result(), unchanged.result()
         finally:
@@ -331,7 +331,7 @@ class Verification:
         if known is not None:
             if records is None:
                 records = candidate()
-            if not records or not all(r["passed"] for r in records) or not self.quality.inventories:
+            if not run_decisions.needs_inventory(records, self.quality.inventories):
                 return records
             self.data.setdefault("reused", []).append("check:baseline-inventory")
             progress.say("[VERRUN] Reused verified baseline test inventory")
@@ -361,8 +361,7 @@ class Verification:
                 require(not any(r.get("environment_failure") for r in results),
                         "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable",
                         code="environment_failure")
-            # A failed candidate carries the ordinary per-gate diagnosis, including a comparison
-            # against the original. Only a passing candidate needs the complete baseline inventory.
+            # An early compiler failure needs this same proof before a correction can be offered.
             require(checkpoints.reusable({"records": results}, "green") and
                     all(not r.get(k) for r in results for k in ("failures", "errors", "skipped")),
                     "Cannot establish baseline test inventory: baseline checks did not pass")
@@ -370,6 +369,10 @@ class Verification:
             require(known, "No baseline test inventory was reported")
             baseline_cache.store(cache, key, destination, known)
         shutil.move(destination, evidence / "baseline-inventory")
+        if integration_failure.needs_compile_baseline(records):
+            # No candidate tests ran. Never present the original reports as a passed comparison.
+            next(r for r in records if not r["passed"])["compile_baseline"] = "baseline-inventory"
+            return records
         try:
             reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
                        else self.quality.compare_baseline_inventory(known))
@@ -623,6 +626,12 @@ class Verification:
                     code="missing_evidence")
         if engine:
             self.quality.integration_patterns = set(integration.required.values()) if integration else None
+            self.quality.integration_sources = frozenset()
+            if green and integration and not integration.skip_override and len(checks) == 1:
+                manifest = self.data["baseline"]["manifest"]
+                self.quality.integration_sources = frozenset(
+                    path for path in self.task.get("implementation_files", ()) if edits.get(path)
+                    and sha(edits[path].encode()) != manifest.get(path, {}).get("sha256"))
         runtime_identity = self.quality.runtime_identity(self.root) if engine else None
         policy = self.data["policy_hash"]
         # The tests accepted in RED are part of what GREEN must show, so they are part of what it can be reused for.

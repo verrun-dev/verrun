@@ -252,6 +252,12 @@ class BuildProfile:
         streams = [COLOR.sub("", text) for text in (result.stdout, result.stderr)]
         return bool(summary) and self.syntax_diagnostics(streams) == summary
 
+    def production_compile_failure(self, streams, root, changed):
+        if self.summary_kind != "maven" or not changed:
+            return False
+        from .technologies._jvm_diagnostics import production_compile_failure
+        return production_compile_failure(streams, root, changed, envelope=MAVEN_ENVELOPE)
+
     def syntax_diagnostics(self, streams):
         """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
         if self.summary_kind != "maven":

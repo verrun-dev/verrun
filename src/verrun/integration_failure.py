@@ -6,6 +6,28 @@ from .targeted_green import accounted_red
 from .verification_coverage import INTEGRATION_PATTERN
 
 UNIT_FAILURE = "UNIT_TEST_FAILURE"
+COMPILE_FAILURE = "COMPILATION_FAILURE"
+
+
+def needs_compile_baseline(records):
+    """Wait for the already running original build only for an isolated production compiler error."""
+    failed = [record for record in records if not record["passed"]]
+    if len(failed) != 1:
+        return False
+    record, = failed
+    return (record.get("production_compile_failure") is True and record.get("exit_code") == 1
+            and record.get("tests") == 0 and not record.get("environment_failure"))
+
+
+def known_compile_failure(coverage, checks, records):
+    """Only the same combined check with a verified baseline can justify a correction."""
+    if coverage.skip_override or not needs_compile_baseline(records):
+        return False
+    record = next(item for item in records if not item["passed"])
+    check = next((item for item in checks if item["name"] == record["gate"]), None)
+    return bool(record.get("compile_baseline") and check
+                and check.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
+                and set(coverage.required.values()).issubset(check.get("reports", {}).values()))
 
 
 def known_unit_failure(task, options, accepted, coverage, checks, records, cases, evidence):

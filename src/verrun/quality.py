@@ -473,6 +473,7 @@ class Quality:
         self.permit = permit
         self.require_permit = require_permit
         self.integration_patterns = None
+        self.integration_sources = frozenset()  # candidate only, never inherited by a baseline subrun
         self.execution = execution or LocalExecution()
         if self.execution.isolated:
             versions = cfg["quality"].get("java_versions")
@@ -810,6 +811,9 @@ class Quality:
                                     else build_said(check["argv"], uses, result))
             if result.code and not record.get("tests"):
                 streams = [clean_stream(result.stdout), clean_stream(result.stderr)]
+                if (result.code == 1 and not seen and record.get("expected_output", True)
+                        and profile.production_compile_failure(streams, directory, self.integration_sources)):
+                    record["production_compile_failure"] = True
                 if diagnostics := profile.syntax_diagnostics(streams):
                     record["syntax_diagnostics"] = diagnostics
                     record["diagnostics_complete"] = True
