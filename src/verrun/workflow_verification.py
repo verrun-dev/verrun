@@ -405,8 +405,12 @@ class Verification:
             next(r for r in records if not r["passed"])["compile_baseline"] = "baseline-inventory"
             return records
         failing = next((r for r in records if r.get("test_failure")), None)
-        if failing and integration_failure.explained_by_candidate(self.task, failing, known, self.quality.cases):
-            failing["tests_baseline"] = "baseline-inventory"
+        if failing:
+            if integration_failure.explained_by_candidate(self.task, failing, known, self.quality.cases):
+                failing["tests_baseline"] = "baseline-inventory"
+            if failing["test_failure"] == integration_failure.UNIT_FAILURE:
+                # A failed unit check may never reach later reports. It cannot prove a full inventory.
+                return records
         with self._inventory_check(records, evidence, fingerprint):
             reduced = (self.quality.compare_baseline_inventory(known, test_moves=moves) if moves
                        else self.quality.compare_baseline_inventory(known))
@@ -737,7 +741,7 @@ class Verification:
                     results = self.quality.green(task, work, evidence, original, {} if native else contents, *made)
                     if green and integration and native:
                         integration_failure.mark_test_failure(
-                            options, integration, checks, results, self.quality.cases, accepted, evidence)
+                            task, options, integration, checks, results, self.quality.cases, evidence)
                     tree.verify()
                     return results
 

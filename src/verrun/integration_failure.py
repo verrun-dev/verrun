@@ -88,7 +88,8 @@ def _combined_failure(coverage, checks, records):
             or not record.get("expected_output", True) or record.get("environment_failure") or record.get("missing")):
         return None
     reports = check.get("reports", {})
-    if reports.keys() != record.get("reports", {}).keys() or not set(coverage.required.values()) <= set(reports.values()):
+    if (reports.keys() != record.get("reports", {}).keys()
+            or not set(coverage.required.values()).issubset(reports.values())):
         return None
     return record, reports
 
@@ -120,7 +121,28 @@ def _failed_groups(record, cases, types):
     return groups if offset == len(details) else None
 
 
-def mark_test_failure(options, coverage, checks, records, cases, accepted, evidence):
+def _consistent_cases(task, options, record, reports, cases, evidence, kind):
+    """An approved RED case cannot disappear or pass elsewhere to hide its original failure."""
+    accepted = task.get("red_tests") or ()
+    primary = red_command(task, options["red"], options)[1] if accepted else None
+    expected = primary if primary in reports.values() else None
+    passed, failed = [], []
+    for label, counts in record["reports"].items():
+        key = report_key(record["gate"], label)
+        if counts["tests"] and not (evidence / (key + ".digests.json")).is_file():
+            return False
+        for case, status in cases.get(key, ()):
+            if expected and reports[label] != expected and case in accepted:
+                return False
+            (passed if status == "passed" else failed).append(case)
+    if any(case in passed for case in failed):
+        return False
+    # An old unit regression cannot justify a missing RED. Known RED failures have their own stricter path.
+    seen = passed if kind == UNIT_FAILURE else passed + failed
+    return all(seen.count(case) == 1 for case in accepted)
+
+
+def mark_test_failure(task, options, coverage, checks, records, cases, evidence):
     """Identify a possible regression before deciding whether to wait for the original build."""
     combined = _combined_failure(coverage, checks, records)
     if not combined:
@@ -130,22 +152,15 @@ def mark_test_failure(options, coverage, checks, records, cases, accepted, evide
     if not groups:
         return
     integrations = integration_groups(options, coverage.required.values())
-    if not integrations or any(reports[label] not in integrations for label in groups):
+    kinds = {TEST_FAILURE if reports[label] in integrations else UNIT_FAILURE for label in groups}
+    if not integrations or len(kinds) != 1:
         return
-    if any(not counts["tests"] for counts in record["reports"].values()):
+    kind, = kinds
+    # A unit failure can prevent subsequent modules and integration tests from starting.
+    if kind == TEST_FAILURE and any(not counts["tests"] for counts in record["reports"].values()):
         return
-    passed, failed = [], []
-    for label, counts in record["reports"].items():
-        key = report_key(record["gate"], label)
-        if counts["tests"] and not (evidence / (key + ".digests.json")).is_file():
-            return
-        for case, status in cases.get(key, ()):
-            (passed if status == "passed" else failed).append(case)
-    if any(case in passed for case in failed):
-        return
-    if any((passed + failed).count(case) != 1 for case in accepted or ()):
-        return
-    record["test_failure"] = TEST_FAILURE
+    if _consistent_cases(task, options, record, reports, cases, evidence, kind):
+        record["test_failure"] = kind
 
 
 def explained_by_candidate(task, record, baseline, cases):
@@ -154,9 +169,20 @@ def explained_by_candidate(task, record, baseline, cases):
     if not groups:
         return False
     for label, failures in groups.items():
-        known = baseline.get(report_key(record["gate"], label), {})
+        known = baseline.get(report_key(record["gate"], label))
+        if not known:
+            return False
         for case, detail in failures:
             identity = CaseId(case["module"], case["suite"], case["class"], case["name"])
             if not own_test(task, detail) and method_id(identity) not in known:
                 return False
     return True
+
+
+def known_test_failure(records):
+    """Only a marked failure that was confirmed against the original reports can use a correction."""
+    for record in records:
+        kind = record.get("test_failure")
+        if not record["passed"] and record.get("tests_baseline") and kind in (UNIT_FAILURE, TEST_FAILURE):
+            return kind
+    return None
