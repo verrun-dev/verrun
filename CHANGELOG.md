@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recheck a process group that macOS may still be releasing. Stop if its exit cannot be confirmed.
+
 - Check required JVM reports even when you select one of several setup proposals.
 
 - Keep Python tooling tests from masking JVM applications and ask before enabling Maven integration tests during setup.

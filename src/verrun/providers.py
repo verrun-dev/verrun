@@ -99,20 +99,44 @@ def require_signed_in(name, state, detail, invalid):
                                            "No model call was started; try again.")
 
 
+GROUP_EXIT_GRACE = 2  # seconds to observe an exiting process group after permission was denied
+
+
+def signal_group(child, sig):
+    """Return False only when the group has gone. Never repeat a denied signal.
+
+    macOS can deny a signal while the last member is exiting. A later response might
+    be from a different group with the same ID, so after denial only probe for absence.
+    """
+    try:
+        os.killpg(child.pid, sig)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        deadline = time.monotonic() + GROUP_EXIT_GRACE
+        while time.monotonic() < deadline:
+            child.poll()  # collect the leader if it has exited
+            time.sleep(0.005)
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                continue
+            break  # the number is in use, but we cannot safely signal it
+        raise
+    return True
+
+
 def stop_group(child):
-    for sig, delay in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
-        try:
-            os.killpg(child.pid, sig)
-        except ProcessLookupError:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not signal_group(child, sig):
             return
         try:
-            child.communicate(timeout=delay)
+            child.communicate(timeout=2)
             if sig == signal.SIGTERM:
                 # Also remove any descendants that ignored TERM and detached their pipes.
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                signal_group(child, signal.SIGKILL)
             return
         except subprocess.TimeoutExpired:
             pass
@@ -159,8 +183,14 @@ def run_streaming(argv, cwd, label, timeout, heartbeat, input_text, env, cancel)
                         shown.note(f"Alive · {seconds}s", f"[{label}] Alive · {seconds}s (no new tool event)")
                         last = current
                     time.sleep(0.25)
-            except BaseException:
-                stop_group(child)
+            except BaseException as failure:
+                try:
+                    stop_group(child)
+                except PermissionError as error:
+                    if isinstance(failure, (KeyboardInterrupt, SystemExit)):
+                        raise failure from error
+                    # No known provider outcome. recorded_call must keep this interruption.
+                    raise ProcessFailure("cancelled", f"{label}: cannot terminate the model process group") from error
                 raise
 
 
@@ -177,29 +207,27 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
     except OSError as error:
         raise Blocked(f"{label}: could not start executable ({error.strerror})") from error
     with ticker.track(label, enabled=progress) as shown:
+        may_signal = True
         try:
             last_progress = started
             pending = input_text
             while True:
                 elapsed = time.monotonic() - started
                 if cancel is not None and cancel.is_set():
-                    stop_group(child)
                     raise ProcessFailure("cancelled", label)
                 if elapsed >= timeout:
-                    stop_group(child)
                     raise ProcessFailure("timeout", label)
                 try:
                     stdout, stderr = child.communicate(input=pending, timeout=min(1, timeout - elapsed))
                     if quiescent:
                         # communicate reaped the leader. A remaining group member is a
                         # background process and can modify evidence after the check.
+                        may_signal = False  # the group ID is unsafe until the probe succeeds
                         try:
-                            os.killpg(child.pid, 0)
-                        except ProcessLookupError:
-                            pass
+                            may_signal = signal_group(child, 0)
                         except PermissionError as error:
                             raise Blocked(f"{label}: cannot inspect the check process group") from error
-                        else:
+                        if may_signal:
                             raise Blocked(f"{label}: background processes remained after the check")
                     return ProcessResult(argv, child.returncode, round(time.monotonic() - started, 3), stdout, stderr)
                 except subprocess.TimeoutExpired:
@@ -210,6 +238,8 @@ def run_process(argv, cwd, *, label, timeout, heartbeat=15, input_text=None, env
                         shown.note(f"Working · {seconds} s", f"[{label}] Working · {seconds} s")
                         last_progress = current
         except BaseException as failure:
+            if not may_signal:
+                raise
             try:
                 stop_group(child)
             except PermissionError as cleanup_error:
