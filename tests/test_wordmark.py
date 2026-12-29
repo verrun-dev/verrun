@@ -16,7 +16,7 @@ from init_support import VERRUN, calls, python_repository, tools
 from verrun import onboarding, progress
 
 ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-DECLINE = [("Write this to .verrun/verrun.toml?", "n")]  # init's build proposal, where it makes one
+DECLINE = [("Save these build checks?", "n")]  # init's build proposal, where it makes one
 SETUP = [("Model: ", "2"), ("Use your existing subscriptions", "y"), (f"Write {onboarding.LOCAL_FILE}?", "y")]
 
 
@@ -94,7 +94,7 @@ class ShownTest(Repositories):
 
     def test_init_that_goes_on_to_setup_shows_the_wordmark_only_once(self):
         repo = self.ready()
-        code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now? [Y/n]", ""), *SETUP])
+        code, out = converse([str(VERRUN), "init"], repo, self.env, [("Continue to setup now? [y/N]", "y"), *SETUP])
         self.assertEqual(code, 0, out)
         self.assertIn(f"Verrun setup · {repo.name}", out, "init went on to setup")
         self.assertShownFirstOnce(out)

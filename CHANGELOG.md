@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Keep `.verrun/verrun.toml` as it is when someone creates, changes or deletes it while `init` waits for your answer. Init then stops, says what happened and saves nothing.
+- Leave a build that cannot verify the repository, such as Python tests beside a Maven build, out of the choice `init` gives at a terminal, and name it. If one build is left, `init` proposes it directly.
+- Say at `Continue to setup now?` in `init` what setup does there and what Enter does. Enter goes on to setup when the build checks are saved and a consent is missing, and ends `init` otherwise. A no is no longer shown as a warning: it names the one command that fits, and exit code 1 where that applies.
+- Say after Ctrl-C or Ctrl-D in `init` what is kept: no settings are changed at the build checks question, and everything saved is kept at the setup question.
+- Say in `init` that build checks and permissions are configured when setup is done, without promising that tasks can run, and name the first commit where it is missing. The closing lines also break between words in a narrow window.
+- Say in `init` that missing documents can wait, what `d` and Enter do, and that a draft needs your yes before the model call.
+- End `init` according to your answers. Leaving the build checks or the starter for later is no longer shown as a failure, and the next command fits what is saved.
+- Show a short summary of the proposed build checks before the question in `init`. Answer `v` to read the whole file first.
+- Say what `y` and Enter do right above the build checks question in `init`, and name what Enter does beside it.
 - Count a repository lesson once per task with a validated reply, excluding interrupted or refused calls.
 - Accept a test transfer reported by several checks, such as one check per JDK. Each report group still needs its own declared move.
 - Send a plan outside the approved scope back to the planner once in every run, ask once about a file it needs, and let `resume` continue a task that stopped there.

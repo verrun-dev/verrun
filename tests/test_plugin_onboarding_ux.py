@@ -219,7 +219,7 @@ class InTreeTechnologyJourneyTest(PluginSandboxBase):
                 ("Your choice", "Zig with zig build test"),
                 ("What should agents know", "Fast word counter in Zig."),
                 ("Create these files?", "y"),
-                ("Write this to .verrun/verrun.toml?", "y"),
+                ("Save these build checks?", "y"),
             ])
             init_lines = []
             code = initialize.init(self.repo, ENGINE, ask=ask_init, out=init_lines.append)
@@ -397,7 +397,7 @@ def recognise(root, names, read, project, tracked):
                 patch.dict(os.environ, env, clear=True), \
                 patch("verrun.initialize.Providers.invoke", return_value=fake_draft) as mocked_invoke:
             ask_init, _, left = scripted_answers([
-                ("Write this to .verrun/verrun.toml?", "y"),
+                ("Save these build checks?", "y"),
                 ("Draft now or write yourself? [d/W]:", "d"),
                 ("Model (default: gpt-6.2-sol):", ""),
                 ("Remember Codex / gpt-6.2-sol", "y"),
@@ -448,7 +448,7 @@ class ProposalChoiceAndReviewChecksJourneyTest(PluginSandboxBase):
         # 2. At a terminal, init lists both proposals and their commands; choosing #2 then answering "n" writes no checks.
         ask_decline, _, left = scripted_answers([
             ("Choose a proposal (1-2 or name, Enter to skip):", "2"),
-            ("Write this to .verrun/verrun.toml?", "n"),
+            ("Save these build checks?", "n"),
         ])
         decline_lines = []
         code = initialize.init(self.repo, ENGINE, ask=ask_decline, out=decline_lines.append)
@@ -459,7 +459,7 @@ class ProposalChoiceAndReviewChecksJourneyTest(PluginSandboxBase):
         self.assertIn("1. a Python project tested with unittest", shown)
         self.assertIn("2. a Python project tested with pytest", shown)
         self.assertIn("Proposed build and test checks · this looks like a Python project tested with pytest", shown)
-        self.assertIn("Not accepted. The repository gets settings for reading and drafting only.", shown)
+        self.assertIn("Build checks left for later.", shown)
         self.assertTrue(initialize.context_only(self.repo))
 
     def test_review_checks_is_clean_after_accept_and_updates_on_yarn_lockfile_addition(self):
@@ -470,7 +470,7 @@ class ProposalChoiceAndReviewChecksJourneyTest(PluginSandboxBase):
                 ("Your choice", "TypeScript with Yarn and Vitest"),
                 ("What should agents know", "Storefront pricing helpers."),
                 ("Create these files?", "y"),
-                ("Write this to .verrun/verrun.toml?", "y"),
+                ("Save these build checks?", "y"),
             ])
             init_lines = []
             self.assertEqual(initialize.init(self.repo, ENGINE, ask=ask_init, out=init_lines.append), 0)
@@ -604,7 +604,7 @@ class NewUserOnboardingObservationsTest(PluginSandboxBase):
                 ("Your choice", "Python with unittest"),
                 ("What should agents know", "Simple starter."),
                 ("Create these files?", "y"),
-                ("Write this to .verrun/verrun.toml?", "y"),
+                ("Save these build checks?", "y"),
             ])
             self.assertEqual(initialize.init(self.repo, ENGINE, ask=ask_init, out=lambda _: None), 0)
             self.assertEqual(left, [])

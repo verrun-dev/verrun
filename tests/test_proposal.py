@@ -423,7 +423,7 @@ class InitTest(Folder):
         return done.returncode, done.stdout + done.stderr
 
     def test_a_yes_at_the_terminal_writes_the_proposal_and_the_repository_can_run_tasks(self):
-        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "y"), STOP])
+        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Save these build checks?", "y"), STOP])
         self.assertEqual(code, 1, out)
         self.assertIn("this looks like a Python project tested with unittest", out)
         self.assertIn("because: 1 test file in tests/ that import unittest", out)
@@ -438,12 +438,12 @@ class InitTest(Folder):
         self.assertEqual(calls(self.bin, "model"), [])
 
     def test_an_invalid_answer_repeats_the_build_consent_before_setup(self):
-        question = "? Write this to .verrun/verrun.toml? [y/N]:"
+        question = "? Save these build checks? [y/N/v]:"
         code, out = converse([str(VERRUN), "init"], self.repo, {**self.env, "NO_COLOR": "1"},
                              [(question, "maybe"), (question, "yes"), STOP])
         self.assertEqual(code, 1, out)
         self.assertEqual(out.count(question), 2)
-        self.assertIn("↳ Answer y or n (Enter = no).", out)
+        self.assertIn("↳ Answer y, n or v (Enter = not now).", out)
         self.assertLess(out.index("✓ Init complete"), out.index("Continue to setup now?"))
         self.assertEqual(load_config(self.repo / SHARED)["quality"]["checks"][0]["name"], "UNITTEST")
         self.assertEqual(calls(self.bin), [])
@@ -505,10 +505,11 @@ class InitTest(Folder):
     def test_anything_but_yes_keeps_the_settings_for_reading_only_and_asks_again_next_time(self):
         for answer in ("", "n"):
             with self.subTest(answer=answer):
-                code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", answer), STOP])
-                self.assertIn("Not accepted", out)
+                code, out = converse([str(VERRUN), "init"], self.repo, self.env,
+                                     [("Save these build checks?", answer), STOP])
+                self.assertIn("Build checks left for later.", out)
                 self.assertIn('build_verification = "unsupported"', (self.repo / SHARED).read_text())
-        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Write this to", "yes"), STOP])
+        code, out = converse([str(VERRUN), "init"], self.repo, self.env, [("Save these build checks?", "yes"), STOP])
         self.assertEqual(code, 1, out)
         self.assertNotIn("build_verification", (self.repo / SHARED).read_text())
 

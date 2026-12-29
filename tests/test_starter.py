@@ -19,7 +19,7 @@ from verrun.core import VerrunError
 from verrun.proposal import propose
 
 MARK = "[F078 regression]"
-SETTINGS_QUESTION = "Write this to .verrun/verrun.toml?"
+SETTINGS_QUESTION = "Save these build checks?"
 DRAFT_QUESTION = "Draft now or write yourself?"
 AGENTS_QUESTION = "What should agents know about this project?"
 CONFIRM = "Create these files? [y/N]"
@@ -316,7 +316,7 @@ class WhenOfferedTest(Starter):
         _, text, _ = self.run_init(repo)
         self.assertNotIn(proposal_python.STARTER, text, f"{MARK} no offer without a terminal")
         self.assertNotIn(CONFIRM, text, f"{MARK} no confirmation without a terminal")
-        self.assertIn("README.md and AGENTS.md are missing or empty", text)
+        self.assertIn("README.md and AGENTS.md are missing.", text)
         self.assertEqual(self.outside_verrun(repo), [], f"{MARK} no starter file without a terminal")
         self.assertEqual(self.after_header(text), self.after_header(self.baseline(repo.name, {}, None)),
                          f"{MARK} the output is today's")
