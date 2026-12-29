@@ -233,3 +233,48 @@ class JvmAdviceTest(unittest.TestCase):
         self.assertEqual(list(self.cfg["tasks"]), [key])
         self.assertFalse(flow.data["approvals"])
         self.assertEqual(providers.calls, 1)
+        from types import SimpleNamespace
+        from verrun.cli_inspect import show
+        output = StringIO()
+        with redirect_stdout(output):
+            show(flow, None, SimpleNamespace(json=True))
+        info = json.loads(output.getvalue())
+        self.assertEqual(info["split_advice"], flow.scope_warning())
+        self.assertEqual(info["scope"]["implementation_files"], [])
+        flow.spec_path.write_text(self.proposal.replace("DomainTest.kt", "ChangedTest.kt"))
+        self.assertIsNone(flow.scope_warning())
+        self.assertEqual(providers.calls, 1)
+        self.assertFalse(flow.data["approvals"])
+
+    def test_small_ordinary_clarification_is_not_a_split(self):
+        detail = {**self.detail, "outcome": "needs_clarification", "implementation_files": [], "test_files": []}
+        spec = "## Dependencies\n- unit rules: src/Rule.kt, tests/RuleTest.kt"
+        self.assertIsNone(intake.scope_suggestion(self.root, self.cfg, detail, spec))
+
+    def test_migration_and_editable_contract_cannot_lose_combined_review(self):
+        from verrun import scope_dependencies
+        files = ["api.yaml", "db/V1.sql", "src/test/kotlin/shop/OrderIT.kt", "src/main/kotlin/Api.kt"]
+        options = {"migrations": [{"locations": ["db"]}]}
+        for parts in ([[files[0]], files[1:]], [files[:2], files[2:]]):
+            with self.assertRaises(scope_dependencies.Unclear):
+                scope_dependencies.check_migrations(parts, options, {files[0]}, {files[2]})
+        scope_dependencies.check_migrations([files[:3], files[3:]], options, {files[0]}, {files[2]})
+
+    def test_auto_changelog_counts_for_approval_but_is_not_a_missing_dependency(self):
+        from types import SimpleNamespace
+        from verrun.core import sha
+        files = self.prod[:13] + ["CHANGELOG.md"]
+        detail = {**self.detail, "implementation_files": files}
+        spec = self.proposal.replace(", " + ", ".join(self.prod[13:]), "")
+        path = self.root / "SPEC.md"
+        path.write_text(spec)
+        flow = SimpleNamespace(root=self.root, cfg=self.cfg, task=detail, spec_path=path,
+                               data=dict(automatic_changelog=True, task_hash=sha(spec.encode()), refinement=detail),
+                               contract_migration_warning=lambda task: "Keep owner review")
+        flow.split_advice = lambda: Workflow.split_advice(flow)
+        note = Workflow.scope_warning(flow)
+        self.assertIn("Large scope · 16 files", note)
+        self.assertIn("Keep owner review", note)
+        self.assertIn("Part 2", note)
+        self.assertIn("automatic CHANGELOG.md", note)
+        self.assertEqual(detail["implementation_files"], files)

@@ -44,14 +44,19 @@ def show(flow, screen, args, *, dry=False):
     except Blocked:
         plan = None
     specification = flow.spec_path.read_text() if flow.spec_path.is_file() else None
+    advice = (flow.split_advice() if not attention and flow.data["stage"] == "REFINED"
+              and "baseline" not in flow.data["approvals"] else None)
     if getattr(args, "json", False):
-        emit({**views.status(flow, attention), "technical": views.technical(flow),
+        emit({**views.status(flow, attention), **({"split_advice": advice} if advice else {}),
+              "technical": views.technical(flow),
               "specification": specification, "plan": plan, "test_updates": flow.test_updates()})
         return 0
     describe(flow, attention=attention, verbose=getattr(args, "verbose", False), full=True, gap=False)
     if dry:
         print("\nDry run: no model was called and nothing was approved, built or changed.")
         return 0
+    if advice:
+        print("\n" + advice + ".")
     document = plan if wants_plan else specification
     if document is None:
         print("\nNo plan yet." if wants_plan else "\nThe specification file is missing.")

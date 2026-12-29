@@ -227,6 +227,8 @@ def scope_suggestion(root, cfg, detail, spec=None):
             return None
         # No file proposed here ever enters the task's writer lists.
         paths = [p for group, _ in units.values() for p in group]
+        if len(paths) <= scope_advice.SCOPE_REVIEW_FILES:
+            return None
     if (len(paths) > 64 or not all(isinstance(p, str) and 0 < len(p) <= 500 and re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", p)
                 and not INVISIBLE.search(p) and redact(p) == p for p in paths)
             or len(set(paths)) != len(paths) or sum(map(len, paths)) > 4096):
@@ -245,7 +247,12 @@ def scope_suggestion(root, cfg, detail, spec=None):
     if not jvm:
         return scope_advice.suggestion(implementation, tests)
     try:
-        parts = scope_dependencies.order(paths, set(tests), cfg["quality"], scope_advice.PART_SIZE, units)
+        options = cfg["quality"]
+        parts = scope_dependencies.order(paths, set(tests), options, scope_advice.PART_SIZE, units)
+        if options.get("migrations"):
+            scope_dependencies.check_migrations(parts, options,
+                                                {p for p in implementation if openapi.writable(cfg, p)},
+                                                {p for p in tests if module_red.integration_test(p)})
     except scope_dependencies.Unclear as error:
         return f"No split suggested. {error}"
     return scope_advice.suggestion(implementation, tests, parts=parts)

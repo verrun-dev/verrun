@@ -233,25 +233,41 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         names = self.data["baseline"]["manifest"].keys() | (edits or {}).keys()
         openapi.mask_snapshot(destination, self.cfg, names - (deleted_files(self.data) & (edits or {}).keys()))
 
+    def split_advice(self):
+        """Never promote suggested paths to scope, or trust a specification edited after refinement."""
+        detail = self.data.get("refinement") or self.task
+        count = len(scope_of(self.task))
+        if count <= SCOPE_REVIEW_FILES and (count or detail.get("outcome") != "needs_clarification"):
+            return None
+        spec = None
+        if self.data.get("task_hash"):
+            try:
+                if self.spec_path.stat().st_size > 32768:
+                    return None
+                content = read_regular(self.spec_path)
+                if sha(content) != self.data["task_hash"]:
+                    return None
+                spec = content.decode()
+            except (Blocked, OSError, UnicodeError):
+                return None
+        automatic = self.data.get("automatic_changelog")
+        if automatic:
+            detail = {**detail, "implementation_files": [
+                path for path in detail["implementation_files"] if path != CHANGELOG]}
+        advice = scope_suggestion(self.root, self.cfg, detail, spec)
+        if advice and automatic:
+            advice += ". Allow space for the automatic CHANGELOG.md entry in each part"
+        return advice
+
     def scope_warning(self):
         count = len(scope_of(self.task))
         warning = self.contract_migration_warning(self.task)
-        clarification = self.data.get("refinement", {}).get("outcome") == "needs_clarification"
-        if count > SCOPE_REVIEW_FILES or clarification:
-            detail = self.data.get("refinement") or self.task
-            spec = None
-            if self.data.get("task_hash") and self.spec_path.is_file():
-                content = self.spec_path.read_bytes()
-                if sha(content) == self.data["task_hash"]:
-                    spec = content.decode()
-            advice = scope_suggestion(self.root, self.cfg, detail, spec)
-            if count <= SCOPE_REVIEW_FILES:
-                return advice or warning
+        if count > SCOPE_REVIEW_FILES:
             size = (f"Large scope · {count} files. Consider splitting the task before approving more than "
                     f"{SCOPE_REVIEW_FILES} files")
-            signal = f"{size}. {warning}" if warning else size
-            return signal + ".\n" + advice
-        return warning
+            warning = f"{size}. {warning}" if warning else size
+        advice = self.split_advice()
+        return f"{warning}.\n{advice}" if warning and advice else warning or advice
 
     def configure_scope(self, detail):
         tests = detail["test_files"]

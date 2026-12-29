@@ -96,3 +96,20 @@ def order(paths, tests, options, limit, units=None):
         parts.extend(wave)
         sorter.done(*ready)
     return parts
+
+
+def check_migrations(parts, options, contracts, integration):
+    """Do not advise a split that would lose combined review or migration test coverage."""
+    locations = tuple(location + "/" for row in options.get("migrations", ()) for location in row["locations"])
+    for part in parts:
+        for path in part:
+            if not path.startswith(locations):
+                continue
+            if not contracts.issubset(part):
+                raise Unclear("Keep the migration and editable API contract together for owner approval")
+            candidates = integration.intersection(part)
+            if options.get("modules"):
+                allowed = module_consumers(options, {module_for(options, path)})
+                candidates = {p for p in candidates if module_for(options, p) in allowed}
+            if not candidates:
+                raise Unclear("Keep each migration with an integration test in its module or a consumer")
