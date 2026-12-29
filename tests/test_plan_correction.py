@@ -25,6 +25,7 @@ NEW = ("new", "bug", "Keep path encoding stable")
 PLAN = [{"path": legacy.PROD_PATH, "change": "modify"}, {"path": legacy.TEST_PATH, "change": "add_tests"}]
 UNKNOWN = {"path": EXTRA, "change": "create"}
 WIDE = PLAN + [UNKNOWN]  # a good plan that also names one file outside the approved scope
+ANOTHER = PLAN + [dict(UNKNOWN, path="src/Another.kt")]
 REQUEST = dict(verdict="SCOPE_REQUIRED", scope_request=[CREATE], plan_files=[])
 REST = ["review", "review", "tests", "implement", "final-review"]
 
@@ -329,6 +330,39 @@ class PlanCorrection(AutoRun):
         self.ok("resume", "F001", "--retry-agent")
         self.delivered("plan", "plan", "plan")
         self.assertNotIn(EXTRA, self.state()["refinement"]["implementation_files"])
+
+    # What tells one plan from another: the text of the plan together with the files it declares
+
+    def test_a_fresh_plan_is_told_from_the_corrected_one_by_the_files_it_declares(self):
+        for flags in (("--retry-agent",), ("--retry-agent", "--auto")):
+            with self.subTest(flags=flags):
+                self.tearDown()
+                self.setUp()
+                self.respond(WIDE, WIDE, ANOTHER, PLAN)  # every answer has the same report text
+                self.person()
+                self.auto(*NEW)
+                self.assertEqual(self.at(), ("BLOCKED", "PLANNING"))
+                self.ok("resume", "F001", *flags)
+                self.delivered("plan", "plan", "plan", "plan")
+                self.assertIn("src/Another.kt", self.plans[3], "the correction is asked for the new plan")
+
+    def test_the_same_plan_again_never_gets_another_correction(self):
+        for flags in (("--retry-agent",), ("--retry-agent", "--auto")):
+            with self.subTest(flags=flags):
+                self.tearDown()
+                self.setUp()
+                self.respond(WIDE, WIDE, WIDE[::-1], ANOTHER, ANOTHER, WIDE, PLAN)
+                self.person()
+                self.auto(*NEW)
+                # The same plan, then another one with its own correction, then the first plan once more.
+                for plans in (3, 5, 6):
+                    self.auto("resume", "F001", *flags)
+                    self.assertEqual((self.at(), len(self.plans)), (("BLOCKED", "PLANNING"), plans))
+                    self.assertEqual(self.next()[0], ["./verrun resume F001 --retry-agent"])
+                    self.auto("resume", "F001", *flags[1:])
+                    self.assertEqual(len(self.plans), plans, "an answer read again is the same plan")
+                self.ok("resume", "F001", *flags)
+                self.delivered(*["plan"] * 7)
 
     def test_a_correction_without_a_declaration_has_the_same_way_on(self):
         self.respond(WIDE, {"plan_files": None}, PLAN)

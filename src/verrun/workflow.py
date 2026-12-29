@@ -702,6 +702,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         reuse = cached.exists() and not getattr(self.providers, "retry_agent", False)
         return prompt, schema_definition, cached, reuse
 
+    def answered(self, stage, role, allowed, context, *, edited=True):
+        """Whether exactly this call has a saved answer: the same context, binding, model and schema. Reading it starts
+        no call, so it needs no allowance."""
+        return self.saved_call(stage, role, self.model_for(role), {**self.binding(diff=edited), "stage": stage},
+                               allowed, context)[3]
+
     def invoke(self, stage, role, allowed=(), context=None, edited=False, provider=None, because=None,
                reserved=False):
         try:
@@ -804,7 +810,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                                                 lambda path: self.shown(path.relative_to(self.state.directory))))
             # Persist the repair with the call charge. A failed sign-in or quota check spends neither.
             if rejected_plan is not None:
-                self.data["plan_scope_repair"] = {"stage": stage, "rejected": rejected_plan}
+                self.data["plan_scope_repair"] = {**(self.data.get("plan_scope_repair") or {}),
+                                                  "stage": stage, "rejected": rejected_plan}
             call_budget.record_start(self, stage)
             pending.pop_all()  # keep the call record once the model starts, however it ends
             self.session.append(stage)

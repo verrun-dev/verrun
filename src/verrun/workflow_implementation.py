@@ -177,6 +177,20 @@ def verify_red(flow):
     flow.state.move("IMPLEMENTATION", "Expected regression failure verified")
 
 
+def second_answer(flow, stage, role, context, stop, key, what, used=0):
+    """Whether an implementation writer that changed nothing has or gets one more answer, with this context.
+
+    A run can be interrupted after the answer to that question was saved. It is then read, in any run and without a
+    call. Without a saved answer to exactly this question only an automatic run may ask, once, within its limit."""
+    if flow.answered(stage, role, flow.task["implementation_files"], context):
+        return True
+    if not flow.auto or not flow.allow_auto_continuation(stop, key=key, calls_needed=1 + flow.final_reviews(),
+                                                         stage_retries_used=used):
+        return False
+    progress.say(f"[VERRUN] {stage} · writer {what}; asking once more")
+    return True
+
+
 def write_implementation(flow):
     correcting = flow.data.get("correction_reason")
     role = flow.implementation_role()
@@ -234,22 +248,20 @@ def write_implementation(flow):
                        "whole proposal again and correct exactly this":
                            f"Refused proposal {attempt} of {attempts}. {error}"}
         except Blocked as error:
-            if flow.auto and error.code == "writer_no_changes" and not retried_empty and attempt < attempts:
+            if error.code == "writer_no_changes" and not retried_empty and attempt < attempts:
                 recheck_used = 1 if ("auto_recheck" in flow.data and sd.RECHECK in str(error)) else 0
                 key = f"writer_no_changes:{stage_name}:{flow.candidate_hash()}"
                 stop = Stop("BLOCKED", resume_stage="IMPLEMENTATION", reason=str(error),
                             task_id=flow.task["id"], event_code="writer_no_changes")
-                if flow.allow_auto_continuation(stop, key=key, calls_needed=1 + flow.final_reviews(),
-                                                stage_retries_used=recheck_used):
-                    retried_empty, retry = True, key
-                    progress.say(f"[VERRUN] {stage_name} · writer proposed no file changes; asking once more")
-                    context = {
-                        **context,
-                        "Your previous response made no file changes": (
-                            f"{error} Make the required file changes in the approved implementation files "
-                            "(or, if a failing task test is wrong, name that exact failing test in your report)."
-                        ),
-                    }
+                again = {
+                    **context,
+                    "Your previous response made no file changes": (
+                        f"{error} Make the required file changes in the approved implementation files "
+                        "(or, if a failing task test is wrong, name that exact failing test in your report)."
+                    ),
+                }
+                if second_answer(flow, stage_name, role, again, stop, key, "proposed no file changes", recheck_used):
+                    retried_empty, retry, context = True, key, again
                     because = "the implementation writer proposed no file changes"
                     continue
             raise
@@ -264,19 +276,18 @@ def write_implementation(flow):
             message = (f"The implementation writer changed nothing and its report names none of the failing tests "
                        f"({names}). Read {result['artifact']['path']}. A resume replays this saved answer: "
                        "add --retry-agent to ask again.")
-            if flow.auto and not retried_empty and attempt < attempts:
+            if not retried_empty and attempt < attempts:
                 key = f"writer_no_changes:{stage_name}:{flow.candidate_hash()}"
                 stop = Stop("BLOCKED", resume_stage="IMPLEMENTATION", reason=message,
                             task_id=flow.task["id"], event_code="writer_no_changes")
-                if flow.allow_auto_continuation(stop, key=key, calls_needed=1 + flow.final_reviews()):
-                    progress.say(f"[VERRUN] {stage_name} · writer changed nothing and named no failing test; "
-                                 "asking once more")
-                    retry_context = {
-                        **context,
-                        "Your previous response made no file changes": (
-                            f"{message} Make the required file changes or name the exact failing test."
-                        ),
-                    }
+                retry_context = {
+                    **context,
+                    "Your previous response made no file changes": (
+                        f"{message} Make the required file changes or name the exact failing test."
+                    ),
+                }
+                if second_answer(flow, stage_name, role, retry_context, stop, key,
+                                 "changed nothing and named no failing test"):
                     with flow.continuation(key):
                         result = flow.invoke(stage_name, role, flow.task["implementation_files"], retry_context,
                                              edited=True,

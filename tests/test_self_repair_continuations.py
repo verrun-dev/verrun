@@ -364,6 +364,93 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
             self.assertEqual((code, len(calls)), (app.STOPPED, expected), output)
             self.assertEqual(self.state()["events"][-1].get("code"), "writer_no_changes")
 
+    def interrupted_with_a_saved_retry(self, stage="implement"):
+        """The developer's first answer at `stage` changes nothing. The one retry is saved, and the run is interrupted
+        before the first of its changes is made."""
+        original, apply, calls, stops = self.providers.invoke, Workflow.apply, [], []
+
+        def developer(role, model, prompt, *args):
+            result = original(role, model, prompt, *args)
+            if role != "developer" or prompt.split(" · ", 2)[1] != stage:
+                return result
+            calls.append(prompt)
+            return replace(result, data={**result.data, "changes": []}) if len(calls) == 1 else result
+
+        def interrupted(flow, result, *, tests):
+            if not tests and len(calls) == 2 and not stops:
+                stops.append(result)
+                raise KeyboardInterrupt
+            return apply(flow, result, tests=tests)
+
+        self.providers.invoke = developer
+        with patch.object(Workflow, "apply", interrupted):
+            code, output = self.auto(*autorun.NEW)
+        self.assertEqual((self.state()["stage"], self.state()["resume_stage"], len(calls), len(stops)),
+                         ("PAUSED", "IMPLEMENTATION", 2, 1), output)
+        self.assertTrue(self.state()["auto_continuations"], "the one retry is used")
+        return calls
+
+    def test_the_saved_answer_to_the_one_retry_is_used_after_an_interruption(self):
+        for flags in (("--auto",), ()):
+            with self.subTest(flags=flags):
+                self.doCleanups()
+                self.setUp()
+                calls = self.interrupted_with_a_saved_retry()
+                started = self.state()["model_calls"]["started"]["implement"]
+                self.auto("resume", "F001", *flags)
+                self.assertEqual((self.state()["model_calls"]["started"]["implement"], len(calls)), (started, 2),
+                                 "no call is started or charged for a saved answer")
+                self.assertEqual(self.flow().data["edits"][legacy.PROD_PATH], "implemented\n")
+                self.assertIn("implement", self.state()["reused"])
+
+    def test_the_saved_answer_of_a_writer_that_named_no_failing_test_is_used_too(self):
+        self.providers.detail.update(verification="green", risk="normal", pipeline="standard")
+        passing, builds = self.gates.green, []
+
+        def green(*args):
+            builds.append(1)
+            return [{"gate": "GREEN", "passed": False, "exit_code": 1, "tests": 3, "failures": 1, "errors": 0,
+                     "failure_details": [{"suite": "T", "test": "encoded", "type": "AssertionError",
+                                          "message": "expected a"}]}] if len(builds) == 1 else passing(*args)
+
+        self.gates.green = green
+        calls = self.interrupted_with_a_saved_retry("correct")
+        self.assertIn("names none of the failing tests", calls[1])
+        code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual((code, self.state()["stage"], len(calls)), (0, "COMPLETED", 2), output)
+
+    def test_only_the_same_question_about_the_same_candidate_has_that_answer(self):
+        calls, answered, seen = self.interrupted_with_a_saved_retry(), Workflow.answered, []
+
+        def watched(flow, stage, role, allowed, context):
+            def found(allowed=allowed, context=context, **changed):
+                with patch.dict(flow.data, changed):
+                    return answered(flow, stage, role, allowed, context)
+
+            edits = {path: text + "\n" for path, text in flow.data["edits"].items()}
+            seen.append((found(), found(context={**context, "Another note": "x"}), found(allowed=[*allowed, "b.kt"]),
+                         found(edits=edits), found(baseline={**flow.data["baseline"], "fingerprint": "0" * 64})))
+            return False  # as for any other question: nothing is saved for it
+
+        with patch.object(Workflow, "answered", watched):
+            code, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual(seen, [(True, False, False, False, False)])
+        self.assertEqual((code, self.state()["events"][-1].get("code"), len(calls)),
+                         (app.STOPPED, "writer_no_changes", 2), "without a saved answer the retry stays used: " + output)
+
+    def test_a_fresh_answer_never_borrows_the_saved_retry(self):
+        calls = self.interrupted_with_a_saved_retry()
+        original = self.providers.invoke
+
+        def still_empty(role, *args):
+            result = original(role, *args)
+            return replace(result, data={**result.data, "changes": []}) if role == "developer" else result
+
+        self.providers.invoke, self.providers.retry_agent = still_empty, True
+        code, output = self.auto("resume", "F001", "--auto", "--retry-agent")
+        self.assertEqual((code, self.state()["events"][-1].get("code"), len(calls)),
+                         (app.STOPPED, "writer_no_changes", 3), output)
+
     def test_extra_refinement_validation_refusal_retries_once_in_auto(self):
         original = self.providers.invoke
         refines = []

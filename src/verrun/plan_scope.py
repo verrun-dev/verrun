@@ -3,14 +3,15 @@ from copy import deepcopy
 import json
 
 from . import call_budget, progress
-from .core import Blocked
+from .core import Blocked, json_sha
 from .intake import PLAN_FILES
 from .log_safety import redact_history
 from .providers import redact
 from .workflow_steps.plan_correction import FRESH_PLAN, NEW_BASELINE, PlanFacts, decide
 
 REPAIR = "plan_scope_repair"  # the plan the last correction was asked for, saved when that call starts
-UNRESOLVED = "unresolved"     # in it, once the answer has come and does not fit the scope either
+CORRECTED = "corrected"       # in it, every plan whose correction was answered and did not fit the scope either
+UNRESOLVED = "unresolved"     # in it, while the task is stopped for such a plan
 PLANNING = {"PLANNING": ("plan", "planner"), "CHANGES_REQUIRED": ("consolidate", "orchestrator")}
 # How a stop for a plan begins when it was saved without that mark, by an engine that did not have it.
 STOPPED_PLAN = ("The plan declares ", "The declared plan operation ", "A repaired plan must declare ",
@@ -87,10 +88,27 @@ def facts(flow, stage, role, *, corrected, saved=False):
                      next_call=call_budget.next_call(flow, stage, role))
 
 
+def identity(item):
+    """What tells one plan from another: its text and the files it declares, in any order. The same text can come with
+    other files, and that is another plan. A saved answer that is read again is the same one."""
+    files = item.get("plan_files")
+    return json_sha({"text": item["artifact"]["sha256"],
+                     "files": None if files is None else sorted([entry["path"], entry["change"]] for entry in files)})
+
+
 def was_corrected(flow, item):
     """Whether this very plan has had its correction, with an answer that did not fit the scope either."""
-    record = flow.data.get(REPAIR) or {}
-    return bool(record.get(UNRESOLVED) and record["rejected"]["sha256"] == item["artifact"]["sha256"])
+    return identity(item) in (flow.data.get(REPAIR) or {}).get(CORRECTED, ())
+
+
+def used_up(flow, item, stage, stop):
+    """The stop for a plan that has had its one correction, saved so that a resume and the status know which plan."""
+    record = flow.data.setdefault(REPAIR, {"stage": stage, "rejected": item["artifact"]})
+    if not was_corrected(flow, item):
+        record.setdefault(CORRECTED, []).append(identity(item))
+    record[UNRESOLVED] = True
+    flow.state.save()
+    return stop
 
 
 def repair(flow, item, stage, role, context):
@@ -102,8 +120,8 @@ def repair(flow, item, stage, role, context):
     planner's SCOPE_REQUIRED and the owner's yes add a file. The source checks and every review still apply.
     """
     stop = conflict(flow, item, flow.auto)
+    (flow.data.get(REPAIR) or {}).pop(UNRESOLVED, None)  # it was said of the last stop, maybe for another plan
     if stop is None:
-        (flow.data.get(REPAIR) or {}).pop(UNRESOLVED, None)
         return item
     rejected = json.dumps(misplaced(flow, item.get("plan_files")), ensure_ascii=False)
     context = {**(context or {}), "Plan correction": flow.wording(
@@ -118,7 +136,7 @@ def repair(flow, item, stage, role, context):
     another = ("The planner has had its one correction of this plan. For a new plan, run "
                f"resume {flow.task['id']} --retry-agent.")
     if step == FRESH_PLAN:
-        raise conflict(flow, item, flow.auto, another)
+        raise used_up(flow, item, stage, conflict(flow, item, flow.auto, another))
     if not saved:
         flow.keep_round(1 + len(flow.review_roles()))
         progress.say("[VERRUN] The plan does not fit the approved scope. The planner can correct it once before "
@@ -130,9 +148,7 @@ def repair(flow, item, stage, role, context):
             PlanConflict("A repaired plan must declare its files before review.", another))
     if stop is None:
         return corrected
-    flow.data[REPAIR] = {"stage": stage, "rejected": item["artifact"], UNRESOLVED: True}
-    flow.state.save()
-    raise stop
+    raise used_up(flow, item, stage, stop)
 
 
 def waiting(flow):
