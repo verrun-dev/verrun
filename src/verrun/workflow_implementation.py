@@ -210,13 +210,14 @@ def write_implementation(flow):
     # A refused proposal was never applied, so it goes back with the reason instead of blocking the task.
     # The attempts are not stored: a resume replays the saved proposals and buys no new ones.
     attempts = 1 if flow.progress_tests() else 1 + flow.cfg["verrun"]["max_correction_iterations"]
-    because, refused = None, []
+    because, refused, retry = None, [], None
     stage_name = "correct" if correcting else "implement"
     retried_empty = False
     for attempt in range(1, attempts + 1):
         try:
-            result = flow.invoke(stage_name, role,
-                                 flow.task["implementation_files"], context, edited=True, because=because)
+            with flow.continuation(retry):
+                result = flow.invoke(stage_name, role,
+                                     flow.task["implementation_files"], context, edited=True, because=because)
             break
         except Rejected as error:
             because = f"the controller refused the previous proposal: {str(error)[:160]}"
@@ -240,7 +241,7 @@ def write_implementation(flow):
                             task_id=flow.task["id"], event_code="writer_no_changes")
                 if flow.allow_auto_continuation(stop, key=key, calls_needed=1 + flow.final_reviews(),
                                                 stage_retries_used=recheck_used):
-                    retried_empty = True
+                    retried_empty, retry = True, key
                     progress.say(f"[VERRUN] {stage_name} · writer proposed no file changes; asking once more")
                     context = {
                         **context,
@@ -276,8 +277,10 @@ def write_implementation(flow):
                             f"{message} Make the required file changes or name the exact failing test."
                         ),
                     }
-                    result = flow.invoke(stage_name, role, flow.task["implementation_files"], retry_context,
-                                         edited=True, because="the writer changed nothing and named no failing test")
+                    with flow.continuation(key):
+                        result = flow.invoke(stage_name, role, flow.task["implementation_files"], retry_context,
+                                             edited=True,
+                                             because="the writer changed nothing and named no failing test")
                     if not result["changes"]:
                         report = flow.read_artifact(result["artifact"])
                         reported_names = (test["test"].split("(", 1)[0] for test in failing)

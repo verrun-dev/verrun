@@ -20,7 +20,7 @@ from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identit
 from .display import effort_text
 from .intake import planned_pipeline
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, cut_command, printable
-from . import scope_mentions, ui
+from . import plan_scope, scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import blocking_findings, candidate_digest, shown_finding
@@ -380,13 +380,22 @@ def _crashes_for(flow):
         return ()
 
 
+def _plan_step_for(flow, reason):
+    """The run's own decision for a plan outside the scope. A state that cannot be read gives no advice from it."""
+    try:
+        return plan_scope.saved_step(flow, reason)
+    except (Blocked, OSError, ValueError, KeyError, AttributeError, TypeError):
+        return None
+
+
 class StopFacts(next_steps.StopFacts):
     """stop_decisions.Stop as a saved task has it, wired to views' budget and crash readers."""
 
     def __init__(self, data, attention=None, *, flow=None, approval=None, following=None):
         super().__init__(data, attention, flow=flow, approval=approval, following=following,
                          budget_reader=budget_stop, crashes_reader=_crashes_for,
-                         active_reader=lambda d: read_timing(d, None)["activity"] == "working")
+                         active_reader=lambda d: read_timing(d, None)["activity"] == "working",
+                         plan_reader=_plan_step_for)
 
     @cached_property
     def saved_missing_title(self):

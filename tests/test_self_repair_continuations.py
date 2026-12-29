@@ -15,7 +15,7 @@ sys.path.insert(0, str(SRC))
 
 from verrun import main as app
 from verrun.core import Blocked, State, load_config
-from verrun.providers import ProcessFailure, ProcessResult
+from verrun.providers import ProcessFailure, ProcessResult, SignInRequired
 from verrun.quality import new_test_methods
 from verrun.task_views import stop_decisions as sd
 from verrun.workflow import Workflow
@@ -317,6 +317,52 @@ class AutoSelfRepairIntegrationTest(autorun.AutoRun):
         self.assertEqual(code, app.STOPPED, output)
         self.assertEqual(len(calls), 2)
         self.assertEqual(self.state()["events"][-1].get("code"), "writer_no_changes")
+
+    def empty_then_refused(self, refusal, *, started=False, empty=1):
+        """The developer's first `empty` answers change nothing, and the retry of the first one meets `refusal`:
+        in the started call, or at the sign-in and quota check before it."""
+        original, calls, refused = self.providers.invoke, [], []
+
+        def refuse():
+            if calls and not refused:
+                refused.append(refusal)
+                raise refusal
+
+        def developer(role, *args):
+            if role != "developer":
+                return original(role, *args)
+            if started:
+                refuse()
+            result = original(role, *args)
+            calls.append(role)
+            return replace(result, data={**result.data, "changes": []}) if len(calls) <= empty else result
+
+        self.providers.invoke = developer
+        if not started:
+            self.providers.ready = lambda model, cwd: refuse()
+        code, output = self.auto(*autorun.NEW)
+        self.assertEqual((code, len(calls), len(refused)), (app.STOPPED, 1, 1), output)
+        self.assertEqual(self.state()["resume_stage"], "IMPLEMENTATION")
+        return calls
+
+    def test_a_retry_refused_without_an_answer_is_still_there_after_a_resume(self):
+        for refusal, started in ((SignInRequired("codex"), False), (ProcessFailure("quota", "codex"), False),
+                                 (ProcessFailure("quota", "codex"), True)):
+            with self.subTest(refusal=str(refusal), started=started):
+                self.doCleanups()
+                self.setUp()
+                calls = self.empty_then_refused(refusal, started=started)
+                self.assertFalse(self.state()["auto_continuations"], "nothing was answered, so nothing is spent")
+                code, output = self.auto("resume", "F001", "--auto")
+                self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+                self.assertEqual(len(calls), 2, "the saved empty answer is read again and asked about once")
+
+    def test_a_retry_given_back_is_still_the_only_one(self):
+        calls = self.empty_then_refused(SignInRequired("codex"), empty=9)
+        for expected in (2, 2):
+            code, output = self.auto("resume", "F001", "--auto")
+            self.assertEqual((code, len(calls)), (app.STOPPED, expected), output)
+            self.assertEqual(self.state()["events"][-1].get("code"), "writer_no_changes")
 
     def test_extra_refinement_validation_refusal_retries_once_in_auto(self):
         original = self.providers.invoke

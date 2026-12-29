@@ -16,6 +16,7 @@ import shlex
 from ..kernel import INTERRUPTED
 from ..scope_advice import OVER_LIMIT
 from ..stop_notes import MAX_AUTO_CONTINUATIONS, exhausted, stop_reason
+from ..workflow_steps.plan_correction import CORRECTIONS, FRESH_PLAN
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
 TITLE_REQUIRED = "Invalid refinement title: a title is required"
@@ -159,6 +160,7 @@ class Stop:
     active_run: bool = False         # a live worker/controller owns this task right now
     saved_missing_title: bool = False  # the refused refinement is still available for replay
     event_code: str | None = None    # stable code persisted on the stopping event, when present
+    plan_step: str | None = None     # plan_correction.decide for the plan this task was stopped for
 
 
 def effective_reason_code(stop):
@@ -203,6 +205,11 @@ def after_stop(stop):
         return "fresh_answer"
     if stage == "BLOCKED":
         reason_code = effective_reason_code(stop)
+        # The same decision as the run makes. A sign-in, a quota or a build that failed has its own way on.
+        if reason_code in {"outside_scope", "other"} and stop.plan_step in CORRECTIONS:
+            return "correct_plan"
+        if reason_code in {"outside_scope", "other"} and stop.plan_step == FRESH_PLAN:
+            return "fresh_plan"
         if reason_code in SPECIFIC_STOP_CODES:
             return reason_code
     return "resume" if stage in {"PAUSED", "CANCELLED"} else "fix_and_resume"

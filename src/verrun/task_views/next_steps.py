@@ -91,11 +91,11 @@ class StopFacts:
     saved_missing_title = False  # only a reader with the saved deliverables can confirm this
 
     def __init__(self, data, attention=None, *, flow=None, approval=None, following=None,
-                 budget_reader=None, crashes_reader=None, active_reader=None):
+                 budget_reader=None, crashes_reader=None, active_reader=None, plan_reader=None):
         self.attention, self.approval = attention, approval
         self._data, self._flow, self._following = data, flow, following
         self._budget_reader, self._crashes_reader = budget_reader, crashes_reader
-        self._active_reader = active_reader
+        self._active_reader, self._plan_reader = active_reader, plan_reader
 
     @property
     def stage(self):
@@ -154,6 +154,10 @@ class StopFacts:
     def unknown_outcome(self):
         crashes = self._crashes_reader(self._flow) if self._crashes_reader is not None else ()
         return stop_decisions.unclarified_unknown_outcome(self._data, crashes=crashes, reason=self.reason)
+
+    @cached_property
+    def plan_step(self):
+        return self._plan_reader(self._flow, self.reason) if self._plan_reader is not None else None
 
     @cached_property
     def active_run(self):
@@ -349,6 +353,20 @@ SPECIFIC_ACTIONS = {
 }
 
 
+PLAN_ACTIONS = {
+    "correct_plan": (
+        "The planner corrects the plan within the approved scope, or asks you for the exact addition. Your scope "
+        "approval is kept, and a call beyond the approved ones asks you first.",
+        ("resume",), True,
+    ),
+    "fresh_plan": (
+        "The plan had its one correction and still does not fit the approved scope. Request a new plan with a new "
+        "model call.",
+        ("resume", "--retry-agent"), True,
+    ),
+}
+
+
 def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retry_fn, stage_fn, planned_fn):
     """The next step as every client shows it, dispatched from stop_decisions.advised_step."""
     step = stop_decisions.advised_step(stop)
@@ -378,7 +396,7 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return limit_fn()
     if step == "fresh_answer":
         return retry_fn(stop)
-    if action := SPECIFIC_ACTIONS.get(step):
+    if action := SPECIFIC_ACTIONS.get(step) or PLAN_ACTIONS.get(step):
         text, args, live = action
         return {"text": text, "commands": [cmd(args[0], *args[1:], live=live)]}
     if (step == "fix_and_resume" and stop.resume_stage == "REFINED"

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Send a plan outside the approved scope back to the planner once in every run, ask once about a file it needs, and let `resume` continue a task that stopped there.
+- Keep the automatic retry of an empty implementation answer when sign-in or quota refuses the call, so `resume --auto` still makes it.
+
 - Allow a fresh `init` when only local Factory data remains and warn about deleted settings still tracked by Git.
 
 - Let you go back at the Claude question in `setup` and explain how to complete partially saved permissions.
