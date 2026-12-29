@@ -150,14 +150,17 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
     return "Final approval", pairs
 
 
-def model_calls(calls, lines, *, automatic=False):
+def model_calls(calls, lines, *, automatic=False, bounds=None):
     """The row that says which model calls a scope approval also says yes to. `lines` words each of them."""
     count = f"{len(calls)} model call{'s' * (len(calls) != 1)}"
     extra = ("Extra calls can run automatically within the approved scope and call limit. "
              "Only you can raise the limit." if automatic else "Any model call beyond these asks you first.")
+    frame = ([f"  Task call frame: planned {bounds[0]} total, worst case {bounds[1]} within correction limits."]
+             if bounds is not None else [])
     return ("Model calls", [f"Approving also says yes to these {count}, on your subscriptions:"
                             if calls else "None are planned.",
                             *("  " + line for line in lines),
+                            *frame,
                             "The build checks, Git, reports and cleanup call no model. " + extra])
 
 

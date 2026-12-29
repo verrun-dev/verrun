@@ -2,7 +2,7 @@
 import textwrap
 import unicodedata
 
-from . import metrics, progress, ui
+from . import metrics, progress, status_views, ui
 from .core import VerrunError
 from .providers import redact
 from .timing import read_timing
@@ -45,6 +45,11 @@ def route(flow):
     return f"{index + 1}/{len(steps)} · {label}", " → ".join(steps[index + 1:]) or "Delivery"
 
 
+def provider_token_summary(runs):
+    """Summarize per-provider tokens, cache accounting semantics, and missing measurements."""
+    return status_views.provider_token_summary(runs, metrics.tokens(runs or ()))
+
+
 def usage(flow):
     count = flow.calls_made()
     limit = f"/{flow.call_limit}" if flow.call_limit is not None else ""
@@ -58,7 +63,7 @@ def usage(flow):
             parts.append(f"{label} {flow.data[key]}")
     if count:
         runs = metrics.chronological_runs(flow.state.directory)
-        totals = metrics.tokens(runs)
+        totals = provider_token_summary(runs)
         for provider, values in totals.items():
             if not values["calls_with_usage"]:
                 continue

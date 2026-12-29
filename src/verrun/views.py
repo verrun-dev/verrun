@@ -14,7 +14,7 @@ import time
 
 from pathlib import Path
 
-from . import budget_hint, call_budget, chosen, commit, delivery
+from . import budget_hint, call_budget, chosen, commit, delivery, status_views
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
@@ -24,7 +24,7 @@ from . import scope_mentions, ui
 from .providers import effort_of, redact
 from .quality import red_command, required
 from .rules import blocking_findings, candidate_digest, shown_finding
-from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota
+from .metrics import benchmark, benchmark_lines, checkout_quota, latest_quota, tokens
 from .timing import read_timing
 from .call_budget import REFUSED_BATCH
 from .finding_routing import implementation_findings, test_writer_first
@@ -625,6 +625,7 @@ def status(flow, attention=None, *, settled=False):
                         "allowed_by": data.get("extra_calls_by"),
                         "reused_results": sum(not item.startswith("check:") for item in reused),
                         "reused_checks": sum(item.startswith("check:") for item in reused)},
+        "token_usage": status_views.provider_token_summary(data.get("runs", []), tokens(data.get("runs", []))),
         "quota": latest_quota(data.get("runs", [])),
         "stopped": printable(resolved["stopped"]),
         "approvals": {APPROVAL_NAMES.get(kind, kind): item.get("at") for kind, item in data["approvals"].items()},
@@ -922,7 +923,8 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
     if calls is not None and kind in {"baseline", "new source baseline"}:
-        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto))
+        pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto,
+                                               bounds=budget_hint.task_call_bounds(flow)))
     return approvals.render(heading, name, pairs, binding, verbose=verbose, colour=colour)
 
 

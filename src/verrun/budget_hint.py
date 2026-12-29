@@ -8,6 +8,58 @@ import re
 
 CALL_LIMIT = re.compile(r"Model call limit reached: (\d+) of (\d+) used")
 EXTRA_CALLS = re.compile(r"Waiting for your yes to (\d+) model call")
+DEFAULT_CORRECTION_ITERATIONS = 2
+MAX_AUTO_CONTINUATIONS = 3
+
+
+def call_bounds(cfg, *, planned, security_review, has_tests=True, verification="red"):
+    """Return (planned_total, worst_case_total) model calls over a task's history.
+
+    Pure calculation from configuration and task route:
+      - k = max_correction_iterations (default 2)
+      - R_plan = (3 if security_review else 2) if planned else 0
+      - R_final = 2 if security_review else 1
+      - writer_attempts = 1 + k (initial write plus up to k rejected-proposal retries)
+      - test_blame = 1 when has_tests and verification != "red"
+    """
+    verrun_cfg = cfg.get("verrun") if isinstance(cfg, dict) else None
+    raw_k = verrun_cfg.get("max_correction_iterations", DEFAULT_CORRECTION_ITERATIONS) if isinstance(verrun_cfg, dict) else DEFAULT_CORRECTION_ITERATIONS
+    k = raw_k if type(raw_k) is int and raw_k >= 0 else DEFAULT_CORRECTION_ITERATIONS
+    r_plan = (3 if security_review else 2) if planned else 0
+    r_final = 2 if security_review else 1
+    writer_attempts = 1 + k
+    test_blame = 1 if (has_tests and verification != "red") else 0
+
+    planned_total = 1 + ((1 + r_plan) if planned else 0) + (1 if has_tests else 0) + 1 + r_final
+
+    refine_max = 2
+    plan_max = ((2 + k) * (1 + r_plan) + 1) if planned else 0
+    tests_max = (1 + k) if has_tests else 0
+    impl_max = writer_attempts + (writer_attempts if k > 0 else 0) + k * (writer_attempts + test_blame)
+    final_max = (
+        r_final
+        + k * ((1 if has_tests else 0) + writer_attempts + r_final)
+        + ((2 + r_final) if (has_tests and k > 0) else 0)
+    )
+    worst_case_total = refine_max + plan_max + tests_max + impl_max + final_max + MAX_AUTO_CONTINUATIONS
+    return planned_total, worst_case_total
+
+
+def task_call_bounds(flow):
+    """Best-effort (planned_total, worst_case_total) from a workflow or minimal fake namespace."""
+    cfg = getattr(flow, "cfg", None)
+    data = getattr(flow, "data", None)
+    planned_fn = getattr(flow, "planned", None)
+    security_fn = getattr(flow, "security_review", None)
+    if not isinstance(cfg, dict) or not isinstance(data, dict) or not callable(planned_fn) or not callable(security_fn):
+        return None
+    detail = data.get("refinement")
+    if isinstance(detail, dict):
+        has_tests = bool(detail.get("test_files"))
+        verification = detail.get("verification") or "red"
+        return call_bounds(cfg, planned=bool(planned_fn()), security_review=bool(security_fn()),
+                           has_tests=has_tests, verification=verification)
+    return call_bounds(cfg, planned=True, security_review=True, has_tests=True, verification="green")
 
 
 @dataclass(frozen=True)
