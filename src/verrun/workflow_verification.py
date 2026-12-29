@@ -577,15 +577,16 @@ class Verification:
     def quality_run(self, stage, suite=None, suite_source=None, *, characterisation=False):
         engine = isinstance(self.quality, Quality)
         options = self.cfg["quality"]
-        moves = (self.data.get("refinement") or {}).get("test_moves")
+        detail = self.data.get("refinement") or {}
+        moves = detail.get("test_moves")
         if moves and characterisation:
             self.data.setdefault("quality_checkpoints", {})
             return self.characterisation_view().quality_run(stage, suite, suite_source, characterisation=True)
-        if stage == "green" and not characterisation and self.approved_deletions():
+        green = stage == "green" and not characterisation
+        if green and detail.get("delete_files"):
             self.require_approved_test_lines()
             self.moved_test_paths()
         edits = self.characterisation_edits() if characterisation else writer_edits(self.data)
-        green = stage == "green" and not characterisation
         if engine:
             self.require_build(self.quality, "probe", entering_stage=True)
         migration = self.migration_gate(edits, ask=True) if green else any(
