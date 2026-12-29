@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep `.verrun/verrun.toml` as it is when someone creates, changes or deletes it while `init` waits for your answer. Init then stops, says what happened and saves nothing.
 - Say in `init` that missing documents can wait, what `d` and Enter do, and that a draft needs your yes before the model call.
 - End `init` according to your answers. Leaving the build checks or the starter for later is no longer shown as a failure, and the next command fits what is saved.
 - Show a short summary of the proposed build checks before the question in `init`. Answer `v` to read the whole file first.

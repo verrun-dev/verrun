@@ -12,12 +12,16 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # verrun, as init_support puts it
 
 from init_support import at_screen, python_repository  # noqa: E402
 from verrun import init_display, initialize, onboarding, proposal_runtime, ui  # noqa: E402
 from verrun.init_dialog import Checks  # noqa: E402
+from verrun.initialize import settings_now  # noqa: E402
+from verrun.proposal import propose_all  # noqa: E402
+from verrun.technologies import discover  # noqa: E402
 
 SAVE = "Save these build checks?"
 
@@ -32,11 +36,18 @@ def after_last_answer(shown):
     return shown.rsplit("  > ", 1)[1].partition("\n")[2]
 
 
+def in_this_process(root, names, tracked):
+    """The installed recognisers without the process of their own that init gives them, which takes most of the time
+    here. test_proposal.py and the decisions below go through the real one."""
+    return propose_all(root, names, lambda name: initialize.text_of(root, name, initialize.LIMITS["document"]), tracked)
+
+
 class Repository(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
+        self.enterContext(patch.object(initialize, "run_proposals", in_this_process))
 
     def python(self, name="calc", *, readme="# calc\n", agents="# Agents\n"):
         return python_repository(self.folder / name, readme=readme, agents=agents)
@@ -248,13 +259,13 @@ class SummaryFirstTest(Repository):
                 self.assertIn(self.as_shown(text), shown)
 
     def test_the_summary_names_every_command_every_copied_path_and_what_counts_as_source(self):
-        for module in proposal_runtime.starters():
+        for module in discover()[1]:
             with self.subTest(module.STARTER):
                 repo = self.folder / "-".join(module.STARTER.split()).lower()
                 repo.mkdir()
                 subprocess.run(["git", "init", "-q", str(repo)], check=True)
-                subject = getattr(module, "subject", "")
-                for path, content in module.starter(repo.name, "", subject, [])[1].items():
+                choices = [module.STARTER_SUBJECT, ()] if hasattr(module, "STARTER_SUBJECT") else []
+                for path, content in module.starter(repo.name, "", *choices)[1].items():
                     (repo / path).parent.mkdir(parents=True, exist_ok=True)
                     (repo / path).write_text(content)
                 _, _, before = self.offer(repo, [(SAVE, "v"), (SAVE, "")])
@@ -383,6 +394,104 @@ class EndingTest(Repository):
         self.assertTrue(text.endswith(f"Next\n    {self.verrun} setup"), text[-200:])
 
 
+class MeanwhileTest(Repository):
+    """The shared settings can change while init waits for an answer. What someone else did is never undone."""
+    OTHERS = b'schema_version = 2\nproject = "theirs"\n# their own checks\n'
+
+    def reading_only(self, name="calc"):
+        repo = self.python(name)
+        initialize.prepare_settings(repo, initialize.ENGINE, lambda _: None)
+        self.assertTrue(initialize.context_only(repo))
+        return repo
+
+    def then(self, answer, action, *arguments):
+        """An answer that comes after someone did something else in the repository."""
+        def reply():
+            action(*arguments)
+            return answer
+        return reply
+
+    def create(self, repo):
+        self.shared(repo).parent.mkdir(exist_ok=True)
+        self.shared(repo).write_bytes(self.OTHERS)
+
+    def test_a_file_created_after_the_reader_saw_the_whole_proposal_is_kept(self):
+        for answers in (("y",), ("v", "y"), ("n",), ("v", "")):
+            with self.subTest(answers=answers):
+                repo = self.python("-".join(["calc", *answers]) + ".")
+                *first, last = answers
+                decision, shown, _ = self.offer(repo, [*((SAVE, answer) for answer in first),
+                                                       (SAVE, self.then(last, self.create, repo))])
+                self.assertEqual(self.shared(repo).read_bytes(), self.OTHERS)
+                self.assertIs(decision, Checks.CHANGED)
+                self.assertIn(".verrun/verrun.toml was created while init was running. It is kept as it is now, and the "
+                              "proposed build checks were not saved.", flat(after_last_answer(shown)))
+                self.assertNotIn("Saved", after_last_answer(shown))
+
+    def test_a_reading_only_file_changed_meanwhile_is_not_upgraded(self):
+        for answer in ("y", "n"):
+            with self.subTest(answer=answer):
+                repo = self.reading_only(f"calc-{answer}")
+                decision, shown, _ = self.offer(repo, [(SAVE, "v"), (SAVE, self.then(answer, self.create, repo))])
+                self.assertEqual(self.shared(repo).read_bytes(), self.OTHERS)
+                self.assertIs(decision, Checks.CHANGED)
+                self.assertIn(".verrun/verrun.toml was changed while init was running. It is kept as it is now,",
+                              flat(after_last_answer(shown)))
+
+    def test_a_reading_only_file_deleted_meanwhile_is_not_put_back_by_any_answer(self):
+        for answer in ("y", "n"):
+            with self.subTest(answer=answer):
+                repo = self.reading_only(f"calc-{answer}")
+                left = [name for name in self.files(repo) if name != initialize.SHARED]
+                code, shown, _ = self.init(repo, [(SAVE, self.then(answer, self.shared(repo).unlink))])
+                self.assertEqual(self.files(repo), left, "neither the checks nor a new reading-only file is written")
+                self.assertEqual(code, 1)
+                self.assertIn(".verrun/verrun.toml was deleted while init was running. It is not put back, and the "
+                              "proposed build checks were not saved.", flat(after_last_answer(shown)))
+
+    def test_leaving_the_choice_of_a_build_undoes_nothing_either(self):
+        for before, action, happened in ((self.python, self.create, "created"),
+                                         (self.reading_only, self.create, "changed"),
+                                         (self.reading_only, lambda repo: self.shared(repo).unlink(), "deleted")):
+            with self.subTest(happened):
+                repo = before(happened)
+                (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+                code, shown, _ = self.init(repo, [("Choose a proposal", self.then("", action, repo))])
+                self.assertEqual(settings_now(self.shared(repo)), None if happened == "deleted" else self.OTHERS)
+                self.assertEqual(code, 1)
+                self.assertIn(f".verrun/verrun.toml was {happened} while init was running.",
+                              flat(shown.partition("Enter to skip):")[2]))
+
+    def test_init_stops_there_with_the_command_that_starts_from_what_is_there_now(self):
+        repo = self.python()
+        code, shown, _ = self.init(repo, [(SAVE, "v"), (SAVE, self.then("y", self.create, repo))])
+        self.assertEqual(code, 1, "the setup question and a chained command wait for a new init")
+        self.assertEqual([name for name in self.files(repo) if name.startswith(".verrun/")], [initialize.SHARED],
+                         "nothing else is written from a proposal that no longer applies")
+        end = after_last_answer(shown)
+        self.assertIn("Run init again to start from what is there now.", flat(end))
+        self.assertTrue(end.endswith(f"    {initialize.command(repo)} init\n"), end)
+        self.assertNotIn("Init complete", end)
+
+    def test_a_yes_in_the_command_replaces_no_file_that_appeared_while_the_proposal_was_made(self):
+        for before, happened in ((self.python, "created"), (self.reading_only, "changed")):
+            with self.subTest(happened):
+                repo = before(happened)
+                search = initialize.run_proposals
+
+                def slow(*arguments):
+                    found = search(*arguments)
+                    self.create(repo)
+                    return found
+
+                lines = []
+                with patch.object(initialize, "run_proposals", slow):
+                    code = initialize.init(repo, ask=None, run=self.never, out=lines.append, accept=True)
+                self.assertEqual(self.shared(repo).read_bytes(), self.OTHERS)
+                self.assertEqual(code, 1)
+                self.assertIn(f".verrun/verrun.toml was {happened} while init was running.", flat("\n".join(lines)))
+
+
 class DocumentsTest(Repository):
     """The missing documents can wait, and no answer to their question is taken as a yes to a model call."""
     DRAFT = "Draft now or write yourself? [d/W]:"
@@ -440,6 +549,10 @@ class DocumentsTest(Repository):
 
 class DecisionTest(Repository):
     """offer_checks says what became of the proposal. Only a saved one counts as true."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(initialize, "run_proposals", proposal_runtime.run_proposals))
 
     def decide(self, repo, *answers, **options):
         given = iter(answers)

@@ -14,6 +14,7 @@ class Checks(Enum):
     UNASKED = "unasked"  # proposed where nobody could answer
     EMPTY = "empty"      # nothing to build or test yet
     NONE = "none"        # no checks that could be proposed, or none that can verify this repository
+    CHANGED = "changed"  # someone else changed the settings while init was running, and theirs are kept
 
     def __bool__(self):
         return self is Checks.SAVED
@@ -48,6 +49,13 @@ def rows(choices):
         text = ui.wrap(f"  {answer:<{width}}  {effect}", " " * (width + 4))
         lines.append("  " + ui.heading(answer) + text[2 + len(answer):])
     return "\n".join(lines)
+
+
+def changed_meanwhile(shared, happened):
+    """happened: created, changed or deleted, by someone else, since init read the settings it asked about."""
+    return (f"{shared} was {happened} while init was running. "
+            + ("It is not put back" if happened == "deleted" else "It is kept as it is now")
+            + ", and the proposed build checks were not saved.")
 
 
 def checks_question(integration):

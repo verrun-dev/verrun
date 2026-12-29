@@ -330,6 +330,33 @@ def prepare_settings(root, engine, out):
     return done
 
 
+def settings_now(shared):
+    """The shared settings as they are on disk now, or None without a file."""
+    try:
+        return shared.read_bytes()
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+
+
+def changed_since(shared, before):
+    """What someone else did to the shared settings since they read `before`: created, changed, deleted or None."""
+    now = settings_now(shared)
+    if now == before:
+        return None
+    return "created" if before is None else "deleted" if now is None else "changed"
+
+
+def save_checks(shared, before, text):
+    """Save the accepted checks where the settings still are what the owner was asked about: no file, or the
+    reading-only one in `before`. Otherwise nothing is written, and what happened to the file is returned."""
+    if happened := changed_since(shared, before):
+        return happened
+    if before is None:
+        return None if create_only(shared, text.encode()) else "created"
+    atomic_write(shared, text.encode(), 0o644)
+    return None
+
+
 def offer_checks(root, ask, out, accept=False, verbose=False):
     """Before the shared settings are written: propose the project's checks, workspace and classification.
 
@@ -338,8 +365,22 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     reading. Nothing is run here. Returns what became of the proposal, which is true only when it was written.
     At a terminal the question follows a summary, and v shows the whole file before the answer. The file is
     printed in full first with verbose, in a log, and with accept: the command was typed with --accept-proposal.
-    That is the owner's yes, given in the command, for where no question can be asked."""
+    That is the owner's yes, given in the command, for where no question can be asked.
+    Settings that someone else creates, changes or deletes before the answer are left as they are then."""
     shared = safe_path(root, SHARED)
+    before = settings_now(shared)
+
+    def changed(happened):
+        out(init_dialog.fitted(init_dialog.changed_meanwhile(SHARED, happened)))
+        return Checks.CHANGED
+
+    def later(message):
+        """A no leaves the settings as init found them, also where someone else has changed them by now."""
+        if happened := changed_since(shared, before):
+            return changed(happened)
+        out(message)
+        return Checks.LATER
+
     if shared.exists() and not context_only(root):
         return Checks.KEPT
     names, listed = candidates(root), tracked(root)
@@ -375,8 +416,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
             if attempt < 2:
                 out(ui.badge("warn", "Choose a listed proposal or press Enter to skip."))
         if answer not in choices:
-            out("No proposal selected. No build or test commands were accepted.")
-            return Checks.LATER
+            return later("No proposal selected. No build or test commands were accepted.")
         found = choices[answer]
     load_config_text(found["text"])  # before anyone is asked
     proposed = tomllib.loads(found["text"])
@@ -440,7 +480,7 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
     else:
         def answers(unread=0):
             if ui.terminal():
-                out(init_dialog.checks_rows(SHARED, reading_only=shared.exists(), unread=unread) + "\n")
+                out(init_dialog.checks_rows(SHARED, reading_only=before is not None, unread=unread) + "\n")
 
         def view():
             out("\n" + whole + "\n")
@@ -449,11 +489,11 @@ def offer_checks(root, ask, out, accept=False, verbose=False):
         answers(len(text) if brief else 0)
         if not ui.ask_yes_no(ask, init_dialog.checks_question(enable_integration), out=out,
                              enter=init_dialog.NOT_NOW, view=view if brief else None):
-            out(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
-            return Checks.LATER
+            return later(ui.wrap(init_dialog.CHECKS_LEFT) + "\n")
     require(not shared.is_symlink() and not (root / ".verrun").is_symlink(),
             "Symlink is outside Verrun scope: .verrun")
-    atomic_write(shared, found["text"].encode(), 0o644)
+    if happened := save_checks(shared, before, found["text"]):
+        return changed(happened)
     if ui.terminal():
         out(ui.style("Saved", progress.GREEN_BOLD) + "  " + ui.path(SHARED) + "  ·  Review and commit this file.")
     else:
@@ -1315,6 +1355,10 @@ def init(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=print, screen
     out("")
     warn_on_restart(root, out)
     decision = offer_checks(root, ask, out, accept, verbose)
+    if decision is Checks.CHANGED:  # what was shown and answered is no longer what is there: write nothing more
+        out(ui.wrap("Run init again to start from what is there now."))
+        out(ui.command(f"{command(root, engine)} init"))
+        return 1
     settings = prepare_settings(root, engine, out)
     if decision is Checks.SAVED:
         settings[SHARED] = "written from the proposal you accepted"
