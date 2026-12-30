@@ -146,6 +146,15 @@ class LinesTest(unittest.TestCase):
         self.assertIn("- Chosen: custom, from strict with its own max_files", text)
         self.assertIn("not a named profile", text)
 
+    def test_the_engine_in_force_is_shown_per_approval_and_older_approvals_show_none(self):
+        old = {"version": "1", "security": "aaaaaaaa", "evidence": "bbbbbbbb", "prompts": "cccccccc"}
+        new = {**old, "prompts": "dddddddd"}
+        out = receipt.engine_lines({"baseline": {"engine": old}, "plan": {"engine": old}, "final": {"engine": new}})
+        self.assertEqual(out[2:], [
+            "- At approval of scope, plan: Verrun 1 · security aaaaaaaa · evidence bbbbbbbb · prompts cccccccc",
+            "- At approval of final: Verrun 1 · security aaaaaaaa · evidence bbbbbbbb · prompts dddddddd"])
+        self.assertEqual(receipt.engine_lines({"baseline": {"binding": {}}}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

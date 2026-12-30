@@ -722,23 +722,23 @@ class PromptFileTest(PromptFixture):
         self.assertIn("engine prompt file prompts/review.txt", message)
         self.assertIn("unknown_value", message)
 
-    def test_every_prompt_file_is_part_of_the_policy_hash(self):
+    def test_a_change_of_wording_is_recorded_and_keeps_the_policy_hash(self):
         flow = self.policy_flow()
         names = sorted(path.stem for path in self.prompts.glob("*.txt"))
         self.assertIn("planning", names)
         self.assertLessEqual({"project-guidance", "project-guidance-cut"}, set(names))
         self.assertIn("final-review-learning", names)
         self.assertEqual({f"{name}.txt" for name in names}, set(prompts.prompt_hashes()),
-                         "the files counted here are the files the policy hash is made from")
-        before = flow.policy_hash()
+                         "the files counted here are the files the record of an approval is made from")
+        before, recorded = flow.policy_hash(), prompts.prompt_hashes()
         for name in names:
             with self.subTest(prompt=name):
                 path = self.prompt_file(name)
                 original = path.read_bytes()
                 path.write_bytes(original + b"!")
-                self.assertNotEqual(flow.policy_hash(), before)
-                path.write_bytes(original)
                 self.assertEqual(flow.policy_hash(), before)
+                self.assertNotEqual(prompts.prompt_hashes(), recorded)
+                path.write_bytes(original)
 
     def test_a_saved_answer_is_bound_to_the_prompt_text_that_was_actually_sent(self):
         # A result is reused only for the same effective prompt: the engine's wording with the project's values.

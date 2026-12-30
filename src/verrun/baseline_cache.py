@@ -6,7 +6,7 @@ import re
 import stat
 import tempfile
 
-from . import checkpoints, prompts, rules
+from . import checkpoints, rules
 from .core import POLICY_DOCUMENTS, Blocked, json_sha, profile, project_document, require, safe_path, sha
 from .evidence.inventory import MethodId
 from .providers import redact
@@ -20,7 +20,7 @@ def policy_digest(root, cfg):
     """The policy shared by source checks and tasks. The key binds quality and the actual check list separately."""
     names = {*POLICY_DOCUMENTS, *(profile(cfg, role)["instructions"] for role in cfg["roles"])}
     documents = dict(project_document(root, name) for name in names)
-    return json_sha([rules.guarded_sources(), prompts.prompt_hashes(),
+    return json_sha([rules.guarded_sources(),
                      {name: sha(path.read_bytes()) for name, path in documents.items()},
                      cfg["budget"], cfg["workspace"], cfg["classification"],
                      {key: cfg["verrun"][key] for key in ("require_human_approval", "max_correction_iterations")}])

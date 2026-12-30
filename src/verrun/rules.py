@@ -16,7 +16,7 @@ import sys
 import unicodedata
 import warnings
 
-from . import migrations, module_red, openapi, source_requirements, state_reset
+from . import __version__, migrations, module_red, openapi, source_requirements, state_reset
 from .invariants import facets
 from .invariants.facets import GUARDED, internal_imports  # noqa: F401 (re-exported)
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
@@ -31,7 +31,7 @@ from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived
                    selected, sha, writer_edits)  # noqa: F401 (writer_edits is re-exported)
 from .intake import (apply_edit_contract, marked_update, marker_in_message, only_adds_lines, validate_scope,
                      with_test_updates)
-from .prompts import prompt_hashes
+from .prompts import prompt_hashes  # noqa: F401 (re-exported)
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from .quality import belongs, selector_file
 from .green_approval import require_approved_green, require_owner_tests
@@ -504,6 +504,12 @@ def guarded_sources(directory=None):
     return facets.sources(directory or CONTROLLER, GUARDED)
 
 
+def approval_entry(binding, actor):
+    """One saved approval. The engine is a record beside the binding: it decides nothing and stales nothing."""
+    return {"binding": binding, "at": now(), "actor": actor,
+            "engine": {"version": __version__, **facets.in_force(CONTROLLER)}}
+
+
 def python_scopes(text):
     """What a Python file defines and takes away, per module and class, or None when it cannot be parsed.
 
@@ -669,10 +675,10 @@ class Rules:
     def policy_hash(self):
         """Identity of everything an approval relies on besides the source and the specification.
 
-        Inside: the project's policy and instruction files, the engine's prompt files, the gates and scope
-        the configuration sets, and the
-        controller modules that enforce them (GUARDED). Outside: stage sequencing, the CLI, which
-        provider or model runs a role, and operational settings such as timeouts.
+        Inside: the project's policy and instruction files, the gates and scope the configuration sets, and
+        the controller modules that enforce them (GUARDED). Outside: stage sequencing, the CLI, which
+        provider or model runs a role, operational settings such as timeouts, and the wording of the engine's
+        prompts. The prompts in force are recorded with each approval instead (approval_entry).
         """
         names = [*POLICY_DOCUMENTS, *sorted({profile(self.cfg, role)["instructions"] for role in self.cfg["roles"]})]
         # A project's own document is recorded under its path, as it always was; an engine default under a name
@@ -689,11 +695,11 @@ class Rules:
             "pipeline": {k: pipeline.get(k) for k in ("workflow", "independence", "assign", "plan")},
             "task": self.task,
         }
-        # The project's files are read from the repository of the task; the prompt files and the guarded
+        # The project's files are read from the repository of the task; the guarded
         # modules from the engine that runs it, which may be another checkout.
         policy.update(approval_points.identity(self.cfg))
         return json_sha([policy, self.pipeline, guarded_sources(),
-                         {name: sha(path.read_bytes()) for name, path in documents.items()}, prompt_hashes()])
+                         {name: sha(path.read_bytes()) for name, path in documents.items()}])
 
     def planned(self):
         """False for a pipeline without a plan stage. The approved specification, its acceptance criteria and
@@ -1074,7 +1080,7 @@ class Rules:
                              agents=self.read_agents())
             approval_points.remember(self.cfg, self.data)
             binding = self.approval_value("baseline")
-            self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
+            self.data["approvals"]["baseline"] = approval_entry(binding, actor)
             self.write_context()
             self.state.save()
             self.rules_changed = None
@@ -1123,7 +1129,7 @@ class Rules:
             require_approved_green(self)  # evidence can disappear while the owner inspects the diff
         if kind == "baseline":
             approval_points.remember(self.cfg, self.data)
-        self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
+        self.data["approvals"][kind] = approval_entry(binding, actor)
         if kind == "plan":
             self.state.move("TEST_IMPLEMENTATION", f"{by} approved the source and exact reviewed plan")
         elif kind == "final":

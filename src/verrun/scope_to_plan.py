@@ -9,7 +9,7 @@ import json
 from . import call_budget
 from .cli import cli
 from .core import Blocked, json_sha, now, require, writer_edits
-from .rules import OWNER
+from .rules import OWNER, approval_entry
 from .state_reset import reset_for_new_baseline
 
 # What a request the owner declines leaves for the next call of the stage that made it, and what that call does.
@@ -98,7 +98,7 @@ def start(flow, detail, pending):
     data["scope_extensions"] = [*old.get("scope_extensions", []), {
         **pending, "actor": OWNER, "at": now(), "previous": old["approvals"],
         "route": {"from": flow.pipeline, "to": fresh.pipeline}, "archive": archive}]
-    data["approvals"] = {"baseline": {"binding": fresh.approval_value("baseline"), "at": now(), "actor": OWNER}}
+    data["approvals"] = {"baseline": approval_entry(fresh.approval_value("baseline"), OWNER)}
     note = (f"Owner approved changed test lines and pipeline {flow.pipeline} → {fresh.pipeline}. "
             f"The earlier attempt is in {archive}")
     data["events"] = [*old["events"], {"from": old["stage"], "to": "PAUSED", "at": now(), "note": note}]

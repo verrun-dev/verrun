@@ -3,8 +3,9 @@
 The prompt files belong to the engine that runs a task, not to the repository the task is in: a project
 brings its settings, role instructions and policies, and never a copy of these files. A prompt file holds
 text and named placeholders, nothing else: which file is used, and with which values, is decided by the
-caller. What a project's settings say about its tests and folders reaches a prompt as a value. The content of
-every file is part of the policy hash, so a change of wording needs a new approval.
+caller. What a project's settings say about its tests and folders reaches a prompt as a value. A change of
+wording does not end an approval: the checks, not the prompts, decide what a task may do. The hash of the files
+in force is recorded with each approval, and a saved answer is reused only for the exact prompt it was given.
 """
 from pathlib import Path
 from string import Template

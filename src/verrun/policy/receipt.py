@@ -123,6 +123,20 @@ def stamp(gates, ran, *, required=()):
             "ran": observed(ran), "shortfalls": missing, "claim": "unverified" if missing else profile}
 
 
+def engine_lines(approvals):
+    """Which engine and prompts were in force at each approval, as Markdown lines. None recorded, no lines."""
+    held = {}
+    for kind in KINDS:
+        engine = (approvals.get(kind) or {}).get("engine")
+        if isinstance(engine, dict):
+            shown = " · ".join([f"Verrun {engine.get('version', UNKNOWN)}", *(
+                f"{name} {engine.get(name, UNKNOWN)}" for name in ("security", "evidence", "prompts"))])
+            held.setdefault(shown, []).append("scope" if kind == "baseline" else kind)
+    if not held:
+        return []
+    return ["## Engine", "", *(f"- At approval of {', '.join(kinds)}: {shown}" for shown, kinds in held.items())]
+
+
 def lines(label):
     """The label as Markdown lines for SUMMARY.md."""
     name = label["profile"]
