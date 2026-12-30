@@ -27,27 +27,6 @@ EXTRA_PACKAGES = (
     "verrun.workflow_steps",
     "verrun.task_views",
 )
-ACYCLIC_CORE_MODULES = {
-    "verrun.core",
-    "verrun.providers",
-    "verrun.build_profiles",
-    "verrun.build_execution",
-    "verrun.commit",
-    "verrun.delivery",
-    "verrun.rules",
-    "verrun.source_requirements",
-    "verrun.metrics",
-}
-ACYCLIC_CORE_PREFIXES = (
-    "verrun.kernel",
-    "verrun.spi",
-    "verrun.policy",
-    "verrun.verification",
-    "verrun.evidence",
-    "verrun.technologies",
-    "verrun.provider_adapters",
-    "verrun.engine",
-)
 
 
 def _module_map():
@@ -144,15 +123,9 @@ class ArchitectureInvariantsTest(unittest.TestCase):
         cycles = _sccs(_import_edges(mods, include_local=False))
         self.assertEqual(cycles, [], f"Top-level import cycles found: {cycles}")
 
-    def test_core_and_domain_packages_have_no_cycles_including_local_imports(self):
-        mods = _module_map()
-        edges = _import_edges(mods, include_local=True)
-        cycles = _sccs(edges)
-        def protected(name):
-            return (name in ACYCLIC_CORE_MODULES
-                    or any(name == p or name.startswith(p + ".") for p in ACYCLIC_CORE_PREFIXES))
-        bad = [comp for comp in cycles if any(protected(name) for name in comp)]
-        self.assertEqual(bad, [], f"Protected domain modules remain in import cycles: {bad}")
+    def test_no_import_cycles_anywhere_including_local_imports(self):
+        cycles = _sccs(_import_edges(_module_map(), include_local=True))
+        self.assertEqual(cycles, [], f"Import cycles found: {cycles}")
 
     def test_kernel_imports_nothing_outside_kernel(self):
         mods = _module_map()
