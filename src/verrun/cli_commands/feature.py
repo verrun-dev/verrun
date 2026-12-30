@@ -1,0 +1,167 @@
+"""Preview an owner's feature plan or register it in a new private, offline clone."""
+import json
+import os
+from pathlib import Path
+import shlex
+from uuid import uuid4
+
+from .. import commit, feature_plan, intake, progress, together
+from ..cli import cli
+from ..core import Blocked, load_config, require, safe_path, sha, write_json
+from ..log_safety import read_regular
+from ..provider_contract import redact
+from .request_input import checked, read_input
+
+
+def _unique(items):
+    require(len(dict(items)) == len(items), "Duplicate JSON key in the feature plan")
+    return dict(items)
+
+
+def _request(part):
+    files = [p for p in part["implementation_files"] if not (part.get("implicit_note") and p == intake.CHANGELOG)]
+    return "\n".join([part["title"], part.get("description", ""), "Requirements: " + ", ".join(part["requirements"]),
+                      "Use exactly this file scope.",
+                      "Implementation: " + ", ".join(files),
+                      "Tests: " + ", ".join(part["test_files"])])
+
+
+def proposal(root, cfg, file, start):
+    """Check both the proposed graph and the project's real writer boundaries before creating anything."""
+    try:
+        doc = json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
+        tree = commit.tree(root, start, local_only=True)
+        plan = feature_plan.plan(doc, set(tree))
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise Blocked("Use one UTF-8 JSON feature plan") from exc
+    except ValueError as exc:
+        raise Blocked(str(exc)) from exc
+    seen, titles = {}, set()
+    names = {name.casefold(): name for name in tree}
+    note = intake.CHANGELOG
+    for part in plan["parts"]:
+        key = part["id"]
+        title = intake.title_key(part["title"].lstrip("# ").strip()[:140])
+        require(title and title not in titles, "Use distinct readable titles within the first 140 characters")
+        titles.add(title)
+        files = part["implementation_files"]
+        require(files, "Every part needs an implementation file")
+        checked(_request(part))
+        intake.validate_scope(root, cfg, {**part, "paths": [], "verification": "green"})
+        for path in part["test_files"] + part["implementation_files"]:
+            require(not any(parent.as_posix() in seen or parent.as_posix() in tree
+                            for parent in Path(path).parents), "A feature file conflicts with a parent file")
+            require(path not in seen or seen[path] in part["requires_source"], "Missing source dependency")
+            require(names.setdefault(path.casefold(), path) == path, "Use consistent file name casing")
+            target = safe_path(root, path)
+            require((path in tree and target.is_file()) or (path not in tree and not target.exists()),
+                    "A proposed file is untracked, missing or already a directory")
+            seen[path] = key
+        # The refinement step also reserves a writable changelog. Include it in the pin and size warning.
+        reserved = intake.with_changelog(root, cfg, files)
+        if reserved != files:
+            require(note in tree, "Commit the changelog before including it in a feature")
+            part["implicit_note"] = True
+            part["implementation_files"] = reserved
+    require(not any(parent.as_posix() in seen for name in seen for parent in Path(name).parents),
+            "A feature file cannot contain another file")
+    # A prerequisite needs all its delivered files. A later writer may already have replaced one.
+    last = {}
+    written = {}
+    for part in plan["parts"]:
+        for predecessor in part["requires_source"]:
+            require(all(last[p] == predecessor for p in written[predecessor] if p != note),
+                    "A required file has a later writer. Require the latest source instead")
+        key = part["id"]
+        written[key] = part["test_files"] + part["implementation_files"]
+        last.update(dict.fromkeys(written[key], key))
+    return plan
+
+
+def _clone(root, target, start, branch):
+    require(not os.path.lexists(target) and not target.resolve().is_relative_to(root.resolve()),
+            "Choose a new directory outside this repository for the private clone")
+    # No inherited remotes, tracking branches, local settings or shared task refs.
+    target.mkdir(mode=0o700)
+    commit.git(target, "init", "-q", "--template=", "-b", branch, local_only=True)
+    commit.git(target, "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
+               "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--no-write-fetch-head",
+               "--no-recurse-submodules", str(root.resolve()), start)
+    commit.git(target, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "-B", branch, start, local_only=True)
+    require(not commit.text(target, "remote", local_only=True), "Unexpected remote in private clone")
+
+
+def _register(root, cfg, local, part, kind, ids):
+    key, created = intake.register(root, cfg, _request(part), kind, "P1",
+                                   [ids[k] for k in part["dependencies"]],
+                                   requires_source=[ids[k] for k in part["requires_source"]])
+    require(created, "Use a distinct title for each part")
+    ids[part["id"]] = key
+    folder = safe_path(local, f"tasks/{key}")
+    return {"id": key, "part": part["id"], "dependencies": [ids[k] for k in part["dependencies"]],
+            "requires_source": [ids[k] for k in part["requires_source"]],
+            "test_files": part["test_files"], "implementation_files": part["implementation_files"],
+            "requirements": part["requirements"], "spec": sha(read_regular(folder / "SPEC.md")),
+            "intake": sha(read_regular(folder / "intake.json"))}
+
+
+def run(root, cfg, args):
+    start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
+    plan = proposal(root, cfg, args.file, start)
+    result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan)}
+    require((args.prepare is None) == (args.acceptance is None), "Use --prepare DIRECTORY and --acceptance FILE together")
+    if args.prepare is None:
+        return result
+    target = args.prepare.absolute()
+    path = args.acceptance
+    require(path and path.isprintable() and redact(path) == path, "Invalid acceptance path")
+    try:
+        together.usage([p["id"] for p in plan["parts"]], path)
+        mode, blob = together.acceptance_file(root, cfg, path, start)
+    except together.Usage as exc:
+        raise Blocked(str(exc)) from exc
+    require(not commit.text(root, "status", "--porcelain", "--untracked-files=no", local_only=True),
+            "Commit tracked changes before preparing a feature. Only committed files enter the clone")
+    tracked = commit.tree(root, start, local_only=True)
+    require(not any(p.casefold().startswith(".verrun/local/") or p.casefold() == ".verrun/verrun.local.toml"
+                    for p in tracked), "The starting commit includes private settings or task state")
+    branch = "verrun/batch/" + uuid4().hex
+    _clone(root, target, start, branch)
+    local = safe_path(target, ".verrun/local")
+    require(not local.exists() and commit.git(target, "--no-literal-pathspecs", "check-ignore", "-q", ".verrun/local/batch/order.json",
+                                              check=False, local_only=True).returncode == 0,
+            "The project must ignore .verrun/local/")
+    shared = load_config(safe_path(target, ".verrun/verrun.toml"), include_local=False)
+    require(proposal(target, shared, args.file, start) == plan,
+            "The prepared scope differs from the preview. Check the committed workspace settings")
+    require(not commit.text(target, "status", "--porcelain", "--untracked-files=all", local_only=True),
+            "The private clone was changed before registration")
+    ids = {}
+    parts = [_register(target, shared, local, part, args.kind, ids) for part in plan["parts"]]
+    order = {"version": 1, "branch": branch, "start": start, "requirements": plan["requirements"],
+             "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    file = safe_path(local, "batch/order.json")
+    write_json(file, order)
+    pin = sha(read_regular(file))
+    write_json(safe_path(local, "batch/pin.json"), pin)
+    return {**result, "directory": str(target), "branch": branch, "registered": ids, "pin": pin}
+
+
+def text(result):
+    lines = [f"Feature plan · {len(result['parts'])} parts from {result['start'][:12]} · no model call"]
+    for part in result["parts"]:
+        label = part["id"]
+        registered = result.get("registered", {}).get(label)
+        name = f"{label} → {registered}" if registered and registered != label else label
+        warning = " · owner review for size" if label in result["owner_review"] else ""
+        if part.get("implicit_note"):
+            warning += " · includes CHANGELOG.md"
+        lines.append(f"  {name}  {part['title']} · {', '.join(part['requirements'])}{warning}")
+    if "pin" in result:
+        lines.extend(["Private clone ready. Your original checkout is unchanged. Personal settings stayed behind.",
+                      "Review the order in .verrun/local/batch/order.json, then preview it in the clone.",
+                      "  cd " + shlex.quote(result["directory"]),
+                      f"  {cli()} run-all --isolated --integrate {result['pin']} --dry-run"])
+    else:
+        lines.append("Preview only. To register the parts, add --prepare NEW_DIRECTORY --acceptance FILE.")
+    return "\n".join(progress.printable(line) for line in lines)

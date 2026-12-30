@@ -1,0 +1,132 @@
+"""Read-only checks for an ordered delivery in its private clone."""
+from copy import deepcopy
+import json
+import re
+
+from .. import commit, delivery, readiness, together
+from ..core import Blocked, State, load_config, require, safe_path, sha, writer_edits
+from ..kernel import json_sha
+from ..log_safety import read_regular
+from ..workflow import Workflow
+
+
+def load_order(root, local, pin):
+    file = safe_path(local, "batch/order.json")
+    require(re.fullmatch("[0-9a-f]{64}", pin) and file.is_file(),
+            "Run in the prepared clone with the full pin from feature --prepare")
+    raw = read_regular(file)
+    require(sha(raw) == pin == json.loads(read_regular(safe_path(local, "batch/pin.json"))),
+            "The order differs from the owner's pin")
+    order = json.loads(raw)
+    require(order["version"] == 1 and re.fullmatch("verrun/batch/[0-9a-f]{32}", order["branch"])
+            and (root / ".git").is_dir() and not (root / ".git").is_symlink(),
+            "Expected an independent feature clone")
+    keys = [part["id"] for part in order["parts"]]
+    together.usage(keys, order["acceptance"])
+    covered = set()
+    prior = set()
+    for part in order["parts"]:
+        require(set(part["requires_source"]) <= set(part["dependencies"]) <= prior,
+                "Feature parts must depend only on earlier parts")
+        prior.add(part["id"])
+        if part["test_files"]:
+            covered.update(part["requirements"])
+    require(covered == set(order["requirements"]), "Missing coverage in the pinned order")
+    return order
+
+
+def setup(cfg):
+    """A change in the active build or cost rules invalidates a started queue. Never save consent."""
+    return json_sha([readiness.setup_digest(cfg), cfg["budget"], cfg["pipelines"],
+                     cfg["verrun"]["max_correction_iterations"], cfg["classification"]])
+
+
+def checkout(root, order):
+    ref = commit.text(root, "symbolic-ref", "-q", "HEAD", local_only=True, check=False)
+    require(ref == "refs/heads/" + order["branch"], "The private feature branch is not checked out")
+    require(not commit.text(root, "status", "--porcelain", "--untracked-files=all", local_only=True),
+            "The private checkout or index changed. Preserve your work and inspect it before continuing")
+    return commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
+
+
+def scope_matches(part, detail):
+    return (not detail.get("delete_files")
+            and all(sorted(detail.get(k, [])) == sorted(part[k]) for k in ("test_files", "implementation_files")))
+
+
+def require_scope(flow, detail, expected=None):
+    """Apply the same limit when a person takes over a stopped part in the clone."""
+    if expected is None and flow.task.get("directory"):
+        local = safe_path(flow.root, flow.cfg["verrun"]["local_directory"])
+        marker = safe_path(local, "batch/pin.json")
+        if marker.exists() or safe_path(local, "batch/order.json").exists():
+            pin = json.loads(read_regular(marker))
+            order = load_order(flow.root, local, pin)
+            expected = next((p for p in order["parts"] if p["id"] == flow.task["id"]), None)
+    if expected:
+        require(scope_matches(expected, detail),
+                "Refined scope differs from the pinned feature. Review the plan before proceeding")
+
+
+def verify_inputs(root, local, cfg, order, pin):
+    """SPEC.md is replaced at refinement. Both the original and its approved successor matter."""
+    require(load_order(root, local, pin) == order, "The feature order changed")
+    fresh = load_config(root / ".verrun/verrun.toml")
+    require(setup(fresh) == setup(cfg), "Build or budget settings changed during integration")
+    head = checkout(root, order)
+    require(together.acceptance_file(root, cfg, order["acceptance"], head) == (order["mode"], order["blob"]),
+            "The owner's acceptance file changed")
+    stages = {}
+    for part in order["parts"]:
+        key = part["id"]
+        task = cfg["tasks"].get(key)
+        require(task and not together.busy(local, key), f"{key} is missing or in use")
+        folder = safe_path(local, f"tasks/{key}")
+        raw = read_regular(safe_path(folder, "intake.json"))
+        require(sha(raw) == part["intake"] and task["dependencies"] == part["dependencies"]
+                and task.get("requires_source", []) == part["requires_source"], f"{key} intake changed")
+        state = State(safe_path(local, key), task)
+        data = state.data
+        spec = sha(read_regular(safe_path(folder, "SPEC.md")))
+        allowed = {data.get("task_hash", part["spec"])}
+        pending = data.get("pending_refinement")
+        if pending and not data.get("approvals"):
+            allowed.add(pending["artifact"]["sha256"])
+        require(spec in allowed, f"{key} specification changed")
+        if spec != part["spec"]:
+            history = safe_path(state.directory, f"history/spec-{part['spec']}.md")
+            require(history.is_file() and sha(read_regular(history)) == part["spec"],
+                    f"{key} has no matching original specification")
+        if data.get("refinement") and data["refinement"].get("outcome") == "ready":
+            require(scope_matches(part, data["refinement"]), f"{key} scope differs from the pinned order")
+        stages[key] = data["stage"]
+    return head, stages
+
+
+def delivered_files(part, data):
+    """A declared scope permits edits. A promised new file must actually be among them."""
+    manifest = data["baseline"]["manifest"]
+    scope = set(part["test_files"] + part["implementation_files"])
+    changed = set(commit.differing(writer_edits(data), manifest))
+    missing = {p for p in scope if manifest.get(p, {}).get("kind", "M") == "M"}
+    return missing <= changed <= scope
+
+
+def prove(root, local, cfg, part, base):
+    key = part["id"]
+    task = deepcopy(cfg["tasks"][key])
+    state = State(safe_path(local, key), task)
+    flow = Workflow(root, cfg, task, state, None, None)
+    try:
+        tip = delivery.verified_delivery(flow)
+        require(tip and state.data["baseline"]["commit"] == base and commit.commit_parents(root, tip) == [base]
+                and commit.candidate_evidence(state.data, flow.candidate_hash())["tests"] > 0,
+                f"{key} needs a verified delivery built on the previous part")
+        detail = state.data["approvals"]["final"]["binding"]["scope"]
+        require(scope_matches(part, detail), f"{key} final scope differs from the pinned order")
+        require(delivered_files(part, state.data), f"{key} did not deliver the planned files")
+        return tip
+    except Blocked:
+        raise
+    except together.EVIDENCE_ERRORS as exc:
+        raise Blocked(f"{key} has no matching verified delivery on the expected parent") from exc

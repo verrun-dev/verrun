@@ -148,6 +148,26 @@ Before the first model call, a run with `--auto` checks whether a verified local
 
 At a terminal the stop asks one question. Answer `r` to have the check made again after you have committed or restored the files, `p` to continue with a verified patch instead of a local commit, or press Enter to stop and use `resume` later. A patch is offered only when the blocking files are known. Verrun stages, stashes, restores and commits nothing of yours: it shows a commit command for exactly the blocking files, and calls it project setup only when every file is one `verrun init` writes.
 
+### Start a feature from text or Markdown
+
+In an initialized project, use one of these alternatives for a single task.
+
+```sh
+verrun feature "Offer a discount for ten or more tickets"
+verrun feature --file requirements.md
+verrun new feature "Group discount" --file requirements.md --auto
+```
+
+`feature` with a description or `--file` uses the same workflow as `new feature`. All task kinds accept
+`new [KIND] --file FILE`. Use a regular UTF-8 Markdown or text file (`.md`, `.markdown` or `.txt`).
+The optional quoted title and the request together must fit in 32 KiB. The first line supplies the
+title when you omit it. The file's text becomes part of the request and may be sent to the configured
+models. Keep credentials and independent acceptance checks out of it. Editing the file later leaves
+the registered task unchanged. Use `--describe` for an interview or `--file` for a written request.
+
+Use `--non-interactive` to register only. In a terminal, `--auto` uses the usual permissions, limits,
+risk decisions and build checks. A new request does not give consent to use a subscription.
+
 ### Describe a task before it is registered
 
 `verrun new feature "Confirm an order with the agreed price" --describe` asks four to seven short questions, depending on the kind of task. After `verrun suggest`, type `d1` to describe suggestion 1 in the same way. Both give the same kind of description:
@@ -256,6 +276,77 @@ For a JVM refactor across modules, ask for examples through each affected servic
 For an internal extraction, test the current caller with fixed examples at both sides of a boundary. A shipping quote for 1,000 and 1,001 grams can be checked before and after the move. A direct test of a proposed helper cannot run on the original source. On the GREEN route an optional preview can report this compile problem. It supplies no RED proof and only the final build can establish GREEN.
 
 For a transfer larger than 16,000 characters, the writer can use `op = "move_block"`. Both files must be approved. Unique inclusive `start` and `end` anchors select the original span in `source_path`. The engine replaces it with `source_after` and inserts its original bytes at the single `<<MOVED_BLOCK>>` in the destination's `after`. The destination `path` needs a unique `before` anchor, or an empty one for a new file.
+
+### Prepare and run an ordered feature
+
+For a new feature or a refactoring that spans tasks, supply a JSON plan you have reviewed. A prose
+request starts one task. You decide where to split a larger change. For example, in a Python project
+that allows new files under `src/` and `tests/`, save this as `tickets.json`.
+
+```json
+{
+  "version": 1,
+  "requirements": ["count", "discount"],
+  "parts": [
+    {
+      "id": "F001", "title": "Count paid tickets",
+      "description": "Exclude fully refunded tickets from the paid count.",
+      "requirements": ["count"], "dependencies": [], "requires_source": [],
+      "implementation_files": ["src/count.py"], "test_files": ["tests/test_count.py"]
+    },
+    {
+      "id": "F002", "title": "Apply the group discount at ten paid tickets",
+      "description": "Use the paid count. Give 10 percent off at ten or more, zero below ten.",
+      "requirements": ["discount"], "dependencies": ["F001"], "requires_source": ["F001"],
+      "implementation_files": ["src/price.py"], "test_files": ["tests/test_price.py"]
+    }
+  ]
+}
+```
+
+Each requirement must appear in a part with a test file. The plan checks that mapping. The owner
+still needs to check whether the tests exercise the requirement. Use distinct titles and provisional
+IDs such as `F001`. The preview orders dependencies first and preserves input order among ready parts.
+List existing files in the part's optional `carries` array. To edit a file again, also list its previous
+writer in both dependency arrays. `requires_source` checks that the earlier delivery is present.
+Normal file rules apply, including the 16-file limit per list and owner review over 15 files combined.
+Verrun counts an automatically reserved changelog in the preview. Each part needs an implementation
+file. The order does not support deletions or file moves. A refactoring can add a replacement API,
+update one Maven module at a time, then remove the old method from the original file.
+
+```sh
+verrun feature --plan tickets.json
+verrun feature --plan tickets.json --prepare ../tickets-batch --acceptance acceptance/group_discount.py
+```
+
+Use `--kind refactor` when preparing a refactoring. A positional JSON plan such as `feature tickets.json`
+also works. Preview and preparation make no model calls. Commit the project settings and your own
+acceptance file outside the configured workspace before preparing the order. Use a clean checkout
+and a new destination outside the source repository. Only the committed tree enters the private clone.
+The clone has no remote, personal settings or inherited consent. The command prints its path and a pin.
+Keep the full pin from preparation. It identifies the order, starting commit, input requests, file lists
+and the Git content and mode of the acceptance file.
+
+```sh
+cd ../tickets-batch
+verrun setup
+verrun run-all --isolated --integrate PIN --dry-run
+verrun run-all --isolated --integrate PIN
+verrun check --integrated PIN
+```
+
+Replace `PIN` with the printed value. Configure any local JDKs and Git identity the clone needs.
+The dry run checks the recorded order and reports progress. A live run needs an available OS sandbox
+for the builds and the usual provider permissions. It processes parts serially, stops at owner decisions
+and advances only the private branch to each verified local commit. It never combines a subset or
+overrides the planned scope. Resolve a stop in the clone and repeat the same command. After an interruption
+a saved pending commit must match the previous or current branch position. Preserve the clone if the
+recorded evidence, active settings or checkout have changed.
+
+Run the last command explicitly in a trusted project. The full build and your acceptance file use
+ordinary local execution as described below. The final check verifies the entire order and rejects
+changes since delivery. Inspect the combined diff against the printed starting commit before deciding
+whether to take it into your original project. No command above publishes the result.
 
 ### Check a feature built in parts
 

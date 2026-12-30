@@ -25,8 +25,8 @@ VERSION = 1
 MAX_FILES = 16    # in each list of a part, as in the scope of a task
 OWNER_FILES = 15  # a part with more files than this, both lists together, needs the owner: see owner_review
 PART_KEYS = ("id", "title", "requirements", "dependencies", "requires_source", "implementation_files", "test_files")
-OPTIONAL_KEYS = ("carries", "control", "contract")
-PART_ID = re.compile(r"F\d{3,6}")
+OPTIONAL_KEYS = ("carries", "control", "contract", "description")
+PART_ID = re.compile(r"F[0-9]{3,6}")
 REQUIREMENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MAX_PARTS, MAX_REQUIREMENTS, MAX_PATH_BYTES, MAX_TITLE = 200, 500, 200, 200
 CLOSED_ROOTS = (".git", ".verrun")
@@ -49,7 +49,8 @@ def _path(value, where):
         _refuse(where, "is not a repository-relative POSIX file name")
     segments = value.split("/")
     if (any(part in ("", ".", "..") or part != part.strip() for part in segments)
-            or segments[0] in CLOSED_ROOTS or segments[0].startswith("~") or ":" in segments[0]):
+            or any(s.casefold() in CLOSED_ROOTS or s.casefold().startswith(".env") for s in segments)
+            or segments[0].startswith("~") or ":" in segments[0]):
         _refuse(where, "is not a repository-relative POSIX file name")
     return value
 
@@ -86,7 +87,7 @@ def _part(raw, index, requirements):
     keys = set(raw)
     if not all(isinstance(key, str) for key in keys) or not set(PART_KEYS) <= keys <= set(PART_KEYS + OPTIONAL_KEYS):
         _refuse(where, "must have id, title, requirements, dependencies, requires_source, implementation_files "
-                       "and test_files, and may have carries, control and contract")
+                       "and test_files, and may have carries, control, contract and description")
     if not isinstance(raw["id"], str) or not PART_ID.fullmatch(raw["id"]):
         _refuse(f"{where}.id", "has an invalid ID")
     part = {
@@ -99,6 +100,12 @@ def _part(raw, index, requirements):
         "implementation_files": _paths(raw["implementation_files"], f"{where}.implementation_files"),
         "test_files": _paths(raw["test_files"], f"{where}.test_files"),
     }
+    if "description" in raw:
+        body = raw["description"]
+        if not isinstance(body, str) or not body.strip() or len(body) > 32768 or not all(
+                c.isprintable() or c in "\n\t\u00a0\u202f" for c in body):
+            _refuse(f"{where}.description", "must contain plain text or Markdown")
+        part["description"] = body
     for position, name in enumerate(part["requirements"]):
         if name not in requirements:
             _refuse(f"{where}.requirements[{position}]", "is not among the requirements of the proposal")

@@ -147,6 +147,8 @@ def model_confirm(text, kind, count=1, *, task_id=None, purpose=None):
 class Auto(AutomaticRun):
     """CLI boundary binding terminal I/O and patch points onto AutomaticRun."""
 
+    batch_part: dict | None = None
+
     def allow_builds(self, flow):
         from . import views
         return super().allow_builds(
@@ -578,6 +580,9 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     from . import views
 
     def approve(name):
+        if flow.data.get("refinement"):
+            from .cli_commands.batch_order import require_scope
+            require_scope(flow, flow.data["refinement"], getattr(auto, "batch_part", None))
         asked, wanted, planned, refused, offered = [], [], [], [], []
         risk = auto.asks(flow) if auto else None  # set: this approval is the owner's own, asked here
         # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
@@ -1149,6 +1154,52 @@ def suggest_command(root, cfg, local, args, invocation, interactive):
                 session=invocation.session, chained=True)
 
 
+def _isolated_part(root, cfg, key, typed, flags, part=None):
+    from .verification import isolated_java
+    tools = isolated_java.plan(root, cfg["quality"])
+    executor = IsolatedExecution()
+    try:
+        if tools:
+            executor.provision(tools)
+        auto = Auto(typed, executor=executor)
+        if part is not None:
+            auto.batch_part = part
+        return main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
+    finally:
+        executor.cleanup()
+
+
+def _integrate(root, cfg, local, args, typed, flags):
+    from .cli_commands.batch_integrate import Integration
+    require(args.isolated and not args.priority and not args.pipeline,
+            "A pinned feature requires --isolated and runs without a priority or pipeline override")
+    batch = Integration(root, local, cfg, args.integrate)
+    if args.dry_run:
+        preview = batch.preview()
+        if args.json:
+            emit(preview)
+        else:
+            print(f"Private branch · {preview['branch']} · {len(preview['applied'])} integrated")
+            for key in preview["remaining"]:
+                print(f"  {key} · {preview['stages'][key]}")
+            print("Preview only. The final build and acceptance check are a separate command.")
+        return 0
+
+    def dispatch(part):
+        key = part["id"]
+        stage = State(safe_path(local, key), cfg["tasks"][key]).data["stage"]
+        if stage in INTERRUPTED or stage == "CANCELLED":
+            progress.say(f"[VERRUN] Batch stopped at {key}. Review the {stage} task before continuing.")
+            return STOPPED
+        if not unattended_execution_available(True):
+            progress.say("[VERRUN] Integration requires an available OS sandbox.")
+            return STOPPED
+        progress.say(f"[VERRUN] Batch · {key}")
+        return _isolated_part(root, cfg, key, typed, flags, part)
+
+    return batch.run(dispatch)
+
+
 def run_all(root, cfg, local, args, typed):
     """Run eligible tasks in priority order, stopping at the first incomplete task."""
     json_mode = bool(getattr(args, "json", False))
@@ -1159,6 +1210,12 @@ def run_all(root, cfg, local, args, typed):
         raise Blocked(f"Unknown pipeline: {pipeline}")
     priority = getattr(args, "priority", None)
     isolated = bool(getattr(args, "isolated", False))
+    flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
+             if getattr(args, opt.replace("-", "_"), False)]
+    if pipeline:
+        flags += ["--pipeline", pipeline]
+    if getattr(args, "integrate", None) is not None:
+        return _integrate(root, cfg, local, args, typed, flags)
     tasks = cfg["tasks"]
 
     def inspect():
@@ -1207,10 +1264,6 @@ def run_all(root, cfg, local, args, typed):
             return STOPPED
         pending.remove(step.entry)
         progress.say(f"[VERRUN] Batch · {key}")
-        flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
-                 if getattr(args, opt.replace("-", "_"), False)]
-        if pipeline:
-            flags += ["--pipeline", pipeline]
         if step.action == "run":
             result = main(["run", key, "--non-interactive", *flags], root)
         else:
@@ -1219,16 +1272,7 @@ def run_all(root, cfg, local, args, typed):
             if step.after_stage(stage).action != "resume":
                 progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
                 return STOPPED
-            from .verification import isolated_java
-            tools = isolated_java.plan(root, cfg["quality"])
-            executor = IsolatedExecution()
-            try:
-                if tools:
-                    executor.provision(tools)
-                auto = Auto(typed, executor=executor)
-                result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
-            finally:
-                executor.cleanup()
+            result = _isolated_part(root, cfg, key, typed, flags)
         if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
             progress.say(f"[VERRUN] Batch stopped at {key}")
             return result or 1
@@ -1283,8 +1327,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         progress.style(False)
     direct = typed is None
     typed = typed or shlex.join([cli(), *argv])
-    if args.command == "new":
-        args.kind, args.description = new_request(args.words)
+    if args.command in {"new", "feature"}:
+        from .cli_commands.request_input import resolve
+        resolve(args, new_request)
     wants_auto = getattr(args, "auto", False)
     limit = getattr(args, "max_calls", None)
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
@@ -1378,6 +1423,20 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local),
                                                        verbose=args.verbose))
         return 0 if verdict else 1
+    if command == "feature":
+        from .cli_commands import feature
+        result = feature.run(root, cfg, args)
+        emit(result) if args.json else print(feature.text(result))
+        return 0
+    if command == "check" and args.integrated is not None:
+        from .cli_commands.batch_integrate import Integration
+        from . import together
+        require(not args.together and not args.acceptance, "The pinned order already names all parts and the check")
+        result = Integration(root, local, cfg, args.integrated).check(
+            check_cache(root, cfg), lambda task: _new_workflow(
+                root, cfg, deepcopy(task), State(safe_path(local, task["id"]), task), None, None))
+        emit(result) if args.json else print(together.text(result))
+        return 0 if result["complete"] else 1
     if command == "check" and (args.together or args.acceptance):  # read-only: 0 complete, 1 not, 2 wrong use
         from . import together
         try:
@@ -1683,6 +1742,9 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         return 1
     if flow.data.get("pending_scope"):
         if command == "approve" and not args.baseline:
+            if (local / "batch/order.json").exists():
+                from .cli_commands.batch_order import require_scope
+                require_scope(flow, scope_requests.verify(flow, flow.data["pending_scope"]))
             if not scope_requests.approve(flow, confirm_scope):
                 return 1
             print(f"Scope approved. Continue with {views.command(flow, 'resume', '--auto')}")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Start a feature with `verrun feature "…"` or supply Markdown with `verrun new feature --file request.md`. All task kinds accept `--file`.
+- Preview a multi-part feature or refactoring with `verrun feature --plan plan.json`, run its pinned order in an independent clone and verify it with `verrun check --integrated PIN`.
+- Recognize a local Maven parent's explicit Failsafe goal pair when a child activates it without overrides. Require both unit and integration reports for that module.
+
 - Hide credentials split by control characters in failure messages for disputed or changed tests.
 - In a preserve task, reject an impossible test move during refinement when Verrun can already prove a conflict, such as a renamed test method.
 - Allow two test classes to move into one when only one of them uses an unchanged test helper.

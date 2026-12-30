@@ -42,6 +42,8 @@ Step by step, instead of answering the questions of new:
 
 More:
   suggest [KIND]        up to three choices in one call, or up to five with --limit 5
+  feature "..."         start a feature, also from Markdown with feature --file REQUEST.md
+  feature --plan FILE   preview a JSON plan or prepare a separate clone for its parts
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
@@ -125,6 +127,8 @@ def build_parser():
                         help="also ask each configured provider's CLI whether it is signed in (no model call)")
     check_parser = commands.add_parser("check", help="run the build checks on the working tree: no model call, no task")
     check_parser.add_argument("--json", action="store_true", help=machine)
+    check_parser.add_argument("--integrated", metavar="PIN",
+                              help="in the feature clone: verify the entire pinned order, build and run the owner's check")
     check_parser.add_argument("--together", nargs="+", metavar="ID", default=[],
                               help="ask whether exactly these finished tasks, in the order they build on each other, are "
                                    "one complete delivery on the last commit. A task you leave out is not checked")
@@ -168,12 +172,24 @@ def build_parser():
     models = commands.add_parser("models")
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")
-    for name in ("new", "intake"):
-        sub = commands.add_parser(name, usage=f'{cli()} new [KIND] "DESCRIPTION" [options]' if name == "new" else None)
-        if name == "new":
-            sub.add_argument("words", nargs="+", metavar='[KIND] "DESCRIPTION"',
-                             help=f"what you want, in quotes; KIND is feature unless you name one of: "
-                                  f"{', '.join(sorted(KINDS))}")
+    for name in ("new", "feature", "intake"):
+        sub = commands.add_parser(name)
+        if name in ("new", "feature"):
+            sub.add_argument("words", nargs="*", metavar="DESCRIPTION",
+                             help=("a quoted description or a title for --file. " +
+                                   ("Optionally start with KIND from " + ", ".join(sorted(KINDS))
+                                    if name == "new" else "Use --plan for multiple parts.")))
+            sub.add_argument("--file", type=Path, dest="request_file", metavar="REQUEST.md",
+                             help="use a UTF-8 Markdown or text request with the normal task options, including --auto")
+            if name == "feature":
+                sub.add_argument("--plan", type=Path, metavar="PLAN.json",
+                                 help="preview a multi-part JSON plan without a model call")
+                sub.add_argument("--kind", choices=("feature", "refactor"), help="task kind for all parts")
+                sub.add_argument("--prepare", type=Path, metavar="DIRECTORY",
+                                 help="register the plan in a new private clone outside this repository")
+                sub.add_argument("--acceptance", metavar="FILE",
+                                 help="with --prepare, a committed acceptance file outside the workspace")
+                sub.add_argument("--json", action="store_true", help=machine)
         else:
             sub.add_argument("file", type=Path)
             sub.add_argument("--kind", choices=sorted(KINDS), default="feature")
@@ -182,7 +198,7 @@ def build_parser():
                          help="wait for this task to complete (ordering only, repeatable)")
         sub.add_argument("--requires-source", action="append", default=[], metavar="ID",
                          help="also require the verified changes from this task in the source (repeatable)")
-        if name == "new":
+        if name in ("new", "feature"):
             sub.add_argument("--describe", action="store_true", help=DESCRIBE_HELP)
             sub.add_argument("--subscription-only", action="store_true",
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
@@ -198,6 +214,9 @@ def build_parser():
                  "run-all", "report", "reverify", "pause", "cancel", "close"):
         sub = commands.add_parser(name)
         if name == "run-all":
+            sub.add_argument("--integrate", metavar="PIN",
+                             help="with --isolated: run a prepared order in its private clone and fast-forward "
+                                  "its batch branch after each verified part. --dry-run only inspects the order")
             sub.add_argument("--isolated", action="store_true",
                              help="allow automatic tasks in private, offline OS sandboxes, with local commits")
         if name != "run-all":

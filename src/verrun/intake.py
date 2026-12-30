@@ -329,15 +329,18 @@ def validate_refinement(root, cfg, task, detail, spec):
                 for line in spec.splitlines() if line.startswith("## ")}
     missing = [heading for heading in HEADINGS if heading.casefold() not in headings]
     require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
-    if (detail["outcome"] == "ready" and any(production(cfg, p) for p in prod)
-            and CHANGELOG not in prod
-            and len(prod) < limit and selected(cfg, CHANGELOG) and cfg["file_rules"].writable_documentation(CHANGELOG)
-            and safe_path(root, CHANGELOG).is_file()):
-        # A change to shipped code has its changelog entry in the scope the owner approves, so the entry is
-        # written, reviewed and approved with the code and is part of the candidate. Added here, not asked of
-        # the model, so it never depends on one remembering it; only where a writer could have named it itself.
-        prod = [*prod, CHANGELOG]
+    if detail["outcome"] == "ready":
+        prod = with_changelog(root, cfg, prod)
     return {**detail, "title": title, "risk": risk, "implementation_files": prod}
+
+
+def with_changelog(root, cfg, prod):
+    """Include a writable changelog in both the prepared order and the scope presented for approval."""
+    if (any(production(cfg, p) for p in prod) and CHANGELOG not in prod
+            and len(prod) < scope_advice.FILE_LIST_LIMIT and selected(cfg, CHANGELOG)
+            and cfg["file_rules"].writable_documentation(CHANGELOG) and safe_path(root, CHANGELOG).is_file()):
+        return [*prod, CHANGELOG]
+    return prod
 
 
 def plain_path(path):
