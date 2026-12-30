@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from verrun import layer_examples, migrations
 from verrun.classification import FileRules
 from verrun.core import Blocked, load_config
-from verrun.intake import discovery
+from verrun.discovery import discovery
 from verrun.layer_examples import (MIGRATION_HEADING, SETUP_HEADING, _example_role, migration_leads, project_roles,
                                    setup_notes, vertical_examples)
 

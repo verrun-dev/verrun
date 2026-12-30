@@ -26,6 +26,7 @@ from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
+from .discovery import discovery
 from .finding_routing import (edits_route, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
 from .metrics import AUTONOMY_KINDS, chronological_runs, engine_identity
@@ -33,7 +34,7 @@ from .policy import approval_points
 from .policy.candidate import deleted_files
 from .policy.owner_review import owner_review_only
 from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS,
-                     apply_edit_contract, discovery, plan_reason, planned_instead, production,
+                     apply_edit_contract, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
 from .providers import CREDENTIAL_VALUE, ProcessFailure, Providers, SCHEMA, SignInRequired, effort_of, redact

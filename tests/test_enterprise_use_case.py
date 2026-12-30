@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.build_execution import BuildPermit, setup_digest
 from verrun.core import Blocked, State, git_read, identity, load_config, sha
-from verrun.intake import HEADINGS, discovery, validate_refinement
+from verrun.discovery import discovery
+from verrun.intake import HEADINGS, validate_refinement
 from verrun.quality import Quality
 from verrun.workflow import Rejected, Workflow
 

@@ -1,6 +1,6 @@
 """Refinement discovery ranks test files apart, so a test that asserts the request's text gets a place.
 
-Every case runs verrun.intake.discovery on a scratch Git repository with a src/ and tests/ layout.
+Every case runs verrun.discovery.discovery on a scratch Git repository with a src/ and tests/ layout.
 A fake rg supplies matching paths so the tests run on machines with or without rg.
 """
 import os
@@ -17,7 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "src"))
 
 from verrun.classification import FileRules
-from verrun.intake import discovery
+from verrun.discovery import discovery
 
 REQUEST = 'Say "budget exceeded for this cart" when the total is too high'
 ASSERTING = '        self.assertEqual(msg, "budget exceeded for this cart")'

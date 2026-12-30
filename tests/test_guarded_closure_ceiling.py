@@ -17,7 +17,8 @@ SRC = Path(__file__).resolve().parents[1] / "src/verrun"
 # closure. Raising it needs a reason in the commit: every added file is one more whose edit sends open tasks
 # back to approval. 108: write_access.py joined with the shared write rules, and invariants/ holds the
 # walk itself. 105: cli.py, progress.py and terminal_blocks.py are no longer hashed.
-CEILING = 105
+# 103: proposal discovery and its helpers left intake. Compiler diagnostics now bind the recorded build evidence.
+CEILING = 103
 
 # Sequencing, commands, terminal output and project setup. An edit here must never invalidate an approval.
 OUTSIDE_FILES = (
@@ -25,6 +26,7 @@ OUTSIDE_FILES = (
     "workflow_reviews.py", "workflow_verification.py", "corrections.py", "model_call.py", "views.py",
     "status_views.py", "candidate_views.py", "live_status.py", "ui.py", "display.py", "init_display.py",
     "init_dialog.py", "initialize.py", "onboarding.py", "metrics.py", "diagnostics.py", "suggest.py",
+    "discovery.py", "source_links.py", "layer_examples.py",
     "lessons.py", "stop_notes.py", "stop_replay.py", "feature_plan.py",
 )
 OUTSIDE_PACKAGES = ("workflow_steps/", "task_views/", "cli_commands/", "engine/", "features/")

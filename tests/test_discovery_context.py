@@ -3,7 +3,7 @@
 The project has three modules. depot-app holds a controller, a large service, a repository with a technology
 word in its name and an entity, each in a package of its own, with a unit test, a repository test and an
 integration test. billing-app holds classes with the same names. core holds the domain types and many files
-whose text happens to hold the words of a request. Every case runs verrun.intake.discovery on a scratch Git
+whose text happens to hold the words of a request. Every case runs verrun.discovery.discovery on a scratch Git
 repository, and a fake rg reads the files so that the cases do not depend on the machine.
 """
 import os
@@ -22,7 +22,7 @@ from verrun import discovery as discovery_module
 from verrun import source_links
 from verrun.classification import FileRules
 from verrun.discovery import listed_paths, request_terms
-from verrun.intake import discovery
+from verrun.discovery import discovery
 
 ENGLISH = "Add a partial return for a delivered shipment in depot-app with transaction, repository and migration"
 NORWEGIAN = "Legg til delvis retur av en levert forsendelse i depot-app med transaksjon, repository og migrering"

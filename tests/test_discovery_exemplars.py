@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.classification import FileRules
-from verrun.intake import discovery
+from verrun.discovery import discovery
 from verrun.layer_examples import LARGEST
 
 

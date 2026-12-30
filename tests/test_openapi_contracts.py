@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import openapi
 from verrun.core import Blocked, State, load_config, read_manifest
-from verrun.intake import HEADINGS, discovery, validate_refinement, validate_scope
+from verrun.discovery import discovery
+from verrun.intake import HEADINGS, validate_refinement, validate_scope
 from verrun.rules import validate_scope_request
 from verrun.workflow import Rejected, Workflow
 

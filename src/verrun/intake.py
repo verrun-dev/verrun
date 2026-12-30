@@ -14,7 +14,6 @@ from .policy.write_access import implementation_kind, test_candidate
 from .cli import cli
 from .core import (Blocked, State, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
-from .discovery import discovery  # noqa: F401  the workflow and the tests import it from here
 from .kernel.config_primitives import module_for
 from .policy import approval_points
 from .providers import redact
