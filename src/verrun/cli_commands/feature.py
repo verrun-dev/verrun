@@ -57,7 +57,14 @@ def proposal(root, cfg, file, start):
             require(not choice or choice.accepts_verification("preserve"),
                     "Deleting files requires preserve verification, which this profile excludes")
         checked(_request(part))
-        intake.validate_scope(root, cfg, {**part, "paths": [], "verification": "green"})
+        detail = {**part, "paths": [], "verification": "green"}
+        if part.get("deletes"):
+            detail["verification"] = "preserve"
+            # A prior part may create the source. Only its committed predecessor can validate it then.
+            existing = [path for path in part["deletes"] if path in tree and path not in seen]
+            if existing:
+                detail["delete_files"] = existing
+        intake.validate_scope(root, cfg, detail)
         for path in part["test_files"] + part["implementation_files"]:
             require(not any(parent.as_posix() in seen or parent.as_posix() in tree
                             for parent in Path(path).parents), "A feature file conflicts with a parent file")
@@ -148,7 +155,20 @@ def run(root, cfg, args):
     require(not local.exists() and commit.git(target, "--no-literal-pathspecs", "check-ignore", "-q", ".verrun/local/batch/order.json",
                                               check=False, local_only=True).returncode == 0,
             "The project must ignore .verrun/local/")
-    shared = load_config(safe_path(target, ".verrun/verrun.toml"), include_local=False)
+    config = safe_path(target, ".verrun/verrun.toml")
+    shared = load_config(config, include_local=False)
+    policy = approval_points.identity(cfg)
+    if policy != approval_points.identity(shared):
+        # Recreate just the validated choices. Never copy a local file, account or consent.
+        require("strictness" in policy, "Commit the shared approval settings before preparing this feature")
+        settings = safe_path(target, ".verrun/verrun.local.toml")
+        with settings.open("x", encoding="utf-8") as stream:
+            stream.write("[strictness]\n")
+            for key, value in policy["strictness"].items():
+                stream.write(f"{key} = {json.dumps(value)}\n")
+        shared = load_config(config)
+        require(approval_points.identity(shared) == policy, "Cannot carry the selected approval requirements")
+        result["personal_gates"] = True
     require(proposal(target, shared, args.file, start) == plan,
             "The prepared scope differs from the preview. Check the committed workspace settings")
     require(not commit.text(target, "status", "--porcelain", "--untracked-files=all", local_only=True),
@@ -158,6 +178,8 @@ def run(root, cfg, args):
     parts = [_register(target, shared, local, part, args.kind, ids) for part in plan["parts"]]
     order = {"version": 1, "branch": branch, "start": start, "requirements": plan["requirements"],
              "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    if policy:
+        order["approval_policy"] = policy
     file = safe_path(local, "batch/order.json")
     write_json(file, order)
     pin = sha(read_regular(file))
@@ -172,11 +194,15 @@ def text(result):
         registered = result.get("registered", {}).get(label)
         name = f"{label} → {registered}" if registered and registered != label else label
         warning = " · owner review for size" if label in result["owner_review"] else ""
+        if part.get("deletes"):
+            warning += " · owner approval to delete " + ", ".join(part["deletes"])
         if part.get("implicit_note"):
             warning += " · includes CHANGELOG.md"
         lines.append(f"  {name}  {part['title']} · {', '.join(part['requirements'])}{warning}")
     if "pin" in result:
-        lines.extend(["Private clone ready. Your original checkout is unchanged. Personal settings stayed behind.",
+        settings = ("Only the selected gates carried over. No consent was copied." if result.get("personal_gates")
+                    else "Personal settings stayed behind.")
+        lines.extend([f"Private clone ready. Your original checkout is unchanged. {settings}",
                       "Review the order in .verrun/local/batch/order.json, then preview it in the clone.",
                       "  cd " + shlex.quote(result["directory"]),
                       f"  {cli()} run-all --isolated --integrate {result['pin']} --dry-run"])

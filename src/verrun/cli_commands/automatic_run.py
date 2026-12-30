@@ -393,10 +393,10 @@ class AutomaticRun:
         return answer
 
 
-def configured_stops(choice, points):
+def configured_stops(choice, points, file_limit):
     approvals = ", ".join(points) or "no scheduled owner approvals"
     updates = choice.max_test_updates if choice.approvals == "autonomous" else 0
     return (f"Profile {choice.profile} · {approvals}. Limits before owner review include "
-            f"{choice.max_files} files and {updates} changes to existing test lines. "
-            "Build files, contract and migration changes together, deep risk, disputed tests, "
+            f"{file_limit} files and {updates} changes to existing test lines. "
+            "Deletions, test moves, build files, contract and migration changes together, deep risk, disputed tests, "
             "changed inputs, blocked checks and the model call limit can still stop this run.")

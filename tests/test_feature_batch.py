@@ -103,6 +103,61 @@ class FeatureTest(unittest.TestCase):
         self.assertIn("Delete: src/calc.py", spec)
         self.assertTrue((self.dest / "src/calc.py").is_file())
 
+    def test_existing_empty_source_is_rejected_before_registering_a_deletion(self):
+        self.deleting_plan()
+        (self.source / "src/calc.py").write_bytes(b"")
+        git(self.source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "empty")
+        with self.assertRaisesRegex(Blocked, "non-empty source"):
+            app.main(["feature", str(self.file), "--kind", "refactor", "--prepare", str(self.dest),
+                      "--acceptance", self.acceptance], self.source)
+        self.assertFalse(self.dest.exists())
+
+    def test_direct_resume_enforces_the_order_before_changing_the_request(self):
+        from verrun import providers
+        from verrun.intake import HEADINGS
+
+        self.prepare()
+        spec = self.local / "tasks/F001/SPEC.md"
+        before = spec.read_bytes()
+        schemas = []
+
+        def wrong_scope(role, model, prompt, cwd, schema):
+            schemas.append(schema.read_text())
+            report = "# F001 · Add number step 1\n" + "".join(f"\n## {h}\n\nSynthetic scope.\n" for h in HEADINGS)
+            detail = {"outcome": "ready", "risk": "low", "pipeline": "fast", "verification": "green",
+                      "title": "Add number step 1", "paths": ["src/calc.py"], "test_files": ["tests/test_step1.py"],
+                      "implementation_files": ["src/other.py"], "findings": ["src/calc.py exists"],
+                      "red_suite": None, "test_updates": []}
+            payload = {"task_id": "F001", "stage": "refine", "verdict": "DELIVERED", "changes": [],
+                       "report": report, "refinement": detail}
+            proc = providers.ProcessResult(["fake"], 0, 0.01, "", "")
+            return providers.AgentResult(proc, payload, model["model"], {}, "fake")
+
+        self.enterContext(patch.object(app, "at_terminal", return_value=True))
+        self.enterContext(patch.object(app, "terminal_answer", return_value="yes"))
+        with patch.object(Providers, "ready", return_value="fake"), patch.object(Providers, "invoke", side_effect=wrong_scope):
+            with redirect_stdout(StringIO()) as out:
+                code = app.main(["resume", "F001", "--auto", "--subscription-only", "--authorize-claude"], self.dest)
+        self.assertEqual(code, app.STOPPED, out.getvalue())
+        self.assertEqual(len(schemas), 2, out.getvalue())
+        self.assertIn("two writer lists exactly", schemas[0])
+        self.assertIn("pinned file lists", out.getvalue())
+        self.assertEqual(spec.read_bytes(), before)
+        self.assertFalse(json.loads((self.local / "F001/state.json").read_text())["approvals"])
+
+    def test_private_clone_keeps_the_chosen_gates_without_copying_any_consents(self):
+        settings = Path(".verrun/verrun.local.toml")
+        (self.source / settings).write_text('[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n'
+                                            '[strictness]\nprofile = "flow"\napprovals = "manual"\nmax_files = 9\n')
+        self.prepare()
+        cfg = load_config(self.dest / ".verrun/verrun.toml")
+        self.assertEqual(cfg["strictness"], {"profile": "flow", "approvals": "manual", "max_files": 9})
+        self.assertNotIn("[verrun]", (self.dest / settings).read_text())
+        self.cli(self.dest, *self.flags, "--dry-run", "--json")
+        (self.dest / settings).unlink()
+        with self.assertRaisesRegex(Blocked, "pinned approval"):
+            app.main([*self.flags, "--dry-run"], self.dest)
+
     def test_only_a_refactoring_may_delete_files(self):
         self.deleting_plan()
         for flags in ((), ("--kind", "feature")):

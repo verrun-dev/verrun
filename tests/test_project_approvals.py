@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(1, str(Path(__file__).resolve().parent))
@@ -78,6 +79,34 @@ class ProjectApprovalsTest(auto.AutoRun):
         self.assertIn("final-review", self.stages())
         self.assertNotIn(OWNER, self.actors().values())
         self.assertEqual(self.state()["approvals"]["baseline"]["binding"]["strictness"], {"profile": "flow"})
+
+    def test_manual_asks_about_the_actual_plan_even_if_fast_is_permitted(self):
+        self.project(table='profile = "flow"\napprovals = "manual"')
+        self.providers.detail.update(pipeline="standard", risk="normal")
+        self.terminal, self.answer = True, "commit"
+        code, output = self.auto(*auto.NEW)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.actors(), dict.fromkeys(("baseline", "plan", "final"), OWNER))
+
+    def test_flow_does_not_pause_just_for_sixteen_files(self):
+        self.project(table='profile = "flow"')
+        self.providers.detail["implementation_files"] = [
+            *self.providers.detail["implementation_files"], *(f"shop-dsl/src/main/kotlin/Extra{i}.kt" for i in range(14))]
+        code, output = self.auto(*auto.NEW)
+        self.assertEqual((code, self.asked, self.committed()), (0, [], True), output)
+        self.assertEqual(len(self.state()["refinement"]["implementation_files"]), 15)
+        flow = self.flow()
+        with patch.object(flow, "diff_text", side_effect=AssertionError("the checkout may already contain this change")):
+            flow.prepare(write=False)
+            self.assertTrue(flow.has_approval("final"))
+
+    def test_guided_still_asks_about_a_large_scope(self):
+        cfg = {"strictness": {"profile": "flow", "approvals": "guided"}}
+        self.assertEqual(approval_points.limit(cfg, 15), 15)
+
+    def test_invalid_shared_policy_cannot_be_masked_by_a_local_override(self):
+        with self.assertRaisesRegex(Blocked, "table"):
+            approval_points.with_local("flow", {"approvals": "manual"})
 
     def test_flow_respects_custom_threshold(self):
         self.project(table='profile = "flow"\nmax_files = 1')

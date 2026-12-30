@@ -278,8 +278,8 @@ max_test_updates = 2
 ```
 
 - `flow` allows automatic approvals with `--auto` for up to 32 files (16 per list) and five
-  exact test updates. A test update still needs a reviewed plan. A build descriptor or a contract
-  and database migration together still requires owner approval.
+  exact test updates. A test update still needs a reviewed plan. Deletions, test moves, build files
+  and changes combining a contract and a database migration still need owner approval.
 - `standard` asks at final approval and requires cross-provider review. The default thresholds
   for owner review are 15 files and zero changes to existing test lines.
 - `strict` asks at scope, plan and final approval. It requires a reviewed plan, RED before GREEN,
@@ -288,9 +288,27 @@ max_test_updates = 2
 Thresholds say when the owner needs to review the scope. The 16-file limit per list and five-update
 limit still apply. Override individual minimums with `approvals` (autonomous, guided or manual),
 `planning` (off, plan or reviewed-plan), `verification` (green, preserve or red), `review`
-(same-provider or cross-provider) and `require_changelog` (true or false). A stronger pipeline may
+(none, same-provider or cross-provider) and `require_changelog` (true or false). A stronger pipeline may
 still run. A single-provider setup needs a session-based pipeline and a compatible profile.
 Changing these requirements invalidates earlier approvals on open tasks.
+
+With `approvals = "manual"`, the owner also approves any plan the task makes when planning is
+optional. Only autonomous approvals can raise the 15-file review threshold or approve exact test
+updates automatically. With `review = "none"`, choose guided or manual approvals and planning off
+or plan. For ordinary low-risk tasks with executed tests, the owner can then do the final review
+in person. Security and deep tasks still require both model reviews.
+
+All profiles reject skipped tests by default. With `allow_skipped_tests = true`, each report
+group in `verrun check` must still run at least one test. GREEN compares skips with the original
+source by group, test identity and count. It rejects new skips, including a different skipped test
+with the same total. RED, required new tests and preserve evidence retain their own checks.
+
+For a task with a profile, read the recorded checks in `SUMMARY.md`, the task's `strictness` in
+`verrun status ID --json` and the local commit. A changed gate makes the choice custom. Missing
+required evidence yields an unverified claim. The integrated check reports each part separately.
+When `feature --prepare` creates a private clone it carries over the selected gates only from local
+settings. Consent stays in the original checkout. Restore the pinned gates or prepare a new feature
+if you change them.
 
 ### Scope extensions and large features
 

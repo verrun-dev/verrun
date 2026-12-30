@@ -12,10 +12,11 @@ def gates(cfg):
 
 def with_local(shared, local):
     require(isinstance(local, dict), "Local [strictness] must be a table")
+    floor = strictness.resolve(shared) if shared is not None else None
     table = local if "profile" in local else {**(shared or {}), **local}
     choice = strictness.resolve(table)
-    if shared is not None:
-        require(strictness.at_least(choice, strictness.resolve(shared)),
+    if floor:
+        require(strictness.at_least(choice, floor),
                 "Personal [strictness] cannot lower the project's requirements")
     return table
 
@@ -39,11 +40,14 @@ def required_points(cfg):
 
 
 def required(cfg, kind):
+    # At an actual plan checkpoint manual approval applies even when the profile permits Fast.
+    if kind == "plan" and (choice := gates(cfg)) and choice.approvals == "manual":
+        return True
     return ("scope" if kind == "baseline" else kind) in required_points(cfg)
 
 
 def eligible(cfg, pipeline):
-    if required(cfg, "plan") and not pipeline.get("plan", True):
+    if "plan" in required_points(cfg) and not pipeline.get("plan", True):
         return False
     choice = gates(cfg)
     return not choice or choice.accepts_pipeline(pipeline)
@@ -67,7 +71,9 @@ def remember(cfg, data):
 
 def limit(cfg, default):
     choice = gates(cfg)
-    return choice.max_files if choice else default
+    if not choice:
+        return default
+    return choice.max_files if choice.approvals == "autonomous" else min(choice.max_files, default)
 
 
 def permits_updates(cfg, updates):

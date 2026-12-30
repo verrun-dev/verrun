@@ -878,7 +878,7 @@ def auto_result(flow, *, interactive=False):
     except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         made = None
     if made:
-        if getattr(flow, "pinned_part", None):
+        if getattr(flow, "integrating", False):
             progress.say(f"[VERRUN] {key} · verified {made[:10]}. Checking the private branch before integration.")
             return 0
         progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
@@ -899,7 +899,8 @@ def automatic_intro(typed, first=None, *, cfg=None):
         typed, first=first, scope_review_files=SCOPE_REVIEW_FILES,
     )
     if cfg and (choice := approval_points.gates(cfg)):
-        stops = automatic_run.configured_stops(choice, approval_points.required_points(cfg))
+        stops = automatic_run.configured_stops(choice, approval_points.required_points(cfg),
+                                               approval_points.limit(cfg, SCOPE_REVIEW_FILES))
     wrapped = ui.wrap(stops, indent="  ") if ui.terminal() else "  " + stops
     return ui.panel(intro + "\n" + wrapped + ("\n\n" + detail if detail else ""))
 
@@ -1494,6 +1495,10 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
     """Handle reports and imports before enabling the failure handler that records a task stop."""
     state, command, auto = flow.state, args.command, args.automatic_run
     flow.pinned_part = getattr(auto, "batch_part", None)
+    flow.integrating = bool(flow.pinned_part)
+    if not flow.integrating and (command in {"resume", "refine", "run"} or flow.data.get("pending_refinement")):
+        from .cli_commands.batch_order import pinned_part
+        flow.pinned_part = pinned_part(flow)
     earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
     if earlier:
         flow.data["delivery_stops"] = earlier

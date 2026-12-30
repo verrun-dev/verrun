@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Record the selected gates and actual checks in task summaries, JSON status, commits and integrated feature checks.
+- Opt into matching pre-existing skips with `[strictness] allow_skipped_tests = true`. Every report group must still run tests.
+- Keep selected gates in a prepared feature without copying consent. Check the pinned file lists on direct resume before saving a new specification.
+
 - Set team approval points and opt into a flow, standard or strict profile with per-gate overrides. Local settings can tighten team requirements.
 - Lock the owner's acceptance directory, including nested helpers, during feature preparation, integration and final checks.
 

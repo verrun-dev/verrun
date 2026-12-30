@@ -57,15 +57,28 @@ def checkout(root, order):
     return commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
 
 
-def require_scope(flow, detail, expected=None):
-    """Apply the same limit when a person takes over a stopped part in the clone."""
-    if expected is None and flow.task.get("directory"):
+def check_policy(cfg, order):
+    if "approval_policy" in order:
+        require(approval_points.identity(cfg) == order["approval_policy"],
+                "Restore the pinned approval requirements or prepare a new feature")
+
+
+def pinned_part(flow):
+    """Read an order even when a person resumes a task outside the batch driver."""
+    if flow.task.get("directory"):
         local = safe_path(flow.root, flow.cfg["verrun"]["local_directory"])
         marker = safe_path(local, "batch/pin.json")
         if marker.exists() or safe_path(local, "batch/order.json").exists():
             pin = json.loads(read_regular(marker))
             order = load_order(flow.root, local, pin)
-            expected = next((p for p in order["parts"] if p["id"] == flow.task["id"]), None)
+            check_policy(flow.cfg, order)
+            return next((p for p in order["parts"] if p["id"] == flow.task["id"]), None)
+
+
+def require_scope(flow, detail, expected=None):
+    """Recheck the order at approval, independently of the refinement prompt."""
+    if expected is None:
+        expected = pinned_part(flow)
     if expected:
         require(scope_matches(expected, detail),
                 "Refined scope differs from the pinned feature. Review the plan before proceeding")
@@ -75,6 +88,7 @@ def verify_inputs(root, local, cfg, order, pin):
     """SPEC.md is replaced at refinement. Both the original and its approved successor matter."""
     require(load_order(root, local, pin) == order, "The feature order changed")
     fresh = load_config(root / ".verrun/verrun.toml")
+    check_policy(fresh, order)
     require(setup(fresh) == setup(cfg), "Build or budget settings changed during integration")
     head = checkout(root, order)
     # Version 1 already pins the start commit. Its tree covers helpers even for previously prepared clones.

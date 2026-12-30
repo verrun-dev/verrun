@@ -863,7 +863,14 @@ class Rules:
                 value["plan_findings"] = found
         if kind == "final":
             if choice := approval_points.gates(self.cfg):
-                entry = approval_points.changelog_entry(self.diff_text({"CHANGELOG.md"}))
+                if self.data["stage"] == "COMPLETED":
+                    # prepare() verifies the archived diff. A later checkout can already contain the entry.
+                    binding = self.data["approvals"]["final"]["binding"]
+                    entry = binding.get("changelog_entry")
+                    require(type(entry) is bool and binding.get("exported_diff") == self.data["exported_diff"]["sha256"],
+                            "Missing changelog decision for the approved diff")
+                else:
+                    entry = approval_points.changelog_entry(self.diff_text({"CHANGELOG.md"}))
                 require(entry or not choice.require_changelog, "Project policy requires a new CHANGELOG.md entry")
                 value["changelog_entry"] = entry
             if owner_review_only(self.cfg, self.data):

@@ -61,8 +61,7 @@ class Gates:
     def ask_at(self):
         """The approvals the owner gives, in the names `[verrun] ask_at` and `--ask-at` use.
 
-        "plan" is a point only when a plan is required, because asking there also requires a pipeline with
-        a plan. With planning "off", a plan the refiner chose on its own is therefore not asked about.
+        Only unconditional points belong here. Manual also asks about an optional plan if one is made.
         """
         if self.approvals == "autonomous":
             return ()

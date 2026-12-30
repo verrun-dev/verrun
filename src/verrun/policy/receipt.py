@@ -85,7 +85,8 @@ def shortfalls(gates, ran, *, required=()):
             found.append(f"{gate}: asked for {wanted}, ran {got}")
     recorded = _approvals(ran)
     owners = () if recorded is None else seen["owner_approvals"]
-    for kind in dict.fromkeys((*gates.ask_at(), *required)):
+    optional = ("plan",) if gates.approvals == "manual" and seen["planning"] in ("plan", "reviewed-plan") else ()
+    for kind in dict.fromkeys((*gates.ask_at(), *optional, *required)):
         if recorded is None:
             found.append(f"approvals: the owner approves {kind}, and the task recorded no approvals")
         elif not _has(recorded, kind):
