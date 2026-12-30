@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use `approve ID` at a terminal for missing external evidence after a passing GREEN. The local commit and receipt retain the UNVERIFIED verdict.
+- Reuse recent baseline evidence before a task only when the working copy, checks, policy and tools still match. Explicit and integrated checks still build.
+- Read Markdown specifications directly in `feature` and `new`, and allow reuse of a cancelled task's title with a fresh task ID.
+- Identify the running engine and policy in terminal version output or with `--version-details`.
+
 - Give a stopped test writer one observation with `resume ID --retry-agent --test-feedback "…"` and show both sides when a new test remains disputed.
 - Return a confirmed Maven type error in a new GREEN test to its writer with the compiler location, preserving production edits and all required reviews.
 - Return a disputed test created by this task to the test writer once before the first GREEN implementation. Keep the approved scope and plan.
