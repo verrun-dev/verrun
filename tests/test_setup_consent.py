@@ -18,8 +18,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import onboarding, setup_consent, ui
+from verrun import initialize, onboarding, setup_consent, ui
 from verrun.core import Blocked, load_config
+from verrun.providers import SIGNED_IN
 
 PROVIDERS = "Providers to use"
 SUBSCRIPTION = "Use your existing subscriptions for this project"
@@ -429,6 +430,121 @@ class SafetyTest(SetupCase):
                                 if ui.visible_length(line) > cols
                                 and not line.startswith("    ./verrun ")]  # a command to copy is never broken
                         self.assertEqual(wide, [])
+
+
+class ReadingOnlySetupTest(SetupCase):
+    """Without build checks, setup has one drafting model. Each answer means the same there as in other projects."""
+
+    PROVIDERS = ("claude", "codex", "gemini")
+
+    def setUp(self):
+        super().setUp()
+        self.shared.write_text(initialize.shared_text(self.root))
+
+    def permissions(self):
+        saved = initialize.load_project(self.root)["verrun"]
+        return tuple(bool(saved.get(name)) for name in ("subscription_confirmed", "claude_authorized"))
+
+    def personal(self, provider, *, subscription=False, claude=False):
+        """A personal file of the owner's own, with the drafting model chosen."""
+        saved = {"subscription_confirmed": subscription, "claude_authorized": claude}
+        text = f'# mine, and kept\n[init]\nprovider = "{provider}"\nmodel = "synthetic-1"\n'
+        self.local.write_text(onboarding.with_consents(text, {k: v for k, v in saved.items() if v}))
+        return self.content()
+
+    def setup(self, ask):
+        said = []
+
+        def answered(question):
+            said.append(question)
+            return ask(question)
+
+        def signed_in(root, name, item):
+            item["sign_in"] = {"state": SIGNED_IN, "detail": "synthetic"}
+
+        with patch.dict(os.environ, {"NO_COLOR": "1"}), \
+                patch.object(initialize, "installed", return_value={name: f"/bin/{name}" for name in self.PROVIDERS}), \
+                patch.object(initialize, "check_sign_in", side_effect=signed_in), \
+                patch.object(initialize, "model_choices", return_value={}), \
+                patch.object(initialize, "prepare_settings"), \
+                patch.object(initialize, "discover", return_value={"documents": {}}):  # both files exist: no Git needed
+            code = initialize.context_setup(self.root, ask=answered, out=said.append,
+                                            run=lambda *a, **k: self.fail(f"nothing may be started: {a}"))
+        return code, "\n".join(said)
+
+    def test_yes_to_everything_gives_what_is_missing_and_takes_nothing_back(self):
+        for provider in self.PROVIDERS:
+            for saved in SafetyTest.STATES:
+                with self.subTest(provider=provider, saved=saved):
+                    self.personal(provider, **saved)
+                    before = self.permissions()
+                    code, said = self.setup(lambda question: "y")
+                    self.assertEqual(self.permissions(), (True, before[1] or provider == "claude"), said)
+                    self.assertEqual(code, 0, said)
+
+    def test_enter_and_no_never_give_or_take_back_a_permission(self):
+        for answer in ("", "n"):
+            for provider in self.PROVIDERS:
+                for saved in SafetyTest.STATES:
+                    with self.subTest(answer=answer, provider=provider, saved=saved):
+                        before = self.personal(provider, **saved)
+                        # y to the review: a change nobody asked for would be written here, not hidden by a last Enter.
+                        self.setup(lambda question: "y" if WRITE in " ".join(question.split()) else answer)
+                        self.assertEqual(self.content(), before)
+
+    def test_only_what_the_drafting_model_lacks_is_asked_about(self):
+        for provider, saved, questions in (("claude", {}, [SUBSCRIPTION, CLAUDE]), ("codex", {}, [SUBSCRIPTION]),
+                                           ("claude", {"subscription": True}, [CLAUDE]),
+                                           ("claude", {"claude": True}, [SUBSCRIPTION]),
+                                           ("codex", {"claude": True}, [SUBSCRIPTION])):
+            with self.subTest(provider=provider, saved=saved):
+                before = self.personal(provider, **saved)
+                code, _ = self.answer(*((question, "y") for question in questions), (WRITE, self.unsaved("y")))
+                self.assertEqual(code, 0)
+                self.assertTrue(self.content().startswith(before.split(b"[verrun]")[0]), "the other lines are kept")
+
+    def test_a_permission_is_taken_back_by_name_and_only_after_the_review(self):
+        for name, left in (("subscription", (False, True)), ("claude", (True, False)), ("both", (False, False))):
+            with self.subTest(name):
+                before = self.personal("claude", subscription=True, claude=True)
+                self.answer((KEEP, name), (WRITE, ""))
+                self.assertEqual(self.content(), before, "Enter at the review keeps the permission")
+                code, said = self.answer((KEEP, name), (WRITE, self.unsaved("y")))
+                self.assertEqual(self.permissions(), left)
+                self.assertEqual(self.content().count(b"= false"), left.count(False), "the refusal stays in the file")
+                self.assertEqual(code, 1, said)
+
+    def test_after_a_no_a_saved_permission_can_still_be_taken_back(self):
+        self.personal("claude", subscription=True)
+        self.answer((CLAUDE, "n"), (KEEP, "subscription"), (WRITE, "y"))
+        self.assertEqual(self.permissions(), (False, False))
+
+    def test_a_permission_changed_in_another_terminal_is_never_overwritten(self):
+        def elsewhere(answer, **changes):
+            def write():
+                self.local.write_text(onboarding.with_consents(self.local.read_text(), changes))
+                return answer
+            return write
+
+        both = {"subscription": True, "claude": True}
+        for saved, script, left in (
+                ({}, [(SUBSCRIPTION, elsewhere("y", claude_authorized=False)), (CLAUDE, "y"), (WRITE, "y")],
+                 (False, False)),
+                ({"subscription": True}, [(CLAUDE, elsewhere("y", subscription_confirmed=False)), (WRITE, "y")],
+                 (False, False)),
+                (both, [(KEEP, elsewhere("claude", subscription_confirmed=False)), (WRITE, "y")], (False, True)),
+                (both, [(KEEP, "subscription"), (WRITE, elsewhere("y", claude_authorized=False))], (True, False)),
+                (both, [(KEEP, elsewhere("keep", claude_authorized=False))], (True, False))):
+            with self.subTest(saved=saved, questions=[question for question, _ in script]):
+                self.personal("claude", **saved)
+                if script[-1][0] == WRITE:
+                    with self.assertRaisesRegex(Blocked, "changed while this command ran"):
+                        self.answer(*script)
+                else:
+                    code, said = self.answer(*script)
+                    self.assertEqual(code, 1, "the status is what the file says now")
+                    self.assertIn("consent missing", said)
+                self.assertEqual(self.permissions(), left)
 
 
 class RulesTest(unittest.TestCase):

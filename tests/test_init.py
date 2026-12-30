@@ -1074,7 +1074,7 @@ class SetupAfterInitTest(Repositories):
         local.write_text(local.read_text() + '\n# my CLI\n[providers.gemini]\nexecutable = "agy"\n')
         before = local.read_text()
         code, out = converse([str(VERRUN), "setup"], repo, self.env, [
-            ("Take back the confirmation", "")])
+            ("Keep or take back a permission?", "")])
         self.assertEqual(code, 0, out)
         self.assertIn('providers.gemini.executable = "agy"', out)
         self.assertIn("Provider and model from .verrun/verrun.local.toml: Codex / fake-small", out)

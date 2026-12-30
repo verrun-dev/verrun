@@ -1069,7 +1069,7 @@ subscription_confirmed = true   # your subscriptions may be used, with paid over
 claude_authorized = true        # Verrun may use your Claude subscription, until you revoke it
 ```
 
-In a reading-only project, setup selects one drafting model and asks whether to revoke each saved permission. Enter keeps it. You review the changes before saving.
+In a reading-only project, `verrun setup` in a terminal selects one drafting model and asks only for missing permissions. If you give none, you can choose a saved permission to take back. Enter keeps it, and a plain `y` cannot revoke it. You review the changes before saving.
 
 With build checks configured, run `verrun setup` in a terminal. It asks only for permissions missing from the roles you chose. A Claude role needs both permissions. Enter never grants or revokes either. Both default to false and only the personal file can grant them. A shared `verrun.toml` that tries to grant them is refused.
 

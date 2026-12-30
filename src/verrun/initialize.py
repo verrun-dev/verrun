@@ -29,8 +29,9 @@ from .display import Display
 from .init_dialog import Checks, fitted
 from .intake import intake_lock
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
-from .onboarding import (CONSENTS, LOCAL_FILE, capabilities, check_sign_in, missing_consents, offer_sign_in,
-                         first_commit_steps, override_lines, starter_text, untouched, used_providers, with_setting)
+from .onboarding import (CONSENTS, LOCAL_FILE, ask_missing, capabilities, check_sign_in, missing_consents,
+                         offer_sign_in, first_commit_steps, override_lines, starter_text, take_back, untouched,
+                         used_providers, with_consents, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
 ENGINE = Path(__file__).resolve().parents[2]  # the checkout Verrun runs from: its provider interfaces
@@ -1484,15 +1485,13 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     text = before
     if keep or cfg["init"].get("provider") == model["provider"]:
         text = with_setting(with_setting(text, "init", "provider", model["provider"]), "init", "model", model["model"])
-    provider = model["provider"]
+    settings, provider = cfg["verrun"], model["provider"]
     out("\n" + ui.heading("Consents"))
-    out(ui.wrap("Check that paid overages and extra API spending are disabled. Enter answers no.", indent="  "))
-    for name, (give, take_back) in CONSENTS.items():
-        current = cfg["verrun"].get(name, False)
-        if name == "claude_authorized" and provider != "claude" and not current:
-            continue
-        if yes(take_back if current else give):
-            text = with_setting(text, "verrun", name, not current)
+    if missing_consents(settings, [provider]):
+        out(ui.wrap("Check that paid overages and extra API spending are disabled. Enter answers no.", indent="  "))
+    # A yes gives the one permission its question names. Taking one back is a choice by name, so no y can mean that.
+    given = ask_missing(settings, [provider], ask, out)
+    text = with_consents(text, given or dict.fromkeys(take_back(settings, ask, out), False))
     if text != before:
         out("\n" + ui.heading("Proposed changes") + " · " + ui.path(LOCAL_FILE))
         out("\n".join(f"  {line}" for line in text.splitlines() if line not in before.splitlines()) or "  (values only)")
