@@ -415,6 +415,21 @@ Finish important tasks first or stop active runs and back up `.verrun/local/` pr
 
 Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 
+## Choose the workflow once
+
+Start with `verrun feature "Reject negative prices"`. Automatic selection uses the refiner's recommendation
+and the project's rules. To prefer fewer steps for routine changes, set a local preference once.
+
+```sh
+verrun config workflow          # preview steps, minimum proof and approvals
+verrun config workflow fast     # prefer no plan for low-risk changes
+verrun refactor SPEC.md         # the same preference applies to every part
+```
+
+Choose `verrun config workflow standard` for a reviewed plan or `verrun config workflow auto` to reset.
+A higher risk, deletion, existing test edit or team requirement can still bring back the plan.
+Fast keeps the required tests and independent final review. A profile controls approvals and minimum checks.
+
 ## Choose when Verrun asks you
 
 See the approvals and compatible pipelines for this checkout, then pick a profile once.

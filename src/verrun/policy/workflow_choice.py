@@ -61,8 +61,10 @@ def _pipeline(cfg, wanted, reason):
     def lawful(name):
         return approval_points.eligible(cfg, pipelines[name]) and (planned(name) or not reason)
 
-    # The project's default first, then the pipelines with a plan, each in the order of the settings.
+    # A checkout preference may yield to policy or risk. An explicit command-line choice cannot.
     order = [cfg["default_pipeline"], *sorted(pipelines, key=lambda name: not planned(name))]
+    if preferred := cfg.get("verrun", {}).get("preferred_pipeline"):
+        order.insert(0, preferred)
     found = next((name for name in order if lawful(name)), None)
     if wanted is None:
         require(found, f"No pipeline can run this task. {reason or 'Project policy requires another provider to review'}. "

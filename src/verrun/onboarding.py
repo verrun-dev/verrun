@@ -710,6 +710,7 @@ def configure(root, cfg, words, out=print):
         from .verification.isolated_java import can_configure
         if can_configure(cfg.get("quality", {})):
             out(f"  sandbox      optional offline tools for this checkout · {cli()} config sandbox [off]")
+        out(f"  workflow     {cli()} config workflow · choose automatic, fast or planned work")
         out(f"  profile      {cli()} config profile · see automatic approvals and choose a profile")
         pipelines = sorted(cfg["pipelines"])
         out(f"  pipelines    {', '.join(pipelines)} · the steps a task goes through, chosen per task")

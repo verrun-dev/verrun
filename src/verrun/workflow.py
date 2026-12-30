@@ -581,6 +581,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             return detail
         if pipeline:
             return {**detail, "pipeline": pipeline}
+        if self.cfg["verrun"].get("preferred_pipeline"):
+            from .workflow_steps.workflow_preference import apply
+            return apply(self.cfg, self.task, detail)
         # No choice by the owner: a recommendation the risk does not allow becomes the pipeline with a plan.
         needed = planned_instead(self.cfg, self.task, detail)
         if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):

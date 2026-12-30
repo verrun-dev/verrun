@@ -91,7 +91,8 @@ def carry_choices(target, cfg, shared):
             delta = {k: v for k, v in values.items() if prior.get(k) != v}
             if delta:
                 changes.setdefault(section, {})[name] = delta
-    for section, names in (("quality", ("jdk_homes",)), ("verrun", ("lessons", "context_budget_bytes", "context_budgets"))):
+    personal = ("lessons", "context_budget_bytes", "context_budgets", "preferred_pipeline")
+    for section, names in (("quality", ("jdk_homes",)), ("verrun", personal)):
         changes[section] = {name: cfg[section][name] for name in names
                             if cfg[section].get(name) != shared[section].get(name)}
     file = safe_path(target, ".verrun/verrun.local.toml")
@@ -129,7 +130,7 @@ def restore(root, target, cfg):
         require(record["origin"] == sha(os.fsencode(root.resolve())) and record["settings"] == settings(cfg)
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", record["start"])
                 and re.fullmatch("[0-9a-f]{64}", record["pin"]),
-                "Restore the original repository, providers and build settings before continuing")
+                "Restore the original repository, providers and build settings before continuing. Check config workflow too.")
     except (ValueError, OSError, TypeError, KeyError, RecursionError) as exc:
         raise Blocked("Cannot read the saved feature and its pin") from exc
     return record

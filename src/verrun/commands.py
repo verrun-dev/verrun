@@ -189,7 +189,7 @@ def build_parser():
     commands.add_parser("config", help="show or change your personal settings").add_argument(
         "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
         help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
-             "profile [flow|standard|strict|team], worktree on|off, lessons on|off, acceptance FILE|off, "
+             "workflow [auto|NAME], profile [flow|standard|strict|team], worktree on|off, lessons on|off, acceptance FILE|off, "
              "or sandbox [off] for supported offline builds")
     commands.add_parser("lessons", help="what earlier tasks taught this project, and how to leave it out. Reads only")
     models = commands.add_parser("models")

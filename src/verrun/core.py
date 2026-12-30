@@ -430,7 +430,7 @@ def local_overrides(cfg, root):
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     # Presentation only, and checked leniently where it is used: a wrong value never stops the verrun.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
-    options = {"verrun": {*CONSENTS, "feature_acceptance", "interactive", "lessons", "context_budget_bytes", "context_budgets"},
+    options = {"verrun": {*CONSENTS, "preferred_pipeline", "feature_acceptance", "interactive", "lessons", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
         changes = overrides.get(section, {})
@@ -505,6 +505,8 @@ def load_config(path, *, include_local=True):
             "Remove [tasks] from verrun.toml: tasks are registered in .verrun/local/tasks.")
     require("feature_acceptance" not in project.get("verrun", {}),
             "Only verrun.local.toml can set feature_acceptance. Use verrun config acceptance FILE")
+    require("preferred_pipeline" not in project.get("verrun", {}),
+            "Only verrun.local.toml can set preferred_pipeline. Use default_pipeline for the team.")
     shared = sorted(set(CONSENTS) & set(project.get("verrun", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
                         f"and is given with {cli()} setup in verrun.local.toml.")
@@ -571,6 +573,10 @@ def load_config(path, *, include_local=True):
             require(cross_provider(primary, independent_reviewers(pipeline)),
                     f"{name} must preserve cross-provider review independence")
     require(cfg["default_pipeline"] in cfg["pipelines"], "Unknown default pipeline")
+    if "preferred_pipeline" in settings:
+        name = settings["preferred_pipeline"]
+        require(isinstance(name, str) and name in cfg["pipelines"] and name.isprintable(),
+                f"Unknown preferred workflow. Restore automatic selection with {cli()} config workflow auto")
     approval_points.validate(cfg)
     quality = cfg["quality"]
     checks = quality_checks(quality)

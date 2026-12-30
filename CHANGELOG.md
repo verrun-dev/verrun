@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preview and choose a checkout workflow once with `verrun config workflow`. Apply it across private feature parts while retaining risk escalation, team verification and approval requirements.
+
 ## 0.8.0b3 (beta 3), 2026-12-30
 
 - Reuse fixed, role-specific guidance from corrections in related completed tasks, including across private feature runs. Keep shared rules owner-approved.

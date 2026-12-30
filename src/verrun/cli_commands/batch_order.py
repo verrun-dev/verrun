@@ -55,6 +55,8 @@ def setup(cfg):
     """A change in the active build or cost rules invalidates a started queue. Never save consent."""
     fields = [readiness.setup_digest(cfg), cfg["budget"], cfg["pipelines"],
               cfg["verrun"]["max_correction_iterations"], cfg["classification"]]
+    if preferred := cfg["verrun"].get("preferred_pipeline"):
+        fields.append({"preferred_pipeline": preferred})
     if policy := approval_points.identity(cfg):
         fields.append(policy)
     return json_sha(fields)

@@ -338,7 +338,16 @@ still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JS
 
 ### Pick a workflow and a personal profile
 
-In 0.8.0 beta 3, run `verrun config profile` in a configured checkout. It lists the
+Run `verrun config workflow` to preview the pipelines available in this checkout, including custom names.
+It starts no model or build. Use `verrun config workflow fast` to prefer the shorter path on low-risk work,
+`verrun config workflow standard` to prefer a reviewed plan or `verrun config workflow auto` to reset.
+The setting lives only in `.verrun/verrun.local.toml`. It applies after refinement to new pipeline decisions.
+The initial refiner still uses the project default. An explicit `refine ID --pipeline NAME` takes precedence.
+A higher risk, edits to existing tests, deletions, cross-module RED or project policy can require a plan.
+Each part of an automatic feature uses the preference in its private clone. Restore the starting preference
+before resuming a paused feature. Existing approved tasks retain their pipeline.
+
+To see the team's approval requirements, run `verrun config profile` in a configured checkout. It lists the
 current approvals for `--auto`, the compatible pipelines and any unavailable profiles. It makes
 no model call and changes no settings. For example, to approve each routine candidate yourself,
 choose `standard` once and start a feature in your terminal.
