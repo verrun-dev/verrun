@@ -8,7 +8,7 @@ from ..log_safety import printable, redact_history
 from ..policy.candidate import OWNER
 from ..providers import redact
 
-NOTE = "Code review remains UNVERIFIED. The terminal owner accepted the external evidence gap."
+NOTE = commit.EXCEPTION_NOTE
 
 
 def eligible(data):
@@ -110,12 +110,12 @@ def accept(flow, *, terminal, ask):
 
 
 def commit_note(flow, planned):
-    """Never claim that the model approved a commit with an owner exception."""
+    """Check the exception without rewriting the commit's evidence or attribution."""
     final = flow.data["approvals"]["final"]
-    if (flow.data.get("final_review") or {}).get("verdict") == "UNVERIFIED":
-        require(final.get("exception") == "external_evidence", "Missing owner exception", code="review_evidence")
-        require(final.get("actor") == OWNER and flow.data["final_review"]["verdict"] == "UNVERIFIED"
+    unverified = (flow.data.get("final_review") or {}).get("verdict") == "UNVERIFIED"
+    if unverified or final.get("exception") == "external_evidence":
+        require(unverified and final.get("exception") == "external_evidence"
+                and final.get("actor") == OWNER and final.get("review_verdict") == "UNVERIFIED"
                 and flow.has_approval("final"), "Owner decision is stale", code="review_evidence")
-        subject = planned["message"].splitlines()[0]
-        planned["message"] = "\n".join([subject, "", NOTE, "", f"Verrun-Task: {flow.task['id']}",
-                                        commit.trailer(flow.candidate_hash()), ""])
+        require(NOTE in planned["message"].splitlines()[1:],
+                "Commit message is missing the owner exception", code="review_evidence")

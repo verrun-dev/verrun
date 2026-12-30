@@ -58,6 +58,25 @@ class OwnerEvidence(unittest.TestCase):
             owner.accept(None, terminal=False, ask=ask)
         ask.assert_not_called()
 
+    def test_commit_keeps_the_original_attribution_derivations_and_trailers(self):
+        flow = self.flow()
+        approval = {"actor": owner.OWNER, "exception": "external_evidence", "review_verdict": "UNVERIFIED"}
+        flow.data["approvals"]["final"] = approval
+        flow.has_approval = Mock(return_value=True)
+        message = "\n".join(["Subject", "", "Summary", "", owner.NOTE, "", "Derived by task", "",
+                             owner.commit.ATTRIBUTION, "Verrun-Task: F004", "Verrun-Candidate: hash", ""])
+        planned = {"message": message}
+        owner.commit_note(flow, planned)
+        self.assertEqual(planned["message"], message)
+        for change in ({"actor": "automatic"}, {"exception": None}, {"review_verdict": "APPROVED"}):
+            with patch.dict(approval, change), self.assertRaises(Blocked):
+                owner.commit_note(flow, planned)
+        with self.assertRaises(Blocked):
+            owner.commit_note(flow, {"message": message.replace(owner.NOTE, "No exception")})
+        flow.has_approval.return_value = False
+        with self.assertRaises(Blocked):
+            owner.commit_note(flow, planned)
+
     def flow(self):
         return SimpleNamespace(task={"id": "F004"}, data=checkpoint(), state=Mock())
 
