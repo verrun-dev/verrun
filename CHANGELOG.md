@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Let a planner request an existing JVM build file after refinement. The owner still decides before any write.
 - Answer an open question with `verrun refine ID --answer "…"` on the same task, keeping the original request and previous answers.
 - Show the refiner which existing JVM build files can be proposed alongside source edits for owner approval.
 - Recheck changelog entries against the archived diff after integration. Show the commit command when a queue part was approved without a commit.

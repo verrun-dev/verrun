@@ -10,6 +10,7 @@ import re
 
 from . import module_red, openapi, scope_advice, scope_dependencies
 from .classification import build_descriptor
+from .policy.write_access import implementation_kind, test_candidate
 from .cli import cli
 from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
@@ -440,12 +441,11 @@ def validate_scope(root, cfg, detail):
         safe_path(root, path)
     updated = [item.get("path") for item in detail.get("test_updates") or [] if isinstance(item, dict)]
     derived_refusal(cfg, [*tests, *prod, *updated])
-    files = cfg["file_rules"]
     # An absent path already excluded by writer rules cannot become a contract edit.
     # Existing reference inputs still get their specific diagnostic before ordinary scope checks.
-    possible_writes = {path for path in tests if files.writable_test(path)}
-    possible_writes.update(path for path in prod if files.writable_production(path)
-                           or files.writable_documentation(path) or openapi.writable(cfg, path))
+    possible_writes = {path for path in tests if test_candidate(cfg, path)}
+    kinds = {path: implementation_kind(cfg, path) for path in prod}
+    possible_writes.update(path for path, kind in kinds.items() if kind is not None)
     if any(Path(path).suffix.lower() in openapi.FORMATS
            and (path in possible_writes or safe_path(root, path).is_file()) for path in tests + prod):
         names = set(enumerate_source(root, cfg)[0])
@@ -457,19 +457,19 @@ def validate_scope(root, cfg, detail):
         names = set()
     for path in tests:
         openapi.allow_edit(cfg, path, tests=True)
-        require(files.writable_test(path) and not build_descriptor(cfg["quality"], path),
+        require(test_candidate(cfg, path),
                 f"Test and production scope must be separate: {path} is not a source file in a test directory")
     for path in prod:
         openapi.allow_edit(cfg, path)
-        if build_descriptor(cfg["quality"], path):
-            require(safe_path(root, path).is_file() and files.category(path) != "test",
+        if kinds[path] == "build":
+            require(safe_path(root, path).is_file(),
                     f"Test and production scope must be separate: {path} must be an existing build file outside tests")
             continue
-        if openapi.writable(cfg, path):
+        if kinds[path] == "contract":
             require(path in names and safe_path(root, path).is_file(),
                     f"OpenAPI edits require an existing contract in the source snapshot: {path}")
             continue
-        require(files.writable_production(path) or files.writable_documentation(path),
+        require(kinds[path] is not None,
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")

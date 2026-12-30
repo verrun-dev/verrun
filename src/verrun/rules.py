@@ -21,6 +21,7 @@ from . import migrations, module_red, openapi, source_requirements, state_reset
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
 from .policy.owner_review import owner_review_only
 from .classification import build_descriptor
+from .policy.write_access import implementation_kind, test_candidate
 from .cli import cli
 from .policy import approval_points
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
@@ -270,7 +271,6 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
     require(isinstance(value, list) and 1 <= len(value) <= MAX_SCOPE_REQUESTS,
             f"scope_request must be a list of 1 to {MAX_SCOPE_REQUESTS} entries")
     folders = cfg["quality"]["build_directories"]
-    file_rules = cfg["file_rules"]
     seen, kept = set(), []
     for item in value:
         require(isinstance(item, dict) and set(item) == {"path", "operation", "reason"}
@@ -292,24 +292,26 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
             require(not openapi.writable(cfg, path) or operation == "modify_file",
                     "OpenAPI contracts must already exist and use modify_file")
         if operation == "add_tests":
-            require(file_rules.writable_test(path), f"scope_request add_tests requires a test file: {path}")
+            require(test_candidate(cfg, path), f"scope_request add_tests requires a test file: {path}")
         elif operation == "update_existing_test":
-            require(file_rules.writable_test(path), f"scope_request update_existing_test requires a test file: {path}")
+            require(test_candidate(cfg, path), f"scope_request update_existing_test requires a test file: {path}")
             require(resolved is None or resolved.is_file(),
                     f"scope_request update_existing_test requires an existing file: {path}")
         elif operation == "read_context":
             require(resolved is None or resolved.is_file(),
                     f"scope_request read_context requires an existing file: {path}")
         elif operation == "create_file":
-            require(file_rules.writable_production(path) or file_rules.writable_documentation(path)
-                    or file_rules.writable_test(path),
+            require(implementation_kind(cfg, path) in {"production", "documentation"}
+                    or test_candidate(cfg, path),
                     f"scope_request create_file path is not writable: {path}")
             require(resolved is None or not resolved.exists(),
                     f"scope_request create_file path already exists: {path}")
         elif operation == "modify_file":
-            require(openapi.writable(cfg, path) or file_rules.writable_production(path)
-                    or file_rules.writable_documentation(path),
-                    f"scope_request modify_file requires production or documentation file: {path}")
+            kind = implementation_kind(cfg, path)
+            require(kind is not None, f"scope_request modify_file requires a writable implementation file: {path}")
+            if kind == "build":
+                require(resolved is not None and resolved.is_file(),
+                        f"scope_request modify_file requires an existing build file: {path}")
         require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in reason),
                 "scope_request reason must be a single line of plain text")
         reason = reason.strip()
