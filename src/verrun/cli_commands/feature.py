@@ -188,6 +188,19 @@ def private_clone(root, cfg, target, start):
     return branch, shared
 
 
+def _checked_spec(value):
+    """JSON encoding alone would hide embedded control characters from the text checks."""
+    if isinstance(value, str):
+        checked(value)
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            checked(name)
+            _checked_spec(item)
+    elif isinstance(value, list):
+        for item in value:
+            _checked_spec(item)
+
+
 def register(root, target, shared, plan, start, branch, kind, path, locked, *, managed=False, specs=None):
     """Pin tasks, the graph, their input bytes and any composer specifications in the private checkout."""
     local = safe_path(target, ".verrun/local")
@@ -204,11 +217,19 @@ def register(root, target, shared, plan, start, branch, kind, path, locked, *, m
         entry = _register(target, shared, local, part, kind, ids)
         if specs and part["id"] in specs:
             spec = specs[part["id"]]
+            prefix = f"# {part['id']} "
+            report = spec.get("report") if isinstance(spec, dict) else None
+            if isinstance(report, str) and report.startswith(prefix):
+                spec = {**spec, "report": f"# {entry['id']} " + report[len(prefix):]}
+            _checked_spec(spec)
             checked(json.dumps(spec, ensure_ascii=False))
             entry["specification"] = spec
         parts.append(entry)
     order = {"version": 2 if managed else 1, "branch": branch, "start": start,
              "requirements": plan["requirements"], "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    if managed:
+        from .batch_order import private_choices
+        order["choices"] = private_choices(target)
     if policy:
         order["approval_policy"] = policy
     file = safe_path(local, "batch/order.json")

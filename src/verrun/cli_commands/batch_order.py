@@ -29,6 +29,9 @@ def load_order(root, local, pin):
     together.usage(keys, order["acceptance"], managed=order["version"] == 2)
     if order["acceptance"] is None:
         require(order["mode"] is order["blob"] is None, "Invalid acceptance lock")
+    if order["version"] == 2:
+        require(order["choices"] == private_choices(root),
+                "The private feature settings changed. Restore the original choices before resuming")
     covered = set()
     prior = set()
     require(not any(part.get("delete_files") for part in order["parts"][:-1]),
@@ -41,6 +44,11 @@ def load_order(root, local, pin):
             covered.update(part["requirements"])
     require(covered == set(order["requirements"]), "Missing coverage in the pinned order")
     return order
+
+
+def private_choices(root):
+    local = safe_path(root, ".verrun/verrun.local.toml")
+    return sha(read_regular(local)) if local.exists() else None
 
 
 def setup(cfg):
