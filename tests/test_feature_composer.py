@@ -85,6 +85,7 @@ class ComposerTest(unittest.TestCase):
         for request in ("Add precise sums", SPEC):
             result = self.compose(SMALL, request=request)
             self.assertIn(request, self.asked[-1])
+            self.assertIn("new module with explicitly requested separate milestones", self.asked[-1])
             self.assertEqual((result.kind, result.calls, result.refusals), ("single", 1, ()))
 
     def test_a_large_request_becomes_a_plan_the_ordinary_check_accepts(self):

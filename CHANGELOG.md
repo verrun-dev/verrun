@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Compose Markdown features into checked parts in a private clone, including an approved new module when needed. Resume with `feature --resume KEY`.
+- Compose Markdown features into checked parts in a private clone, including an approved new module and its requested milestones. Resume with `feature --resume KEY`.
 - Check requested acceptance evidence against the proposed tests and configured build checks before approval.
 - Give planned GREEN writers independent source copies. Combine their changes for the first build and route confirmed test-local compiler errors to the test writer.
 - Keep repository-local Git authorship for unsigned batches and module creation. Show specific recovery commands for signing and review stops.
