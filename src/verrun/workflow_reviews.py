@@ -5,6 +5,8 @@ from .finding_routing import outside_scope
 from . import lesson_review, progress
 from . import scope_requests
 from .providers import ProcessFailure, redact
+from .policy.owner_review import owner_review_only
+from .green_approval import require_owner_tests
 from .rules import LEARNING_MAX, any_cut, blocking_findings, effective_verdict, findings_record, shown_finding
 from .review_tracking import finding_detail
 from .task_views.stop_decisions import Stop
@@ -291,6 +293,11 @@ class ReviewRounds:
     def review_candidate(self):
         binding = {**self.binding(diff=True), "stage": "final-review"}
         require(self.data.get("verified_candidate") == binding["diff_hash"], "Quality evidence is stale")
+        if owner_review_only(self.cfg, self.data):
+            self.quality_summary()  # same checkpoint, runtime, coverage and RED checks as a model review
+            require_owner_tests(self.data, binding["diff_hash"])
+            self.state.move("FINAL_APPROVAL_REQUIRED", "GREEN passed. No model review. Owner approval required.")
+            return
         snapshot = self.review_snapshot()
         context = {"Candidate diff": self.diff_text(model=True),
                    **({"Changes since previous review": snapshot["delta"]} if "delta" in snapshot else {}),

@@ -6,6 +6,16 @@ from .core import Blocked, require, safe_path
 from .quality import Quality, required
 
 
+def require_owner_tests(data, candidate):
+    """Fail closed when the owner is the only reviewer, including on a resumed approval."""
+    require(not any(k in data for k in ("final_review", "security_final_review", "blocking_review"))
+            and not data.get("finding_registry", {}).get("final")
+            and not any(item.get("progress_tests") for item in data.get("correction_history", ())),
+            "An existing review cannot be replaced with owner-only approval")
+    require(commit.candidate_evidence(data, candidate)["tests"] > 0,
+            "Approval without model review needs passing GREEN tests for this candidate", code="missing_evidence")
+
+
 def require_approved_green(flow):
     """Approve the recorded build, even from a different terminal. Do not run or probe a build here."""
     data = flow.data

@@ -29,6 +29,7 @@ from .finding_routing import (edits_route, findings_summary, implementation_find
 from .metrics import AUTONOMY_KINDS, chronological_runs, engine_identity
 from .policy import approval_points
 from .policy.candidate import deleted_files
+from .policy.owner_review import owner_review_only
 from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
@@ -896,6 +897,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def final_reviews(self):
         """The final reviews that judge a correction: the security review too when the task has one."""
+        if owner_review_only(self.cfg, self.data):
+            return 0
         return 2 if self.security_review() else 1
 
     def keep_round(self, calls, found=None):

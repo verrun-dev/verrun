@@ -179,6 +179,8 @@ def note_lines(title, review):
 
 def review_lines(data, binding):
     """The final-approval lines about the reviews: the verdicts, what a reviewer returned, and the kept notes."""
+    if binding.get("final_review_skipped") is True:
+        return ["No model reviewed this candidate. Inspect the diff and test results before approving."]
     review, security = data["final_review"], data.get("security_final_review") or {}
     secured = "security_review" in binding
     line = f"Final review: {review['verdict']}" + returned_text(review)

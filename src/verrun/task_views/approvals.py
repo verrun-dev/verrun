@@ -15,6 +15,7 @@ from ..candidate_views import (candidate_text, changes, gate_lines, latest_gates
                                source_changes)
 from ..core import Blocked, json_sha
 from ..log_safety import redact_history
+from ..policy.owner_review import owner_review_only
 from ..progress import BOLD, BOLD_YELLOW
 from ..providers import redact
 from ..status_views import rows, when
@@ -112,6 +113,7 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines, ask_at=())
     """What the task is and which files it may touch, before anything is planned or written."""
     data = flow.data
     granted = binding.get("scope")
+    personal = owner_review_only(getattr(flow, "cfg", {}), data)
     pairs = [("Why", "Nothing is planned or written before you accept what the task is and which files it may touch.")]
     subject = [f"Specification: {flow.spec_path.relative_to(flow.root).as_posix()}  (read it: {show})"]
     if granted:
@@ -119,7 +121,8 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines, ask_at=())
                     f"Implementation files: {', '.join(map(file_name, granted['implementation_files']))}",
                     "Verification: " + PROOF[granted["verification"]],
                     f"Risk {binding['risk']} · pipeline {binding['pipeline']} · "
-                    + ("reviews by separate providers" if binding["review_independence"] == "provider"
+                    + ("you are the only final reviewer" if personal else
+                       "reviews by separate providers" if binding["review_independence"] == "provider"
                        else "reviews in separate sessions, not separate providers")]
     subject += list(relocation_lines(granted or {}))
     subject += mention_lines(flow)
@@ -134,6 +137,8 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines, ask_at=())
         after = ["The plan is drafted and reviewed independently.",
                  "This run can approve the reviewed plan. Decisions only you can make still stop the run."
                  if flow.auto and "plan" not in ask_at else "You approve the plan before any code is written."]
+    elif personal:
+        after = ["Tests and implementation follow the specification. You review the diff after GREEN."]
     else:
         after = [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
                  "written from this specification,",
@@ -150,6 +155,7 @@ def plan(flow, binding, *, command, ask_at=()):
     text = flow.read_artifact(data["plan"])
     reviews = data["reviews"].get(data.get("plan_review_round", "rereview"), {})
     roles = sorted(binding["re_reviews"])
+    personal = owner_review_only(getattr(flow, "cfg", {}), data)
     verdicts = [f"{role} {reviews[role]['verdict']}{returned_text(reviews[role])}" for role in roles]
     notes = [line for role in roles for line in (
         *([f"Report of the {role}: {flow.shown(reviews[role]['artifact']['path'])}"]
@@ -160,7 +166,8 @@ def plan(flow, binding, *, command, ask_at=()):
              ("You approve", [f"The plan, {len(text.splitlines())} lines  (read it: {command(flow, 'show', '--plan')})",
                               "Reviews: " + " · ".join(verdicts), *notes]),
              ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
-             ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
+             ("Then", ["The writers implement the plan. After GREEN, you review and approve the candidate."]
+              if personal else ["Tests, RED check, implementation, GREEN check and final review run.",
                        AUTO_RESULT if flow.auto and "final" not in ask_at
                        else "You approve the result before the task completes."])]
     return "Plan approval", pairs
@@ -205,7 +212,9 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
     if data.get("red_test_text") and flow.red_route():
         checks.insert(0, "new tests failed before the fix (RED)")
     path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
-    pairs = [("Why", ["The candidate passed the build checks and an independent review.",
+    reason = ("The build checks passed. You are the only final reviewer." if binding.get("final_review_skipped")
+              else "The candidate passed the build checks and an independent review.")
+    pairs = [("Why", [reason,
                       "Approving completes the task. It does not apply anything to your working tree."]),
              ("You approve", ["The verified candidate: " + candidate_text(data, diff)[0],
                               *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),

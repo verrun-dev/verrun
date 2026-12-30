@@ -19,6 +19,7 @@ from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
 from .intake import planned_pipeline
+from .policy.owner_review import owner_review_only
 from .progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW, cut_command, printable
 from . import plan_scope, scope_mentions, ui
 from .providers import effort_of, redact
@@ -157,6 +158,8 @@ def headline(data, attention=None, planned=True, root=None, task_id=None):
         return "Specification approved, ready to " + ("plan" if planned else "write the tests and the change")
     if stage == "COMPLETED" and root is not None and task_id:
         return committed_headline(data, root, task_id) or WORKING[stage]
+    if stage == "FINAL_APPROVAL_REQUIRED" and "final_review" not in data:
+        return "Candidate verified, waiting for your review and approval"
     return WORKING[stage]
 
 
@@ -188,6 +191,9 @@ def current_step(data, planned=True):
 
 def progress(data, planned=True):
     steps = steps_for(planned, data.get("refinement"))
+    if (data["stage"] == "FINAL_APPROVAL_REQUIRED" and "final_review" not in data
+            or data.get("approvals", {}).get("final", {}).get("binding", {}).get("final_review_skipped")):
+        steps.remove("Final review")
     current = current_step(data, planned)
     if current is None:
         return steps, None, []
@@ -200,6 +206,8 @@ def roles_for(flow, stage):
     if stage in model_roles.PLAN_REVIEW_STAGES:
         return flow.review_roles()
     data = getattr(flow, "data", {})
+    if stage == "FINAL_REVIEW" and owner_review_only(getattr(flow, "cfg", {}), data):
+        return []
     if stage == "REFINED" and data.get("refinement", {}).get("outcome", "ready") != "ready":
         return []
     rules = getattr(flow, "cfg", {}).get("file_rules")
@@ -245,6 +253,8 @@ def live_flags(flow, provider=None):
         return ["--subscription-only"] if provider != "local" and not confirmed else []
     stage = effective_stage(flow.data)
     roles = ["developer", "test_writer", "code_reviewer"]
+    if owner_review_only(flow.cfg, flow.data):
+        roles.remove("code_reviewer")
     if flow.planned():
         roles += ["planner", "orchestrator", "architect", "tester"]
     if flow.security_review():

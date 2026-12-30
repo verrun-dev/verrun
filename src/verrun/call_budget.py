@@ -2,6 +2,7 @@
 import json
 
 from .core import Blocked, INTERRUPTED, assigned_role
+from .policy.owner_review import owner_review_only
 from .providers import effort_of
 
 
@@ -38,7 +39,7 @@ def call(flow, stage, role, model=None):
             "model": model["model"], "effort": effort_of(model), "purpose": PURPOSE.get(stage, stage)}
 
 
-def planned_steps(*, reviewers, tests, implementer, security):
+def planned_steps(*, reviewers, tests, implementer, security, owner_only=False):
     """One ordered list for both the approval prompt and its read-only consent check."""
     stages = []
     if reviewers is not None:
@@ -49,7 +50,8 @@ def planned_steps(*, reviewers, tests, implementer, security):
     stages.append(("implement", implementer))
     if security:
         stages.append(("final-review", "security_reviewer"))
-    stages.append(("final-review", "code_reviewer"))
+    if security or not owner_only:
+        stages.append(("final-review", "code_reviewer"))
     return stages
 
 
@@ -57,7 +59,7 @@ def planned_calls(flow):
     """The model calls from the scope approval to the final approval when nothing has to be done twice."""
     stages = planned_steps(reviewers=flow.review_roles() if flow.planned() else None,
                            tests=flow.task.get("test_files"), implementer=flow.implementation_role(),
-                           security=flow.security_review())
+                           security=flow.security_review(), owner_only=owner_review_only(flow.cfg, flow.data))
     return [flow.call(stage, role) for stage, role in stages]
 
 

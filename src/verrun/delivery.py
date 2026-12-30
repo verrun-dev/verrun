@@ -103,6 +103,8 @@ def archived_candidate(flow):
         return None
     flow.prepare(write=False)
     candidate = flow.candidate_hash()
+    if data["approvals"]["final"]["binding"].get("final_review_skipped") is True:
+        return candidate if flow.has_approval("final") else None
     review = data["final_review"]
     flow.read_artifact(review["artifact"])
     if (not flow.has_approval("final") or review["binding"] != flow.binding(diff=True)
@@ -131,8 +133,9 @@ def verified_delivery(flow):
                         commit.text(flow.root, "log", "-1", "--format=%B", tip, local_only=True).splitlines()):
             return None
     result = commit.compare(flow.root, data, tip)
+    review = "SKIPPED" if data["approvals"]["final"]["binding"].get("final_review_skipped") else "APPROVED"
     if (result["content"] == "match" and result["candidate"] == candidate and result["green"] == "recorded"
-            and result["final_review"] == "APPROVED" and result["final_approval"] == "recorded"):
+            and result["final_review"] == review and result["final_approval"] == "recorded"):
         return tip
     return None
 

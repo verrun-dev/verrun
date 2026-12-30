@@ -9,6 +9,7 @@ from .. import call_budget
 from ..policy import approval_points
 from ..core import INTERRUPTED, VerrunError, assigned_role, profile
 from ..provider_contract import valid_model
+from ..policy.owner_review import owner_review_only
 from ..rules import Rules
 from ..workflow_steps import model_roles
 from .approval_rules import PERSON_RISKS, untested_production
@@ -32,6 +33,8 @@ def _security_review_state(data: dict) -> tuple[bool, bool, bool]:
 def _next_roles_for_stage(cfg: dict, pipeline_name: str, data: dict) -> list[str]:
     """The roles of the next model call, from the same rule the workflow and the status view use."""
     stage = data.get("resume_stage") if data.get("stage") in INTERRUPTED else data.get("stage")
+    if stage == "FINAL_REVIEW" and owner_review_only(cfg, data):
+        return []
     pipelines = cfg.get("pipelines") or {}
     planned = bool((pipelines.get(pipeline_name) or {}).get("plan", True))  # as Rules.planned reads it
     security, approved, _ = _security_review_state(data)
@@ -54,6 +57,7 @@ def _consent_roles(cfg, pipeline_name, data, next_roles):
         tests=detail.get("test_files"),
         implementer=model_roles.implementer(detail.get("implementation_files"), cfg.get("file_rules")),
         security=security,
+        owner_only=owner_review_only(cfg, data),
     )
     return list(dict.fromkeys(role for _, role in steps))
 

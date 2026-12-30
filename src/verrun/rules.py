@@ -19,6 +19,7 @@ import warnings
 
 from . import migrations, module_red, openapi, source_requirements, state_reset
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
+from .policy.owner_review import owner_review_only
 from .classification import build_descriptor
 from .cli import cli
 from .policy import approval_points
@@ -31,7 +32,7 @@ from .intake import (apply_edit_contract, marked_update, marker_in_message, only
 from .prompts import prompt_hashes
 from .providers import BINDING_FIELDS, CREDENTIAL_VALUE, SCHEMA, redact
 from .quality import belongs, selector_file
-from .green_approval import require_approved_green
+from .green_approval import require_approved_green, require_owner_tests
 from . import progress
 
 
@@ -775,6 +776,11 @@ class Rules:
             if "plan" in self.data:
                 self.read_artifact(self.data["plan"])
             self.read_artifact(self.data["exported_diff"])
+            approval = self.data["approvals"]["final"]
+            if approval["binding"].get("final_review_skipped") is True:
+                require(approval.get("actor") == OWNER and approval["binding"].get("risk") == "low",
+                        "Missing owner approval for a low-risk task without model review")
+                require_owner_tests(self.data, self.candidate_hash())
             require(self.data["approvals"]["final"]["binding"]["diff_hash"] == self.candidate_hash(),
                     "Archived final approval differs from its candidate")
             return
@@ -860,6 +866,12 @@ class Rules:
                 entry = approval_points.changelog_entry(self.diff_text({"CHANGELOG.md"}))
                 require(entry or not choice.require_changelog, "Project policy requires a new CHANGELOG.md entry")
                 value["changelog_entry"] = entry
+            if owner_review_only(self.cfg, self.data):
+                require_owner_tests(self.data, self.candidate_hash())
+                value.update(diff_hash=self.candidate_hash(), tested=self.data.get("verified_candidate"),
+                             final_review_skipped=True, exported_diff=self.data["exported_diff"]["sha256"])
+                return value
+            require("final_review" in self.data, "Independent final review is missing")
             if self.security_review():
                 security = self.data["security_final_review"]
                 require(security["binding"] == {**self.binding(diff=True), "stage": "final-review"}
@@ -1129,15 +1141,21 @@ class Rules:
                     "Both re-review reports must approve the exact plan")
             require(not any(blocking_findings(r) for r in reviews.values()), "A plan review has a blocking finding")
         if kind == "final":
-            require(stage == "FINAL_APPROVAL_REQUIRED", "Final gates and independent review must finish first")
+            personal = owner_review_only(self.cfg, self.data)
+            require(stage == "FINAL_APPROVAL_REQUIRED", "Final gates must finish first" if personal else
+                    "Final gates and independent review must finish first")
             require(self.has_approval("plan" if self.planned() else "baseline"),
                     "The approval the candidate was written under no longer applies")
             require(self.data.get("verified_candidate") == self.candidate_hash(), "Verified diff is stale")
-            self.read_artifact(self.data["final_review"]["artifact"])
             require(self.read_artifact(self.data["exported_diff"]) == self.diff_text(), "Exported candidate diff is stale")
-            require(self.data["final_review"]["binding"] == self.binding(diff=True)
-                    and self.data["final_review"]["verdict"] == "APPROVED", "Final review is stale")
-            require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
+            if personal:
+                require(actor == OWNER, "Only the owner can approve without an independent final review")
+            else:
+                require("final_review" in self.data, "Independent final review is missing")
+                self.read_artifact(self.data["final_review"]["artifact"])
+                require(self.data["final_review"]["binding"] == self.binding(diff=True)
+                        and self.data["final_review"]["verdict"] == "APPROVED", "Final review is stale")
+                require(not blocking_findings(self.data["final_review"]), "Final review has a blocking finding")
             self.require_approved_test_lines()
             self.require_red_tests()
             require_approved_green(self)
