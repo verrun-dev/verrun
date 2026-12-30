@@ -195,3 +195,67 @@ class MavenMetadataTest(unittest.TestCase):
         for group, goal in (("example", "verify"), ("org.apache.maven.plugins", "help")):
             with self.subTest(group=group, goal=goal):
                 self.assertIsInstance(self.propose(template.format(group=group, goal=goal)), dict)
+
+    def test_literal_managed_failsafe_needs_activation_and_both_reports(self):
+        from verrun.verification_coverage import repository
+        coordinates = "<groupId>shop</groupId><artifactId>root</artifactId><version>1</version>"
+        plugin = "<artifactId>maven-failsafe-plugin</artifactId>"
+        managed = f"""<plugin>{plugin}<version>3.2.5</version>
+            <configuration><forkCount>0</forkCount><failIfNoTests>true</failIfNoTests></configuration>
+            <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals>
+            </execution></executions></plugin>"""
+        parent = f"""<project>{coordinates}<packaging>pom</packaging>
+            <modules><module>api</module><module>other</module></modules>
+            <build><pluginManagement><plugins>{managed}</plugins></pluginManagement></build></project>"""
+        child = f"""<project><parent>{coordinates}</parent><artifactId>api</artifactId>
+            <build><plugins><plugin>{plugin}</plugin></plugins></build></project>"""
+        files = {"pom.xml": parent, "api/pom.xml": child,
+                 "other/pom.xml": f"<project><parent>{coordinates}</parent><artifactId>other</artifactId></project>",
+                 "other/src/test/java/OtherTest.java": "", "api/src/test/java/ApiTest.java": "",
+                 "api/src/test/java/ApiIT.java": ""}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(content)
+            proposal = maven.recognise(root, sorted(files), files.__getitem__, "shop", sorted(files))
+            self.assertIsInstance(proposal, dict, proposal)
+            checks = tomllib.loads(proposal["text"])["quality"]["checks"]
+            coverage = repository(root, files, read=files.__getitem__)
+            self.assertEqual(set(coverage.required.values()), {
+                "api/target/surefire-reports/TEST-*.xml", "api/target/failsafe-reports/TEST-*.xml",
+                "other/target/surefire-reports/TEST-*.xml"})
+            self.assertIsNone(coverage.setup_problem(checks))
+            del checks[0]["reports"]["api-integration"]
+            self.assertIn("api/target/failsafe-reports", coverage.setup_problem(checks))
+            for parent_change, child_change in (
+                ("<profiles><profile/></profiles>", ""),
+                ("<parent>" + coordinates + "</parent>", ""),
+                ("<properties><skipITs>true</skipITs></properties>", ""),
+                ("", "<properties><maven.test.skip>true</maven.test.skip></properties>"),
+                ("", "<profiles><profile/></profiles>"),
+            ):
+                files["pom.xml"] = parent.replace("</project>", parent_change + "</project>")
+                files["api/pom.xml"] = child.replace("</project>", child_change + "</project>")
+                with self.subTest(parent_change=parent_change, child_change=child_change):
+                    self.assertRaisesRegex(ValueError, "manual report configuration", maven.maven_layout,
+                                           set(files), files.__getitem__)
+            files["api/pom.xml"] = child
+            for old, new in (("<goal>verify</goal>", ""), ("3.2.5", "${version}"),
+                             ("<execution>", "<execution><inherited>false</inherited>"),
+                             ("<configuration>", "<configuration><reportsDirectory>custom</reportsDirectory>"),
+                             ("<plugin>", "<plugin><inherited>false</inherited>"),
+                             ("<configuration>", "<configuration><skipITs>true</skipITs>"),
+                             ("<configuration>", "<configuration><skipTests>true</skipTests>"),
+                             ("<goal>verify", "<goal>verify</goal><goal>verify")):
+                with self.subTest(old=old, new=new):
+                    files["pom.xml"] = parent.replace(old, new)
+                    self.assertRaisesRegex(ValueError, "manual report configuration", maven.maven_layout,
+                                           set(files), files.__getitem__)
+            files["pom.xml"] = parent
+            for override in ("<version>3.5.0</version>", "<configuration><skipITs>true</skipITs></configuration>",
+                             "<executions/>", plugin):
+                with self.subTest(override=override):
+                    files["api/pom.xml"] = child.replace("</plugin>", override + "</plugin>")
+                    self.assertRaisesRegex(ValueError, "manual report configuration", maven.maven_layout,
+                                           set(files), files.__getitem__)

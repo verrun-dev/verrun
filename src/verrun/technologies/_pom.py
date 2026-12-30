@@ -19,6 +19,7 @@ class Project:
     coordinates: tuple[str, ...] = ()
     skip_property: str = "false"
     managed_failsafe: bool = False
+    literal_failsafe: bool = False
 
 
 FAILSAFE_PLUGIN = "maven-failsafe-plugin"
@@ -35,7 +36,41 @@ def plugins(root, path, artifact):
             and plugin.findtext("groupId", "org.apache.maven.plugins").strip() == "org.apache.maven.plugins"]
 
 
-def failsafe_settings(root, skip_property, inherited_management):
+def _plain_build(root):
+    """Restrict inheritance to direct local declarations, without profile or report overrides."""
+    properties = {"maven.compiler.release", "maven.compiler.target", "project.build.sourceEncoding", "java.version"}
+    overrides = ("profiles", "build/directory", "build/extensions", ".//configuration/reportsDirectory",
+                 ".//configuration/skipTests", ".//configuration/skip", ".//configuration/skipITs")
+    return (all(root.find(path) is None for path in overrides)
+            and all(prop.tag in properties for prop in root.findall("properties/*")))
+
+
+def _literal_failsafe(root, managed):
+    """One local parent, one literal execution. Do not approximate Maven's configuration merging."""
+    if (len(managed) != 1 or root.find("parent") is not None or root.findtext("packaging", "").strip() != "pom"
+            or not _plain_build(root) or any("$" in value for value in coordinates(root))
+            or plugins(root, "build/plugins/plugin", FAILSAFE_PLUGIN)):
+        return False
+    plugin = managed[0]
+    configuration = plugin.findall("configuration/*")
+    if (any(node.attrib for node in plugin.iter())
+            or any(node.tag not in {"groupId", "artifactId", "version", "configuration", "executions"}
+                   for node in plugin)
+            or len({node.tag for node in plugin}) != len(plugin)
+            or not re.fullmatch(r"3[.]\d+[.]\d+", plugin.findtext("version", "").strip())
+            or [node.tag for node in plugin.findall("executions/*")] != ["execution"]
+            or [node.tag for node in plugin.findall("executions/execution/*")] != ["goals"]):
+        return False
+    goals = plugin.findall("executions/execution/goals/*")
+    allowed = {("forkCount", "0"), ("forkCount", "1"), ("failIfNoTests", "true")}
+    return ([(goal.tag, (goal.text or "").strip()) for goal in goals]
+            == [("goal", "integration-test"), ("goal", "verify")]
+            and len({entry.tag for entry in configuration}) == len(configuration)
+            and not any(len(node) for node in goals + configuration)
+            and all((entry.tag, (entry.text or "").strip()) in allowed for entry in configuration))
+
+
+def failsafe_settings(root, skip_property, inherited_management, literal_failsafe):
     path = "build/plugins/plugin"
     management = "build/pluginManagement/plugins/plugin"
     active = plugins(root, path, FAILSAFE_PLUGIN)
@@ -48,7 +83,14 @@ def failsafe_settings(root, skip_property, inherited_management):
     if not active:
         return None, None
     if inherited_management:
-        raise ValueError(problem + " because the reactor parent declares Failsafe in pluginManagement")
+        if (literal_failsafe and len(active) == 1 and not managed and _plain_build(root)
+                and not any(node.attrib for node in active[0].iter())
+                and len({node.tag for node in active[0]}) == len(active[0])
+                and all(node.tag in {"groupId", "artifactId"} and not len(node) for node in active[0])):
+            return "bound", None
+        raise ValueError(problem + " because the reactor parent declares Failsafe in pluginManagement. "
+                         "Check inherited integration-test and verify goals and each module's Surefire and "
+                         "Failsafe report paths before configuring .verrun/verrun.toml")
     if len(active) > 1 or len(managed) > 1:
         raise ValueError(problem)
     plugin = active[0]
@@ -131,7 +173,9 @@ def project_metadata(text, reactor=None):
                 and coordinates(parent) == reactor.coordinates
                 and parent.findtext("relativePath", "../pom.xml").strip() in {"..", "../", "../pom.xml"})
     skip_property = root.findtext("properties/skipITs", reactor.skip_property if inherits else "false").strip()
-    failsafe, skip_its = failsafe_settings(root, skip_property, inherits and reactor.managed_failsafe)
+    managed = plugins(root, "build/pluginManagement/plugins/plugin", FAILSAFE_PLUGIN)
+    failsafe, skip_its = failsafe_settings(root, skip_property, inherits and reactor.managed_failsafe,
+                                           inherits and reactor.literal_failsafe)
     testcontainers = any(dependency.findtext("groupId", "").strip() == "org.testcontainers"
                          for dependency in root.findall("dependencies/dependency")
                          + root.findall("profiles/profile/dependencies/dependency"))
@@ -143,7 +187,7 @@ def project_metadata(text, reactor=None):
             break
     return Project(tuple(modules), version, property_name, failsafe, skip_its, testcontainers,
                    coordinates(root, parent), skip_property,
-                   bool(plugins(root, "build/pluginManagement/plugins/plugin", FAILSAFE_PLUGIN)))
+                   bool(managed), _literal_failsafe(root, managed))
 
 
 SUREFIRE = "target/surefire-reports/TEST-*.xml"
