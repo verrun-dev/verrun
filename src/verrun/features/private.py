@@ -1,4 +1,6 @@
 """Private, resumable feature storage and a create-only return to the owner's repository."""
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -100,6 +102,18 @@ def carry_choices(target, cfg, shared):
     active = load_config(target / ".verrun/verrun.toml")
     require(settings(active) == settings(cfg), "Unable to carry the selected providers and checks")
     return active
+
+
+@contextmanager
+def delivery_lock(target):
+    """Serialize observations and return across separate invocations, including the final project check."""
+    fd = os.open(target.with_suffix(".json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Blocked("This feature is already running. Check its status before resuming.") from exc
+        yield
 
 
 def save(root, target, start, pin, cfg):

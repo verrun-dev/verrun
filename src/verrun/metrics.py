@@ -486,11 +486,31 @@ def breakdown(found, unreadable):
             "deliveries": {"adopted": sum(task["adopted"] for task in found),
                            "verified": sum(task["verified"] for task in found),
                            "adopted_verified": sum(task["adopted"] and task["verified"] for task in found)},
-            "verified_attempts": sum(verified_attempts(task["attempts"], unreadable) for task in found)}
+            "verified_attempts": sum(verified_attempts(task["attempts"], unreadable) for task in found
+                                     if task["attempts"] is not None)}
+
+
+def _managed_task(item):
+    """Count the delivery and its planning once, even when its private order needed several invocations."""
+    parts = item["parts"]
+    size = item["scope_files"]
+    completed = item["stage"] == "COMPLETED"
+    return {"id": item["id"], "kind": STAGE_COUNTS.get(item["stage"], "other"),
+            "runs": item["runs"], "scope": "1-3" if size <= 3 else "4-6" if size <= 6 else "7+",
+            "stopped": bool(item["stage"] == "PAUSED" or item["resumes"] or any(p["stops"] for p in parts)),
+            "reasons": [reason for p in parts for reason in p["reasons"]],
+            "activity": last_activity({}, [], [{"at": item["updated"]}]),
+            "verified": completed and all(p.get("verified") is True and not p.get("exception") for p in parts),
+            "attempts": None, "seconds": item["active_seconds"],
+            "corrections": sum(p["corrections"] for p in parts),
+            "test_corrections": sum(p["test_corrections"] for p in parts),
+            "correction_reasons": item["correction_reasons"], "plan_record": plan_metrics.task_record({}, scope_band),
+            "interventions": item["interventions"], "recorded": bool(item["interventions"]),
+            "autonomous": completed and item["autonomous"], "by_hand": False, "adopted": False}
 
 
 def stats(local, last=None):
-    """Totals over all or the most recently active task folders, from the saved state.json files alone.
+    """Totals over all or the most recently active task folders, from saved states and feature receipts.
 
     Read-only: no model, network, Git or lock. A value nobody recorded is None, with the number of calls or
     tasks it is missing for. An unreadable state file is listed in unreadable and skipped.
@@ -503,6 +523,8 @@ def stats(local, last=None):
             found.append(saved_task(path))
         except (OSError, ValueError, RecursionError) as error:
             unreadable.append({"path": str(path), "error": str(error)})
+    from .features import receipts
+    found.extend(_managed_task(item) for item in receipts.records(Path(local), unreadable))
     counts = {"total": len(found), "completed": 0, "completed_without_stop": 0, "blocked": 0, "paused": 0,
               "cancelled": 0, "other": 0}
     if last is not None:

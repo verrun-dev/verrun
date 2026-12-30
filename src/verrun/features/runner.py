@@ -8,7 +8,7 @@ from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
-from . import acceptance, private
+from . import acceptance, journal, private, receipts
 
 
 def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
@@ -38,6 +38,9 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     kind = getattr(args, "kind", None) or "feature"
     require(kind in ("feature", "refactor") and (kind == "refactor" or not any(p.get("deletes") for p in plan["parts"])),
             "Use --kind refactor for a plan that deletes files")
+    from ..policy.verification_choice import choose
+    for part in plan["parts"]:
+        choose(cfg, kind, deletes=bool(part.get("deletes")))
     path = acceptance.selected(cfg, args)
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
     _confirm(ask, cfg, key, plan["parts"], path, files=files)
@@ -64,7 +67,7 @@ def _integration(target, pin):
     return Integration(target, safe_path(target, ".verrun/local"), cfg, pin)
 
 
-def _finish(root, target, key, record, command):
+def _finish(root, target, key, record, command, log):
     pin = record["pin"]
     batch = _integration(target, pin)
     before = batch.preview()
@@ -74,7 +77,10 @@ def _finish(root, target, key, record, command):
     if status:
         return status
     require(batch.preview() == before, "The verified delivery changed before it could be returned")
+    item = log.update("RETURNING", before["applied"]) if log else None
     private.publish(root, target, record, key, before["base"])
+    if log:
+        log.delivered(item)
     return 0
 
 
@@ -97,33 +103,56 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         record = private.restore(root, target, cfg)
         private.check_source(root, record)
         batch = _integration(target, record["pin"])
+        require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
+                                check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         batch.preview()
         _confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
     else:
         require(isinstance(document, dict), "Expected a feature plan")
-        key = "feature-" + uuid4().hex[:12]
+        key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]
         target, record = _prepare(root, cfg, args, document, specs, ask, key)
 
+    with private.delivery_lock(target):
+        require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
+                                check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
+        return _deliver(root, cfg, args, target, record, key, resume, command)
+
+
+def _deliver(root, cfg, args, target, record, key, resume, command):
     # Never echo a description, credentials, approval switches or the private order's full pin in task history.
     again = f"{cli()} feature --resume {key}"
     flags = [flag for flag, granted in zip(("--subscription-only", "--authorize-claude"),
                                           automatic_run.permissions(cfg, args)) if granted]
     progress.say(f"[VERRUN] Private clone ready · resume from this checkout with {again}")
+    log = None
+    try:
+        require(commit.git(root, "--no-literal-pathspecs", "check-ignore", "-q", ".verrun/local/features/",
+                           check=False, local_only=True).returncode == 0, "The project must ignore .verrun/local/")
+        log = journal.Journal(root, key, record, _integration(target, record["pin"]), args, resume)
+    except receipts.ERRORS:
+        progress.say("[VERRUN] Local feature report unavailable. The private order is unchanged.")
     returned = False
     try:
         private.check_source(root, record)
-        code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, typed=again)
+        with journal.observing(log):
+            code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, typed=again)
         if code:
             return code
-        code = _finish(root, target, key, record, command)
+        code = _finish(root, target, key, record, command, log)
         if code:
             return code
         returned = True
         progress.say(f"[VERRUN] Verified branch verrun/{key} · your checkout is unchanged")
         progress.say(f"  git diff HEAD...verrun/{key}")
+        if log:
+            progress.say(f"  {cli()} report {key}")
         return 0
     finally:
         if not returned:
+            if log:
+                log.update("PAUSED", log.applied)
+                progress.say(f"[VERRUN] {key} · {len(log.applied)}/{len(log.batch.parts)} parts integrated · "
+                             f"{cli()} status {key}")
             # A relative launcher in the clone would run the feature's modified copy of Verrun.
             launcher = shlex.quote(str(Path.cwd() / "verrun")) if cli() == LOCAL else cli()
             progress.say(f"Private work saved. Inspect the clone: (cd {shlex.quote(str(target))} && {launcher} status)")

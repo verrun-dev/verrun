@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Track a managed feature or refactoring as one local task. Keep a combined receipt, per-part documents and all planning and delivery calls across resumes.
+
 - Catch incompatible proof requirements before planning and apply the team minimum to every managed part, including small milestones.
 
 - Avoid a repeat model call when the refiner also lists a proposed new file as an existing input. Automatic runs still validate the full write scope.

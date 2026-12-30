@@ -126,6 +126,10 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(len(files), 1)
         result = json.loads(files[0].read_text())
         self.assertEqual(result["stage"], "compose")
+        request = self.runner.run.call_args.args[2]
+        self.assertEqual(request.feature_id, result["feature_id"])
+        self.assertEqual([c["stage"] for c in request.composition_runs], ["compose"])
+        self.assertNotIn("command", request.composition_runs[0])
         self.assertNotIn("unfinished", result)
         self.assertFalse((files[0].parent / "snapshot").exists())
 

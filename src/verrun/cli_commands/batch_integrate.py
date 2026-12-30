@@ -106,6 +106,9 @@ class Integration:
                 base = self.advance(state, base, part)
                 fresh, head, stages = self.inspect()
                 require((fresh, head) == (state, base), "Feature progress changed after integration")
+                if self.plan["version"] == 2:
+                    from ..features.journal import checkpoint
+                    checkpoint(self.root, state["applied"])
             if self.plan["version"] == 1:
                 progress.say("All parts are on the private branch. The full build and owner check still need to run.")
                 progress.say(f"  {cli()} check --integrated {self.pin}")

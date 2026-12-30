@@ -5,17 +5,9 @@ from textwrap import wrap
 from . import changed_tests, commit, criteria
 from .kernel.errors import VerrunError
 from .log_safety import printable, redact_saved
+from .markdown_text import literal
 from .policy import receipt
 from .policy.candidate import candidate_digest, deleted_files
-
-
-def literal(value):
-    """Keep a value on one line and inert even when the repository uses Markdown in filenames."""
-    text = printable(redact_saved(value))
-    fence = "`"
-    while fence in text:
-        fence += "`"
-    return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
 
 
 def excerpt(data, read_artifact):

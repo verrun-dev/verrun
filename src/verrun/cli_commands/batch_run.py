@@ -58,7 +58,11 @@ class BatchRunner:
             if not self.available(True):
                 progress.say("[VERRUN] Integration requires an available OS sandbox.")
                 return self.stopped
-            progress.say(f"[VERRUN] Batch · {key}")
+            if batch.plan["version"] == 2:
+                number = batch.parts.index(part) + 1
+                progress.say(f"[VERRUN] Part {number}/{len(batch.parts)} · {key}")
+            else:
+                progress.say(f"[VERRUN] Batch · {key}")
             return self._isolated_part(root, cfg, key, typed, flags, part)
 
         return batch.run(dispatch)

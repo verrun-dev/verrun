@@ -1,0 +1,151 @@
+"""Checkout-local feature history. These snapshots are for people, never input to a gate or a Git operation."""
+import json
+import re
+
+from ..cli import cli
+from ..core import Blocked, atomic_write, require, safe_path, write_json
+from ..kernel import json_sha
+from ..log_safety import diagnostic_line, read_regular
+from ..markdown_text import literal
+
+KEY = re.compile(r"feature-[0-9a-f]{12}")
+REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+ERRORS = (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError)
+STAGES = ("RUNNING", "PAUSED", "RETURNING", "COMPLETED")
+
+
+def folder(local, key):
+    require(KEY.fullmatch(key), "Invalid feature ID")
+    return safe_path(local, f"features/{key}")
+
+
+def save(local, item):
+    home = folder(local, item["id"])
+    write_json(safe_path(home, "receipt.json"), {"receipt": item, "digest": json_sha(item)})
+    if item["stage"] == "COMPLETED":
+        atomic_write(safe_path(home, "REPORT.md"), markdown(item).encode())
+
+
+def _measurements(item):
+    """Bound values used in terminal output and statistics even for locally edited JSON."""
+    def count(value):
+        return type(value) is int and value >= 0
+
+    def label(text):
+        return isinstance(text, str) and bool(re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", text))
+
+    def counts(mapping):
+        return isinstance(mapping, dict) and all(label(k) and count(n) for k, n in mapping.items())
+
+    runs = item["runs"]
+    parts = item["parts"]
+    if not (isinstance(runs, list) and all(isinstance(call, dict) and counts(call["usage"])
+            and all(label(call[field]) for field in ("provider", "role", "stage")) for call in runs)
+            and all(count(item[k]) for k in ("resumes", "integrated", "scope_files", "composition_calls"))
+            and item["integrated"] <= len(parts) and item["composition_calls"] <= len(runs)
+            and counts(item["interventions"]) and counts(item["correction_reasons"])
+            and (item["active_seconds"] is None or type(item["active_seconds"]) in (int, float))
+            and isinstance(item["updated"], str) and isinstance(item["autonomous"], bool)):
+        return False
+    for index, part in enumerate(parts):
+        if not (re.fullmatch(r"F[0-9]{3,}", part["id"]) and label(part["stage"])
+                and all(count(part[k]) for k in ("calls", "stops", "corrections", "test_corrections"))
+                and all(label(reason) for reason in part["reasons"])
+                and part["title"] == diagnostic_line(part["title"])
+                and all(isinstance(k, str) for k in part["requirements"] + part["dependencies"])):
+            return False
+        if index < item["integrated"]:
+            if not (REVISION.fullmatch(part["commit"]) and label(part["review"]) and label(part["verification"])
+                    and (part["tests"] is None or count(part["tests"])) and type(part["exception"]) is bool
+                    and all(k in ("Specification", "Plan", "Summary", "Review") for k in part.get("documents", {}))):
+                return False
+        elif part["commit"] is not None:
+            return False
+    return len(runs) == item["composition_calls"] + sum(p["calls"] for p in parts)
+
+
+def read(local, key):
+    file = safe_path(folder(local, key), "receipt.json")
+    require(file.stat().st_size <= 16_000_000, "Oversized feature receipt")
+    envelope = json.loads(read_regular(file))
+    item = envelope["receipt"]
+    require(envelope["digest"] == json_sha(item) and item["id"] == key and item["schema"] == 1
+            and item["stage"] in STAGES and item["kind"] in ("feature", "refactor")
+            and REVISION.fullmatch(item["start"]) and REVISION.fullmatch(item["pin"])
+            and isinstance(item["parts"], list) and item["parts"]
+            and (item["scaffold"] is None or REVISION.fullmatch(item["scaffold"]))
+            and _measurements(item) and item["title"] == diagnostic_line(item["title"]), "Invalid feature receipt")
+    if item["stage"] in ("RETURNING", "COMPLETED"):
+        require(REVISION.fullmatch(item["tip"]) and item["integrated"] == len(item["parts"])
+                and item["parts"][-1]["commit"] == item["tip"], "Incomplete feature receipt")
+    return item
+
+
+def records(local, unreadable=None):
+    base = local / "features"
+    if not base.is_dir() or base.is_symlink():
+        return
+    for home in sorted(base.iterdir()):
+        if not KEY.fullmatch(home.name):
+            continue
+        try:
+            yield read(local, home.name)
+        except ERRORS:
+            if unreadable is not None:
+                unreadable.append({"path": str(home), "error": "Unreadable feature receipt"})
+
+
+def entry(item):
+    key, stage = item["id"], item["stage"]
+    progress = f"{item['integrated']}/{len(item['parts'])} parts"
+    status = {"RUNNING": "In progress", "PAUSED": "Stopped", "RETURNING": "Return pending",
+              "COMPLETED": f"Delivered on verrun/{key}"}[stage]
+    return {"id": key, "title": item["title"], "kind": item["kind"], "priority": None, "stage": stage,
+            "status": f"{status} · {progress}", "now": progress, "calls": len(item["runs"])}
+
+
+def summary(item):
+    view = entry(item)
+    key = item["id"]
+    lines = [f"{key} · {item['title']}", view["status"],
+             f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
+             + f" · {item['resumes']} resumes"]
+    if item["stage"] == "COMPLETED":
+        lines.append(f"Integrated checks passed on {item['tip'][:12]} · " +
+                     ("acceptance passed" if item["acceptance"] else "no separate acceptance check"))
+        if any(p.get("exception") for p in item["parts"]):
+            lines.append("Owner exception recorded. The affected review remains UNVERIFIED.")
+    else:
+        if item["stage"] == "RETURNING":
+            lines.append("Check the result branch before trying to resume. Delivery is not recorded.")
+        lines.append(f"Continue from this checkout: {cli()} feature --resume {key}")
+    return lines
+
+
+def markdown(item):
+    key = item["id"]
+    lines = [f"# {key}", "", *("    " + line for line in summary(item)), "",
+             f"Source `{item['start']}`", "", f"Order `{item['pin']}`", ""]
+    if item.get("scaffold"):
+        lines += [f"Module preparation `{item['scaffold']}`", ""]
+    if item["stage"] == "COMPLETED":
+        lines += [f"Delivered tip `{item['tip']}`", "", "This is a historical record. Compare the recorded commits.", "",
+                  f"    git diff {item['start']}..{item['tip']}", ""]
+    if item.get("request"):
+        lines += ["[Original request](REQUEST.txt)", ""]
+    lines += ["## Parts", "", "Test counts belong to individual builds. A test may run in several builds.", ""]
+    for part in item["parts"]:
+        name = part["id"]
+        lines += [f"### {name} · {literal(part['title'])}", "",
+                  f"Requirements {literal(', '.join(part['requirements']))} · "
+                  f"depends on {literal(', '.join(part['dependencies']) or 'none')}", "",
+                  f"{literal(part.get('commit') or part['stage'])} · {part['calls']} calls · "
+                  f"{part['corrections']} corrections · {part['stops']} recorded stops", ""]
+        if part.get("commit"):
+            lines += [f"{part['verification']} · {part['tests'] if part['tests'] is not None else 'unknown'} tests · "
+                      f"review {literal(part['review'])}", ""]
+            if part["exception"]:
+                lines += ["Owner accepted an external evidence gap. Review remains UNVERIFIED.", ""]
+        if part.get("documents"):
+            lines += [" · ".join(f"[{doc}]({name}/{doc}.txt)" for doc in part["documents"]), ""]
+    return "\n".join(lines) + "\n"

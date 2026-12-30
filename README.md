@@ -21,7 +21,7 @@ Run `init` once in a trusted repository. **On main after beta 2**, confirm the c
 
 ## See it in action
 
-**One Markdown file → two tasks → three commits on one local branch.** In this 0.8 preview, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
+**One request → two parts → three commits on one local branch.** In this 0.8 preview, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
 
 ### 1. Let Verrun read the project
 
@@ -163,6 +163,21 @@ Verrun asks before planning and again before running the proposed parts. In this
 We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
 
 **Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
+
+### Follow one request from start to delivery
+
+**On main** a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
+The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
+
+```sh
+verrun list
+verrun status feature-66a131f889e6
+verrun report feature-66a131f889e6
+```
+
+For the saved six-module pilot, the [delivery receipt](docs/guide.md#one-receipt-for-the-whole-request)
+reconstructs **one delivery with 19 calls**. That includes one planning call and 18 calls across six parts.
+New runs save the receipt automatically. Earlier runs are not imported.
 
 ## Quick start
 

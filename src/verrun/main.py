@@ -1431,6 +1431,8 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     def find(name):
         return cfg["tasks"].get(name) or next((t for t in cfg["tasks"].values() if t["id"] == name), None)
 
+    if command in {"report", "show", "status"} and (args.task or "").startswith("feature-"):
+        return cli_inspect.feature_view(local, args)
     if command == "status":
         selected = find(args.task) if args.task else None
         if args.task and not selected:

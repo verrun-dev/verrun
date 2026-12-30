@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from uuid import uuid4
 
 from .. import commit, intake, model_call, openapi, progress
 from ..cli import cli
@@ -63,7 +64,7 @@ def _envelope(schema):
     return envelope
 
 
-def _call(root, cfg, local, provider, role, model, base, number, prompt, schema):
+def _call(root, cfg, local, provider, role, model, base, number, prompt, schema, args):
     model_call.require_quota(local, model)
     provider.ready(model, root)
     text = "".join(c for c in prompt if c.isprintable() or c in "\n\t\u00a0\u202f")
@@ -86,11 +87,16 @@ def _call(root, cfg, local, provider, role, model, base, number, prompt, schema)
               "requested_model": model["model"], "effort": effort_of(model), "started_at": now(),
               "artifact_directory": run_dir.relative_to(root).as_posix(), "prompt_bytes": len(prompt.encode()),
               "engine": engine_identity(), "baseline_commit": base["commit"], "source_fingerprint": base["fingerprint"]}
-    with model_call.recorded_call(run_dir, record, work, model, time.monotonic(), lambda f: f.relative_to(root).as_posix()):
-        _, payload, _ = model_call.answer(provider, role, model, prompt, work, contract, run_dir, record, signature)
-        require(set(payload) == {"composition", "report"} and isinstance(payload["composition"], dict),
-                "Expected a read-only feature proposal")
-        return payload["composition"]
+    record["feature_id"] = args.feature_id
+    try:
+        with model_call.recorded_call(run_dir, record, work, model, time.monotonic(), lambda f: f.relative_to(root).as_posix()):
+            _, payload, _ = model_call.answer(provider, role, model, prompt, work, contract, run_dir, record, signature)
+            require(set(payload) == {"composition", "report"} and isinstance(payload["composition"], dict),
+                    "Expected a read-only feature proposal")
+            return payload["composition"]
+    finally:
+        from .journal import call
+        args.composition_runs.append(call(record))
 
 
 def _size(root, cfg, parts):
@@ -162,6 +168,8 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
               f"workspace? Up to {MAX_CALLS} calls including corrections. No build or implementation yet. "
               "[y/N] (Enter = No) ")
     require(automatic_run.affirmative(ask(prompt)), "Declined. No model call was started")
+    args.feature_id = "feature-" + uuid4().hex[:12]
+    args.composition_runs = []
     calls = 0
 
     def unchanged():
@@ -180,7 +188,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         if milestones:
             prompt_text = (f"Keep all {milestones} numbered milestones separate, even in a small request. "
                            "Include their dependencies in depends_on.\n" + prompt_text)
-        return _call(root, cfg, local, provider, role, model, base, calls, prompt_text, schema)
+        return _call(root, cfg, local, provider, role, model, base, calls, prompt_text, schema, args)
 
     from . import composer
     limit = approval_points.limit(cfg, OWNER_FILES)

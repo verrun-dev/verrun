@@ -149,7 +149,8 @@ class RunnerTest(Fixture):
                     launch(["feature", "--resume", self.key, *conflict], self.root)
             with self.assertRaises(Blocked):
                 launch(["feature", "--resume", "../other"], self.root)
-        self.assertFalse((self.root / ".verrun/local").exists())
+        self.assertFalse((self.root / ".verrun/local/tasks").exists())
+        self.assertTrue((self.root / ".verrun/local/features" / self.key / "receipt.json").is_file())
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
 
     def test_denial_or_malformed_plan_creates_no_work_or_clone(self):
@@ -217,7 +218,8 @@ class RunnerTest(Fixture):
         self.assertEqual(len(self.commands), 1)
         argv, target, _ = self.commands[0]
         self.assertEqual(runner._integration(target, argv[3]).preview()["remaining"], [p["id"] for p in parts])
-        self.assertFalse((self.root / ".verrun/local").exists())
+        self.assertFalse((self.root / ".verrun/local/tasks").exists())
+        self.assertTrue((self.root / ".verrun/local/features" / self.key / "receipt.json").is_file())
 
     def test_control_characters_in_a_supplied_spec_do_not_reach_the_order(self):
         self.specs["F017"]["report"] += "\x03"
@@ -268,3 +270,132 @@ class RunnerTest(Fixture):
         self.assertEqual(builds, [tips["F001"]] * 2)
         self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), tips["F001"])
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
+
+
+class FeatureReceiptTest(Fixture):
+    def setUp(self):
+        super().setUp()
+        from verrun import check, delivery, main as app
+        from verrun.cli_commands import batch_order, batch_run
+
+        self.app = app
+        self.tips = {}
+        self.store = self.root / ".verrun/local/features" / self.key
+        self.args = SimpleNamespace(kind="refactor", description="# Separate public APIs\nKeep behavior.",
+                                    composition_runs=[{"stage": "compose", "usage": {"input_tokens": 7},
+                                                       "role": "refiner", "provider": "local"}])
+        self.doc = {"version": 1, "requirements": ["R1", "R2"], "parts": [
+            {"id": key, "title": "Create " + key, "requirements": [req], "dependencies": deps,
+             "requires_source": [], "implementation_files": [f"src/new{i}.py"],
+             "test_files": [f"tests/test_new{i}.py"]}
+            for i, (key, req, deps) in enumerate([("F001", "R1", []), ("F002", "R2", ["F001"])])]}
+        self.enterContext(patch.object(runner, "uuid4", return_value=SimpleNamespace(hex=self.key[8:])))
+        self.enterContext(patch.object(app, "unattended_execution_available", return_value=True))
+        self.enterContext(patch.object(batch_run.BatchRunner, "_isolated_part", side_effect=self.complete))
+        self.enterContext(patch.object(batch_order, "prove",
+                                      side_effect=lambda r, l, cfg, part, base: self.tips[part["id"]]))
+        self.enterContext(patch.object(delivery, "verified_delivery", side_effect=lambda flow: self.tips[flow.task["id"]]))
+        self.build = self.enterContext(patch.object(check, "run", return_value={
+            "passed": True, "verification_coverage": {"status": "VERIFIED"}}))
+
+    def complete(self, root, cfg, key, typed, flags, part):
+        from verrun.core import State
+        from verrun.features import receipts
+
+        if key == "F002" and not self.store.is_symlink():
+            progress = receipts.read(self.root / ".verrun/local", self.key)
+            self.assertEqual((progress["integrated"], progress["stage"]), (1, "RUNNING"))
+        self.assertNotIn(key, self.tips)
+        branch = git(root, "branch", "--show-current")
+        base = git(root, "rev-parse", "HEAD")
+        git(root, "switch", "-qc", "verrun/" + key)
+        edits = {name: "answer = 42\n" for name in part["implementation_files"] + part["test_files"]}
+        for name, value in edits.items():
+            (root / name).write_text(value)
+        self.tips[key] = commit(root)
+        git(root, "switch", "-q", branch)
+        state = State(root / ".verrun/local" / key, cfg["tasks"][key])
+        state.data.update(stage="COMPLETED", edits=edits, baseline={"commit": base, "manifest": {}},
+                          runs=[{"stage": step, "provider": "local", "role": "developer", "prompt": "private prompt",
+                                 "usage": {"input_tokens": 5}} for step in ("plan", "implement", "review")])
+        state.save()
+        (state.directory / "SUMMARY.md").write_text("Proof for " + key + "\nAuthorization: Bearer abcdef1234567890\n")
+        return 0
+
+    def launch(self, resume=False):
+        if resume:
+            self.args = SimpleNamespace(resume=self.key)
+        with redirect_stdout(StringIO()):
+            return runner.run(self.root, self.cfg, self.args, "request", None if resume else self.doc,
+                              command=self.app.main, ask=lambda _: "yes")
+
+    def output(self, *args):
+        with redirect_stdout(StringIO()) as stream:
+            self.assertEqual(self.app.main(list(args), self.root), 0)
+        return stream.getvalue()
+
+    def data(self, *args):
+        return json.loads(self.output(*args, "--json"))
+
+    def test_one_local_delivery_with_both_documents_and_all_calls_after_resume(self):
+        self.build.return_value["passed"] = False
+        self.assertEqual(self.launch(), 1)
+        self.assertEqual(self.data("status", self.key)["tasks"][0]["stage"], "PAUSED")
+        self.assertIn("feature --resume " + self.key, self.output("status"))
+        self.assertFalse((self.store / "REPORT.md").exists())
+        self.build.return_value["passed"] = True
+        self.assertEqual(self.launch(resume=True), 0)
+        with self.assertRaisesRegex(Blocked, "already exists"):
+            self.launch(resume=True)
+        shutil.rmtree(private.location(self.root, self.key))
+        task, = self.data("list")["tasks"]
+        self.assertEqual((task["stage"], task["kind"], task["calls"]), ("COMPLETED", "refactor", 7))
+        self.assertEqual(self.data("status")["tasks"], [task])
+        self.assertIn(self.key, self.output("list"))
+        self.assertIn("2/2 parts", self.output("status", self.key))
+        report = self.data("report", self.key)
+        self.assertEqual((report["integrated"], report["resumes"], report["composition_calls"]), (2, 1, 1))
+        self.assertEqual(report["tip"], git(self.root, "rev-parse", "verrun/" + self.key))
+        self.assertEqual([p["commit"] for p in report["parts"]], list(self.tips.values()))
+        self.assertEqual(report["parts"][1]["dependencies"], ["F001"])
+        self.assertNotIn("private prompt", json.dumps(report))
+        self.assertIn("Keep behavior.", (self.store / "REQUEST.txt").read_text())
+        for key in self.tips:
+            summary = (self.store / key / "Summary.txt").read_text()
+            self.assertIn("Proof for " + key, summary)
+            self.assertNotIn("abcdef1234567890", summary)
+            self.assertIn(key, self.output("show", self.key))
+            self.assertIn(key + "/Specification.txt", (self.store / "REPORT.md").read_text())
+        stats = self.data("report", "--stats", "--last", "1")
+        self.assertEqual((stats["tasks"]["total"], stats["tasks"]["completed"], stats["calls"]["total"]), (1, 1, 7))
+        self.assertEqual(stats["tokens"]["total"]["input"], 37)
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+
+    def test_branch_collision_does_not_emit_success_and_corrupt_receipt_is_not_trusted(self):
+        git(self.root, "branch", "verrun/" + self.key)
+        with self.assertRaises(Blocked):
+            self.launch()
+        self.assertEqual(self.tips, {})
+        self.assertFalse((self.store / "REPORT.md").exists())
+        self.store.mkdir(parents=True, exist_ok=True)
+        (self.store / "receipt.json").write_text('{"receipt":{"stage":"COMPLETED"},"digest":"fake"}')
+        self.assertEqual(self.data("list")["tasks"], [])
+        self.assertEqual(len(self.data("report", "--stats")["unreadable"]), 1)
+        with self.assertRaises(Blocked):
+            self.output("report", self.key)
+
+    def test_no_completed_report_on_failed_return_even_after_integrated_green(self):
+        with patch.object(private, "publish", side_effect=Blocked("branch changed")), self.assertRaises(Blocked):
+            self.launch()
+        self.assertEqual(len(self.tips), 2)
+        self.assertEqual(self.data("report", self.key)["stage"], "PAUSED")
+        self.assertFalse((self.store / "REPORT.md").exists())
+
+    def test_unsafe_receipt_path_never_follows_a_link_or_retries_a_delivered_order(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        self.store.parent.mkdir(parents=True)
+        self.store.symlink_to(outside)
+        self.assertEqual(self.launch(), 0)
+        self.assertFalse(list(outside.iterdir()))
+        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), self.tips["F002"])

@@ -239,6 +239,26 @@ refactorings. If several unfinished plans exist, choose one with `verrun feature
 The saved plan keeps its original acceptance program. Verrun checks the source and settings again
 and asks before continuing.
 
+### One receipt for the whole request
+
+For a managed plan started with `verrun feature` or `verrun refactor`, use the printed
+`feature-…` ID in the original checkout. The private parts never become a second queue there.
+`verrun list` shows one row. `verrun status ID` shows the integrated part count at the last checkpoint.
+`verrun report ID` shows the dependencies, requirements, corrections, test counts and reviews per part.
+Use `verrun report ID --json` for the measurements. Counts from successive builds may cover the same tests.
+
+The combined checks must pass and the local branch must be created before the receipt says delivered.
+An owner exception remains visible as an unverified review. After interruption, use
+`verrun feature --resume`. A saved checkpoint can outlive the process that wrote it.
+The original pinned order and source checks still govern resumption.
+
+Verrun saves a local snapshot under `.verrun/local/features/ID/`. On delivery it also writes
+`REPORT.md` with links to available copies of the brief, specifications, summaries, plans and reviews.
+These are private project documents. Review before sharing. The report records history and cannot
+authorize a change. It remains readable without the private clone. The clone retains the full raw evidence.
+`verrun report --stats` counts each managed order once, including its recorded planning calls and
+all part calls across resumes. Ordinary single tasks still have their own IDs and reports.
+
 ### Describe a task before it is registered
 
 `verrun new feature "Confirm an order with the agreed price" --describe` asks four to seven short questions, depending on the kind of task. After `verrun suggest`, type `d1` to describe suggestion 1 in the same way. Both give the same kind of description:

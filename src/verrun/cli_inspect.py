@@ -124,10 +124,36 @@ def debug_report(directory, task, args):
     return 0
 
 
+def feature_view(local, args):
+    """Present a whole managed request as one task without opening the private clone."""
+    from .features import receipts
+
+    try:
+        item = receipts.read(local, args.task)
+    except receipts.ERRORS as error:
+        raise Blocked(f"No readable local receipt for {args.task}. Check the original checkout.") from error
+    if getattr(args, "debug", False) or getattr(args, "compare_commit", None) or getattr(args, "plan", False):
+        raise Blocked(f"Use report {args.task} to see the individual commits and plans.")
+    if args.command == "status":
+        if args.json:
+            emit({"tasks": [receipts.entry(item)]})
+        else:
+            print(ui.panel("\n".join(receipts.summary(item)), "Task status", rules_only=True))
+    elif getattr(args, "json", False):
+        emit(item)
+    else:
+        print(receipts.markdown(item))
+        if item["stage"] == "COMPLETED":
+            print(f"Local documents in .verrun/local/features/{args.task}/")
+    return 0
+
+
 def list_tasks(root, cfg, local, args):
     from . import views
 
-    entries = views.task_list(root, cfg, local)
+    from .features import receipts
+    entries = list(views.task_list(root, cfg, local))
+    entries.extend(receipts.entry(item) for item in receipts.records(local))
     emit({"tasks": entries}) if args.json else print(ui.panel(views.list_text(entries), "Tasks"))
     return 0
 
@@ -165,6 +191,12 @@ def status(root, cfg, local, args, selected, *, flow_for, emit_json):
                       else ui.panel(views.status_text(info, detail, colour=ui.enabled()), "Task status", rules_only=True))
         if not args.json and not args.task:
             kinds.append(views.openness(flow, info))
+    if not args.task:
+        from .features import receipts
+        for item in receipts.records(local):
+            blocks.append(receipts.entry(item) if args.json else
+                          ui.panel("\n".join(receipts.summary(item)), "Task status", rules_only=True))
+            kinds.append({"COMPLETED": "finished", "PAUSED": "waiting"}.get(item["stage"], "open"))
     if args.json:
         emit_json({"tasks": blocks})
         return 0
