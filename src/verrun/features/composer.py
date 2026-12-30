@@ -18,6 +18,7 @@ from ..core import Blocked, require
 from ..discovery import discovery
 from ..log_safety import redact_history
 from ..prompts import fill
+from ..technologies._feature_requests import SYSTEMS
 from ..workflow_context import PromptContext
 
 REPAIRS = 2
@@ -26,8 +27,6 @@ SPEC_BYTES = 28_000      # a part is registered with this text, a file list and 
 EVIDENCE_CHARS = 24_000
 REFUSAL_CHARS = 1_500
 ANSWER_CHARS = 60_000
-SYSTEMS = {"maven": "pom.xml"}  # what a scaffold can add a module to, and the build file it needs at the root
-MODULE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 
 
 def _object(**properties):
@@ -93,7 +92,7 @@ def _scaffold(value, tree):
     if value is None:
         return None
     system, module = value["system"], value["module"]
-    require(MODULE.fullmatch(module) and len(module) <= 60, "scaffold.module must be one plain folder name")
+    require(feature_plan.valid_scaffold(value), "scaffold.module must be one plain folder name")
     require(SYSTEMS[system] in tree, f"scaffold.system {system} needs {SYSTEMS[system]} in the repository root")
     require(not any(name.casefold() == module or name.casefold().startswith(module + "/") for name in tree),
             "scaffold.module exists already: use its files and set scaffold to null")

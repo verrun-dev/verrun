@@ -304,7 +304,7 @@ def register(root, target, shared, plan, start, branch, kind, path, locked, *, m
 def text(result):
     lines = [f"Feature plan · {len(result['parts'])} parts from {result['start'][:12]} · no model call"]
     if "scaffold_files" in result:
-        lines.append("  First create and commit the Maven module: " + ", ".join(result["scaffold_files"]))
+        lines.append("  First create and commit the new module: " + ", ".join(result["scaffold_files"]))
     for part in result["parts"]:
         label = part["id"]
         registered = result.get("registered", {}).get(label)
