@@ -2,10 +2,10 @@
 
     compose(root, cfg, request, *, ask) -> Composition
 
-The model proposes the parts. This module derives what can be derived (IDs, order, carried files, source
-dependencies), checks the result against the same rules as an owner's own plan, and gives a refusal back to
-the model at most REPAIRS times. It writes no file, registers no task and starts no provider: `ask` does the
-call, and the caller owns its budget, its consent and what happens to the plan.
+The model proposes the parts. IDs, order, carried files and source dependencies are derived in `dependencies`.
+This module checks the result against the same rules as an owner's own plan, and gives a refusal back to the
+model at most REPAIRS times. It writes no file, registers no task and starts no provider: `ask` does the call,
+and the caller owns its budget, its consent and what happens to the plan.
 """
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -20,6 +20,7 @@ from ..log_safety import redact_history
 from ..prompts import fill
 from ..technologies._feature_requests import SYSTEMS
 from ..workflow_context import PromptContext
+from . import dependencies
 
 REPAIRS = 2
 MAX_PARTS = 12
@@ -121,26 +122,21 @@ def _document(answer, tree):
     """The plan of an answer. The model gives intent and files, and the bookkeeping is derived here."""
     require(answer["parts"] and len(answer["parts"]) <= MAX_PARTS, f"parts must hold 1 to {MAX_PARTS} parts")
     names = [item["id"] for item in answer["requirements"]]
-    parts, last, written = [], {}, {}
-    for number, raw in enumerate(answer["parts"], 1):
-        where, key = f"parts[{number - 1}]", f"F{number:03}"
-        require(all(1 <= other < number for other in raw["depends_on"]),
-                f"{where}.depends_on must name earlier parts by number, the first part is 1")
+    writes = []
+    for index, raw in enumerate(answer["parts"]):
         files = [path for path in raw["implementation_files"] if path != intake.CHANGELOG]
-        require(files, f"{where}.implementation_files must name at least one file")
-        own = files + raw["test_files"]
-        needs = sorted({f"F{other:03}" for other in raw["depends_on"]} | {last[path] for path in own if path in last})
-        part = {"id": key, "title": intake.clean_title(raw["title"]), "requirements": raw["requirements"],
-                "dependencies": needs,
-                # A part whose files were all written again since is needed through its later writer.
-                "requires_source": [other for other in needs if all(last[path] == other for path in written[other])],
-                "implementation_files": files, "test_files": raw["test_files"],
-                "carries": [path for path in own if path in tree or path in last]}
+        require(files, f"parts[{index}].implementation_files must name at least one file")
+        writes.append(files)
+    derived = dependencies.derive([(raw["depends_on"], files + raw["test_files"])
+                                   for raw, files in zip(answer["parts"], writes, strict=True)], tree)
+    parts = []
+    for raw, files, links in zip(answer["parts"], writes, derived, strict=True):
+        part = {"id": links.id, "title": intake.clean_title(raw["title"]), "requirements": raw["requirements"],
+                "dependencies": links.dependencies, "requires_source": links.requires_source,
+                "implementation_files": files, "test_files": raw["test_files"], "carries": links.carries}
         if raw["deletes"]:
             part["deletes"] = raw["deletes"]
         parts.append(part)
-        written[key] = own
-        last.update(dict.fromkeys(own, key))
     return {"version": feature_plan.VERSION, "requirements": names, "parts": parts}
 
 
