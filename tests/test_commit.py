@@ -797,7 +797,6 @@ class ReviewFindingsTest(Committing):
         self.git("config", "commit.gpgsign", "yes")
         self.git("config", "gpg.format", "openpgp")
         self.git("config", "gpg.openpgp.program", "/nonexistent/gpg")
-        self.git("checkout", "--quiet", "--detach")
         before = self.branches(), self.everything(), self.state()
         with patch("verrun.commit.git", wraps=commit.git) as run:
             error = self.fail_to_commit()
