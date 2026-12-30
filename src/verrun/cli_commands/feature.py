@@ -57,6 +57,7 @@ def preview(root, cfg, document, start):
     for part in plan["parts"]:
         checked(_request(part))
         _reserve_note(root, settings, part, tree)
+    _check_sources(plan)
     return {key: value for key, value in document.items() if key != "scaffold"}, plan, files
 
 
@@ -80,7 +81,6 @@ def validate(root, cfg, doc, start):
     require("scaffold" not in plan, "A module scaffold needs a managed feature. Add --auto instead of --prepare")
     seen, titles = {}, set()
     names = {name.casefold(): name for name in tree}
-    note = intake.CHANGELOG
     for part in plan["parts"]:
         key = part["id"]
         title = intake.title_key(part["title"].lstrip("# ").strip()[:140])
@@ -115,17 +115,28 @@ def validate(root, cfg, doc, start):
         _reserve_note(root, cfg, part, tree)
     require(not any(parent.as_posix() in seen for name in seen for parent in Path(name).parents),
             "A feature file cannot contain another file")
-    # A prerequisite needs all its delivered files. A later writer may already have replaced one.
+    _check_sources(plan)
+    return plan
+
+
+def _check_sources(plan):
+    """An explicit changelog is exact source. Only a controller-reserved note allows later additions."""
+    note = intake.CHANGELOG
+    implicit = {part["id"] for part in plan["parts"] if part.get("implicit_note")}
     last = {}
     written = {}
     for part in plan["parts"]:
         for predecessor in part["requires_source"]:
+            if predecessor not in implicit and note in written[predecessor] and last[note] != predecessor:
+                raise Blocked(f"{part['id']} needs the exact {predecessor} version of {note}, "
+                              f"but {last[note]} writes it later. Use the latest source or omit {note} "
+                              "from the file lists if the project adds release notes automatically.",
+                              code="feature_note_replaced")
             require(all(last[p] == predecessor for p in written[predecessor] if p != note),
                     "A required file has a later writer. Require the latest source instead")
         key = part["id"]
         written[key] = part["test_files"] + part["implementation_files"]
         last.update(dict.fromkeys(written[key], key))
-    return plan
 
 
 def _delivery_settings(root, target):

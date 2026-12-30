@@ -60,7 +60,11 @@ def schema_fields(task_id, cfg, part):
     if choice := approval_points.gates(cfg):
         notes.append(f"Minimum verification: {choice.verification}. Minimum planning: {choice.planning}.")
         if choice.require_changelog:
-            notes.append("Include CHANGELOG.md in implementation_files.")
+            if part:
+                notes.append("The project requires a changelog entry. List CHANGELOG.md only if it is in the "
+                             "requested file list. The controller adds any automatically reserved entry.")
+            else:
+                notes.append("Include CHANGELOG.md in implementation_files.")
     if not notes:
         return report, REFINEMENT
     notes.append("If that scope cannot work, use needs_clarification.")
