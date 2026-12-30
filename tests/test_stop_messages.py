@@ -104,14 +104,57 @@ class DuplicateStopTest(StopMessages):
         self.assertIn("F001", lines[0], f"{MARK} the existing task")
         return lines[0]
 
-    def test_the_same_first_line_after_a_cancelled_task_says_so_and_asks_for_another_first_line(self):
+    def test_a_cancelled_title_starts_a_new_task_without_changing_the_old_one(self):
         self.ok("new", "bug", TITLE)
         self.ok("cancel", "F001")
-        line = self.duplicate_line(TITLE + ".\n\nAlso for names with spaces.")
-        self.assertIn("same first line", line, f"{MARK} which part matched")
-        self.assertIn("CANCELLED", line, f"{MARK} the status of the existing task")
-        self.assertIn("different first line", line, f"{MARK} how a new task can be made")
-        self.assertFalse((self.root / ".verrun/local/tasks/F002").exists(), f"{MARK} the duplicate rule stays")
+        directory = self.root / ".verrun/local/tasks/F001"
+        history = [self.state_file(), directory / "SPEC.md", directory / "intake.json"]
+        before = [path.read_bytes() for path in history]
+        output = self.ok("new", "bug", TITLE + ".\n\nAlso for names with spaces.")
+        self.assertIn("F002 · registered", output)
+        self.assertIn("replaces cancelled F001", output)
+        self.assertEqual([path.read_bytes() for path in history], before)
+        self.assertEqual(self.flow("F002").data["stage"], "BACKLOG")
+        self.assertEqual(self.providers.seen, [])
+
+    def test_multiple_cancellations_do_not_hide_a_later_open_duplicate(self):
+        for key in ("F001", "F002"):
+            self.ok("new", "bug", TITLE)
+            self.ok("cancel", key)
+        output = self.ok("feature", TITLE)
+        self.assertIn("F003 · registered", output)
+        self.assertIn("replaces cancelled F002", output)
+        code, output = self.cli("new", "bug", TITLE + ".\nDifferent details", "--auto")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("F003 · duplicate of existing task", output)
+        self.assertFalse((self.root / ".verrun/local/tasks/F004").exists())
+        self.assertEqual(self.providers.seen, [])
+
+    def test_describe_also_ignores_cancelled_duplicates_before_the_questions(self):
+        self.ok("new", "bug", TITLE)
+        self.ok("cancel", "F001")
+        self.terminal = True
+        with patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app.use_case_editor, "describe", return_value=TITLE), \
+                patch.object(app, "start", return_value=0):
+            self.assertIn("F002 · registered", self.ok("new", "bug", TITLE, "--describe"))
+            with self.assertRaisesRegex(Blocked, "F002 already has this first line"):
+                self.cli("new", "bug", TITLE, "--describe")
+
+    def test_cancellation_must_belong_to_the_matching_id(self):
+        self.ok("new", "bug", TITLE)
+        self.ok("cancel", "F001")
+        self.state_file().write_text(json.dumps(dict(self.state(), task_id="F012")))
+        with self.assertRaisesRegex(Blocked, "State task ID mismatch"):
+            self.cli("new", "bug", TITLE)
+        self.assertFalse((self.root / ".verrun/local/tasks/F002").exists())
+
+    def test_replacement_cannot_reuse_an_id_with_orphaned_state(self):
+        self.ok("new", "bug", TITLE)
+        self.ok("cancel", "F001")
+        (self.root / ".verrun/local/F002").mkdir()
+        self.assertIn("F003 · registered", self.ok("new", "bug", TITLE))
+        self.assertFalse((self.root / ".verrun/local/tasks/F002").exists())
 
     def test_the_same_first_line_after_a_completed_task_asks_for_another_first_line(self):
         self.completed()
