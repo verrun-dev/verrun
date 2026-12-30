@@ -376,7 +376,7 @@ class BatchNextStepTest(unittest.TestCase):
         self.assertEqual(self.register("Matching by day", needs=["F002"]), "F004")
         self.assertIsNone(self.refusal("F004"))
 
-    def test_parallel_parts_with_release_notes_are_inspected_during_and_after_the_conflict(self):
+    def test_parallel_parts_with_release_notes_are_joined_once_both_notes_are_kept(self):
         self.register("Matching")
         self.register("Storage")
         self.register("Service", needs=["F001", "F002"])
@@ -393,10 +393,14 @@ class BatchNextStepTest(unittest.TestCase):
             with self.subTest(lines=lines):
                 (self.root / "CHANGELOG.md").write_text(LOG.format(lines))
                 self.commit("Keep both notes")
-                self.assertIn("CHANGELOG.md", self.refusal("F003"))
-                note = self.preview()["ordering_note"]
-                self.assertIn("CHANGELOG.md is not as approved in F001, although verrun/F001 is merged", note)
-                self.assertIn("+- Storage", self.inspect(note))
+                self.assertIsNone(self.refusal("F003"))
+                self.assertTrue(self.preview()["execution_ready"])
+        (self.root / "CHANGELOG.md").write_text(LOG.format("- Storage\n"))
+        self.commit("Lose a note")
+        self.assertIn("Required source from F001 is missing or differs: CHANGELOG.md", self.refusal("F003"))
+        note = self.preview()["ordering_note"]
+        self.assertIn("CHANGELOG.md is not as approved in F001, although verrun/F001 is merged", note)
+        self.assertIn("-- Matching", self.inspect(note))
 
     def test_a_file_that_two_parallel_parts_made_alike_does_not_count_as_a_merge(self):
         self.register("Matching")

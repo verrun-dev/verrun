@@ -19,6 +19,29 @@ HEAD = "# Changelog\n\n## Unreleased\n"
 BODY = "\n- Original change.\n\n## Released\n\n- Historical note.\n"
 NOTE = "\n- Independent change.\n"
 APPROVED = HEAD + BODY
+RELEASED = "\n## Released\n\n- Historical note.\n"
+LONG = "- New change, longer than any line that is taken out here, so that the length alone tells nothing.\n"
+LAYERED = HEAD + """
+- First change.
+
+- Second change, which is
+  long.
+  - Its detail.
+
+  Its second paragraph.
+- Third change.
+""" + RELEASED
+
+
+def placements(log, notes):
+    """Every log that holds these notes as well, each at any line under Unreleased and in any order."""
+    if not notes:
+        return [log]
+    lines = log.splitlines(keepends=True)
+    first = lines.index("## Unreleased\n") + 1
+    last = next((at for at in range(first, len(lines)) if lines[at].startswith("## ")), len(lines))
+    return [text for at in range(first, last + 1)
+            for text in placements("".join([*lines[:at], notes[0], *lines[at:]]), notes[1:])]
 
 
 class SharedChangelog(unittest.TestCase):
@@ -41,6 +64,28 @@ class SharedChangelog(unittest.TestCase):
         if changed_after_snapshot:
             file.write_text(APPROVED + NOTE + NOTE)
         requirements.check(self.flow, manifest)
+
+    def approve(self, text):
+        """The completed task was approved with this log."""
+        self.expected[LOG] = {"kind": "F", "sha256": sha(text.encode())}
+        self.archived.return_value = (self.expected, text)
+
+    def joins(self, text, notes):
+        """Whether a task can require every task that wrote one of these notes, each approved without the others."""
+        for own in notes:
+            approved = text
+            for other in notes:
+                approved = approved if other == own else approved.replace(other, "")
+            self.approve(approved)
+            try:
+                self.check(text)
+            except requirements.SourceRequired:
+                return False
+        return True
+
+    def assert_blocks(self, text):
+        with self.assertRaisesRegex(requirements.SourceRequired, f"missing or differs: {LOG}[.] "):
+            self.check(text)
 
     def test_new_notes_at_top_and_end_preserve_every_approved_byte(self):
         for text in [APPROVED, HEAD + NOTE + BODY, APPROVED + NOTE, HEAD + NOTE + NOTE + BODY]:
@@ -94,3 +139,86 @@ class SharedChangelog(unittest.TestCase):
         rules.data["automatic_changelog"] = True
         self.assertTrue(rules.approved_scope()["automatic_changelog"])
         self.assertNotEqual(rules.approved_scope(), explicit)
+
+    def test_notes_of_two_parallel_tasks_fit_together_at_every_place_and_in_every_order(self):
+        notes = ["- Matching.\n", "- Storage.\n"]
+        for log, places in [(HEAD + "\n- Earlier.\n" + RELEASED, 20), (HEAD + RELEASED, 6),
+                            (HEAD + "- Earlier.\n" + RELEASED, 12)]:
+            with self.subTest(log=log):
+                self.assertEqual(sum(self.joins(text, notes) for text in placements(log, notes)), places)
+
+    def test_more_tasks_and_groups_of_notes_fit_together_as_well(self):
+        notes = ["- Matching.\n", "- Storage.\n", "- Receipts.\n"]
+        for log, tasks, places in [(HEAD + "\n- Earlier.\n" + RELEASED, 3, 120), (HEAD + "\n- Earlier.\n", 3, 60),
+                                   (HEAD + "\n### Added\n\n- Earlier.\n\n### Fixed\n" + RELEASED, 2, 72)]:
+            with self.subTest(log=log):
+                logs = placements(log, notes[:tasks])
+                self.assertEqual(sum(self.joins(text, notes[:tasks]) for text in logs), places)
+
+    def test_a_new_note_never_comes_between_an_approved_note_and_what_belongs_to_it(self):
+        self.approve(LAYERED)
+        for line in ("- First change.", "- Second change, which is", "- Third change.", "## Released"):
+            with self.subTest(before=line):
+                self.check(LAYERED.replace(line, "- New change.\n" + line))
+        for line in ("  long.", "  - Its detail.", "\n  Its second paragraph.", "  Its second paragraph."):
+            with self.subTest(before=line):
+                self.assert_blocks(LAYERED.replace(line, "- New change.\n" + line))
+
+    def test_only_whole_new_notes_can_stand_among_the_approved_ones(self):
+        self.approve(LAYERED)
+        for new in ("New change.\n", "  New change.\n", "  - New detail.\n", "* New change.\n", "- \n", "-New.\n",
+                    "- x\x1b[31my\n", "- New change.\r\n", "- New\u2028change.\n", "\n", "### New\n",
+                    "- New change.\n  It goes on.\n", "- New change. ",
+                    "<<<<<<< HEAD\n- New change.\n=======\n", ">>>>>>> verrun/F002\n"):
+            with self.subTest(new=new):
+                self.assert_blocks(LAYERED.replace("- Third", new + "- Third"))
+        for approved, new in [("- First change.\n", "- New change."), ("- First change.", "\n- New change.\n")]:
+            self.approve(HEAD + "\n" + approved)
+            with self.subTest(approved=approved, new=new):  # a line without its end is not whole
+                self.assert_blocks(HEAD + "\n" + approved + new)
+
+    def test_a_new_note_does_not_hide_a_lost_edited_or_moved_line(self):
+        self.approve(LAYERED)
+        added = LAYERED.replace("- Third", LONG + "- Third")
+        for old, new in [("- First change.\n", ""), ("First change.", "First change, edited."), ("  long.\n", ""),
+                         ("  long.", " long."), ("- First change.\n\n", "- First change.\n"),
+                         ("- First change.\n", "- New first change.\n"),
+                         ("# Changelog\n", "# Changelog\n\n- New change.\n"), ("# Changelog\n", "# Changes\n"),
+                         ("## Unreleased\n", "")]:
+            with self.subTest(old=old, new=new):
+                self.assert_blocks(added.replace(old, new, 1))
+        first, third = "- First change.\n", "- Third change.\n"
+        self.assert_blocks(added.replace(first, "- X.\n").replace(third, first).replace("- X.\n", third))
+
+    def test_older_releases_stay_as_they_were(self):
+        self.approve(LAYERED)
+        added = LAYERED.replace("- Third", LONG + "- Third")
+        for text in (LAYERED, added):
+            for old, new in [("- Historical", "- New change.\n- Historical"), ("Historical", "Edited"),
+                             ("- Historical note.\n", ""), ("## Released", "## Released later"),
+                             ("- First", "## New release\n\n- First"),
+                             ("## Released", "## New release\n\n## Released")]:
+                with self.subTest(text=text, old=old, new=new):
+                    self.assert_blocks(text.replace(old, new))
+        self.assert_blocks(added + "- Another new change.\n")
+        for older in ("### 1.0.1\n", "# 1.0\n", "1.0\n---\n"):  # releases that do not start with ##
+            self.approve(HEAD + "\n- First change.\n\n" + older + "\n- Old change.\n\n- Older change.\n")
+            with self.subTest(older=older):
+                self.assert_blocks(self.archived.return_value[1].replace("- Older", "- New change.\n- Older"))
+
+    def test_a_list_inside_other_text_is_not_the_list_of_notes(self):
+        for before, after in [("```\n", "```\n"), ("<!--\n", "-->\n"), ("Steps to upgrade:\n", "")]:
+            self.approve(HEAD + "\n- First change.\n\n" + before + "- One.\n- Two.\n" + after + RELEASED)
+            with self.subTest(before=before):
+                self.assert_blocks(self.archived.return_value[1].replace("- Two", "- New change.\n- Two"))
+
+    def test_a_note_among_the_others_needs_the_same_provenance_file_and_snapshot(self):
+        added = APPROVED.replace("- Original change.\n", "- New change.\n- Original change.\n- Last change.\n")
+        self.check(added)
+        with self.assertRaises(requirements.SourceRequired):
+            self.check(added, changed_after_snapshot=True)
+        self.archived.return_value = (self.expected, None)  # named explicitly in the scope, or an older approval
+        self.assert_blocks(added)
+        self.archived.return_value = (self.expected, APPROVED)
+        (self.root / LOG).chmod(0o755)
+        self.assert_blocks(added)

@@ -4,6 +4,8 @@ from copy import deepcopy
 from .core import Blocked, State, VerrunError, require, safe_path, sha
 from .policy.candidate import deleted_files
 
+UNRELEASED = "## Unreleased\n"
+
 
 class SourceRequired(Blocked):
     """A missing prerequisite is retryable without freezing an incomplete first baseline."""
@@ -75,7 +77,7 @@ def missing_files(root, expected, shared, manifest):
 
 
 def new_notes(root, previous, expected, current):
-    """Allow one block of complete bullet lines at EOF or immediately below Unreleased."""
+    """Allow whole new notes: one block at EOF or immediately below Unreleased, or any number in the list there."""
     if not previous or not current or current.get("kind") != expected["kind"]:
         return False
     try:
@@ -92,18 +94,46 @@ def new_notes(root, previous, expected, current):
     if extra <= 0:
         return False
     offsets = [len(previous)] if previous.endswith("\n") else []
-    heading = "## Unreleased\n"
-    start = previous.find(heading)
+    start = previous.find(UNRELEASED)
     if start >= 0 and (start == 0 or previous[start - 1] == "\n"):
-        offsets.append(start + len(heading))
+        offsets.append(start + len(UNRELEASED))
     for index in offsets:
         block = text[index:index + extra]
         if not block.endswith("\n") or text[:index] + text[index + extra:] != previous:
             continue
         lines = [line for line in block.split("\n") if line]
-        if lines and all(line.startswith("- ") and line[2:].strip() and line.isprintable() for line in lines):
+        if lines and all(map(whole_note, lines)):
             return True
-    return False
+    return notes_in_list(previous, text)
+
+
+def whole_note(line):
+    return line.startswith("- ") and bool(line[2:].strip()) and line.isprintable()
+
+
+def notes_in_list(approved, text):
+    """Whether whole notes in the list under Unreleased are all that is new, as when parallel tasks are merged.
+
+    Every approved line is there in its order. A new note stands before a note, a heading or the end, so it never
+    takes over the rest of an approved note. A release, or any other text under the heading, ends the list.
+    """
+    left, lines = approved.splitlines(keepends=True), text.splitlines(keepends=True)
+    start = left.index(UNRELEASED) + 1 if UNRELEASED in left else 0
+    if not start or lines[:start] != left[:start]:
+        return False
+    left, in_list, added = left[start:], True, False
+    for line in lines[start:]:
+        if left and line == left[0]:
+            del left[0]
+            group = line.startswith("###") and not any(map(str.isdigit, line))  # with a number it can be a release
+            in_list = in_list and (group or line.startswith(("- ", " ", "\t", "\n")))
+            continue
+        after = next((other for other in left if other.strip()), "#")
+        note = line.endswith("\n") and whole_note(line[:-1])
+        if not (in_list and after.startswith(("- ", "#")) and (note or line == "\n")):
+            return False
+        added = added or note
+    return added and not left
 
 
 def check(flow, manifest):
