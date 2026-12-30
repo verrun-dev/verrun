@@ -10,7 +10,7 @@ Nothing here decides an approval. The functions take what they show as arguments
 """
 import json
 
-from .. import lessons
+from .. import changed_tests, lessons
 from ..candidate_views import (candidate_text, changes, gate_lines, latest_gates, note_lines, returned_text, review_lines,
                                source_changes)
 from ..core import Blocked, json_sha
@@ -180,6 +180,18 @@ def planned_but_unchanged(data, binding, diff, file_name):
             "Check that the requested behavior is covered before you use this change."]
 
 
+def changed_after_failure(flow, command):
+    """GREEN proves the tests it ran. A failure that was answered in the tests is for the owner to judge."""
+    lines = []
+    for item in changed_tests.of(flow):
+        lines += [f"Failed in GREEN. {changed_tests.what_changed(item)}: {item['test']}", "  " + item["message"],
+                  f"  Why the tests were changed: {flow.shown(item['report'])}"]
+    if lines:
+        lines += ["Only the specification says whether the test or the code was wrong.",
+                  f"If it was the code, decline: {command(flow, 'worktree')} says how to hand in a corrected commit."]
+    return lines
+
+
 def final(flow, binding, diff, updates, *, command, file_name, colour):
     """The verified candidate: what changed, which checks and reviews it passed, and what approving does.
 
@@ -197,6 +209,7 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
                               *("  " + line for line in candidate_text(data, diff, colour=colour)[1:]),
                               *(["Existing test lines changed as approved with the scope: "
                                  + ", ".join(dict.fromkeys(item["path"] for item in updates))] if updates else []),
+                              *changed_after_failure(flow, command),
                               *planned_but_unchanged(data, binding, diff, file_name),
                               "Checks:", *("  " + line for line in checks or ["see the report"]),
                               *review_lines(data, binding),

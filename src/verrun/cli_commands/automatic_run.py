@@ -24,6 +24,7 @@ def auto_stops(scope_review_files=SCOPE_LIMIT_FILES):
             f"scope over {scope_review_files} files, combined contract and migration changes, "
             "risk deep, a change of existing test lines "
             "(asked of the owner at a terminal), "
+            "a new test that failed in GREEN and was then changed, "
             "a changed source, a blocked build, a review that needs more evidence, and the model call limit.")
 
 

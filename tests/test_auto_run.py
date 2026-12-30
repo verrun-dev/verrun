@@ -11,7 +11,10 @@ import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from unittest.mock import patch
 
 import test_verrun as legacy
@@ -979,3 +982,99 @@ class SavedReviewTest(SignInDuringATaskTest.__base__):
         self.assertIn("Cached deliverable digest differs", output)
         self.assertEqual(self.stages(), [])
         self.assertNotIn("architect", self.reviewed(), "the changed result is never accepted; the intact one may be")
+
+
+class HandedBack(AutoRun):
+    """One command with fake agents. GREEN fails on the new test, and the implementation writer answers."""
+
+    failing, blames = 1, True
+
+    def setUp(self):
+        super().setUp()
+        self.gates.green = resilience.GreenGates([[resilience.GREEN_FAILURE]] * self.failing).green
+        original = self.providers.invoke
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            if result.data["stage"] == "correct" and self.blames:
+                result.data.update(changes=[], report=resilience.POINTS_AT_TEST)
+            elif result.data["stage"] == "tests" and "must be replaced" in prompt:
+                change = result.data["changes"][0]
+                change["after"] = change["after"].replace("redaction()", f"alias{self.providers.count('tests')}()")
+            return result
+
+        self.providers.invoke = invoke
+        self.providers.detail.update(verification="green", red_suite=None)
+
+    def receipt(self):
+        return (self.root / ".verrun/local/F001/SUMMARY.md").read_text()
+
+    def final_prompt(self):
+        return next(text for text in reversed(self.providers.inputs) if " · final-review · " in text.splitlines()[0])
+
+
+class TheTestsWereChanged(HandedBack):
+    def test_the_candidate_waits_for_a_person_who_is_told_what_happened(self):
+        code, output = self.auto(*NEW)
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED", output)
+        self.assertFalse(self.committed())
+        self.assertNotIn("final", self.state()["approvals"])
+        self.assertIn("GREEN failed on redaction", output)
+        self.assertIn("A person decides from here", output)
+
+    def test_the_owner_reads_the_first_result_and_the_reason_and_can_approve(self):
+        self.auto(*NEW)
+        saved, self.answer = self.state(), "commit"
+        self.ok("approve", "F001")
+        kind, _, summary = self.asked[-1]
+        self.assertEqual(kind, "final")
+        flat = " ".join(summary.split())
+        self.assertIn("Failed in GREEN. The tests changed while the code stayed the same: redaction", flat)
+        self.assertIn("expected: <a> but was: <b>", flat)
+        self.assertRegex(flat, r"\.verrun/local/F001/correct-developer-\w+/report\.md")
+        self.assertRegex(flat, r"If it was the code, decline: \S*verrun worktree F001 says how to hand in a corrected")
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertTrue(self.committed())
+        after = self.state()
+        self.assertEqual((after["runs"], after["gates"]), (saved["runs"], saved["gates"]), "no call and no build")
+        self.assertIn("`redaction` failed in an earlier GREEN. The tests changed while the code stayed the same.", self.receipt())
+
+    def test_the_final_reviewer_reads_it_without_an_extra_call(self):
+        self.auto(*NEW)
+        self.assertEqual(self.stages(), ["refine", "tests", "implement", "correct", "tests", "final-review"])
+        self.assertIn("redaction failed in an earlier GREEN of this attempt", self.final_prompt())
+        self.assertIn("The tests changed while the code stayed the same", self.final_prompt())
+
+    def test_a_resume_after_a_stop_says_the_same(self):
+        self.providers.failures.append(("final-review", "claude", "quota"))
+        _, output = self.auto(*NEW)
+        self.assertEqual((self.state()["stage"], self.state()["resume_stage"]), ("BLOCKED", "FINAL_REVIEW"), output)
+        _, output = self.auto("resume", "F001", "--auto")
+        self.assertEqual(self.state()["stage"], "FINAL_APPROVAL_REQUIRED", output)
+        self.assertIn("GREEN failed on redaction", output)
+        self.assertFalse(self.committed())
+
+
+class TheCodeWasChanged(HandedBack):
+    blames = False
+
+    def test_nobody_is_asked_and_nothing_is_said(self):
+        code, output = self.auto(*NEW)
+        self.assertEqual((code, self.state()["stage"]), (0, "COMPLETED"), output)
+        self.assertTrue(self.committed())
+        self.assertNotIn("failed in an earlier GREEN", output + self.receipt() + self.final_prompt())
+
+
+class EveryVersionFails(HandedBack):
+    failing = 5
+
+    def test_the_correction_limit_is_the_same(self):
+        _, output = self.auto(*NEW)
+        self.assertIn("Correction limit reached", output)
+        self.assertEqual(self.state()["corrections"], 2)
+        self.assertEqual([self.stages().count(stage) for stage in ("tests", "correct", "final-review")], [3, 2, 0])
+        self.assertFalse(self.committed())
+
+
+if __name__ == "__main__":
+    unittest.main()

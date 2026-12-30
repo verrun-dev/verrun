@@ -2,7 +2,7 @@
 import sys
 from textwrap import wrap
 
-from . import commit
+from . import changed_tests, commit
 from .kernel.errors import VerrunError
 from .log_safety import printable, redact_saved
 from .policy.candidate import candidate_digest, deleted_files
@@ -34,7 +34,7 @@ def excerpt(data, read_artifact):
     ]
 
 
-def render(data, read_artifact):
+def render(data, read_artifact, changed=()):
     """Summarise one approved candidate using only saved evidence, including on a later commit."""
     if data.get("stage") != "COMPLETED":
         return None
@@ -62,6 +62,8 @@ def render(data, read_artifact):
         lines.append(f"- GREEN passed · {count} tests" if count else "- GREEN passed · test count unavailable")
     else:
         lines.append("- No matching GREEN records available")
+    for item in changed:
+        lines.append(f"- {literal(item['test'])} failed in an earlier GREEN. {changed_tests.what_changed(item)}.")
     if evidence["final_review"] == "APPROVED":
         lines.append("- Final review approved")
         lines.extend(excerpt(data, read_artifact))
@@ -71,7 +73,7 @@ def render(data, read_artifact):
 def save(flow):
     """The approval or commit already succeeded. A missing receipt must never prompt a retry."""
     try:
-        if text := render(flow.data, flow.read_artifact):
+        if text := render(flow.data, flow.read_artifact, changed_tests.of(flow)):
             flow.artifact("SUMMARY.md", text)
     except (VerrunError, OSError, ValueError, KeyError, TypeError, AttributeError):
         print("[VERRUN] Could not update SUMMARY.md. Approval and delivery are unchanged.", file=sys.stderr)

@@ -376,6 +376,8 @@ At final approval in either pipeline, including `--auto`, **Criteria** shows up 
 
 A new test file explicitly promised by that plan is different. If it is missing, Verrun asks the test writer to supply it within the existing correction limit. A sibling test file cannot replace it.
 
+In either pipeline, if a new test fails during GREEN and the developer questions the test, the test writer may change it on the route without RED. Review the first failure against the request. A later pass covers the revised tests. Final approval shows the earlier failure and the report explaining the change. With `--auto`, Verrun leaves this decision to you. Run `verrun approve ID` to review it without another build or model call. If the code needs a fix, decline and follow [the IDE workflow](#following-a-task-in-your-ide).
+
 At the final approval, `c` or `commit` approves and makes the local commit described below in one answer. It is offered only when that commit can be made, and the reason is printed when it cannot. If the commit then fails, the approval stands.
 
 ### Changing existing tests

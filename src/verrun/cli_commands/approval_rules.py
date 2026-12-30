@@ -11,7 +11,7 @@ a model or changes a task: `main.approval_boundary` puts the question and stores
 from dataclasses import dataclass
 from functools import cached_property
 
-from .. import call_budget, scope_mentions
+from .. import call_budget, changed_tests, scope_mentions
 
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
@@ -33,6 +33,7 @@ class Pending:
     untested_production: bool = False  # production code in the scope and no test file, outside a preserve task
     calls: int | None = None           # calls made and reserved, with the batch shown; None when none is shown
     budget: int | None = None          # the most calls this command allows
+    changed_tests: tuple = ()          # new tests that failed in GREEN and were then changed
     commit_offer: bool = False         # a local commit can be made of the candidate
     patch_delivery: bool = False       # the owner chose a patch when the command started
 
@@ -84,6 +85,10 @@ class TaskFacts:
         return untested_production(flow.task.get("kind"), flow.data.get("refinement") or {}, flow.cfg["file_rules"])
 
     @cached_property
+    def changed_tests(self):
+        return tuple(item["test"] for item in changed_tests.of(self._flow))
+
+    @cached_property
     def calls(self):
         return None if self._shown is None else calls_ahead(self._flow, self._shown)
 
@@ -129,6 +134,13 @@ def production_without_tests(pending):
         return "the task changes production code and names no test file, so no test would show the change"
 
 
+def tests_changed_after_failure(pending):
+    """The code failed an earlier version of these tests, and no check tells a wrong test from a wrong change."""
+    if pending.label == FINAL and pending.changed_tests:
+        return (f"GREEN failed on {changed_tests.listed(pending.changed_tests)} and passed only after the tests were "
+                "changed, so a person decides whether the test or the code was wrong")
+
+
 def over_budget(pending):
     if pending.calls is not None and pending.calls > pending.budget:
         return (f"the task would use {pending.calls} model calls, more than the {pending.budget} "
@@ -142,7 +154,7 @@ def nothing_to_commit(pending):
 
 # The order the owner hears them in: what ended the earlier approvals first, the budget and the delivery last.
 RULES = (changed_grounds, unattended_scope, person_risk, changed_test_lines, named_outside_scope,
-         production_without_tests, over_budget, nothing_to_commit)
+         production_without_tests, tests_changed_after_failure, over_budget, nothing_to_commit)
 
 
 def refusal(pending, rules=RULES):

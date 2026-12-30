@@ -13,7 +13,7 @@ Every function takes the workflow as `flow` and changes nothing in it. The lines
 """
 import json
 
-from .. import checkpoints
+from .. import changed_tests, checkpoints
 from ..core import json_sha, require
 from ..green_approval import checked_green
 from ..quality import Quality
@@ -146,7 +146,10 @@ def quality_summary(flow):
     runs = RecordedRuns(flow)
     folder, records, diffs = verified_green(flow, runs, candidate)
     lines = green_lines(flow, candidate, folder, records, diffs, runs.real)
-    return "\n".join(lines + before_fix_lines(flow, runs, records))
+    changed = [f"{item['test']} failed in an earlier GREEN of this attempt. {changed_tests.what_changed(item)}: "
+               "check against the specification which of them was wrong."
+               for item in changed_tests.of(flow)]
+    return "\n".join(lines + before_fix_lines(flow, runs, records) + changed)
 
 
 def gate_line(checks, record, labels):
