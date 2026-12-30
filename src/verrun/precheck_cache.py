@@ -36,7 +36,8 @@ def inputs(root, cfg, base, quality):
         if not key or quality.execution.isolated:
             return key, None
         programs, homes = runtime
-        if set(programs) != set(check_programs(options)) or set(homes) != set(options["java_versions"]):
+        # Discovery may encounter the PATH JDK before the required JDKs. Keep all in the key.
+        if set(programs) != set(check_programs(options)) or not set(options["java_versions"]).issubset(homes):
             return key, None
         paths = {Path(item[0]) for item in programs.values()} | {Path(j[0]) / "bin/java" for j in homes.values()}
         # Repository launchers such as ./mvnw are already part of the source fingerprint.

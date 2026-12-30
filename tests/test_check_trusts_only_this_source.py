@@ -166,6 +166,26 @@ class UnchangedSourceTest(TrustsOnlyThisSource):
             self.fresh()
         self.assertNotIn("precheck", readiness.read(self.root, self.cfg, self.local)[1])
 
+    def test_extra_jdk_can_be_discovered_but_never_stands_in_for_a_required_one(self):
+        self.cfg["quality"]["java_versions"] = [11, 21]
+        homes = {}
+        for version in (26, 11, 21):
+            home = self.root.parent / f"jdk-{version}"
+            java = home / "bin/java"
+            java.parent.mkdir(parents=True)
+            java.write_bytes(b"synthetic")
+            java.chmod(0o700)
+            homes[version] = [str(home), str(version), java.stat().st_mtime_ns]
+        tool = Path(sys.executable)
+        programs = {"python3": [str(tool), tool.stat().st_mtime_ns]}
+        with patch.object(check.Quality, "runtime_identity", return_value=[programs, homes]), \
+                patch.object(check.Quality, "runtimes", return_value={}):
+            self.fresh()
+            self.assertEqual(self.gate()[:2], (True, 0))
+            del homes[11]
+            self.fresh()
+            self.assertNotIn("precheck", readiness.read(self.root, self.cfg, self.local)[1])
+
     def test_replaced_program_bytes_with_the_same_path_and_timestamp_are_not_a_hit(self):
         tool = self.root.parent / "program"
         tool.write_bytes(b"first")
