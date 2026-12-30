@@ -12,7 +12,7 @@ Verrun (Verified Run) runs your coding agents from the terminal. Describe one ch
 verrun feature "Reject negative prices and allow zero" --auto
 ```
 
-[See it in action](#see-it-in-action) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
+[See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
 [![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
 
@@ -129,7 +129,37 @@ $ git diff HEAD...verrun/feature-8955fc8350ac
 *Terminal excerpts from a real Maven pilot. We captured init separately on a fresh copy and shortened the output. The pilot used a configured provider, cached dependencies and a local signing key. All three commits passed `git verify-commit`.*
 
 > [!NOTE]
-> The multipart workflow requires **0.8.0b1** or later. Run `verrun --version` to check your copy, or [install the beta](#get-started). For an interrupted feature, use its saved feature key with `verrun feature --resume`.
+> Multi-part plans require **0.8.0b1** or later. The refactoring command, saved acceptance check and resume without a key require **0.8.0b2**. Check your copy with `verrun --version`.
+
+## Refactor six modules
+
+**One brief, six signed commits, 60 changed files.** In a sample Maven project, 53 public Java methods each calculated the same price. We asked Verrun to move that logic into a shared helper and preserve the results, including overflow cases.
+
+After setup, choose an optional final check once per checkout. Commit the check outside the editable workspace first.
+
+```sh
+verrun config acceptance acceptance/check.py
+```
+
+Then describe the change and the behavior to keep in a Markdown file. Our brief listed six milestones in dependency order, one per module.
+
+```sh
+verrun refactor ../SPEC.md
+```
+
+Verrun asks before planning and again before running the proposed parts. In this pilot the remaining steps ran without intervention. The final check exercised all 53 methods with 49 input pairs each, for **2,597 comparisons**.
+
+```console
+  Parts     yes 6 of 6 have a valid delivery
+  Build     yes verrun check passed on exactly this tree with verified reports
+  Accepted  yes acceptance/check.py passed in a fresh clone
+[VERRUN] Verified branch verrun/feature-66a131f889e6 · your checkout is unchanged
+  git diff HEAD...verrun/feature-66a131f889e6
+```
+
+We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
+
+**Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
 ## Quick start
 
@@ -334,13 +364,15 @@ Finish important tasks first or stop active runs and back up `.verrun/local/` pr
 | --- | --- |
 | Start a project from nothing | `git init` in an empty folder, then `verrun init` and [choose a starter](docs/guide.md#starting-in-a-repository-init) |
 | Know that the build works before a model is called | `verrun check`, or add `--check` to `verrun new` |
-| Start a feature in the 0.8 preview | `verrun feature "short request"` or `verrun feature SPEC.md` · [terminal example](#see-it-in-action) |
+| Start a feature | `verrun feature "short request"` or `verrun feature SPEC.md` · [terminal example](#see-it-in-action) |
 | Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
 | Automate a task after allowing its build checks | `verrun new bug "..." --auto`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
 | Continue a task that stopped | `verrun status F001`, then `verrun resume F001` when indicated |
 | Go on after a stop on uncommitted files | Fix the files and answer `r`, or answer `p` for a patch. See [when it stops before the first call](#when-it-stops-before-the-first-call) |
 | Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
+| Refactor across modules | `verrun refactor SPEC.md` · [six-module example](#refactor-six-modules) |
+| Continue one unfinished plan | `verrun feature --resume` |
 | Verify a feature built across several tasks | `verrun check --together F001 F002 --acceptance acceptance/whole.py` |
 | Review saved project rules and pending suggestions | `verrun lessons` |
 | Follow the change in your IDE while Verrun works | `verrun worktree F001` |
