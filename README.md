@@ -384,6 +384,28 @@ Finish important tasks first or stop active runs and back up `.verrun/local/` pr
 
 Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 
+## Choose when Verrun asks you
+
+**On main, after 0.8.0 beta 2.** See the approvals and compatible pipelines for this checkout, then pick a profile once.
+
+```sh
+verrun config profile
+verrun config profile flow
+verrun feature "Reject negative prices and allow zero" --auto
+```
+
+| Profile | When you approve a routine task with `--auto` |
+| --- | --- |
+| `flow` | Verrun handles routine approvals within the allowed scope and budget. |
+| `standard` | You approve the final candidate after cross-provider review. |
+| `strict` | You approve scope, plan and candidate. Requires a reviewed plan, a failing test before the fix, cross-provider review and a changelog entry. |
+
+Use `verrun config profile team` to restore project settings. The team can require more approvals in every profile.
+For one task, let Verrun choose a pipeline by risk or select a compatible one with `verrun refine F001 --pipeline standard`.
+A pipeline defines the steps. A profile sets the minimum checks and who approves them.
+
+Using **Homebrew beta 2**? [Set the same profiles in TOML](docs/guide.md#set-team-approval-requirements). Changing requirements can invalidate approvals on open tasks.
+
 ## Let it run by itself
 
 ```sh
@@ -392,7 +414,7 @@ verrun new bug "add subtracts instead of adding" --auto --max-calls 7
 
 In a terminal, `--auto` asks for permission before the first check or model call. A yes lets the project run generated code with your account's permissions for this task and setup until the command ends. Verrun can approve routine steps, revise a plan, repeat independent reviews and commit the verified change within the authorised scope and call limit. A new `resume --auto` asks again.
 
-**What still needs you?** Expanding the scope, changing existing test lines, deep risk, scopes above fifteen files or blocking design decisions require your input. Check the next step with `verrun status F001`. To preview a queue without starting work, use `verrun run-all --dry-run --json`.
+**What still needs you?** Deep risk and unresolved design decisions need you. By default, so do scopes above fifteen files and edits to existing test lines. [Your profile](#choose-when-verrun-asks-you) can change those thresholds. Check the next step with `verrun status F001`. To preview a queue without starting work, use `verrun run-all --dry-run --json`.
 
 [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs builds offline on supported macOS and Linux systems. [`verrun serve --stdio`](docs/controller.md) lets an IDE inspect progress and request approval of the exact candidate.
 

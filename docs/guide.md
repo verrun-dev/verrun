@@ -308,6 +308,29 @@ request an approval the task has already passed. Required approvals, consent, ch
 still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JSON feature plans and
 `run-all`.
 
+### Pick a workflow and a personal profile
+
+On main after 0.8.0 beta 2, run `verrun config profile` in a configured checkout. It lists the
+current approvals for `--auto`, the compatible pipelines and any unavailable profiles. It makes
+no model call and changes no settings. For example, to approve each routine candidate yourself,
+choose `standard` once and run a single task with `--auto`.
+
+```sh
+verrun config profile standard
+verrun feature "Reject negative prices and allow zero" --auto
+```
+
+For a registered task, `verrun refine F001 --pipeline standard` requests the planned workflow.
+Omit `--pipeline` for risk-based selection. A profile controls minimum checks and approvals across
+pipelines. Selecting one gives no build or subscription permission. A multi-part run can pause
+at a required approval in any part.
+
+Use `verrun config profile flow` for fewer scheduled approvals or `verrun config profile strict`
+for the most review. The choice applies only to this checkout. `verrun config profile team` removes
+your profile even if a new team minimum has made that profile invalid. If you set individual gates
+by hand, edit the local table directly to keep control of those overrides. Changing requirements
+can invalidate approvals, so finish important tasks before switching.
+
 ### Set team approval requirements
 
 For automatic runs, put required owner decisions in the existing `[verrun]` table in
