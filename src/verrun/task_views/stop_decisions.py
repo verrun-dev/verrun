@@ -204,6 +204,9 @@ def after_stop(stop):
         return "limit"
     if replayed_answer(stop):
         return "fresh_answer"
+    if (stage == "BLOCKED" and stop.resume_stage == "GREEN_VERIFICATION"
+            and is_targeted_green_failure(stop.reason)):
+        return "full_green"
     if stage == "BLOCKED":
         reason_code = effective_reason_code(stop)
         # The same decision as the run makes. A sign-in, a quota or a build that failed has its own way on.

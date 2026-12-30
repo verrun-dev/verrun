@@ -4,6 +4,7 @@
 
 ## 0.6.0b1 (beta 1), 2026-12-30
 
+- After a quick test failure, suggest resuming at a terminal for full checks instead of repeating the same automatic check.
 - If a failed GREEN sends the same code back for new test changes, show the earlier failure at final review and leave final approval to you, even with `--auto`.
 - When moving Java or Kotlin tests between modules, check that copies of the test helpers they use still perform the same checks.
 - Check for inherited tests in new Python test files, including base classes in other project files, when verifying a build or reusing its report.

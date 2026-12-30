@@ -419,6 +419,27 @@ class TargetedGreenTest(FocusedFixture):
                 self.flow.implement("GREEN_VERIFICATION")
             self.assertEqual(self.flow.data["corrections"], 0)
 
+    def test_quick_check_next_command_drops_auto_only_for_a_test_failure(self):
+        from verrun import views
+
+        self.automatic_regression()
+        self.flow.data["corrections"] = 1
+        self.flow.auto_flags = lambda: ["--auto"]
+        failure = dict(gate=FOCUSED, failures=1, errors=0, red_passed=0, evidence="evidence",
+                       targeted_evidence="targeted-green")
+        for environment in (False, True):
+            with self.subTest(environment=environment), self.assertRaises(Blocked) as stopped:
+                self.flow.handle_focused_failure([], dict(failure, environment_failure=environment))
+            note = str(stopped.exception)
+            self.flow.data.update(stage="BLOCKED", resume_stage="GREEN_VERIFICATION",
+                                  events=[{"to": "BLOCKED", "from": "GREEN_VERIFICATION", "note": note}])
+            shown = views.following(self.flow, None)
+            self.assertEqual("resume F001 --auto" in note, environment)
+            self.assertEqual(shown["commands"], [views.command(self.flow, "resume", live=environment)])
+            if not environment:
+                self.assertIn("without --auto", shown["text"])
+        self.assertEqual(self.flow.providers.mock_calls, [])
+
     def test_parsed_failure_stops_for_owner_before_full_green_or_model_retry(self):
         self.outcome = "failure"
         with patch.object(self.flow, "prepare"), \

@@ -310,6 +310,11 @@ def raise_limit_step(stop_hint, *, cmd):
 
 
 SPECIFIC_ACTIONS = {
+    "full_green": (
+        "The quick check failed. Run resume without --auto at a terminal to allow the full checks "
+        "and any correction within the limit. Extra model calls need your approval.",
+        ("resume",), False,
+    ),
     "configuration_required": (
         "Check .verrun/verrun.toml so the required check or report group is configured, then resume.",
         ("resume",), True,

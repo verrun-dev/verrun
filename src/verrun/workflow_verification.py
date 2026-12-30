@@ -553,15 +553,17 @@ class Verification:
                          "original RED tests passed · correcting implementation before full GREEN")
             return
         evidence = self.shown(failure["evidence"] + "/" + failure["targeted_evidence"])
-        resume = f"{cli()} resume {self.task['id']}" + (" --auto" if self.auto else "")
+        resume = f"{cli()} resume {self.task['id']}"
         if failure.get("environment_failure"):
+            resume += " --auto" if self.auto else ""
             reason = f"Build environment or dependency resolution is blocked at {failure['gate']}."
-        else:
-            reason = (f"{failure['gate']} reported {failure['failures']} failures and "
-                      f"{failure['errors']} errors in the approved RED selection on the candidate.")
-        raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
-                      f"after resolving the failure. No model retry was made. Evidence: {evidence}",
-                      code="environment_failure" if failure.get("environment_failure") else None)
+            raise Blocked(f"{reason} Review the evidence and run {resume} to rerun verification "
+                          f"after resolving the failure. No model retry was made. Evidence: {evidence}",
+                          code="environment_failure")
+        reason = (f"{failure['gate']} reported {failure['failures']} failures and "
+                  f"{failure['errors']} errors in the approved RED selection on the candidate.")
+        raise Blocked(f"{reason} Review the evidence and run {resume} without --auto at a terminal to allow "
+                      f"full checks and corrections within the limit. No model retry was made. Evidence: {evidence}")
 
     def _derive_for_green(self, tree, evidence, original, edits, migration, integration):
         """Only validated derived files become part of the candidate and its checkpoint key."""
