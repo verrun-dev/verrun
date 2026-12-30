@@ -7,7 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
-from .workflow_steps import build_recheck, red_in_green
+from .workflow_steps import build_recheck, candidate_test_request, red_in_green
 from .call_budget import PENDING_IMPLEMENTATION
 from .class_evidence import MissingTestMethod
 from .cli import cli
@@ -212,6 +212,9 @@ def second_answer(flow, stage, role, context, stop, key, what, used=0):
 def write_implementation(flow):
     correcting = flow.data.get("correction_reason")
     role = flow.implementation_role()
+    if role == "developer" and not correcting and (request := candidate_test_request.prior_request(flow)):
+        candidate_test_request.return_to_writer(flow, request)
+        return
     context = {"Approved test diff and candidate": flow.diff_text(model=True),
                "Gate or review evidence summary": correcting or json.dumps(flow.data["gates"][-1:]),
                **flow.plan_notes()}
@@ -222,10 +225,11 @@ def write_implementation(flow):
             "The diff above holds the corrected tests: change production or documentation files only. "
             "If nothing needs to change, return no changes and say why in the report: the checks and the "
             "final review then decide.")
-    if correcting and role == "developer":
+    if role == "developer" and (correcting or flow.task.get("verification") == "green"):
         created = [p for p in flow.task["test_files"] if p in flow.data["edits"] and flow.new_test(p)]
         if created:
-            context["Tests created by this task"] = (
+            label = "Tests created by this task" if correcting else "New tests in the candidate before implementation"
+            context[label] = (
                 "Only the test writer may edit these files. Do not request update_existing_test for them. "
                 "Check production changes against the specification, including failures in older tests.\n"
                 + json.dumps(created))
@@ -251,6 +255,9 @@ def write_implementation(flow):
                 result = flow.invoke(stage_name, role,
                                      flow.task["implementation_files"], context, edited=True, because=because)
             break
+        except candidate_test_request.CandidateTestRequest as request:
+            candidate_test_request.return_to_writer(flow, request)
+            return
         except Rejected as error:
             because = f"the controller refused the previous proposal: {str(error)[:160]}"
             require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "

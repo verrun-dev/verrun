@@ -48,8 +48,8 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, refinement, review_progress,
-                             suggestion_reuse)
+from .workflow_steps import (build_recheck, candidate_test_request, model_roles, quality_evidence, red_in_green,
+                             refinement, review_progress, suggestion_reuse)
 from .workflow_steps.red_feedback import still_lost
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
@@ -1026,6 +1026,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False, role=None):
         payload = dict(payload)
+        if stage == "implement" and role == "developer":
+            candidate_test_request.check(self, payload, binding)
         scope_requests.check(self, payload, binding, stage)
         learning, kept, progress_check = [], [], {}
         if stage == "final-review" and role == "code_reviewer":
