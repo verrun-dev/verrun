@@ -18,6 +18,21 @@ verrun check     # 2. Run the project checks if you didn't already accept the of
 verrun suggest   # 3. Choose a task by number and answer y to use --auto
 ```
 
+**When should I type yes?** On a first interactive `verrun init` with detected build checks, review each step.
+
+| Prompt | When to type `y` or `yes` | What Enter does |
+| --- | --- | --- |
+| Save these build checks? | To save the checks for code tasks. No build starts yet. | Leaves the project in reading-only mode. |
+| Continue to setup now? | To open personal setup. | Continues if checks are saved and permission is missing. Otherwise finishes. |
+| Providers to use | Choose by name or number here. A first `yes` shows help. | Keeps all available providers. |
+| Use your existing subscriptions… | To allow subscription use after verifying paid extras are off. | Leaves cloud calls blocked. |
+| Allow Verrun to use your Claude subscription… | To give Claude its additional permission. It also needs the previous one. | Leaves Claude blocked. |
+| Write `.verrun/verrun.local.toml`? | To save the proposed settings. | Discards the proposal. |
+| Where should candidate diffs open? | Choose by name or number here. | Keeps the terminal. |
+| Run `verrun check` now? | To run the project checks in a temporary copy. No model call. | Leaves the check for later. |
+
+Standalone `verrun setup` uses the same permission questions and leaves `verrun check` for you to run separately. With unchanged roles in your own settings, granting the last missing permission saves it immediately. At the unfinished setup menu, choose `back` to revisit a missed permission. See [Consents](#consents).
+
 **Already know what to change?** After setup, start one task with `verrun new "Add a date filter" --auto`.
 Answer `y` to allow the displayed checks and model budget for this run. Enter declines.
 Use `verrun status` if you need help, then follow the command it shows. A routine pause may allow

@@ -619,12 +619,17 @@ def ask_missing(settings, providers, ask, out=print):
     """One question for each permission these roles lack. Returns the ones the owner gave with a yes."""
     given = {}
     for name in setup_consent.missing(settings, providers):
-        if ui.ask_yes_no(ask, CONSENTS[name][0], out=out):
+        if ui.ask_yes_no(ask, CONSENTS[name][0], enter=setup_consent.ENTER[name], out=out):
             given[name] = True
         elif name == setup_consent.SUBSCRIPTION and "claude" in providers:
             out(warning("Cloud calls are blocked without subscription permission. "
                         "Claude permission alone cannot enable them."))
     return given
+
+
+def confirm_personal_settings(ask, out):
+    out(ui.wrap("Type y or yes to save. Press Enter to discard these changes.", indent="  "))
+    return ui.ask_yes_no(ask, f"Write {LOCAL_FILE}?", enter="discard changes", out=out)
 
 
 def take_back(settings, ask, out=print):
@@ -739,7 +744,7 @@ def configure(root, cfg, words, out=print):
     if command:
         text = with_setting(text, "display", "diff_viewer_command", command)
     save_local(root, before, text)
-    out(f"Diff viewer: {choice} · {VIEWERS[choice]}. Saved in {LOCAL_FILE}; no task or approval is affected.")
+    out(ui.wrap(f"Diff viewer: {choice} · {VIEWERS[choice]}. Saved in {LOCAL_FILE}. Tasks and approvals unchanged."))
     return 0
 
 
@@ -870,8 +875,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
                                        setup_consent.unfinished_choices(lacks), out=out,
                                        default=enter if given else "stop")
             elif review:
-                out(ui.wrap(f"y saves {LOCAL_FILE}. n or Enter leaves it unchanged.", indent="  "))
-                answer = "save" if yes(f"Write {LOCAL_FILE}?") else "stop"
+                answer = "save" if confirm_personal_settings(ask, out) else "stop"
             else:
                 answer = "save"
             if answer != "back":
@@ -959,10 +963,11 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     if outcome == "unchanged" and own:
         out("Consents unchanged. Nothing was written.")
     elif outcome == "unchanged":
-        out(ui.wrap("No personal settings are needed for these roles."
+        out(ui.wrap("Provider roles unchanged. No new permission saved."
                     + (f" {LOCAL_FILE} stays as init wrote it." if starter else "")))
-        if missing_consents(cfg["verrun"], used_providers(cfg)):
-            out(ui.wrap(f"Cloud calls still need permission. You can run {cli()} check without it."))
+        if lacks := setup_consent.missing(cfg["verrun"], used_providers(cfg)):
+            calls = "Cloud" if setup_consent.SUBSCRIPTION in lacks else "Claude"
+            out(ui.wrap(f"{calls} calls still need permission. You can run {cli()} check without it."))
     missing = [name for name in TOOLS if not found["recommended"][name]]
     if missing:
         hint = found["install_hint"]
@@ -999,8 +1004,10 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     # Setup that ends by naming itself as the next step says why: the last question asked is not the reason.
     open_points = setup_problems(found) or missing_consents(found, found["used"])
     complete = ready(found) and not open_points
+    if ask is not None and (permissions := setup_consent.saved_permissions(saved["verrun"], found["used"])):
+        out("\n" + ui.wrap(permissions))
     if complete:
-        out("\n" + ui.footer("ok", "Setup complete", "ready to check the build and start a task"))
+        out("\n" + ui.footer("ok", "Setup complete", "ready to check"))
     else:
         out("\n" + ui.footer("warn", "Setup incomplete"))
         for problem in open_points:

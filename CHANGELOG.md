@@ -5,6 +5,7 @@
 - Check a prepared feature’s exact file lists before replacing its request, allow one budgeted correction, and show automatic integration in the queue.
 - Tell the refiner exactly where to put the full specification and distinguish a missing task ID from a size or redaction error.
 
+- Interactive `init` and `setup` explain when to type `y` or `yes`, what Enter declines and which permissions were saved for the selected providers.
 - Start a feature with `verrun feature "…"` or supply Markdown with `verrun new feature --file request.md`. All task kinds accept `--file`.
 - Preview a multi-part feature or refactoring with `verrun feature --plan plan.json`, run its pinned order in an independent clone and verify it with `verrun check --integrated PIN`.
 - Recognize a local Maven parent's explicit Failsafe goal pair when a child activates it without overrides. Require both unit and integration reports for that module.

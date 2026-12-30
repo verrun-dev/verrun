@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from . import init_dialog, init_display, progress, project_start, prompts, proposal_runtime, ui
+from . import init_dialog, init_display, progress, project_start, prompts, proposal_runtime, setup_consent, ui
 from .cli import LOCAL, cli, started_as
 from .proposal import propose
 from .proposal_runtime import run_proposal, run_proposals
@@ -29,9 +29,9 @@ from .display import Display
 from .init_dialog import Checks, fitted
 from .intake import intake_lock
 from .source_reading import BINARY, LIMITS, SECRET, SKIPPED_FOLDERS, readable, text_of
-from .onboarding import (CONSENTS, LOCAL_FILE, ask_missing, capabilities, check_sign_in, missing_consents,
-                         offer_sign_in, first_commit_steps, override_lines, starter_text, take_back, untouched,
-                         used_providers, with_consents, with_setting)
+from .onboarding import (CONSENTS, LOCAL_FILE, ask_missing, capabilities, check_sign_in, confirm_personal_settings,
+                         missing_consents, offer_sign_in, first_commit_steps, override_lines, starter_text,
+                         take_back, untouched, used_providers, with_consents, with_setting)
 from .providers import ADAPTERS, CATALOG, NAMES, SIGNED_IN, Providers, redact
 
 ENGINE = Path(__file__).resolve().parents[2]  # the checkout Verrun runs from: its provider interfaces
@@ -1473,7 +1473,6 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
         out(ui.footer("warn", "Setup incomplete", "run setup in a terminal to choose a provider and save consents"))
         out(ui.next_steps([f"{cmd} setup"]))
         return 1
-    yes = lambda question: ui.ask_yes_no(ask, question, out=out)
     try:
         model, keep = choose(root, cfg, ask, run, out, cmd + " setup", offer_to_remember=False)
     except KeyboardInterrupt:
@@ -1488,14 +1487,15 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     settings, provider = cfg["verrun"], model["provider"]
     out("\n" + ui.heading("Consents"))
     if missing_consents(settings, [provider]):
-        out(ui.wrap("Check that paid overages and extra API spending are disabled. Enter answers no.", indent="  "))
+        for line in setup_consent.introduction(settings, [provider], review=True):
+            out(ui.wrap(line, indent="  "))
     # A yes gives the one permission its question names. Taking one back is a choice by name, so no y can mean that.
     given = ask_missing(settings, [provider], ask, out)
     text = with_consents(text, given or dict.fromkeys(take_back(settings, ask, out), False))
     if text != before:
         out("\n" + ui.heading("Proposed changes") + " · " + ui.path(LOCAL_FILE))
         out("\n".join(f"  {line}" for line in text.splitlines() if line not in before.splitlines()) or "  (values only)")
-        if yes(f"Write {LOCAL_FILE}?"):
+        if confirm_personal_settings(ask, out):
             save_personal(root, engine, before, text)
             out(ui.file_status("written", LOCAL_FILE))
         else:
@@ -1509,7 +1509,7 @@ def context_setup(root, engine=ENGINE, *, ask=None, run=subprocess.run, out=prin
     chosen = saved["init"].get("provider")
     lines = ["", ui.heading("Status"),
              f"  Provider and model: {(NAMES[chosen] + ' / ' + saved['init']['model']) if chosen else 'not chosen'}",
-             "  Subscription use confirmed: " + ("yes" if saved["verrun"].get("subscription_confirmed") else "no"),
+             ui.wrap(setup_consent.saved_permissions(saved["verrun"], [chosen]), indent="  "),
              "  " + " · ".join(f"{name}: {state}" for name, state in found["documents"].items()),
              ui.wrap("Verrun cannot run a complete task in this repository yet. Configure build and test checks first.")]
     complete = chosen and not missing_consents(saved["verrun"], [chosen])

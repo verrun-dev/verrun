@@ -172,7 +172,7 @@ class ChecksAnswersTest(Repository):
         _, _, before = self.offer(repo, [(SAVE, "")])
         rows = before[0].rstrip().splitlines()[-3:]
         self.assertEqual(rows[:2], [
-            "  y         Save them in .verrun/verrun.toml. No build starts now.",
+            "  y or yes  Save in .verrun/verrun.toml for code tasks. No build starts now.",
             "  n, Enter  Not now. Saves a reading-only setup there instead, without build checks."])
         self.assertRegex(rows[2], r"^  v +View the whole file first, \d+ lines\.$")
 
@@ -292,7 +292,7 @@ class SummaryFirstTest(Repository):
                     (repo / path).write_text(content)
                 _, _, before = self.offer(repo, [(SAVE, "v"), (SAVE, "")])
                 shown = flat(before[0])
-                data = tomllib.loads(before[1].partition("\n  y  ")[0])
+                data = tomllib.loads(before[1].partition("\n  y or yes  ")[0])
                 commands = [value for table in data["quality"].values() for value in found_commands(table)]
                 self.assertGreaterEqual(len(commands), 3, "a check, a single test and the diff check at least")
                 for argv in commands:
@@ -478,7 +478,7 @@ class SetupQuestionTest(Repository):
 
     def test_the_question_says_what_setup_does_here_and_what_enter_does(self):
         for name, about, question in (
-                ("checks", "Setup is personal: it checks sign-in, chooses your models and saves your consents. "
+                ("checks", "Setup checks sign-in and asks for missing permissions. Enter here only opens setup. "
                            "No model is called.", "? Continue to setup now? [Y/n]:  (Enter = go to setup)  >"),
                 ("ready", "Your consents are saved already. Setup can change them, your providers and your models.",
                  "? Continue to setup now? [y/N]:  (Enter = finish)  >"),

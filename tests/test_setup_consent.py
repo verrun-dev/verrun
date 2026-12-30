@@ -144,6 +144,28 @@ class SetupCase(unittest.TestCase):
 
 
 class FirstSetupTest(SetupCase):
+    def test_enter_changes_meaning_after_provider_selection_and_after_review(self):
+        owner = Owner(self, [(PROVIDERS, ""), (SUBSCRIPTION, "yes"), (CLAUDE, " YES "),
+                             (WRITE, self.unsaved("yes")), (VIEWER, "")])
+        code, output = self.setup(owner, colour=True, cols=60)
+        said = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", output).split())
+        self.assertEqual((owner.script, code, self.permissions()), ([], 0, (True, True)), said)
+        cursor = 0
+        for step in ("Enter = all", "Claude needs both permissions", "type y or yes",
+                     SUBSCRIPTION, "Enter = no cloud calls", CLAUDE, "Enter = no Claude calls",
+                     "Type y or yes to save", WRITE, "Enter = discard changes",
+                     VIEWER, "Saved permissions · subscription yes · Claude yes", "Setup complete"):
+            with self.subTest(step):
+                cursor = said.index(step, cursor) + len(step)
+
+    def test_single_provider_gets_only_its_own_consent_guidance(self):
+        code, said = self.answer((PROVIDERS, "codex"), (SUBSCRIPTION, "yes"), (WRITE, "yes"), (VIEWER, ""))
+        self.assertEqual((code, self.permissions()), (0, (True, False)), said)
+        self.assertIn("Saved permissions · subscription yes", said)
+        self.assertNotIn("Claude needs both", said)
+        self.assertNotIn("· Claude yes", said)
+        self.assertNotIn("· Claude no", said)
+
     def test_a_new_owner_gives_each_permission_once_and_saves_once(self):
         code, said = self.answer((PROVIDERS, ""), (SUBSCRIPTION, "y"), (CLAUDE, "y"), (WRITE, self.unsaved("y")),
                                  (VIEWER, ""))
@@ -164,6 +186,7 @@ class FirstSetupTest(SetupCase):
         self.assertIn("Claude, Codex and Gemini calls through Verrun will stay blocked until you give subscription "
                       "permission.", said)
         self.assertIn("⚠ Setup incomplete subscription use not confirmed", said)
+        self.assertIn("Saved permissions · subscription no · Claude yes", said)
         # The next run asks for that one permission and nothing else.
         code, said = self.answer((SUBSCRIPTION, "y"))
         self.assertEqual((code, self.permissions()), (0, (True, True)), said)
@@ -415,6 +438,8 @@ class SafetyTest(SetupCase):
     def test_no_screen_is_wider_than_the_terminal(self):
         screens = {"unfinished": (None, [(PROVIDERS, ""), (SUBSCRIPTION, ""), (CLAUDE, "y"), (UNFINISHED, "x"),
                                          (UNFINISHED, "save"), (VIEWER, "")], {}),
+                   "completed": (None, [(PROVIDERS, ""), (SUBSCRIPTION, "yes"), (CLAUDE, "yes"),
+                                        (WRITE, "yes"), (VIEWER, "intellij")], {}),
                    "take back": ({"subscription": True, "claude": True}, [(KEEP, "both")], {}),
                    "one missing": ({"claude": True}, [(SUBSCRIPTION, "y")], {}),
                    "unused": ({"subscription": True, "claude": True}, [(WRITE, "y")], {"provider": "codex"})}
@@ -471,6 +496,15 @@ class ReadingOnlySetupTest(SetupCase):
             code = initialize.context_setup(self.root, ask=answered, out=said.append,
                                             run=lambda *a, **k: self.fail(f"nothing may be started: {a}"))
         return code, "\n".join(said)
+
+    def test_draft_setup_names_the_pending_permission_and_shows_what_was_saved(self):
+        self.personal("claude", subscription=True)
+        code, said = self.answer((CLAUDE, "yes"), (WRITE, self.unsaved("yes")))
+        self.assertEqual((code, self.permissions()), (0, (True, True)), said)
+        self.assertIn("Your subscription permission is saved and stays", said)
+        self.assertNotIn("Claude needs both", said)
+        self.assertIn("Type y or yes to save", said)
+        self.assertIn("Saved permissions · subscription yes · Claude yes", said)
 
     def test_yes_to_everything_gives_what_is_missing_and_takes_nothing_back(self):
         for provider in self.PROVIDERS:

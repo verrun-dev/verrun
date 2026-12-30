@@ -82,7 +82,7 @@ def checks_question(integration):
 def checks_rows(shared, *, reading_only, unread=0):
     """reading_only: the repository already has the settings a no leaves it with.
     unread: the lines of the proposed file, where the reader has only seen its summary."""
-    choices = [("y", f"Save them in {shared}. No build starts now."),
+    choices = [("y or yes", f"Save in {shared} for code tasks. No build starts now."),
                ("n, Enter", "Not now. Your reading-only setup stays as it is." if reading_only else
                 "Not now. Saves a reading-only setup there instead, without build checks.")]
     if unread:
@@ -137,7 +137,7 @@ def setup_offer(reading_only, needed):
                           False, "stop here", "Setup was not started. No task can run here yet, so init ends with exit "
                                               "code 1." if needed else unchanged, "init")
     if needed:
-        return SetupOffer("Setup is personal: it checks sign-in, chooses your models and saves your consents. "
+        return SetupOffer("Setup checks sign-in and asks for missing permissions. Enter here only opens setup. "
                           "No model is called.", True, "go to setup",
                           "Setup left for later. A task needs it first, so init ends with exit code 1.", "setup")
     return SetupOffer("Your consents are saved already. Setup can change them, your providers and your models.",

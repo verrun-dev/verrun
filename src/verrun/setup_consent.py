@@ -20,6 +20,7 @@ CONSENTS = {
         "Revoke Verrun's permission to use your Claude subscription for this project?"),
 }
 WORDS = {SUBSCRIPTION: "subscription", CLAUDE: "Claude"}
+ENTER = {SUBSCRIPTION: "no cloud calls", CLAUDE: "no Claude calls"}
 
 
 def joined(names):
@@ -40,6 +41,12 @@ def missing(settings, providers):
     return [name for name in needed(providers) if not settings.get(name)]
 
 
+def saved_permissions(settings, providers):
+    """Summarize only the permissions used by the saved providers."""
+    values = [f"{WORDS[name]} {'yes' if settings.get(name) else 'no'}" for name in needed(providers)]
+    return " · ".join(["Saved permissions", *values]) if values else ""
+
+
 def blocked(lacks, providers):
     """Whose calls stay blocked. Without the subscription permission that is every cloud provider."""
     names = [name for name in providers if name != "local"] if SUBSCRIPTION in lacks else ["claude"]
@@ -58,12 +65,14 @@ def introduction(settings, providers, *, review, switching=False):
     unused = [name for name in CONSENTS if settings.get(name) and name not in needs]
     lines = []
     if lacks:
-        lines.append(f"These roles {'still ' if kept else ''}need {words(lacks)} permission."
-                     + (" One does not replace the other." if len(lacks) > 1 else "")
-                     + (f" Your {words(kept)} permission is saved and stays." if kept else ""))
-        lines.append("Being signed in is not a permission. Enter always answers no. "
-                     + ("Nothing is saved before you confirm it at the end." if review else
-                        "A finished setup is saved right away."))
+        if len(lacks) > 1:
+            lines.append("Claude needs both permissions. The first applies to all cloud providers.")
+        else:
+            lines.append(f"These roles need {words(lacks)} permission."
+                         + (f" Your {words(kept)} permission is saved and stays." if kept else ""))
+        lines.append("If you agree, type y or yes at each permission question. Enter means no.")
+        lines.append("Nothing is saved before you confirm it at the end." if review else
+                     "A finished setup is saved right away.")
     elif kept:
         lines.append("Every permission these roles need is saved.")
     if unused:

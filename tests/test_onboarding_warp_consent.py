@@ -247,7 +247,7 @@ class OnboardingWarpConsentTest(unittest.TestCase):
         code, said, _ = self.warp_setup(root, ["", "", "", "1"], local_text=starter)
         self.assertEqual(code, 1)
         flat = " ".join(said.split())
-        self.assertIn("No personal settings are needed for these roles", flat)
+        self.assertIn("Provider roles unchanged. No new permission saved.", flat)
         self.assertIn("Cloud calls still need permission", flat)
         self.assertIn("Claude also needs a separate yes", flat)
         self.assertEqual((root / onboarding.LOCAL_FILE).read_text(), starter)

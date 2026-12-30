@@ -2088,7 +2088,7 @@ class OnboardingTest(Presentation):
 
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
         _, said, _ = self.setup_with(machine(), ["", "n"])
-        self.assertIn("No personal settings are needed", said)
+        self.assertIn("Provider roles unchanged. No new permission saved.", said)
         self.assertFalse((self.root / onboarding.LOCAL_FILE).exists())
 
     def test_existing_personal_settings_are_not_rewritten_when_no_consent_changes(self):
