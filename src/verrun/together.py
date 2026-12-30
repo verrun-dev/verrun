@@ -17,6 +17,7 @@ import tempfile
 from . import __version__, check, commit, delivery, progress
 from .core import VerrunError, enumerate_source, require, safe_path
 from .kernel.config_primitives import selected
+from .kernel.fs import environment_path
 from .providers import environment, run_process
 from .quality import Quality
 from .source_requirements import expected_files
@@ -30,7 +31,7 @@ ANSWERS = ("delivered", "contained", "present", "locked", "built", "accepted")
 
 
 class Usage(VerrunError):
-    """The command was given wrong arguments: exit code 2, nothing was read or run."""
+    """Incorrect arguments or checkout: exit code 2, no build or acceptance run."""
 
 
 def usage(keys, path):
@@ -44,7 +45,8 @@ def usage(keys, path):
         raise Usage("A task is listed twice. List every part once, in the order they build on each other")
     pure = PurePosixPath(path)
     if (not path or "\\" in path or pure.is_absolute() or pure.as_posix() != path
-            or any(part in ("", ".", "..") for part in path.split("/"))):
+            or environment_path(path)
+            or any(part in ("", ".", "..", ".git") for part in path.split("/"))):
         raise Usage("--acceptance takes a path relative to the repository root, such as acceptance/whole.py")
 
 
@@ -114,7 +116,7 @@ def content(root, head, parts):
         for path, entry in expected_files(data).items():
             older.setdefault(path, []).append(data["baseline"]["manifest"].get(path))
             older[path].append(entry)
-    found = {"gone": {}, "deleted": {}, "mode": {}, "changed_since": {}, "ambiguous": ambiguous}
+    found = {"gone": {}, "deleted": {}, "emptied": {}, "mode": {}, "changed_since": {}, "ambiguous": ambiguous}
     regular = [head[path][1] for path in final if path in head and head[path][0] in ORDINARY]
     blobs = commit.contents(root, regular, local_only=True)
     for path, ((key, _), entry) in sorted(final.items()):
@@ -130,6 +132,9 @@ def content(root, head, parts):
         else:
             current = {"kind": entry["kind"], "sha256": _sha(blobs[now[1]])}
             if same(entry, current):
+                continue
+            if not blobs[now[1]].strip():
+                found["emptied"].setdefault(key, []).append(path)
                 continue
             stale = any(same(old, current) for old in older[path][:-1] if old is not None)
             found["gone" if stale else "changed_since"].setdefault(key, []).append(path)
@@ -156,8 +161,8 @@ def acceptance_file(root, cfg, path, sha):
     found = entry_at(root, sha, path)
     if found is None or found[0] not in ORDINARY:
         raise Usage(f"{path} is not an ordinary file in the last commit (absent, a link, a folder or a submodule)")
-    require(commit.git(root, "diff", "--quiet", sha, "--", path, check=False, local_only=True).returncode == 0,
-            f"{path} differs from the last commit. Commit or restore it first")
+    if commit.git(root, "diff", "--quiet", sha, "--", path, check=False, local_only=True).returncode:
+        raise Usage(f"{path} differs from the last commit. Commit or restore it first")
     return found
 
 
@@ -175,7 +180,7 @@ def built(root, cfg, local, cache):
     return bool(found.get("passed")) and status == "VERIFIED", status or "not run"
 
 
-def accept(root, cfg, cache, sha, path, mode):
+def accept(root, cfg, cache, sha, path, mode, blob):
     """The owner's file on a fresh clone of the commit, as verrun check runs a check: same execution, the model-call
     allowlist of variables, a private home and temporary folder, the configured timeout. Its output is not kept."""
     quality = Quality(cfg, cache)
@@ -184,6 +189,9 @@ def accept(root, cfg, cache, sha, path, mode):
         commit.git(root, "clone", "--quiet", "--no-local", "--no-checkout", "--template=", str(root), str(clone))
         commit.git(clone, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", sha)
         file = safe_path(clone, path)
+        # Checkout filters and line ending conversion can change even an identical Git blob.
+        if not file.is_file() or file.read_bytes() != commit.contents(root, [blob], local_only=True)[blob]:
+            return False, "not run: the checked-out acceptance file differs from the locked bytes"
         argv = [str(file)] if mode == "100755" else [sys.executable, "-B", str(file)]
         env = environment()
         with quality.execution.scratch("verrun-together-") as scratch:
@@ -194,15 +202,15 @@ def accept(root, cfg, cache, sha, path, mode):
             try:
                 done = quality.execution.run([*argv, str(clone)], clone, runner=run_process, env=env,
                                              label="acceptance", timeout=settings["timeout_seconds"],
-                                             heartbeat=settings["heartbeat_seconds"], quiescent=True)
+                                             heartbeat=settings["heartbeat_seconds"], progress=False,
+                                             quiescent=True)
             except (VerrunError, OSError) as error:
                 return False, f"did not finish ({type(error).__name__})"
     return done.code == 0, f"exit code {done.code}"
 
 
-def snapshot(root, cfg, make_flow, keys):
-    ready = delivery.readiness(root, cfg)
-    return ready, {key: delivered(make_flow, cfg["tasks"][key]) if key in cfg["tasks"] else None for key in keys}
+def deliveries(cfg, make_flow, keys):
+    return {key: delivered(make_flow, cfg["tasks"][key]) if key in cfg["tasks"] else None for key in keys}
 
 
 def run(root, cfg, local, cache, keys, path, make_flow):
@@ -210,14 +218,15 @@ def run(root, cfg, local, cache, keys, path, make_flow):
     keys = list(keys)
     usage(keys, path)
     ready = delivery.readiness(root, cfg)
-    require(ready["state"] == delivery.READY, "The answer is about a commit. Commit or set aside your changes first: "
-            + ", ".join((ready["blockers"] or {}).get("files", [])[:3] or [ready["reason"] or "no commit"]))
+    if ready["state"] != delivery.READY:
+        details = (ready["blockers"] or {}).get("files", [])[:3] or [ready["reason"] or "no commit"]
+        raise Usage("The answer is about a commit. Commit or set aside your changes first: " + ", ".join(details))
     sha = ready["commit"]
     mode, blob = acceptance_file(root, cfg, path, sha)
     disputed = [key for key in keys if key in cfg["tasks"] and busy(local, key)]
     require(not disputed, f"{', '.join(disputed)} is held by a running controller. Ask again when it has stopped")
     head = commit.tree(root, sha, local_only=True)
-    _, tips = snapshot(root, cfg, make_flow, keys)
+    tips = deliveries(cfg, make_flow, keys)
     unknown = [key for key in keys if key not in cfg["tasks"]]
     parts = [(key, make_flow(cfg["tasks"][key]).data, tips[key]) for key in keys if tips[key]]
     outside = [key for key, _, tip in parts if not ancestor(root, tip, sha)]
@@ -225,18 +234,27 @@ def run(root, cfg, local, cache, keys, path, make_flow):
     late = [key for key, data, _ in parts if entry_at(root, data["baseline"]["commit"], path) != (mode, blob)]
     answers = dict.fromkeys(ANSWERS)
     answers.update(delivered=all(tips.values()), contained=not outside,
-                   present=not any(found[name] for name in ("gone", "deleted", "mode", "ambiguous")), locked=not late)
+                   present=not any(found[name] for name in ("gone", "deleted", "emptied", "mode", "ambiguous")), locked=not late)
+
+    def ensure_unchanged():
+        after = delivery.readiness(root, cfg)
+        require(after["state"] == delivery.READY
+                and (after["commit"], after["fingerprint"]) == (sha, ready["fingerprint"])
+                and not any(busy(local, key) for key in keys if key in cfg["tasks"])
+                and deliveries(cfg, make_flow, keys) == tips,
+                "The source, the commit or a task branch changed during the check. Nothing is answered")
+
     coverage, said = None, "not run: an earlier answer is no"
     if all(answers[name] for name in ANSWERS[:4]):  # never run the owner's file on missing or disputed evidence
         answers["built"], coverage = built(root, cfg, local, cache)
-        said = "not run: the checks did not pass with full coverage"
+        said = "not run: the checks did not pass with verified reports"
         if answers["built"]:
-            answers["accepted"], said = accept(root, cfg, cache, sha, path, mode)
-    after, again = snapshot(root, cfg, make_flow, keys)
-    require(after["state"] == delivery.READY and (after["commit"], after["fingerprint"]) == (sha, ready["fingerprint"])
-            and again == tips, "The source, the commit or a task branch changed during the check. Nothing is answered")
+            ensure_unchanged()
+            answers["accepted"], said = accept(root, cfg, cache, sha, path, mode, blob)
+    ensure_unchanged()
     return {"version": VERSION, "engine": __version__, "commit": sha, "scope": SCOPE, "parts": tips,
             "unregistered": unknown, "not_contained": outside, **found, "coverage": coverage, "acceptance": path,
+            "built_by": "verrun check" if answers["built"] is not None else None,
             "changed_after": late, "acceptance_result": said, "answers": answers,
             "complete": all(answers[name] is True for name in ANSWERS)}
 
@@ -248,6 +266,7 @@ def text(found):
     missing = [key for key, tip in found["parts"].items() if not tip]
     problems = [f"{label} · {listed(found[name])}" for name, label in (
         ("gone", "an older version is back"), ("deleted", "deleted"), ("mode", "the file mode changed"),
+        ("emptied", "emptied"),
         ("ambiguous", "changed by a part that did not start from the earlier result")) if found[name]]
     rows = [
         ("Parts", answers["delivered"], f"{len(found['parts']) - len(missing)} of {len(found['parts'])} have a valid "
@@ -255,12 +274,12 @@ def text(found):
          + (f" · not registered: {', '.join(found['unregistered'])}" if found["unregistered"] else "")),
         ("History", answers["contained"], "every delivery is in this commit's history" if answers["contained"] else
          f"not in this commit's history: {', '.join(found['not_contained'])}"),
-        ("Content", answers["present"], "; ".join(problems) if problems else "all approved content is here"
+        ("Content", answers["present"], "; ".join(problems) if problems else "no missing or reverted files detected"
          + (f" · changed since: {listed(found['changed_since'])}" if found["changed_since"] else "")),
         ("Locked", answers["locked"], f"{found['acceptance']} is the same file in every part's baseline"
          if answers["locked"] else f"{found['acceptance']} differs in the baseline of {', '.join(found['changed_after'])}"),
-        ("Build", answers["built"], "verrun check passed on exactly this tree with full coverage" if answers["built"]
-         else "not run" if answers["built"] is None else f"the checks did not pass with full coverage · {found['coverage']}"),
+        ("Build", answers["built"], "verrun check passed on exactly this tree with verified reports" if answers["built"]
+         else "not run" if answers["built"] is None else f"the checks did not pass with verified reports · {found['coverage']}"),
         ("Accepted", answers["accepted"], f"{found['acceptance']} passed in a fresh clone" if answers["accepted"]
          else found["acceptance_result"])]
     mark = lambda ok: "yes" if ok else "-  " if ok is None else "NO "

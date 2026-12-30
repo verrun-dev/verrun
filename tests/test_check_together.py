@@ -183,6 +183,31 @@ class TogetherTest(Repository):
         self.no(found, "present")
         self.assertEqual({"F001": ["src/a.py"]}, found["mode"])
 
+    def test_an_emptied_part_is_missing_even_if_the_owners_check_only_reads_another_file(self):
+        self.save({"src/a.py": "  \n"})
+        found = self.ask()
+        self.no(found, "present")
+        self.not_run(found)
+        self.assertEqual({"F001": ["src/a.py"]}, found["emptied"])
+
+    def test_a_build_that_moves_the_branch_stops_before_acceptance(self):
+        with self.assertRaisesRegex(VerrunError, "changed during the check"):
+            self.ask(during=lambda: self.tips.update(F001=None))
+        self.assertEqual([], self.runs)
+
+    def test_a_slow_acceptance_cannot_emit_heartbeats_into_json(self):
+        with patch.object(together, "run_process", wraps=together.run_process) as run:
+            found = self.ask()
+        self.assertTrue(found["complete"])
+        self.assertFalse(run.call_args.kwargs.get("progress", True))
+        self.assertEqual("verrun check", found["built_by"])
+
+    def test_checkout_conversion_cannot_replace_the_locked_bytes(self):
+        self.save({".gitattributes": "acceptance/whole.py text eol=crlf\n"})
+        found = self.ask()
+        self.no(found, "accepted")
+        self.assertEqual([], self.runs)
+
     def test_a_later_change_is_built_named_and_does_not_stop_it(self):
         self.save({"src/a.py": "a = 'better'\n"})
         found = self.ask()
@@ -297,6 +322,12 @@ class CommandTest(Repository):
                 patch("verrun.main.terminal_answer", side_effect=never), redirect_stdout(out), redirect_stderr(err):
             code = app.main(["check", *flags], self.root)
         return code, out.getvalue(), err.getvalue()
+
+    def test_fix_the_checkout_before_asking_for_a_verdict(self):
+        (self.root / "src/calc.py").write_text("pass\n")
+        code, out, err = self.command("--together", "F001", "--acceptance", "acceptance/whole.py", "--json")
+        self.assertEqual((2, ""), (code, out))
+        self.assertIn("src/calc.py", err)
 
     def test_the_command_answers_complete_in_json_and_text_with_exit_codes_0_1_and_2(self):
         code, out, err = self.command("--together", "F001", "--acceptance", "acceptance/whole.py", "--json")
