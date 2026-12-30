@@ -238,6 +238,8 @@ class CommitTest(Committing):
         self.assertEqual(message.splitlines()[0], "fix(dsl): Fix path encoding")
         self.assertIn("Verrun task F001 (standard): Fix path encoding", message)
         self.assertIn("Final approval by the owner: ", message)
+        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Generated-by,valueonly)", BRANCH),
+                         "Verified Run (Verrun) https://github.com/verrun-dev/verrun")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Task,valueonly)", BRANCH), "F001")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Candidate,valueonly)", BRANCH),
                          self.state()["approvals"]["final"]["binding"]["diff_hash"])

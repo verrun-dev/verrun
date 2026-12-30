@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Credit Verified Run in the Git trailers of candidate commits, including explicit owner exceptions.
+
 - Use `approve ID` at a terminal for missing external evidence after a passing GREEN. The local commit and receipt retain the UNVERIFIED verdict.
 - Reuse recent baseline evidence before a task only when the working copy, checks, policy and tools still match. Explicit and integrated checks still build.
 - Read Markdown specifications directly in `feature` and `new`, and allow reuse of a cancelled task's title with a fresh task ID.
