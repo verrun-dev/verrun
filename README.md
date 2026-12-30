@@ -14,6 +14,8 @@ verrun feature "Reject negative prices and allow zero" --auto
 
 [See it in action](#see-it-in-action) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
+[![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
+
 ## See it in action
 
 **One Markdown file → two tasks → three commits on one local branch.** In this 0.8 preview, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
