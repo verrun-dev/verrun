@@ -685,7 +685,20 @@ It refuses, and creates nothing, when:
 - the baseline commit is gone from the repository;
 - the candidate is already committed somewhere, found by its `Verrun-Candidate` trailer, or `verrun/F001` exists and is anything but the baseline commit plus exactly the candidate. A commit added on top of it counts: that was never verified. Running the command again after a successful commit says so and changes nothing, and `verrun status` then names the commit instead of the command.
 
-Git hooks do not run for this commit and it is not signed.
+Verrun uses your Git identity and adds `Co-Authored-By: Verified Run <noreply@verrun.dev>` before the
+task and candidate trailers. To turn off this credit for this repository, run
+`git config verrun.coAuthor false`. The evidence trailers remain. GitHub associates the credit
+with a profile only when that profile has the email address.
+
+For `verrun commit ID`, approval with a commit and automatic deliveries, Git hooks stay off.
+When `git config --type=bool commit.gpgSign` reports `true`, Verrun asks Git to sign with
+your configured signer. Unlock your signing key in your agent first. If signing fails or times
+out, the branch stays unchanged and the approval is saved. Unlock the key and retry
+`verrun commit ID`. Verrun never retries an unsuccessful signature unsigned. GitHub verifies
+signatures separately from co-author credit.
+
+Private feature batches take the Git preferences from the source repository at preparation time.
+Integration fast-forwards over the original commits and preserves each signature and trailer.
 
 After the commit the task's IDE worktree is removed, with the same check as `verrun worktree ID --remove`: it stays, and its files are named, when it holds anything Verrun did not write. A worktree that could not be removed never undoes the commit.
 

@@ -10,6 +10,7 @@ This module is part of the guarded import closure because reverify relies on com
 import hashlib
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import textwrap
@@ -22,7 +23,7 @@ from .policy.candidate import OWNER, candidate_digest, deleted_files
 from .verification import skips
 
 
-ATTRIBUTION = "Generated-by: Verified Run (Verrun) https://github.com/verrun-dev/verrun"
+ATTRIBUTION = "Co-Authored-By: Verified Run <noreply@verrun.dev>"
 EXCEPTION_NOTE = "Code review remains UNVERIFIED. The terminal owner accepted the external evidence gap."
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
@@ -30,15 +31,18 @@ TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fi
 MODES = {"F": "100644", "X": "100755", "L": "120000"}  # a manifest entry's kind as Git stores it
 
 
-def git(root, *args, data=None, index=None, check=True, local_only=False):
+def git(root, *args, data=None, index=None, check=True, local_only=False, signing=False):
     """Git with the owner's own identity and configuration, and never a prompt."""
     environment = git_environment()
     if local_only:
         environment.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
     if index:
         environment["GIT_INDEX_FILE"] = str(index)
-    done = subprocess.run(["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args], cwd=root,
-                          env=environment, input=data, timeout=60, capture_output=True)
+    command = ["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args]
+    if signing:
+        done = _sign(root, command, environment, data)
+    else:
+        done = subprocess.run(command, cwd=root, env=environment, input=data, timeout=60, capture_output=True)
     if check and done.returncode:
         raise Blocked(f"git {args[0]} failed: {os.fsdecode(done.stderr).strip()}")
     return done
@@ -46,6 +50,58 @@ def git(root, *args, data=None, index=None, check=True, local_only=False):
 
 def text(root, *args, **options):
     return os.fsdecode(git(root, *args, **options).stdout).strip()
+
+
+def _sign(root, command, environment, data):
+    """A signing agent may already have the key. Never let a helper take over the owner's terminal."""
+    environment.update(SSH_ASKPASS_REQUIRE="never", GPG_TTY=os.devnull)
+    with subprocess.Popen(command, cwd=root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(data, timeout=30)
+        except BaseException:
+            # The signer can outlive Git and keep its pipes open on timeout or Ctrl-C.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def preference(root, key, default):
+    """Let Git resolve config precedence, includes and boolean spellings. Fail closed on bad config."""
+    result = git(root, "config", "--type=bool", "--get", key, check=False, local_only=True)
+    if result.returncode == 1 and not result.stderr and not result.stdout:
+        return default
+    require(result.returncode == 0 and result.stdout.strip() in (b"true", b"false"),
+            f"Cannot read Git setting {key}. Check git config --get {key} and set a valid boolean.",
+            code="git_config")
+    return result.stdout.strip() == b"true"
+
+
+def credit(root):
+    return [ATTRIBUTION] if preference(root, "verrun.coAuthor", True) else []
+
+
+def commit_tree(root, tree, base, message, *, retry, scaffold=False):
+    """Only a successful commit-tree may be published. Never retry a signature failure unsigned."""
+    sign = preference(root, "commit.gpgSign", False)
+    args = ["commit-tree", tree, "-p", base]
+    if not sign:
+        if scaffold:
+            args[:0] = ["-c", "user.name=Verrun", "-c", "user.email=verrun@localhost"]
+        return text(root, *args, data=message.encode(), local_only=True)
+    hint = ("Git signing is enabled (commit.gpgSign). No branch was updated. "
+            "Check git config --get user.signingKey and your signing program, unlock the key in your agent, "
+            f"then {retry}.")
+    try:
+        result = git(root, *args, "-S", data=message.encode(), check=False, local_only=True, signing=True)
+    except subprocess.TimeoutExpired as exc:
+        raise Blocked(f"Signing timed out. {hint}", code="git_signing") from exc
+    require(result.returncode == 0, f"Git could not sign the commit. {hint}", code="git_signing")
+    return os.fsdecode(result.stdout).strip()
 
 
 def branch(task_id):
@@ -497,7 +553,7 @@ def plan(flow, first=None):
                                                if name == entry) + "\n"
           for entry in dict.fromkeys(data.get("derived", {}).values())),
         *([f"Verrun-Strictness: {label['claim']} (chosen {label['profile']})"] if label else []),
-        ATTRIBUTION, f"Verrun-Task: {key}", trailer(candidate), ""])
+        *credit(flow.root), f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
             "deleted": deleted, "message": message, "existing": existing,
             "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}
@@ -520,7 +576,8 @@ def create(root, planned):
             git(root, "update-index", "--add", "--cacheinfo", f"{listed[0] if listed else '100644'},{blob},{name}",
                 index=index)
         tree = text(root, "write-tree", index=index)
-    made = text(root, "commit-tree", tree, "-p", base, data=planned["message"].encode())
+    retry = f"run verrun commit {planned['task']}" if planned.get("task") else "retry the commit"
+    made = commit_tree(root, tree, base, planned["message"], retry=retry)
     require(holds(root, made, base, edits, deleted), "The commit would not be exactly the candidate. Nothing was created")
     # The empty old value makes this fail, and change nothing, if the branch has appeared in the meantime.
     git(root, "update-ref", f"refs/heads/{planned['branch']}", made, "")

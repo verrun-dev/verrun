@@ -106,6 +106,7 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(paths), 5)
         sha = scaffold.prepare(self.root, REQUEST)
+        self.assertIn("Co-Authored-By: Verified Run <noreply@verrun.dev>", self.git("show", "-s", "--format=%B", sha))
         self.assertEqual(self.git("rev-parse", "HEAD"), sha)
         self.assertEqual(self.git("rev-parse", "HEAD^"), before[0])
         self.assertEqual(set(paths), set(self.git("diff", "--name-only", "HEAD^", "HEAD").splitlines()))

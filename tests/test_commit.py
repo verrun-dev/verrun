@@ -8,7 +8,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
+import sys
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import test_verrun as legacy
 import test_presentation as presentation
@@ -238,12 +242,21 @@ class CommitTest(Committing):
         self.assertEqual(message.splitlines()[0], "fix(dsl): Fix path encoding")
         self.assertIn("Verrun task F001 (standard): Fix path encoding", message)
         self.assertIn("Final approval by the owner: ", message)
-        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Generated-by,valueonly)", BRANCH),
-                         "Verified Run (Verrun) https://github.com/verrun-dev/verrun")
+        self.assertIn("Co-Authored-By: Verified Run <noreply@verrun.dev>\nVerrun-Task: F001\n", message)
+        self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Co-Authored-By,valueonly)", BRANCH),
+                         "Verified Run <noreply@verrun.dev>")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Task,valueonly)", BRANCH), "F001")
         self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Verrun-Candidate,valueonly)", BRANCH),
                          self.state()["approvals"]["final"]["binding"]["diff_hash"])
         self.assertEqual(self.git("log", "-1", "--format=%an <%ae>", BRANCH), "Owner <owner@example.invalid>")
+
+    def test_repository_can_opt_out_of_attribution_without_losing_evidence(self):
+        self.completed()
+        self.git("config", "verrun.coAuthor", "off")
+        self.ok("commit", "F001", "--message", "Custom subject")
+        message = self.git("log", "-1", "--format=%B", BRANCH)
+        self.assertNotIn("Co-Authored-By:", message)
+        self.assertIn("Verrun-Task: F001\nVerrun-Candidate:", message)
 
     def test_the_first_line_can_be_given_and_the_rest_is_still_generated(self):
         self.completed()
@@ -768,9 +781,9 @@ class ReviewFindingsTest(Committing):
         self.assertNotIn(BRANCH, self.branches())
         self.assertEqual(self.state(), state)
 
-    def test_a_detached_head_and_a_signing_setting_do_not_stop_it_and_the_commit_is_unsigned(self):
+    def test_a_detached_head_and_signing_explicitly_off_still_work(self):
         self.completed()
-        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "commit.gpgsign", "false")
         self.git("config", "gpg.program", "/nonexistent/gpg")
         self.git("checkout", "--quiet", "--detach")
         head = self.git("rev-parse", "HEAD")
@@ -778,3 +791,72 @@ class ReviewFindingsTest(Committing):
         self.assertEqual(code, 0, output + self.err.getvalue())
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.git("log", "-1", "--format=%G?", BRANCH), "N", "no signature, as the guide says")
+
+    def test_signing_failure_keeps_the_approved_candidate_and_does_not_fall_back(self):
+        self.completed()
+        self.git("config", "commit.gpgsign", "yes")
+        self.git("config", "gpg.format", "openpgp")
+        self.git("config", "gpg.openpgp.program", "/nonexistent/gpg")
+        self.git("checkout", "--quiet", "--detach")
+        before = self.branches(), self.everything(), self.state()
+        with patch("verrun.commit.git", wraps=commit.git) as run:
+            error = self.fail_to_commit()
+        attempts = [call for call in run.call_args_list if "commit-tree" in call.args]
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("-S", attempts[0].args)
+        self.assertTrue(attempts[0].kwargs["signing"])
+        self.assertIn("unlock", error)
+        self.assertIn("verrun commit F001", error)
+        self.assertEqual((self.branches(), self.everything(), self.state()), before)
+
+    def test_an_invalid_signing_config_never_defaults_to_unsigned(self):
+        self.completed()
+        self.git("config", "commit.gpgsign", "typo")
+        self.assertIn("commit.gpgSign", self.fail_to_commit())
+        self.assertNotIn(BRANCH, self.branches())
+
+    def test_signing_success_preserves_the_real_git_trailers_without_a_terminal(self):
+        self.completed()
+        # Git launches a deterministic local stand-in, never the owner's keys or a real provider.
+        signer = Path(self.enterContext(tempfile.TemporaryDirectory())) / "signer"
+        signer.write_text("#!/bin/sh\n"
+                          "test ! -t 0 && test ! -t 1 && test ! -t 2 || exit 2\n"
+                          "test \"$SSH_ASKPASS_REQUIRE\" = never || exit 3\n"
+                          "if ( : </dev/tty ) 2>/dev/null; then exit 4; fi\n"
+                          "cat >/dev/null\n"
+                          "echo '[GNUPG:] SIG_CREATED D 1 10 00 0 00000000' >&2\n"
+                          "echo '-----BEGIN PGP SIGNATURE-----'\necho 'synthetic'\n"
+                          "echo '-----END PGP SIGNATURE-----'\n")
+        signer.chmod(0o700)
+        self.git("config", "commit.gpgsign", "on")
+        self.git("config", "gpg.format", "openpgp")
+        self.git("config", "gpg.openpgp.program", str(signer))
+        self.ok("commit", "F001")
+        raw = self.git("cat-file", "commit", BRANCH)
+        self.assertIn("\ngpgsig -----BEGIN PGP SIGNATURE-----", raw)
+        self.assertIn("\nCo-Authored-By: Verified Run <noreply@verrun.dev>\nVerrun-Task: F001", raw)
+
+    def test_signer_timeout_is_actionable_before_any_ref_is_created(self):
+        self.git("config", "commit.gpgsign", "true")
+        base = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        with patch("verrun.commit._sign", side_effect=subprocess.TimeoutExpired("git", 30)):
+            with self.assertRaisesRegex(Blocked, "Signing timed out"):
+                commit.commit_tree(self.root, tree, base, "Test", retry="retry the commit")
+        self.assertNotIn(BRANCH, self.branches())
+
+    def test_batch_inherits_signing_identity_and_credit_without_unrelated_settings(self):
+        from verrun.cli_commands.feature import _clone
+
+        for key, setting in (("commit.gpgsign", "yes"), ("verrun.coAuthor", "false"),
+                             ("user.signingkey", "/example/key.pub"), ("gpg.format", "ssh"),
+                             ("credential.helper", "fake")):
+            self.git("config", key, setting)
+        clone = Path(self.enterContext(tempfile.TemporaryDirectory())) / "batch"
+        _clone(self.root, clone, self.git("rev-parse", "HEAD"), "verrun/batch/" + "a" * 32)
+        self.assertTrue(commit.preference(clone, "commit.gpgsign", False))
+        self.assertEqual(commit.credit(clone), [])
+        self.assertEqual(commit.text(clone, "config", "user.email"), "owner@example.invalid")
+        self.assertEqual(commit.text(clone, "config", "user.signingkey"), "/example/key.pub")
+        self.assertEqual(commit.text(clone, "config", "gpg.format"), "ssh")
+        self.assertNotIn("credential.helper", commit.text(clone, "config", "--local", "--list"))

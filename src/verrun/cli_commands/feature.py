@@ -128,6 +128,37 @@ def validate(root, cfg, doc, start):
     return plan
 
 
+def _delivery_settings(root, target):
+    """Snapshot only the owner's effective commit preferences for the private batch repository."""
+    def read(repo, key):
+        setting = commit.git(repo, "config", "--get", key, local_only=True, check=False)
+        if setting.returncode == 1 and not setting.stderr:
+            return None
+        require(setting.returncode == 0, f"Cannot read Git setting {key}", code="git_config")
+        return os.fsdecode(setting.stdout).removesuffix("\n")
+
+    def set_local(key, value):
+        commit.git(target, "config", "--local", key, value, local_only=True)
+
+    sign = commit.preference(root, "commit.gpgSign", False)
+    set_local("commit.gpgSign", str(sign).lower())
+    set_local("verrun.coAuthor", str(commit.preference(root, "verrun.coAuthor", True)).lower())
+    if not sign:
+        return
+    # A private repository can have different includeIf rules. Never copy a config file or key material.
+    for key in ("user.name", "user.email", "user.signingKey", "gpg.format", "gpg.program",
+                "gpg.openpgp.program", "gpg.ssh.program", "gpg.x509.program"):
+        value = read(root, key)
+        if value == read(target, key):
+            continue
+        require(value and value.isprintable() and "PRIVATE KEY" not in value,
+                f"Check Git setting {key} for the private batch before signing", code="git_config")
+        if key.endswith(".program"):
+            require(os.path.isabs(value) or "/" not in value,
+                    f"Use an absolute path or a program on PATH for {key}", code="git_config")
+        set_local(key, value)
+
+
 def _clone(root, target, start, branch):
     require(not os.path.lexists(target) and not target.resolve().is_relative_to(root.resolve()),
             "Choose a new directory outside this repository for the private clone")
@@ -139,6 +170,7 @@ def _clone(root, target, start, branch):
                "--no-recurse-submodules", str(root.resolve()), start)
     commit.git(target, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "-B", branch, start, local_only=True)
     require(not commit.text(target, "remote", local_only=True), "Unexpected remote in private clone")
+    _delivery_settings(root, target)
 
 
 def _register(root, cfg, local, part, kind, ids):

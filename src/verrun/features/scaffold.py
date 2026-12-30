@@ -221,7 +221,7 @@ def prepare(clone, scaffold):
             "Scaffolding needs an isolated feature clone")
 
     def git(*args, **kwargs):
-        return commit.text(clone, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+        return commit.text(clone, "-c", "core.hooksPath=/dev/null",
                            *args, local_only=True, **kwargs)
 
     require(re.fullmatch(r"verrun/batch/[0-9a-f]{32}", git("rev-parse", "--abbrev-ref", "HEAD"))
@@ -240,8 +240,9 @@ def prepare(clone, scaffold):
             blob = git("hash-object", "-w", "--no-filters", "--stdin", data=content.encode())
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", index=index)
         tree = git("write-tree", index=index)
-    made = git("-c", "user.name=Verrun", "-c", "user.email=verrun@localhost",
-               "commit-tree", tree, "-p", base, data=f"Add Maven module {scaffold['module']}\n".encode())
+    subject = f"Add {scaffold['system'].capitalize()} module {scaffold['module']}"
+    message = "\n".join([subject, "", *commit.credit(clone), ""])
+    made = commit.commit_tree(clone, tree, base, message, retry="retry feature preparation", scaffold=True)
     require(commit.holds(clone, made, base, edits), "Unexpected scaffold commit contents")
     git("read-tree", "-m", "-u", base, made)
     try:

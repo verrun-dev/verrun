@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Credit Verified Run in the Git trailers of candidate commits, including explicit owner exceptions.
+- Add Verified Run as a co-author of candidate and feature commits by default. Use `git config verrun.coAuthor false` to opt out.
+- Respect Git commit signing for local deliveries. If signing fails, unlock the key and retry without another model call.
 
 - Use `approve ID` at a terminal for missing external evidence after a passing GREEN. The local commit and receipt retain the UNVERIFIED verdict.
 - Reuse recent baseline evidence before a task only when the working copy, checks, policy and tools still match. Explicit and integrated checks still build.
