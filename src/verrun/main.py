@@ -575,7 +575,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     """Explain the pending approval, ask for it, and confirm what was stored.
 
     auto: the command was typed with --auto. The same explanation is printed and the same binding is
-    stored; the answer comes from Auto.refusal instead of the terminal.
+    stored. Auto.refusal can stop any approval, even one the owner requested at the terminal.
     """
     from . import views
 
@@ -588,7 +588,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
         # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
         lines = bool(auto and not risk and name == "baseline" and auto.asks_lines(flow))
         scope_warning = flow.scope_warning() if auto and auto.person and name == "baseline" else None
-        own = bool(risk) or lines or bool(scope_warning)
+        requested = bool(auto and auto.requested(name))
+        own = bool(risk) or lines or bool(scope_warning) or requested
 
         def confirm(label, binding):
             asked.append(label)
@@ -601,6 +602,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 # Automatic summaries pass through progress.say, which sanitises before painting.
                 summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls,
                                                  colour=not auto and ui.enabled(),
+                                                 ask_at=auto.ask_at if auto else (),
                                                  auto_lines=lines and not scope_warning)
                 planned[:] = [calls] if calls is not None and summary else []
             except (VerrunError, KeyError, OSError):
@@ -619,10 +621,13 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             if auto:
                 refused[:] = [reason for reason in [auto.refusal(flow, label, calls, offer, asked=bool(risk),
                                                                  lines=lines and label == "baseline")] if reason]
+            if requested and not refused and not summary:
+                refused[:] = ["the requested approval could not be displayed"]
             if scope_warning and summary is not False:
                 summary = f"{summary or ''}\n\n{scope_warning}."
             why = approval_rules.asks_owner(automatic=bool(auto), risk=risk, lines=lines, label=label,
-                                            scope_warning=scope_warning, refused=bool(refused), shown=bool(summary))
+                                            scope_warning=scope_warning, refused=bool(refused), shown=bool(summary),
+                                            requested=requested)
             if why == "risk":
                 progress.say(f"\n[VERRUN] Automatic run · the task's risk is {risk}, which a person approves. "
                              "You are asked here; nothing is approved without your answer.")
@@ -631,7 +636,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 notice = ("\n\n[VERRUN] Automatic run · the specification changes existing test lines, which a person "
                           "approves. You are asked here; nothing is approved without your answer.")
                 answer = terminal_confirm(label, binding, f"{summary or ''}{notice}", commit=offer)
-            elif why == "scope":
+            elif why in {"scope", "requested"}:
                 answer = terminal_confirm(label, binding, summary, commit=offer)
             elif why is None:  # the automatic run answers: yes, unless a rule refused
                 if scope_warning and not summary:
@@ -667,6 +672,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 "The source, the specification or Verrun's rules changed before you were asked, so the earlier approvals "
                 f"had ended and the task stays blocked. To be asked again: {views.command(flow, 'approve', '--baseline')}"
                 if flow.data.get("stale") else "Nothing was changed."))
+            if requested and not flow.data.get("stale"):
+                progress.say(f"To decide later, run {views.command(flow, 'resume', live=True)}")
             if at_terminal():
                 progress.say("✗ Approval declined\n" + "─" * ui.width(78) + "\n")
         return done
@@ -677,11 +684,11 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     if stage == "PLAN_APPROVAL_REQUIRED":
         if not flow.has_approval("baseline") and not approve("baseline"):
             return False
-        if not auto or auto.asks(flow):
+        if not auto or auto.asks(flow) or auto.requested("plan"):
             offer_plan(flow, screen)
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
-        if not auto or auto.asks(flow):
+        if not auto or auto.asks(flow) or auto.requested("final"):
             offer_review(flow, screen)
         return approve("final")
     data = dict(flow.data)
@@ -1013,9 +1020,8 @@ def print_stop_block():
         local = safe_path(root, cfg["verrun"]["local_directory"])
         flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
         flow.collect_runs()
-        if getattr(args, "auto", False):  # the commands it prints continue the run as the run's own Next row does
-            limit = getattr(args, "max_calls", None)
-            flow.auto_flags = lambda: ["--auto", *(["--max-calls", str(limit)] if limit is not None else [])]
+        if args.automatic_run:
+            args.automatic_run.attach_advice(flow)
         block = views.stop_block(flow, views.status(flow, look(flow), settled=True), _setup[0] if _setup else None)
         if block:
             print("\n" + ui.panel(views.stop_block_text(block, ui.enabled()), "Action required", rules_only=True), flush=True)
@@ -1104,7 +1110,7 @@ def register_request(root, cfg, local, screen, args, invocation):
                          "A new task needs a different first line.")
             return STOPPED
         progress.say("[VERRUN] Automatic run not started: the task already exists and is past its registration. "
-                     f"Continue it with {views.command(flow, 'resume', *auto.flags())}")
+                     f"Continue it with {views.command(flow, 'resume', *auto.flags(flow.data['approvals']))}")
         return STOPPED
     if command == "new" and flow.data["stage"] == "BACKLOG" and not differs and flow.providers.subscription and (
             auto or (interactive_enabled(cfg, args) and at_terminal())):
@@ -1315,6 +1321,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "ask_at", None) and (not args.auto or args.interactive is False or getattr(args, "dry_run", False)):
+        parser.error("--ask-at requires --auto without --non-interactive or --dry-run")
     if args.command in {"run", "resume"} and args.auto and args.interactive is True:
         parser.error("argument --auto: not allowed with argument --interactive")
     importing = args.command == "resume" and args.from_commit is not None
@@ -1409,6 +1417,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     auto = carried
     if wants_auto and auto is None:
         auto = Auto(typed, limit, person=interactive_enabled(cfg, args) and at_terminal())
+        auto.select_checkpoints(cfg, getattr(args, "ask_at", None), getattr(args, "pipeline", None))
     args.automatic_run = auto
     command = args.command
     screen = Display(cfg.get("display"), plain=getattr(args, "json", False) or "NO_COLOR" in os.environ)
@@ -1581,6 +1590,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         flow = flow_for(root, cfg, task, state, args)
+        if auto and (reason := auto.checkpoint_problem(flow)):
+            progress.say(f"[VERRUN] Automatic run stopped: {reason}.")
+            return STOPPED
         return _locked_command(flow, screen, args, local, invocation, importing=importing)
 
 
@@ -1629,7 +1641,7 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         if auto.person:
             flow.confirm_scope = confirm_scope
             flow.scope_budget = auto.budget
-        flow.auto_flags = auto.flags  # every command it prints continues automatically, with the same limit
+        auto.attach_advice(flow)
         flow.call_limit = auto.budget(flow)
         if auto.limit is not None:
             flow.note_limit()
@@ -1829,7 +1841,8 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     lesson_review.say_if_kept(flow)
     if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
         show_stage()
-        flow.refine(getattr(args, "provider", None), args.pipeline)
+        pipeline = args.pipeline or (auto.refinement_pipeline if auto else None)
+        flow.refine(getattr(args, "provider", None), pipeline)
         flow.collect_runs()
         if auto:
             flow.call_limit = auto.budget(flow)
@@ -1863,7 +1876,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         interactive = True
         if invocation.direct:
             print(automatic_intro(invocation.typed), flush=True)
-        if reason := task_stops.unready_for_auto(flow):
+        if reason := auto.checkpoint_problem(flow) or task_stops.unready_for_auto(flow):
             return _unready(flow, reason)
         flow.more_calls = auto.more(flow)
         flow.extra_allowed = lambda calls: auto.allows(flow, calls)
@@ -1917,7 +1930,8 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         print(f"\nThe IDE worktree is still there. Remove it with {views.command(flow, 'worktree', '--remove')}")
     if auto:
         flow.data["runs"] = saved_runs
-        code = auto_result(flow, interactive=auto.person)
+        # At a terminal, yes without "commit" deliberately leaves an approved candidate.
+        code = STOPPED if getattr(flow, "uncommitted", False) else auto_result(flow, interactive=auto.person)
         not_committed(flow)
         return code
     not_committed(flow)

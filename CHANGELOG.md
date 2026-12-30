@@ -10,6 +10,7 @@
 - Preview a multi-part feature or refactoring with `verrun feature --plan plan.json`, run its pinned order in an independent clone and verify it with `verrun check --integrated PIN`.
 - Recognize a local Maven parent's explicit Failsafe goal pair when a child activates it without overrides. Require both unit and integration reports for that module.
 
+- Choose your own approvals during an interactive `--auto` run with `--ask-at scope`, `--ask-at plan` or `--ask-at final`. Repeat the option to combine them.
 - Hide credentials split by control characters in failure messages for disputed or changed tests.
 - In a preserve task, reject an impossible test move during refinement when Verrun can already prove a conflict, such as a renamed test method.
 - Allow two test classes to move into one when only one of them uses an unchanged test helper.

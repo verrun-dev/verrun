@@ -303,10 +303,15 @@ def limit_step(data, *, review_on_verified, cmd):
             "commands": [look, cmd("close", "--delivered-by-hand"), cmd("cancel")]}
 
 
-def raise_limit_step(stop_hint, *, cmd):
-    """The step for a used-up call limit. Only the owner raises it, so the command is typed, with a number."""
+def raise_limit_step(stop_hint, *, cmd, flags=("--auto",)):
+    """Replace the old budget with a placeholder, keeping any pending terminal approvals."""
+    options = list(flags)
+    if "--max-calls" in options:
+        options[options.index("--max-calls") + 1] = "N"
+    else:
+        options += ["--max-calls", "N"]
     return {"text": stop_hint.explanation(), "requires_limit": True,
-            "commands": [cmd("resume", "--auto", "--max-calls", "N")]}
+            "commands": [cmd("resume", *options)]}
 
 
 SPECIFIC_ACTIONS = {

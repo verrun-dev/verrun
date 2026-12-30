@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from ..build_execution import BuildPermit, IsolatedExecution, setup_digest
 from ..cli import cli
 from ..scope_advice import SCOPE_REVIEW_FILES as SCOPE_LIMIT_FILES
-from ..commands import DEFAULT_BUDGET
+from ..commands import CHECKPOINTS, DEFAULT_BUDGET
 from ..core import Blocked, require
+from ..intake import planned_pipeline
 from .. import budget_hint, progress, readiness
 from . import approval_rules
 from .approval_rules import PERSON_RISKS, calls_ahead
@@ -181,7 +182,7 @@ def auto_batch_note(count, reason, approved, *, budget, allowed):
             f"{approved} approved · {rule} · why: {reason}")
 
 
-def build_permit_question(flow, limit, shared_path):
+def build_permit_question(flow, limit, shared_path, *, ask_at=()):
     quality = flow.cfg["quality"]
     checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
                                                  *quality["checks"]])
@@ -194,13 +195,16 @@ def build_permit_question(flow, limit, shared_path):
                   f"(limit {effective_limit})")
     else:
         budget = f"limit {limit}" if limit is not None else DEFAULT_BUDGET
+    checkpoints = f"  You will be asked at {', '.join(ask_at)}.\n" if ask_at else ""
+    delivery = ("You decide whether to commit locally at final approval." if "final" in ask_at
+                else "Yes lets this run approve a local commit.")
     return (f"\n{flow.task['id']} · Build checks in {progress.printable(str(flow.root))}\n"
             f"  {shared_path} · RED, {checks}\n"
             f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
             f"  {PLAN_COVERAGE}\n"
             "  Project commands can run generated code with your account's permissions.\n"
             "  This covers the source, candidate, derived files and repeat checks.\n"
-            "  Yes lets this run approve a local commit. No or Enter stops before the checks. No merge or push.\n"
+            f"{checkpoints}  {delivery} No or Enter stops before the checks. No merge or push.\n"
             "Allow build checks and this model budget for this command only? [y/N] ")
 
 
@@ -214,8 +218,8 @@ def automatic_intro_text(typed, *, first=None, scope_review_files=SCOPE_LIMIT_FI
 class AutomaticRun:
     """One command typed with --auto: the yes a person would give, and the cases where it stops instead.
 
-    It lasts for that command and is never read from a settings file. Its approvals go through the same
-    rules as a person's, bound to the same hashes, and are stored with the command as their actor.
+    Only the running command can answer. Automatic approvals bind the same hashes as a person's and
+    name the command as actor. An approval at a terminal is always stored as the owner's own.
     """
     typed: str                 # the command as the owner typed it
     limit: int | None = None   # --max-calls: the most model calls the task may have used when this command ends
@@ -224,6 +228,32 @@ class AutomaticRun:
     consent_setup: str | None = None
     executor: IsolatedExecution | None = None
     patch_delivery: bool = False  # startup answer, saved only after the task is locked and rechecked
+
+    ask_at: tuple[str, ...] = ()  # optional terminal approvals for this invocation and its chained steps
+    refinement_pipeline: str | None = None
+
+    def select_checkpoints(self, cfg, choices, pipeline):
+        """Validate the request before registering a task, running checks or making calls."""
+        if not choices:
+            return
+        require(self.person, "--ask-at needs an interactive terminal with interactive use enabled")
+        self.ask_at = tuple(dict.fromkeys(choices))
+        if "plan" in self.ask_at:
+            chosen = pipeline or planned_pipeline(cfg)
+            require(chosen in cfg["pipelines"] and cfg["pipelines"][chosen].get("plan", True),
+                    "--ask-at plan requires a pipeline with a plan stage")
+            self.refinement_pipeline = chosen
+
+    def requested(self, approval):
+        return any(CHECKPOINTS[name] == approval for name in self.ask_at)
+
+    def checkpoint_problem(self, flow):
+        """An existing task may have already passed a requested approval, or have no plan."""
+        if "plan" in self.ask_at and flow.data.get("refinement") and not flow.planned():
+            return f"--ask-at plan cannot run on this task. Its pinned pipeline {flow.pipeline} has no plan stage"
+        for name in self.ask_at:
+            if CHECKPOINTS[name] in flow.data["approvals"]:
+                return f"--ask-at {name} is already approved for this task. Choose only remaining approvals"
 
     def budget(self, flow):
         """A total over the task's history. The refiner can select either pipeline."""
@@ -236,9 +266,18 @@ class AutomaticRun:
         return budget_for(None, detail, planned=flow.planned(), security_review=flow.security_review(),
                           cfg=cfg)
 
-    def flags(self):
-        """The flags that continue this run automatically: --auto, and the --max-calls the owner typed, unchanged."""
-        return ["--auto", *(["--max-calls", str(self.limit)] if self.limit is not None else [])]
+    def flags(self, approved=()):
+        """Carry the call limit and still pending owner approvals into this command's continuation advice."""
+        flags = ["--auto"]
+        if self.limit is not None:
+            flags += ["--max-calls", str(self.limit)]
+        for name in self.ask_at:
+            if CHECKPOINTS[name] not in approved:
+                flags += ["--ask-at", name]
+        return flags
+
+    def attach_advice(self, flow):
+        flow.auto_flags = lambda: self.flags(flow.data["approvals"])
 
     @property
     def actor(self):
@@ -295,7 +334,7 @@ class AutomaticRun:
             self.permit = BuildPermit(flow.root, key, digest, run_id_factory(), execution_mode=mode)
             flow.quality.permit = self.permit
             return True
-        question = build_permit_question(flow, self.limit, shared_path)
+        question = build_permit_question(flow, self.limit, shared_path, ask_at=self.ask_at)
         try:
             accepted = affirmative(ask(question))
         except Blocked:

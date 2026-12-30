@@ -165,12 +165,11 @@ def refusal(pending, rules=RULES):
     return None
 
 
-def asks_owner(*, automatic, risk, lines, label, scope_warning, refused, shown):
+def asks_owner(*, automatic, risk, lines, label, scope_warning, refused, shown, requested=False):
     """Why the owner answers this approval at the terminal, or None when the automatic run answers it.
 
-    "risk", "lines" and "scope" are approvals an automatic run hands to the owner who sits there, and only
-    while no rule refused; "own" is a command typed without --auto. The automatic answer is a yes unless a
-    rule refused. shown: the summary could be displayed, which a scope warning needs before it is asked.
+    Required questions take precedence over optional --ask-at requests. Any refusal stops both.
+    A scope warning or a requested approval needs a visible summary. "own" means a manual command.
     """
     if automatic and risk and not refused:
         return "risk"
@@ -178,4 +177,6 @@ def asks_owner(*, automatic, risk, lines, label, scope_warning, refused, shown):
         return "lines"
     if scope_warning and not refused and shown:
         return "scope"
+    if automatic and requested and not refused and shown:
+        return "requested"
     return None if automatic else "own"

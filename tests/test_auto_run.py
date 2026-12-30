@@ -144,6 +144,132 @@ class FromOneSentenceTest(AutoRun):
         self.assertEqual(set(self.actors().values()), {"terminal owner"})
 
 
+class SelectedApprovalsTest(AutoRun):
+    def test_feature_with_all_approvals_uses_the_plan_pipeline_even_when_fast_was_recommended(self):
+        self.terminal, self.answer = True, "commit"
+        code, output = self.auto("feature", "Keep path encoding stable", "--auto", "--ask-at", "scope",
+                                 "--ask-at", "plan", "--ask-at", "final")
+        self.assertEqual((code, self.committed()), (0, True), output)
+        self.assertEqual([kind for kind, _, _ in self.asked], ["baseline", "plan", "final"])
+        self.assertTrue(all(summary for _, _, summary in self.asked))
+        self.assertIn("You approve the plan before any code is written.", self.asked[0][2])
+        self.assertIn("You approve the result before the task completes.", self.asked[1][2])
+        self.assertEqual(self.actors(), {"baseline": OWNER, "plan": OWNER, "final": OWNER})
+        self.assertEqual(self.state()["pipeline"], "standard")
+        self.assertIn("plan", self.stages())
+        self.assertTrue(any("Read the plan" in q for q in self.questions))
+        self.assertTrue(any("Look at the candidate" in q for q in self.questions))
+
+    def test_run_asks_only_at_final_and_y_alone_does_not_commit(self):
+        self.registered()
+        self.terminal = True
+        code, output = self.auto("run", "F001", "--auto", "--ask-at", "final", "--ask-at", "final")
+        self.assertEqual((code, self.state()["stage"], self.committed()), (app.STOPPED, "COMPLETED", False), output)
+        self.assertEqual(self.offers, [("final", "verrun/F001")])
+        self.assertIn("approved but not committed", output)
+        self.assertNotIn("Could not verify the approved", output)
+        self.assertEqual(self.actors()["final"], OWNER)
+        self.assertTrue(self.actors()["baseline"].startswith("automatic · "))
+
+    def test_declining_scope_leaves_the_specification_and_no_approval_or_code(self):
+        self.terminal, self.answer = True, False
+        code, output = self.auto(*NEW, "--ask-at", "scope", "--ask-at", "final", "--max-calls", "9")
+        self.assertEqual((code, self.stages(), self.actors()), (app.STOPPED, ["refine"], {}), output)
+        self.assertIn("./verrun resume F001 --auto --max-calls 9 --ask-at scope --ask-at final", output)
+        self.assertFalse(self.committed())
+        self.asked.clear()
+        self.ok("resume", "F001", "--auto")
+        self.assertEqual(self.asked, [], "a later command has no inherited approval choices")
+        self.assertTrue(self.committed())
+
+    def test_resume_can_require_a_plan_before_any_code(self):
+        self.ok("new", "bug", "Keep path encoding stable")
+        self.terminal, self.answer = True, False
+        code, output = self.auto("resume", "F001", "--auto", "--ask-at", "plan", "--ask-at", "final")
+        self.assertEqual((code, self.state()["stage"]), (app.STOPPED, "PLAN_APPROVAL_REQUIRED"), output)
+        self.assertNotIn("tests", self.stages())
+        self.assertNotIn("implement", self.stages())
+        self.assertTrue(self.actors()["baseline"].startswith("automatic · "))
+        self.assertIn("./verrun resume F001 --auto --ask-at plan --ask-at final", output)
+        self.answer = "commit"
+        self.ok("resume", "F001", "--auto", "--ask-at", "plan", "--ask-at", "final")
+        self.assertEqual(self.stages().count("plan"), 1)
+        self.assertEqual([kind for kind, _, _ in self.asked], ["plan", "plan", "final"])
+        self.assertTrue(self.committed())
+
+    def test_declining_final_keeps_the_candidate_and_cannot_repeat_an_earlier_approval(self):
+        self.terminal, self.answer = True, False
+        code, output = self.auto(*NEW, "--ask-at", "final")
+        self.assertEqual((code, self.state()["stage"]), (app.STOPPED, "FINAL_APPROVAL_REQUIRED"), output)
+        self.assertIn("./verrun resume F001 --auto --ask-at final", output)
+        self.assertFalse(self.committed())
+        before = self.task_files()
+        self.providers.seen.clear()
+        code, output = self.auto("resume", "F001", "--auto", "--ask-at", "scope")
+        self.assertEqual((code, self.task_files()), (app.STOPPED, before))
+        self.assertIn("--ask-at scope is already approved", output)
+        self.answer = "commit"
+        self.ok("resume", "F001", "--auto", "--ask-at", "final")
+        self.assertEqual(self.stages(), [])
+        self.assertTrue(self.committed())
+
+    def test_authentication_and_budget_advice_keep_only_the_remaining_approval_choices(self):
+        self.terminal = True
+        self.providers.failures.append(("final-review", "claude", "authentication"))
+        code, output = self.auto(*NEW, "--ask-at", "scope", "--ask-at", "final", "--max-calls", "4")
+        self.assertEqual((code, self.actors()), (app.STOPPED, {"baseline": OWNER}), output)
+        self.assertIn("Continue:\n  ./verrun resume F001 --auto --max-calls 4 --ask-at final\n", output)
+        flow = self.flow()
+        auto = app.Auto("run --auto", limit=4, person=True, ask_at=("scope", "final"))
+        auto.attach_advice(flow)
+        hint = app.views.budget_stop(flow, "Model call limit reached: 4 of 4 used", 4)
+        step = app.views.raise_limit(flow, hint)
+        self.assertEqual(step["commands"], ["./verrun resume F001 --auto --max-calls N --ask-at final"])
+
+    def test_a_pinned_fast_task_stops_before_any_approval_or_call(self):
+        self.registered()
+        self.terminal = True
+        before = self.task_files()
+        code, output = self.auto("resume", "F001", "--auto", "--ask-at", "plan")
+        self.assertEqual(code, app.STOPPED, output)
+        self.assertIn("pipeline fast has no plan stage", output)
+        self.assertEqual((self.stages(), self.questions, self.task_files()), ([], [], before))
+
+    def test_explicit_choice_never_overrides_a_refusal(self):
+        self.terminal = True
+        code, output = self.auto(*NEW, "--ask-at", "scope", "--max-calls", "2")
+        self.assertEqual((code, self.asked, self.actors(), self.stages()), (app.STOPPED, [], {}, ["refine"]), output)
+        self.assertIn("more than the 2 this command allows", output)
+
+    def test_a_missing_summary_cannot_be_approved(self):
+        self.terminal = True
+        with patch.object(app.views, "approval_summary", side_effect=KeyError("missing")):
+            code, output = self.auto(*NEW, "--ask-at", "scope")
+        self.assertEqual((code, self.asked, self.actors(), self.stages()), (app.STOPPED, [], {}, ["refine"]), output)
+        self.assertIn("requested approval could not be displayed", output)
+
+    def test_mandatory_approvals_are_kept_and_never_asked_twice(self):
+        self.terminal, self.answer = True, "commit"
+        self.providers.detail.update(risk="deep", pipeline="standard")
+        self.ok(*NEW, "--ask-at", "plan")
+        self.assertEqual([kind for kind, _, _ in self.asked], ["baseline", "plan", "final"])
+        self.assertEqual(set(self.actors().values()), {OWNER})
+
+    def test_invalid_combinations_never_register_or_advance_a_task(self):
+        before = self.task_files()
+        for argv in (NEW[:-1], (*NEW, "--non-interactive"), ("run", "F001", "--auto", "--dry-run"),
+                     ("resume", "F001", "--auto", "--non-interactive"), ("run-all", "--isolated")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as error:
+                self.auto(*argv, "--ask-at", "final")
+            self.assertEqual(error.exception.code, 2)
+        with self.assertRaisesRegex(Blocked, "interactive terminal"):
+            self.auto(*NEW, "--ask-at", "scope")
+        self.terminal = True
+        with self.assertRaisesRegex(Blocked, "pipeline with a plan stage"):
+            self.auto("resume", "F001", "--auto", "--pipeline", "fast", "--ask-at", "plan")
+        self.assertEqual((self.stages(), self.asked, self.task_files()), ([], [], before))
+
+
 class StopsForAPersonTest(AutoRun):
     def stopped(self, *argv, stage="REFINED", approvals=()):
         code, output = self.auto(*argv)

@@ -63,6 +63,7 @@ AUTO_HELP = ("ask once at the terminal to run build checks before the first mode
              "approvals through a local commit on verrun/ID. Unattended checks require OS isolation. "
              "A change of existing test lines is asked of the owner at a terminal and stops the run elsewhere.")
 
+CHECKPOINTS = {"scope": "baseline", "plan": "plan", "final": "final"}
 DEFAULT_BUDGET = "calculated from the route and correction limits"
 MAX_CALLS_HELP = ("with --auto: total model calls for the task including prior calls, retries and "
                   f"corrections. The default is {DEFAULT_BUDGET}.")
@@ -93,6 +94,13 @@ def interactive_help():
             line = "  " + ui.heading(word) + gap + rest
         lines.append(line)
     return "\n".join(lines)
+
+
+def automatic_options(sub):
+    sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
+    sub.add_argument("--ask-at", action="append", choices=tuple(CHECKPOINTS),
+                     help="with --auto, ask you at this approval in a terminal. Repeat to choose more. "
+                          "Choosing plan requires a pipeline with a plan stage.")
 
 
 def build_parser():
@@ -204,7 +212,7 @@ def build_parser():
                              help="for this command only: attest that subscription usage is authorized and overages are off (setup saves it)")
             sub.add_argument("--authorize-claude", action="store_true",
                              help="for this command only: authorize this Claude account (setup saves it for the project)")
-            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            automatic_options(sub)
             sub.add_argument("--non-interactive", dest="interactive", action="store_false", default=None,
                              help="register only. With --auto, unattended builds require enforced OS isolation")
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
@@ -272,7 +280,7 @@ def build_parser():
             group = sub.add_mutually_exclusive_group()
             group.add_argument("--interactive", dest="interactive", action="store_true", default=None)
             group.add_argument("--non-interactive", dest="interactive", action="store_false")
-            sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
+            automatic_options(sub)
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
         if name == "refine":
             sub.add_argument("--provider", choices=sorted(ADAPTERS))

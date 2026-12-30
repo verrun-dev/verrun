@@ -108,7 +108,7 @@ def new_baseline(data, binding, current, show, existing):
     return "New baseline approval", pairs
 
 
-def scope(flow, binding, show, existing, *, file_name, mention_lines):
+def scope(flow, binding, show, existing, *, file_name, mention_lines, ask_at=()):
     """What the task is and which files it may touch, before anything is planned or written."""
     data = flow.data
     granted = binding.get("scope")
@@ -133,17 +133,18 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines):
     if flow.planned():
         after = ["The plan is drafted and reviewed independently.",
                  "This run can approve the reviewed plan. Decisions only you can make still stop the run."
-                 if flow.auto else "You approve the plan before any code is written."]
+                 if flow.auto and "plan" not in ask_at else "You approve the plan before any code is written."]
     else:
         after = [f"Pipeline {binding.get('pipeline', flow.pipeline)} has no plan stage: tests and the change are "
                  "written from this specification,",
                  "verified by the same build checks and reviewed independently.",
-                 AUTO_RESULT if flow.auto else "This is the only approval before you approve the verified result."]
+                 AUTO_RESULT if flow.auto and "final" not in ask_at
+                 else "This is the only approval before you approve the verified result."]
     pairs += [("You approve", subject), ("Kept", "No earlier approval is affected."), ("Then", after)]
     return "Scope approval", pairs
 
 
-def plan(flow, binding, *, command):
+def plan(flow, binding, *, command, ask_at=()):
     """The plan the independent reviews approved, with their verdicts and the notes the writers get."""
     data = flow.data
     text = flow.read_artifact(data["plan"])
@@ -160,7 +161,8 @@ def plan(flow, binding, *, command):
                               "Reviews: " + " · ".join(verdicts), *notes]),
              ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
              ("Then", ["Tests, RED check, implementation, GREEN check and final review run.",
-                       AUTO_RESULT if flow.auto else "You approve the result before the task completes."])]
+                       AUTO_RESULT if flow.auto and "final" not in ask_at
+                       else "You approve the result before the task completes."])]
     return "Plan approval", pairs
 
 

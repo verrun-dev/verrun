@@ -237,6 +237,28 @@ In status JSON and the IDE status reply, `status_version` is 1. `stop_code` iden
 the explanation and `next` for the recommended action, with the preferred command first.
 Replace the placeholder N in a budget command with your chosen total before running it.
 
+### Choose which approvals to give yourself
+
+At an interactive terminal, add `--ask-at` to `new`, a single-task `feature`, `run` or `resume` with
+`--auto`. Repeat it to choose several approvals. For example, use one of these commands.
+
+```sh
+verrun new bug "Keep encoded slashes in paths" --auto --ask-at final
+verrun feature --file request.md --auto --ask-at scope --ask-at plan
+verrun resume F001 --auto --ask-at final
+```
+
+- `scope` asks you to approve the specification, file list and planned calls before coding.
+- `plan` asks you to approve the reviewed plan before coding. A new task uses the first configured
+  pipeline with a plan stage. If the task already uses Fast, Verrun stops and explains why.
+- `final` lets you review the verified candidate. When a local commit is offered, `c` approves and
+  commits it on the task branch. `y` gives approval alone. Enter declines and keeps the task saved.
+
+These choices last for one command. Repeat the remaining choices when you resume. You cannot
+request an approval the task has already passed. Required approvals, consent, checks and call limits
+still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JSON feature plans and
+`run-all`.
+
 ### Scope extensions and large features
 
 Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.

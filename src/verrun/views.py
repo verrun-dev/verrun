@@ -825,7 +825,9 @@ def over_limit(flow, reason, total):
 
 def raise_limit(flow, stop):
     """The step for a used-up call limit. Only the owner raises it, so the command is typed, with a number."""
-    return next_steps.raise_limit_step(stop, cmd=lambda *args, **kw: command(flow, *args, **kw))
+    flags = getattr(flow, "auto_flags", None)
+    return next_steps.raise_limit_step(stop, cmd=lambda *args: command(flow, *args),
+                                       flags=flags() if flags else ("--auto",))
 
 
 def budget_action(flow, reason, total):
@@ -904,7 +906,7 @@ def mention_lines(flow):
     return lines
 
 
-def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lines=False, colour=False):
+def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lines=False, colour=False, ask_at=()):
     """What the owner is about to approve, in words, built from the binding that will be stored.
 
     calls: the model calls a scope approval also says yes to, as the caller will count them.
@@ -919,7 +921,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
                  "an existing test line:",
                  *test_update_lines(flow.root, updates, [item for item in updates if flow.made_before_red(item)])]
                 if updates else [])
-    if auto_lines and updates and kind == "baseline" and not verbose:
+    if auto_lines and not ask_at and updates and kind == "baseline" and not verbose:
         return approvals.automatic_scope(flow, name, binding, calls, existing, file_name=file_name,
                                          mention_lines=mention_lines)
     if kind == "new source baseline":
@@ -929,9 +931,9 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         heading, pairs = approvals.new_baseline(data, binding, current, show, existing)
     elif kind == "baseline":
         heading, pairs = approvals.scope(flow, binding, show, existing, file_name=file_name,
-                                         mention_lines=mention_lines)
+                                         mention_lines=mention_lines, ask_at=ask_at)
     elif kind == "plan":
-        heading, pairs = approvals.plan(flow, binding, command=command)
+        heading, pairs = approvals.plan(flow, binding, command=command, ask_at=ask_at)
     else:
         diff = flow.read_artifact(data["exported_diff"])
         if data["exported_diff"]["sha256"] != binding["exported_diff"]:
