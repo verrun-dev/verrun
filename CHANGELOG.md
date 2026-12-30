@@ -11,6 +11,7 @@
 
 - Interactive `init` and `setup` explain when to type `y` or `yes`, what Enter declines and which permissions were saved for the selected providers.
 - Start a feature with `verrun feature "…"` or supply Markdown with `verrun new feature --file request.md`. All task kinds accept `--file`.
+- Draft a validated plan offline with `verrun feature --file REQUEST.md --draft-plan PLAN.json` from [Markdown sections and file lists](docs/draft-plan.md).
 - Preview a multi-part feature or refactoring with `verrun feature --plan plan.json`, run its pinned order in an independent clone and verify it with `verrun check --integrated PIN`.
 - Recognize a local Maven parent's explicit Failsafe goal pair when a child activates it without overrides. Require both unit and integration reports for that module.
 

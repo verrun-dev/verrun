@@ -192,6 +192,8 @@ def build_parser():
             if name == "feature":
                 sub.add_argument("--plan", type=Path, metavar="PLAN.json",
                                  help="preview a multi-part JSON plan without a model call")
+                sub.add_argument("--draft-plan", type=Path, metavar="PLAN.json",
+                                 help="draft a new plan offline from --file REQUEST.md (## per part, - per file)")
                 sub.add_argument("--kind", choices=("feature", "refactor"), help="task kind for all parts")
                 sub.add_argument("--prepare", type=Path, metavar="DIRECTORY",
                                  help="register the plan in a new private clone outside this repository")

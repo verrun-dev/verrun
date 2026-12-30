@@ -39,12 +39,18 @@ def resolve(args, new_request):
                 and (not any(c.isspace() for c in words[0]) or Path(words[0]).is_file())):
             require(not args.plan, "Supply only one JSON plan")
             args.plan, words = Path(words[0]), []
-        if args.plan:
-            require(not any((words, args.request_file, args.auto, args.describe, args.depends_on,
+        if args.plan or args.draft_plan:
+            require(not any((words, args.auto, args.describe, args.depends_on,
                              args.requires_source, args.priority, args.check, args.no_check, args.max_calls,
                              args.subscription_only, args.authorize_claude, args.interactive is not None)),
                     "Task options cannot be combined with a JSON plan. Preview it before running the queue")
-            args.kind, args.file = args.kind or "feature", args.plan
+            if args.draft_plan:
+                require(args.request_file and args.request_file.suffix.lower() in (".md", ".markdown")
+                        and not (args.plan or args.prepare or args.acceptance),
+                        "Use --draft-plan PLAN.json with --file REQUEST.md only. Review the draft before preparation")
+            else:
+                require(not args.request_file, "Choose --plan or --file")
+            args.kind, args.file = args.kind or "feature", args.plan or args.request_file
             return
         require(not any((args.kind, args.prepare, args.acceptance, args.json)),
                 "Use --plan PLAN.json for a multi-part feature")

@@ -1327,7 +1327,10 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
                                                        verbose=args.verbose))
         return 0 if verdict else 1
     if command == "feature":
-        from .cli_commands import feature
+        if args.draft_plan:
+            from .cli_commands import draft_plan as feature
+        else:
+            from .cli_commands import feature
         result = feature.run(root, cfg, args)
         emit(result) if args.json else print(feature.text(result))
         return 0
