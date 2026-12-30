@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recheck changelog entries against the archived diff after integration. Show the commit command when a queue part was approved without a commit.
 - Record the selected gates and actual checks in task summaries, JSON status, commits and integrated feature checks.
 - Opt into matching pre-existing skips with `[strictness] allow_skipped_tests = true`. Every report group must still run tests.
 - Keep selected gates in a prepared feature without copying consent. Check the pinned file lists on direct resume before saving a new specification.

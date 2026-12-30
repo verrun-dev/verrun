@@ -863,6 +863,9 @@ def auto_result(flow, *, interactive=False):
     """Only report success for a verified branch commit or the approved patch the owner requested."""
     from . import views
     key = flow.task["id"]
+    if getattr(flow, "uncommitted", False) and not flow.data.get("patch_delivery"):
+        progress.say_panel(f"\n[VERRUN] Automatic run stopped for you at {key}. Approval saved.", panel="Summary")
+        return STOPPED
     patch = flow.data.get("stage") == "COMPLETED" and flow.data.get("patch_delivery")
     try:
         info = views.delivery_lookup(flow) if patch else None
@@ -1830,7 +1833,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
     if auto:
         flow.data["runs"] = saved_runs
         # At a terminal, yes without "commit" deliberately leaves an approved candidate.
-        code = STOPPED if getattr(flow, "uncommitted", False) else auto_result(flow, interactive=auto.person)
+        code = auto_result(flow, interactive=auto.person)
         not_committed(flow)
         return code
     not_committed(flow)

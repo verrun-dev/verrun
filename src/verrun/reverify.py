@@ -101,7 +101,8 @@ def verify_reuse(flow, comparison):
         require(checkpoints.current(checkpoint, policy), "No current runtime and policy checkpoint")
         records = checkpoints.checked_records(flow.state.directory, checkpoint, parent, policy,
                                               stage=stage, candidate=fingerprint, complete=True, passing=True,
-                                              allow_skipped=skips.allowed(flow.cfg) and not flow.preserve_route())
+                                              allow_skipped=skips.allowed(flow.cfg) and
+                                              flow.task.get("verification") != "preserve")
         evidence.update(checkpoint["evidence"])
         if stage == "green":
             require(any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),

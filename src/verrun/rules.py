@@ -863,14 +863,9 @@ class Rules:
                 value["plan_findings"] = found
         if kind == "final":
             if choice := approval_points.gates(self.cfg):
-                if self.data["stage"] == "COMPLETED":
-                    # prepare() verifies the archived diff. A later checkout can already contain the entry.
-                    binding = self.data["approvals"]["final"]["binding"]
-                    entry = binding.get("changelog_entry")
-                    require(type(entry) is bool and binding.get("exported_diff") == self.data["exported_diff"]["sha256"],
-                            "Missing changelog decision for the approved diff")
-                else:
-                    entry = approval_points.changelog_entry(self.diff_text({"CHANGELOG.md"}))
+                # The checkout may already contain the delivery. Recompute from the verified export
+                # both at approval and on replay, never from the claim we are comparing against.
+                entry = approval_points.changelog_entry(self.read_artifact(self.data["exported_diff"]))
                 require(entry or not choice.require_changelog, "Project policy requires a new CHANGELOG.md entry")
                 value["changelog_entry"] = entry
             if owner_review_only(self.cfg, self.data):
@@ -1073,6 +1068,9 @@ class Rules:
         record = self.data["approvals"].get(kind, {})
         if approval_points.required(self.cfg, kind) and record.get("actor") != OWNER:
             return False
+        if kind == "final" and approval_points.gates(self.cfg):
+            if type((record.get("binding") or {}).get("changelog_entry")) is not bool:
+                return False
         return record.get("binding") == self.approval_value(kind)
 
     def approve(self, kind, confirm, actor=OWNER):
@@ -1080,9 +1078,10 @@ class Rules:
         its command there, so a stored approval always says whether a person gave it."""
         require(actor == OWNER or not approval_points.required(self.cfg, kind),
                 f"Project policy requires owner approval at {kind}")
-        approval_points.check(self.cfg, self.cfg["pipelines"][self.pipeline],
-                              self.data.get("refinement") or self.task,
-                              final_edits=self.data["edits"] if kind == "final" else None)
+        if approval_points.identity(self.cfg):
+            approval_points.check(self.cfg, self.cfg["pipelines"][self.pipeline],
+                                  self.data.get("refinement") or self.task,
+                                  final_edits=self.data["edits"] if kind == "final" else None)
         by = "Owner" if actor == OWNER else "Automatic run"
 
         def given_by_a_person():

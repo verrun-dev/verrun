@@ -1,6 +1,6 @@
 """Project-wide decisions. A command may add to the list of owner approvals."""
 from ..kernel.errors import require
-from . import owner_stops, strictness
+from . import diff_summary, owner_stops, strictness
 
 POINTS = ("scope", "plan", "final")
 
@@ -96,6 +96,5 @@ def check(cfg, pipeline, detail, *, final_edits=None):
 
 
 def changelog_entry(diff):
-    """Only added content from the dedicated CHANGELOG.md diff counts, never a header or a deletion."""
-    return any(line.startswith("+") and not line.startswith("+++ ")
-               and line[1:].strip(" \t#*-") for line in diff.splitlines())
+    """Count only new content in a CHANGELOG.md hunk, even when another file contains diff headers."""
+    return diff_summary.scan(diff)[1]

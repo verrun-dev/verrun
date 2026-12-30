@@ -626,9 +626,10 @@ def status(flow, attention=None, *, settled=False):
             available=True,
         )
     )
+    stamp = commit.strictness_receipt(data, flow.cfg, read_artifact=lambda info: flow.read_artifact(info))
     return {
         "status_version": 1,
-        **({"strictness": stamp} if (stamp := commit.strictness_receipt(data, flow.cfg)) else {}),
+        **({"strictness": stamp} if stamp else {}),
         "operator_status": op_status,
         **({"baseline_changes": changes} if changes else {}),
         "stop_code": resolved["stop_code"],

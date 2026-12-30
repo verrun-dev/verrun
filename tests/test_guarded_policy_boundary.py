@@ -19,6 +19,7 @@ ENFORCEMENT = (
     "quality.py",
     "policy/strictness.py",
     "policy/approval_points.py",
+    "policy/diff_summary.py",
     "policy/owner_stops.py",
     "feature_evidence.py",
     "verification/python_methods.py",

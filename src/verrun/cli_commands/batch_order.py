@@ -4,6 +4,7 @@ import json
 import re
 
 from .. import commit, delivery, readiness, together
+from ..cli import cli
 from ..core import Blocked, State, load_config, require, safe_path, sha, writer_edits
 from ..kernel import json_sha
 from ..policy import approval_points
@@ -144,6 +145,11 @@ def prove(root, local, cfg, part, base):
     state = State(safe_path(local, key), task)
     flow = Workflow(root, cfg, task, state, None, None)
     try:
+        if state.data["stage"] == "COMPLETED" and not delivery.ref_exists(root, "refs/heads/" + commit.branch(key)):
+            require(not state.data.get("engine_commit"),
+                    f"The recorded branch for {key} is missing. Restore {commit.branch(key)} at the recorded commit.")
+            raise Blocked(f"{key} is approved but has no local commit. Run {cli()} commit {key} "
+                          "in this feature clone, then repeat the same run-all command.")
         tip = delivery.verified_delivery(flow)
         require(tip and state.data["baseline"]["commit"] == base and commit.commit_parents(root, tip) == [base]
                 and commit.candidate_evidence(state.data, flow.candidate_hash())["tests"] > 0,

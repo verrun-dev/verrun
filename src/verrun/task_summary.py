@@ -73,7 +73,7 @@ def render(data, read_artifact, changed=()):
         lines.extend(excerpt(data, read_artifact))
     elif evidence["final_review"] == "SKIPPED":
         lines.append("- Model final review skipped. The owner approved the candidate.")
-    if label := commit.strictness_receipt(data):
+    if label := commit.strictness_receipt(data, read_artifact=read_artifact):
         lines.extend(["", *receipt.lines(label)])
     return "\n".join(lines) + "\n"
 

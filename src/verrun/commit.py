@@ -177,9 +177,9 @@ def green_records(data, candidate):
     return []
 
 
-def strictness_receipt(data, cfg=None):
+def strictness_receipt(data, cfg=None, *, read_artifact=None):
     """Read only a passing GREEN batch for the exact candidate when describing the approved profile."""
-    return task_receipt.label(data, green_records, cfg)
+    return task_receipt.label(data, green_records, cfg, read_artifact=read_artifact)
 
 
 def candidate_evidence(data, candidate):

@@ -9,7 +9,8 @@ sys.path.insert(1, str(Path(__file__).resolve().parent))
 
 import test_auto_run as auto
 import test_test_updates as updates
-from verrun import main
+from verrun import delivery, main, views
+from verrun.cli_commands import batch_order
 from verrun.core import Blocked, load_config
 from verrun.policy import approval_points
 from verrun.rules import OWNER
@@ -99,6 +100,29 @@ class ProjectApprovalsTest(auto.AutoRun):
         with patch.object(flow, "diff_text", side_effect=AssertionError("the checkout may already contain this change")):
             flow.prepare(write=False)
             self.assertTrue(flow.has_approval("final"))
+        self.assertTrue(delivery.verified_delivery(flow))
+        self.assertNotIn("CHANGELOG.md", flow.read_artifact(flow.data["exported_diff"]))
+        approval = flow.data["approvals"]["final"]["binding"]
+        self.assertIs(approval["changelog_entry"], False)
+        for claim in (0, True):
+            with self.subTest(claim=claim):
+                approval["changelog_entry"] = claim
+                self.assertFalse(flow.has_approval("final"))
+        flow.state.save()
+        self.assertIsNone(delivery.verified_delivery(self.flow()))
+        stamp = views.status(self.flow())["strictness"]
+        self.assertEqual((stamp["claim"], stamp["ran"]["changelog"]), ("unverified", "unknown"))
+
+    def test_approval_without_commit_names_the_next_command_in_a_queue(self):
+        self.project('["final"]')
+        self.terminal = True
+        code, output = self.auto(*auto.NEW)
+        self.assertEqual((code, self.state()["stage"], self.committed()), (main.STOPPED, "COMPLETED", False), output)
+        flow = self.flow()
+        with self.assertRaisesRegex(Blocked, "commit F001.*run-all"):
+            batch_order.prove(self.root, flow.state.directory.parent, flow.cfg, {"id": "F001"},
+                              flow.data["baseline"]["commit"])
+        self.assertFalse(self.committed())
 
     def test_guided_still_asks_about_a_large_scope(self):
         cfg = {"strictness": {"profile": "flow", "approvals": "guided"}}
@@ -133,3 +157,10 @@ class ProjectApprovalsTest(auto.AutoRun):
         diff = "--- a/CHANGELOG.md\n+++ b/CHANGELOG.md\n@@ -1 +1 @@\n-old entry\n"
         self.assertFalse(approval_points.changelog_entry(diff + "+   \n"))
         self.assertTrue(approval_points.changelog_entry(diff + "+- Support input files.\n"))
+
+    def test_headers_in_code_and_additions_to_other_files_are_not_changelog_entries(self):
+        other = "--- a/src/code.py\n+++ b/src/code.py\n@@ -1 +1,2 @@\n--- a/CHANGELOG.md\n+++ b/CHANGELOG.md\n+text\n"
+        log = "--- a/CHANGELOG.md\n+++ b/CHANGELOG.md\n@@ -1 +1 @@\n-old\n"
+        self.assertFalse(approval_points.changelog_entry(other))
+        self.assertFalse(approval_points.changelog_entry(log + "+  \n" + other))
+        self.assertTrue(approval_points.changelog_entry(other + log + "+- Refactor command.\n"))

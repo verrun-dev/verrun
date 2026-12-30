@@ -1,6 +1,7 @@
 """Read the checks of one task from saved decisions. These labels never authorize a transition."""
 from ..kernel import Blocked, json_sha, sha
-from . import receipt, strictness
+from ..kernel.errors import VerrunError
+from . import approval_points, receipt, strictness
 from .candidate import OWNER, candidate_digest
 
 
@@ -85,7 +86,7 @@ def _checks(data, green, mode):
     return ran
 
 
-def _observed(data, green_records):
+def _observed(data, green_records, read_artifact):
     approvals = data.get("approvals", {})
     base = data.get("baseline", {})
     origin = {"baseline_commit": base.get("commit"), "source_fingerprint": base.get("fingerprint")}
@@ -127,12 +128,19 @@ def _observed(data, green_records):
     if final:
         ran.update(_checks(data, green_records(data, candidate), scope["verification"]))
         ran["review"] = _review(data, final, {**binding, "diff_hash": candidate})
-        if type(final.get("changelog_entry")) is bool:
-            ran["changelog"] = final["changelog_entry"]
+        entry = final.get("changelog_entry")
+        if type(entry) is bool:
+            # Status and SUMMARY can be read without checking the delivery first.
+            if read_artifact is not None:
+                exported = data["exported_diff"]
+                if (final.get("exported_diff") != exported["sha256"] or
+                        approval_points.changelog_entry(read_artifact(exported)) is not entry):
+                    return {}
+            ran["changelog"] = entry
     return ran
 
 
-def label(data, green_records, cfg=None):
+def label(data, green_records, cfg=None, *, read_artifact=None):
     """An archived approval outranks both mutable task settings and the current checkout.
     Never apply today's profile retroactively to an approved task with no profile.
     """
@@ -149,8 +157,8 @@ def label(data, green_records, cfg=None):
     except Blocked:
         return None
     try:
-        ran = _observed(data, green_records)
-    except (AttributeError, KeyError, TypeError, ValueError):
+        ran = _observed(data, green_records, read_artifact)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, VerrunError):
         ran = {}
     required = next((s["required_approvals"] for s in sources if "required_approvals" in s), ())
     if not isinstance(required, (tuple, list)) or any(v not in ("scope", "plan", "final") for v in required):

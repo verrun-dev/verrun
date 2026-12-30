@@ -397,7 +397,8 @@ still needs to check whether the tests exercise the requirement. Use distinct ti
 IDs such as `F001`. The preview orders dependencies first and preserves input order among ready parts.
 List existing files in the part's optional `carries` array. To edit a file again, also list its previous
 writer in both dependency arrays. `requires_source` checks that the earlier delivery is present.
-Normal file rules apply, including the 16-file limit per list and owner review over 15 files combined.
+Normal file rules apply, including the 16-file limit per list. The default owner review threshold is
+15 files combined. A project can change it with [approval requirements](#set-team-approval-requirements).
 Verrun counts an automatically reserved changelog in the preview. Each part needs an implementation
 file. The order does not support file moves. With `verrun feature --plan PLAN.json --kind refactor`, the
 last part can list `deletes`: implementation files that it carries and removes. No other part can
@@ -416,7 +417,8 @@ Use `--kind refactor` when preparing a refactoring. A positional JSON plan such 
 also works. Preview and preparation make no model calls. Commit the project settings and your own
 acceptance file outside the configured workspace before preparing the order. Use a clean checkout
 and a new destination outside the source repository. Only the committed tree enters the private clone.
-The clone has no remote, personal settings or inherited consent. The command prints its path and a pin.
+The clone has no remote or inherited consent. If your local approval requirements differ from the
+shared ones, preparation recreates only the selected gates in the clone. The command prints its path and a pin.
 Keep the full pin from preparation. It identifies the order, starting commit, input requests, file lists
 and the committed acceptance directory, including support files. Version 1 orders already pin the
 starting commit, so you can use their original pin with the directory checks.
