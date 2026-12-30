@@ -231,3 +231,8 @@ def differences(answers, observed):
         _refuse("answers", "must have at least one case, and a number in every case")
     return sorted(f"{case}.{field}" for case, fields in answers.items() for field, number in fields.items()
                   if observed.get(case, {}).get(field) != number)
+
+
+def scope_matches(part, detail):
+    return (not detail.get("delete_files")
+            and all(sorted(detail.get(k, [])) == sorted(part[k]) for k in ("test_files", "implementation_files")))

@@ -6,6 +6,7 @@ import re
 from .. import commit, delivery, readiness, together
 from ..core import Blocked, State, load_config, require, safe_path, sha, writer_edits
 from ..kernel import json_sha
+from ..feature_plan import scope_matches
 from ..log_safety import read_regular
 from ..workflow import Workflow
 
@@ -47,11 +48,6 @@ def checkout(root, order):
     require(not commit.text(root, "status", "--porcelain", "--untracked-files=all", local_only=True),
             "The private checkout or index changed. Preserve your work and inspect it before continuing")
     return commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
-
-
-def scope_matches(part, detail):
-    return (not detail.get("delete_files")
-            and all(sorted(detail.get(k, [])) == sorted(part[k]) for k in ("test_files", "implementation_files")))
 
 
 def require_scope(flow, detail, expected=None):

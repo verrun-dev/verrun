@@ -19,7 +19,7 @@ from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import plan_scope, scope_requests
-from . import chosen, scope_advice
+from . import chosen, feature_plan, scope_advice
 from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
@@ -498,6 +498,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
                 content = self.read_artifact(item["artifact"])
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
+                # Reject drift before persisting a canonical SPEC that the batch cannot resume.
+                if detail["outcome"] == "ready" and (part := getattr(self, "pinned_part", None)):
+                    require(feature_plan.scope_matches(part, detail),
+                            "Refined specification differs from the pinned file lists. For ready, use exactly "
+                            "the requested tests and implementation files with no deletions. If that scope is "
+                            "insufficient use needs_clarification.", code="refinement_scope")
             except Blocked as error:
                 issue = refusal(error, automatic=getattr(self, "auto", False))
                 if issue is None:
@@ -670,6 +676,11 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 "Include a separate ## heading and body for each of these sections in order: "
                 + ", ".join(HEADINGS) + ". A short summary is invalid.")
             definition["properties"]["refinement"] = REFINEMENT
+            if getattr(self, "pinned_part", None):
+                definition["properties"]["refinement"] = {
+                    **REFINEMENT, "description": "For ready, match the request's two writer lists exactly. "
+                    "Every requested test file needs coverage, including preserve refactors. Keep read-only "
+                    "evidence in paths. If that scope cannot work, use needs_clarification."}
         if stage == "final-review" and self.test_route():
             definition["required"].append("test_changes_required")
             definition["properties"]["test_changes_required"] = {"type": "boolean"}

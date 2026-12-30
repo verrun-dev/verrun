@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Check a prepared feature’s exact file lists before replacing its request, allow one budgeted correction, and show automatic integration in the queue.
 - Tell the refiner exactly where to put the full specification and distinguish a missing task ID from a size or redaction error.
 
 - Start a feature with `verrun feature "…"` or supply Markdown with `verrun new feature --file request.md`. All task kinds accept `--file`.
@@ -112,6 +113,7 @@
 - Count reused checks on the original code even when a refactoring also moves tests.
 - Show the completed build and the failed test discovery check together when a new Python test did not run.
 - Count tests in JVM dependency groups and identify an oversized group before suggesting an order.
+- Check a prepared feature’s exact file lists before replacing its request, allow one budgeted correction, and show automatic integration in the queue.
 - Tell the refiner when GREEN and preserve tests may span modules without relaxing RED selection.
 - Ask test writers to probe a required rule at its boundary and reviewers to distinguish method tests from protocol coverage.
 - Keep an approval summary with its original attempt when replacing or reverifying a candidate.

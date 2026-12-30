@@ -478,6 +478,9 @@ def stage_step(flow):
     diff_path = None
     if flow.data["stage"] == "COMPLETED":
         diff_path = (flow.state.directory / "candidate.diff").relative_to(flow.root).as_posix()
+    if flow.data["stage"] == "COMPLETED" and getattr(flow, "pinned_part", None):
+        return {"text": "The queue verifies each commit before integrating it on the private branch.",
+                "commands": [command(flow, "diff")]}
     step = next_steps.stage_step(
         flow.data, planned=lambda: flow.planned(),
         cmd=lambda *args, **kw: command(flow, *args, **kw),

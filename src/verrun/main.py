@@ -865,6 +865,9 @@ def auto_result(flow, *, interactive=False):
     except (VerrunError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         made = None
     if made:
+        if getattr(flow, "pinned_part", None):
+            progress.say(f"[VERRUN] {key} · verified {made[:10]}. Checking the private branch before integration.")
+            return 0
         progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
                      f"Nothing was merged or pushed: read it, then merge it yourself. {criteria.CHECK_EACH}", panel="Summary")
         if interactive:
@@ -1584,6 +1587,7 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
 def _locked_command(flow, screen, args, local, invocation, *, importing):
     """Handle reports and imports before enabling the failure handler that records a task stop."""
     state, command, auto = flow.state, args.command, args.automatic_run
+    flow.pinned_part = getattr(auto, "batch_part", None)
     earlier = early_stops(flow) if "delivery_stops" not in flow.data else []
     if earlier:
         flow.data["delivery_stops"] = earlier

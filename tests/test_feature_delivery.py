@@ -82,6 +82,10 @@ class FeatureDeliveryTest(unittest.TestCase):
         with redirect_stdout(StringIO()) as out:
             code = app.main(list(args), root)
         self.assertEqual(code, expected, out.getvalue())
+        if "run-all" in args:
+            self.assertIn("Checking the private branch before integration", out.getvalue())
+            self.assertNotIn("merge it yourself", out.getvalue())
+            self.assertNotIn("Nothing is merged or pushed for you", out.getvalue())
         if "--json" in args:
             return json.loads(out.getvalue())
 

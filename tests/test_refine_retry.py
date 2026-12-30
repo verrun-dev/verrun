@@ -50,6 +50,12 @@ class QueuedRefiner(test_intake.FakeStages):
             if changed == item["report"]:
                 raise AssertionError("fixture: the Examples heading was not renamed")
             item["report"] = changed
+        elif kind == "wrong-list":
+            item["refinement"] = {**item["refinement"], "verification": "green", "red_suite": None,
+                                  "test_files": []}
+        elif kind == "clarify":
+            item["refinement"] = {**item["refinement"], "outcome": "needs_clarification", "verification": "green",
+                                  "red_suite": None, "test_files": [], "implementation_files": []}
         elif kind == "summary":
             item["report"] = "Ready. Three files, no conflicts."
         elif kind == "outside":
@@ -92,6 +98,39 @@ class RefineRetryTest(unittest.TestCase):
     def saved_reports(self, flow):
         return [json.loads(path.read_text())["result"]["report"]
                 for path in sorted((flow.state.directory / "deliverables").glob("*.json"))]
+
+    def pinned_flow(self, *answers):
+        flow = self.flow(*answers)
+        flow.pinned_part = {"implementation_files": [legacy.PROD_PATH], "test_files": [legacy.TEST_PATH]}
+        flow.auto = True
+        flow.call_limit = 2
+        return flow
+
+    def test_pin_mismatch_uses_one_bounded_retry_before_replacing_the_specification(self):
+        flow = self.pinned_flow("wrong-list", "complete")
+        hint = flow.schema_for("refine", ())["properties"]["refinement"]["description"]
+        self.assertIn("match the request", hint)
+        self.assertIsNone(self.refine(flow))
+        self.assertEqual(flow.data["stage"], "REFINED")
+        self.assertEqual(self.refines(), 2)
+        self.assertIn("pinned file lists", self.providers.refine_prompts[-1])
+        self.assertEqual(flow.data["refinement"]["test_files"], [legacy.TEST_PATH])
+
+    def test_two_bad_scopes_leave_the_pinned_request_and_approvals_untouched(self):
+        flow = self.pinned_flow("wrong-list", "wrong-list")
+        original = flow.spec_path.read_bytes()
+        self.assertIn("pinned file lists", str(self.refine(flow)))
+        self.assertEqual(self.refines(), 2)
+        self.assertNotIn("pending_refinement", flow.data)
+        self.assertEqual(flow.spec_path.read_bytes(), original)
+        self.assertFalse(flow.data["approvals"])
+
+    def test_pinned_clarification_never_becomes_permission_to_write(self):
+        flow = self.pinned_flow("clarify")
+        self.assertIsNone(self.refine(flow))
+        self.assertEqual(self.refines(), 1)
+        self.assertEqual(flow.data["refinement"]["outcome"], "needs_clarification")
+        self.assertFalse(flow.data["approvals"])
 
     def test_the_report_field_requests_the_full_spec_and_a_short_summary_gets_specific_feedback(self):
         flow = self.flow("summary", "complete")
