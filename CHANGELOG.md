@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0b4 (beta 4), 2026-12-31
+
 - Show workflow, minimum test evidence and scheduled approvals before starting or resuming a managed feature.
 
 - Offer setup inside the first interactive feature or refactor request and check for committed shared settings before spending a private planning call.

@@ -16,7 +16,7 @@ Start in a Git repository you trust. At a terminal, Verrun offers setup if neede
 Confirm the checks and call budget. Verrun handles routine approvals within your team's rules.
 For a multi-part request, [commit the shared settings first](#quick-start).
 
-[See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
+[See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [Workflows](#choose-the-workflow-once) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
 [![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
 
@@ -167,7 +167,7 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 
 ### Follow one request from start to delivery
 
-In **0.8.0 beta 3**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
+In **0.8.0 beta 4**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
 The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
 
 ```sh
@@ -354,15 +354,15 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.8.0 beta 3**
+**Install Verrun 0.8.0 beta 4**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b3`.
-Run `verrun --version` to confirm you are using **0.8.0b3**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b4`.
+Run `verrun --version` to confirm you are using **0.8.0b4**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -382,9 +382,9 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 </details>
 
 <details>
-<summary>Upgrading to 0.8.0 beta 3 with open tasks</summary>
+<summary>Upgrading to 0.8.0 beta 4 with open tasks</summary>
 
-> **Beta 3** adds a single receipt for each new managed request, early policy checks and local guidance from past corrections. See [all changes](CHANGELOG.md#080b3-beta-3-2026-12-30).
+> **Beta 4** lets you [choose a workflow once](#choose-the-workflow-once) and continue a first request through setup. Changes to configuration validation can require a fresh approval. See [all changes](CHANGELOG.md#080b4-beta-4-2026-12-31).
 
 Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
 
