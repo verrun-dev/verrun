@@ -20,7 +20,7 @@ from .providers import redact
 from .log_safety import printable
 from .rules import OWNER
 from .task_views.stop_decisions import Stop
-from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red
+from .verification import TESTS_FIRST, build_workspace, run_decisions, run_evidence, single_red, skips
 from .test_selectors import SELECTOR_KINDS
 
 # A replacement GREEN runner owns its checks and receives the complete edit set.
@@ -198,6 +198,7 @@ class Verification:
         records = checkpoints.checked_records(self.state.directory, checkpoint, self.data["baseline"]["commit"],
                                               self.data["policy_hash"], stage=stage, candidate=candidate,
                                               complete=isinstance(self.quality, Quality),
+                                              allow_skipped=skips.allowed(self.cfg) and not self.preserve_route(),
                                               passing=stage in {"red", "green"} if passing is None else passing)
         if stage == "green":
             evidence = safe_path(self.state.directory, records[0]["evidence"])
@@ -400,8 +401,11 @@ class Verification:
             else:
                 results = baseline()
             known = quality.inventories
-            run_evidence.require_baseline(results, known, integration=self.quality.integration_patterns is not None)
-            baseline_cache.store(cache, key, destination, known)
+            run_evidence.require_baseline(results, known, integration=self.quality.integration_patterns is not None,
+                                          allow_skipped=skips.allowed(self.cfg) and not self.preserve_route())
+            # The count-only cache cannot establish which invocations were skipped.
+            if not any(row.get("skipped") for row in results):
+                baseline_cache.store(cache, key, destination, known)
         shutil.move(destination, evidence / "baseline-inventory")
         if integration_failure.needs_compile_baseline(records):
             # No candidate tests ran. Never present the original reports as a passed comparison.

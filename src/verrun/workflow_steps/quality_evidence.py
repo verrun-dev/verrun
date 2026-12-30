@@ -17,6 +17,7 @@ from .. import changed_tests, checkpoints
 from ..core import json_sha, require
 from ..green_approval import checked_green
 from ..quality import Quality
+from ..verification import skips
 
 
 class RecordedRuns:
@@ -89,8 +90,11 @@ def green_lines(flow, candidate, folder, records, diffs, real):
     if counted:
         totals = [sum(record.get(key) if type(record.get(key)) is int else 0 for record in counted)
                   for key in ("failures", "errors", "skipped")]
-        lines.append("Failed, erroring and skipped tests across these checks: "
-                     f"{totals[0]}, {totals[1]}, {totals[2]}; GREEN passes only when all three are 0.")
+        if totals[2]:
+            lines.append(f"{totals[2]} skipped tests allowed by project policy, excluded from passing test counts.")
+        else:
+            lines.append("Failed, erroring and skipped tests across these checks: "
+                         f"{totals[0]}, {totals[1]}, {totals[2]}; GREEN passes only when all three are 0.")
     else:
         lines.append("No check in this GREEN reported test counts.")
     accepted = next((record["accepted_red"] for record in records if type(record.get("accepted_red")) is int), None)
@@ -170,19 +174,16 @@ def gate_line(checks, record, labels):
                 f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
         facts.append("exit code 0, no test report asked for")
     elif check or groups is not None or type(record.get("tests")) is int:
-        counts = {key: record.get(key, 0) for key in ("tests", "failures", "errors", "skipped")}
         # A passed check ran tests in every group of reports the project asked for, and printed what it had to.
-        require(type(counts["tests"]) is int and counts["tests"] > 0
-                and not any(counts[key] for key in ("failures", "errors", "skipped"))
-                and all(type(group.get("tests")) is int and group["tests"] > 0
-                        and not any(group.get(key, 0) for key in ("failures", "errors", "skipped"))
-                        for group in (groups or {}).values())
+        require(skips.consistent(record, allow_skipped=True)
+                and all(skips.passing_group(row, allow_skipped=record.get("skips_allowed") is True)
+                        for row in (record, *(groups or {}).values()))
                 and (not check or (set(groups or {}) == set(check.get("reports", {}))
                                    and (not check.get("output") or record.get("expected_output") is True))),
                 f"{gate} passed with missing or contradicting evidence; inspect the local evidence")
-        facts.append(f"{counts['tests']} tests, 0 failed")
+        facts.append(f"{skips.summary(record)}, 0 failed")
         if len(groups or {}) > 1:
-            facts += [f"{label} {group['tests']} tests" for label, group in groups.items()]
+            facts += [f"{label} {skips.summary(group)}" for label, group in groups.items()]
     if record.get("missing"):
         facts.append("runtime marked unavailable")
     return " · ".join([gate, "passed", *facts])

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from .core import Blocked, json_sha, require, safe_path, sha
+from .verification import skips
 
 
 def key(stage, parent, candidate, options, runtime, policy, *, accepted=None, suite=None):
@@ -58,7 +59,7 @@ def reusable(checkpoint, stage):
 
 
 def checked_records(root, checkpoint, parent, policy, *, stage=None, candidate=None,
-                    complete=False, passing=False):
+                    complete=False, passing=False, allow_skipped=False):
     """Validate bindings, one run identity, and the entire saved file manifest.
 
     Tests-first results may legitimately contain failed tests. A complete
@@ -80,10 +81,14 @@ def checked_records(root, checkpoint, parent, policy, *, stage=None, candidate=N
     if passing:
         require(stage in {"red", "green"} and reusable(checkpoint, stage),
                 "No complete passing verification checkpoint")
-        if stage == "green":
-            require(all(type(r.get(k, 0)) is int and r.get(k, 0) == 0
-                        for r in records for k in ("failures", "errors", "skipped")),
-                    "GREEN checkpoint contradicts its test outcomes")
+    if stage == "green" and (passing or all(r.get("passed") is True for r in records)):
+        require(all(skips.consistent(r, allow_skipped=allow_skipped) for r in records),
+                "GREEN checkpoint contradicts its test outcomes")
+        if any(r.get("skipped") for r in records):
+            require(any(r.get("baseline_inventory") for r in records),
+                    "Skipped tests require a verified baseline inventory")
+    if passing and stage == "red":
+        require(not any(r.get("skipped") for r in records), "RED cannot include skipped tests")
     manifest = checkpoint.get("evidence")
     require(isinstance(manifest, dict), "Verification evidence manifest is incomplete")
     found = evidence_manifest(root, safe_path(root, folder))

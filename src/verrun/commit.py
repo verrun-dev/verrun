@@ -19,6 +19,7 @@ from .core import Blocked, VerrunError, git_environment, identity, now, require,
 from .progress import cut_command
 from .policy import task_receipt
 from .policy.candidate import OWNER, candidate_digest, deleted_files
+from .verification import skips
 
 
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
@@ -184,9 +185,12 @@ def strictness_receipt(data, cfg=None):
 def candidate_evidence(data, candidate):
     """Summarize saved GREEN and decisions for the candidate being compared."""
     green = green_records(data, candidate)
-    tests = sum(r["tests"] for r in green if type(r.get("tests")) is int and r["tests"] > 0
-                and not r.get("missing") and not r.get("reason")
-                and all(r.get(key, 0) == 0 for key in ("failures", "errors", "skipped")))
+    compared = any(r.get("baseline_inventory") for r in green)
+    counted = [r for r in green if type(r.get("tests")) is int and r["tests"] > 0
+               and not r.get("missing") and not r.get("reason")
+               and skips.consistent(r, allow_skipped=compared)]
+    skipped = sum(r.get("skipped", 0) for r in counted)
+    tests = sum(r["tests"] for r in counted) - skipped
     base = data["baseline"]
     binding = {"baseline_commit": base["commit"], "source_fingerprint": base["fingerprint"], "diff_hash": candidate}
     final = data.get("approvals", {}).get("final", {}).get("binding", {})
@@ -198,6 +202,7 @@ def candidate_evidence(data, candidate):
     if approved and not review and task_receipt.skipped_review(data["approvals"]["final"]):
         verdict = "SKIPPED"
     return {"green": "recorded" if green else "not_recorded", "tests": tests,
+            **({"skipped": skipped} if skipped else {}),
             "final_review": verdict, "final_approval": "recorded" if approved else "not_recorded"}
 
 

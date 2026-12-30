@@ -59,6 +59,7 @@ class Inventory(Counter[MethodId]):
         super().__init__(*args, **kwargs)
         self.spellings: dict[MethodId, set[str]] = {}
         self.unpassed: set[MethodId] = set()
+        self.skipped: Counter[CaseId] = Counter()
 
 
 def inventory(suites: tuple[SuiteEvidence, ...]) -> Inventory:
@@ -70,6 +71,8 @@ def inventory(suites: tuple[SuiteEvidence, ...]) -> Inventory:
             result[method] += 1
             if case.status != "passed":
                 result.unpassed.add(method)
+            if case.status == "skipped":
+                result.skipped[identity] += 1
             if not identity.origin and method.method != identity.name:
                 result.spellings.setdefault(method, set()).add(identity.name)
     return result

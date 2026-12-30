@@ -14,6 +14,7 @@ import time
 
 from .core import (Blocked, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provider, atomic_write, identity,
                    json_sha, now, profile, require, safe_path, sha, snapshot, tree_signature, write_json)
+from .verification import skips
 from . import adoption, call_budget, checkpoints, cochange, correction_metrics, corrections, lesson_review, openapi
 from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
@@ -79,7 +80,7 @@ def runtime_labels(record, build_tool=False):
 def gate_line(record):
     """One build check as the terminal shows it: its outcome, and for a failed test run what failed."""
     if record["passed"]:
-        return f"{record['gate']} · passed · {record.get('tests', 'see evidence')} tests"
+        return f"{record['gate']} · passed · {skips.summary(record)}"
     if record.get("reason"):
         if record["gate"] == TESTS_FIRST and record.get("outcome") == "failed":
             return f"{TESTS_FIRST} · optional preview · {printable(record['reason'])}"
@@ -87,7 +88,7 @@ def gate_line(record):
     if "absent" in record:
         return f"{record['gate']} · failed · {len(record['absent'])} of {record['expected']} RED tests did not pass"
     counts = [f"{record[key]} {key}" for key in ("failures", "errors") if type(record.get(key)) is int]
-    line = f"{record['gate']} · failed · " + ", ".join([f"{record.get('tests', 'see evidence')} tests", *counts])
+    line = f"{record['gate']} · failed · " + ", ".join([skips.summary(record), *counts])
     said = record.get("build_said")
     if said and record.get("exit_code") == 0:
         line += " · " + printable(redact_saved(str(said[0])))  # the command succeeded: the empty group is the reason

@@ -13,6 +13,7 @@ from .core import Blocked, State, VerrunError, atomic_write, identity, json_sha,
 from . import checkpoints, commit, state_reset
 from .commit import compare
 from .quality import Quality
+from .verification import skips
 from .rules import blocking_findings
 from .providers import redact
 
@@ -99,7 +100,8 @@ def verify_reuse(flow, comparison):
         checkpoint = data.get("quality_checkpoints", {}).get(key)
         require(checkpoints.current(checkpoint, policy), "No current runtime and policy checkpoint")
         records = checkpoints.checked_records(flow.state.directory, checkpoint, parent, policy,
-                                              stage=stage, candidate=fingerprint, complete=True, passing=True)
+                                              stage=stage, candidate=fingerprint, complete=True, passing=True,
+                                              allow_skipped=skips.allowed(flow.cfg) and not flow.preserve_route())
         evidence.update(checkpoint["evidence"])
         if stage == "green":
             require(any(type(r.get("tests")) is int and r["tests"] > 0 for r in records),

@@ -62,6 +62,8 @@ def render(data, read_artifact, changed=()):
     if evidence["green"] == "recorded":
         count = evidence["tests"]
         lines.append(f"- GREEN passed · {count} tests" if count else "- GREEN passed · test count unavailable")
+        if evidence.get("skipped"):
+            lines.append(f"- {evidence['skipped']} skipped tests excluded from the passing count")
     else:
         lines.append("- No matching GREEN records available")
     for item in changed:

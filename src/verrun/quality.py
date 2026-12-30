@@ -26,7 +26,7 @@ from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
-from .verification import single_red
+from .verification import single_red, skips
 from .verification_coverage import DOCKER_UNAVAILABLE
 
 
@@ -216,8 +216,8 @@ def marked_assertions(result, counts, failures, task, rule):
             and all(text in result.stdout for text in rule.get("output", [])))
 
 
-def passed(result, counts):
-    return result.code == 0 and counts["tests"] > 0 and not any(counts[k] for k in ("failures", "errors", "skipped"))
+def passed(result, counts, *, allow_skipped=False):
+    return result.code == 0 and skips.passing_group(counts, allow_skipped=allow_skipped)
 
 
 def only_skipped(record):
@@ -802,10 +802,14 @@ class Quality:
             for key, count in counts.items():
                 totals[key] += count
         printed = all(text in result.stdout for text in check.get("output", []))
+        allow_skipped = skips.allowed(self.cfg)
+        success = (all(passed(result, counts, allow_skipped=allow_skipped) for counts in groups.values())
+                   if reports else result.code == 0)
         # Which tests failed and why: a correction needs more than the counts.
         record.update(totals, reports=groups, failure_details=[details(f) for f in failures[:10]],
-                      passed=printed and (all(passed(result, counts) for counts in groups.values()) if reports
-                                          else result.code == 0))
+                      passed=printed and success)
+        if record["passed"] and totals["skipped"]:
+            record["skips_allowed"] = True
         if not reports:
             del record["tests"]
         profile = build_profile(check["argv"], uses)
@@ -883,6 +887,13 @@ class Quality:
 
     def compare_baseline_inventory(self, baseline, *, test_moves=None):
         """Preserve exact identities unless an approved declaration proves the replacement."""
+        if skips.allowed(self.cfg):
+            for group, current in self.inventories.items():
+                # Match exact invocations so [1] cannot be skipped in place of [2].
+                prior = getattr(baseline.get(group), "skipped", {})
+                if any(count > prior.get(case, 0) for case, count in getattr(current, "skipped", {}).items()):
+                    raise Blocked("New or newly skipped tests in " + plain(group) +
+                                  " must run and pass", code="missing_evidence")
         if test_moves is not None and test_moves != []:
             from .evidence.inventory import reconcile_test_moves
 
@@ -1050,5 +1061,9 @@ class Quality:
         # Not run, which is not the same as unavailable: "missing" is for a Java runtime that is not installed.
         records += [{"gate": check["name"], "passed": False, "reason": f"{check['needs']} did not pass"}
                     for check in checks if "needs" in check and check["name"] not in ran]
+        if task.get("verification") == "preserve":
+            for record in records:
+                if record.pop("skips_allowed", False):
+                    record["passed"] = False
         self.red_in_green(task, records)
         return records

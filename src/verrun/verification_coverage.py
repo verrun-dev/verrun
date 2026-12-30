@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 
 from .evidence import DEFAULT_FORMAT
+from .verification import skips
 from .evidence.groups import report_key
 from .build_profiles import describe_repository_coverage
 
@@ -44,7 +45,7 @@ def repository(root, names, *, read=None):
 
 
 def clean_group(group):
-    return group["files"] and group["tests"] > 0 and not any(group[key] for key in ("failures", "errors", "skipped"))
+    return group["files"] and skips.passing_group(group, allow_skipped=group.get("skips_allowed") is True)
 
 
 def evidence_problem(coverage, checks, configured):
@@ -177,7 +178,7 @@ def task_evidence(coverage, checks, records, evidence):
             continue
         for label, counts in record.get("reports", {}).items():
             pattern = check["reports"][label]
-            if (counts["tests"] > 0 and all(counts[key] == 0 for key in ("failures", "errors", "skipped"))
+            if (skips.passing_group(counts, allow_skipped=record.get("skips_allowed") is True)
                     and (evidence / (report_key(record["gate"], label) + ".digests.json")).is_file()
                     and (pattern not in coverage.skip_override or keeps_integration_enabled(check))):
                 clean.add(pattern)

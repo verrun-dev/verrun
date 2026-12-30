@@ -3,6 +3,7 @@ import difflib
 import re
 
 from . import ui
+from .verification import skips
 from .core import read_manifest, safe_path, sha, writer_edits
 from .intake import with_test_updates
 from .progress import printable
@@ -155,7 +156,7 @@ def gate_lines(gates):
         if gate["gate"].startswith("DIFF-"):
             whitespace.append(gate["passed"])
             continue
-        tests = f" ({gate['tests']} tests)" if type(gate.get("tests")) is int else ""
+        tests = f" ({skips.summary(gate)})" if type(gate.get("tests")) is int else ""
         lines.append(f"{gate['gate']} {outcome(gate)}{tests}")
     if whitespace:
         lines.insert(0, f"whitespace {'passed' if all(whitespace) else 'failed'} ({len(whitespace)} files)")

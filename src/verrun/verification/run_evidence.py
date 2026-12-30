@@ -1,16 +1,17 @@
 """Evaluate collected build evidence without launching commands or mutating a task."""
 from .. import checkpoints, integration_failure, verification_coverage as coverage
 from ..kernel import json_sha, require
+from . import skips
 
 
-def require_baseline(records, inventories, *, integration):
+def require_baseline(records, inventories, *, integration, allow_skipped=False):
     """Demand the same clean original build before comparison and before compile correction."""
     if integration:
         require(not any(r.get("environment_failure") for r in records),
                 "ENVIRONMENT_FAILURE: the baseline integration build environment is unavailable",
                 code="environment_failure")
     require(checkpoints.reusable({"records": records}, "green") and
-            all(not r.get(k) for r in records for k in ("failures", "errors", "skipped")),
+            all(skips.consistent(r, allow_skipped=allow_skipped) for r in records),
             "Cannot establish baseline test inventory: baseline checks did not pass")
     require(inventories, "No baseline test inventory was reported")
 

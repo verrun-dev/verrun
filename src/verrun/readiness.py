@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 
 from . import __version__
+from .verification import skips
 from .cli import cli
 from .core import VerrunError, identity, safe_path
 
@@ -36,10 +37,12 @@ def canonical(value):
 
 def setup_digest(cfg):
     """One digest over what decides how the checks run: [quality] and [workspace] as loaded, the engine version,
-    JAVA_HOME as text and the local jdk_homes. No other variable and no file content."""
+    the skip policy, JAVA_HOME as text and the local jdk_homes. No other variable and no file content."""
     quality = cfg["quality"]
     setup = {"quality": quality, "workspace": cfg["workspace"], "engine": __version__,
              "java_home": os.environ.get("JAVA_HOME"), "jdk_homes": quality.get("jdk_homes") or {}}
+    if skips.allowed(cfg):
+        setup["allow_skipped_tests"] = True
     return hashlib.sha256(json.dumps(setup, sort_keys=True, default=canonical).encode()).hexdigest()
 
 

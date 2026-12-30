@@ -103,7 +103,7 @@ def suites(folder):
     return [path.name for path in files], list(dict.fromkeys(names))
 
 
-def group(check, label, counts, evidence, suite_names=None):
+def group(check, label, counts, evidence, suite_names=None, *, allow_skipped=False):
     """One group of reports of a check that ran: what was read, and in plain words why it does not pass."""
     key = report_key(check["name"], label)
     folder = evidence / key
@@ -116,16 +116,17 @@ def group(check, label, counts, evidence, suite_names=None):
     problem = (f"no report matched {check['reports'][label]}" if not files else
                "the reports ran no test" if not counts["tests"] else
                f"{counts['skipped']} skipped: a skipped test has not passed" if counts["skipped"]
-               and not counts["failures"] and not counts["errors"] else None)
+               and not allow_skipped and not counts["failures"] and not counts["errors"] else None)
     return {"label": label, "pattern": check["reports"][label], "files": files, **counts, "suites": names,
-            "problem": problem}
+            "problem": problem, **({"skips_allowed": True} if allow_skipped and counts["skipped"] else {})}
 
 
 def entry(record, check, evidence, suite_names=None):
     if "reason" in record:
         # A JDK that is not installed and not required: a GREEN counts that check as passed, and so does this.
         return {"name": record["gate"], "ran": False, "passed": bool(record["passed"]), "reason": record["reason"]}
-    groups = [group(check, label, counts, evidence, suite_names) for label, counts in record["reports"].items()]
+    groups = [group(check, label, counts, evidence, suite_names, allow_skipped=record.get("skips_allowed") is True)
+              for label, counts in record["reports"].items()]
     return {"name": record["gate"], "ran": True, "passed": bool(record["passed"]), "exit_code": record["exit_code"],
             "seconds": record["seconds"], "command": record["command"], "jdk": record.get("jdk"),
             "printed_expected_output": record.get("expected_output"),
@@ -355,6 +356,9 @@ def text(found):
     total = sum(group["tests"] for item in found["checks"] for group in item.get("groups", ()))
     summary = f"{total} test{'s' if total != 1 else ''} · {found['seconds']}s"
     if found["passed"]:
+        if test_skipped:
+            skipped = sum(group["skipped"] for item in found["checks"] for group in item.get("groups", ()))
+            summary = f"{total - skipped} executed · {skipped} skipped (allowed) · {found['seconds']}s"
         lines += [ui.footer("ok", "Check passed", summary), "", ui.heading("Next")]
         if found["readiness"]:
             lines.append(ui.cmd_block([(f"{cli()} suggest", "propose up to 3 small tasks"),

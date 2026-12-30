@@ -110,6 +110,8 @@ def compare_commit(root, directory, task, args):
             path, reason = difference["path"], difference["reason"]
             print(f"  {path!r} · {reason}" if path is not None else f"  {reason}")
         tests = f" ({result['tests']} passing tests recorded)" if result["green"] == "recorded" else ""
+        if result.get("skipped"):
+            tests += f" · {result['skipped']} skipped"
         print(f"Saved candidate GREEN · {result['green'].replace('_', ' ')}{tests}")
         print(f"Saved candidate final review · {result['final_review'] or 'not recorded'}")
         print(f"Saved candidate final approval · {result['final_approval'].replace('_', ' ')}")
