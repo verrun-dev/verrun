@@ -184,15 +184,16 @@ At a terminal the stop asks one question. Answer `r` to have the check made agai
 
 ### Start a feature from text or Markdown
 
-In an initialized project, use one of these alternatives for a single task.
+In an initialized project, start with a sentence or pass a Markdown file directly.
 
 ```sh
 verrun feature "Offer a discount for ten or more tickets"
-verrun feature --file requirements.md
+verrun feature requirements.md
+verrun refactor SPEC.md
 verrun new feature "Group discount" --file requirements.md --auto
 ```
 
-`feature` with a description or `--file` uses the same workflow as `new feature`. All task kinds accept
+For a single task, `feature` and `refactor` use the matching `new` workflow. All task kinds accept
 `new [KIND] --file FILE`. Use a regular UTF-8 Markdown or text file (`.md`, `.markdown` or `.txt`).
 The optional quoted title and the request together must fit in 32 KiB. The first line supplies the
 title when you omit it. The file's text becomes part of the request and may be sent to the configured
@@ -201,6 +202,35 @@ the registered task unchanged. Use `--describe` for an interview or `--file` for
 
 Use `--non-interactive` to register only. In a terminal, `--auto` uses the usual permissions, limits,
 risk decisions and build checks. A new request does not give consent to use a subscription.
+
+### Let Verrun split a larger request
+
+In a terminal, start with `verrun feature SPEC.md` or `verrun refactor SPEC.md`. For a refactoring,
+say which behavior must remain unchanged. Keep the tracked files clean and commit the project
+settings first. The Markdown file itself may live outside the checkout.
+
+Verrun looks for requests that span modules, name more than 15 files, or describe numbered
+milestones that depend on each other. For example, write “Milestone 1: Extract the price calculator.
+Milestone 2: Migrate checkout after milestone 1.” English and Norwegian milestone labels work.
+For an implicit change such as “replace the pricing layer”, add `--compose` to request planning.
+
+1. Confirm up to three planning calls on a read-only copy. A small result can return to the single-task
+   flow. A plan with dependent milestones keeps them separate.
+2. Review the parts, files, deletions, call limits and final checks. Confirm to run a managed plan
+   automatically in a private clone. You can omit `--auto` here. The project's approval points still apply.
+3. Inspect the returned local branch with the printed `git diff` command. Your checkout stays on its
+   original branch. You decide when to merge or push.
+
+If you have an independent acceptance program, choose it once per checkout with
+`verrun config acceptance acceptance/total.py`. Commit it outside the editable workspace first.
+You will see the program before approving each new managed plan. Use `--acceptance PATH` for
+one run or `verrun config acceptance off` to clear the default. This personal setting applies only to
+managed plans. It grants no model or build permissions. Use `verrun setup` for subscription consent.
+
+After an interruption, use `verrun feature --resume` from the original checkout, including for
+refactorings. If several unfinished plans exist, choose one with `verrun feature --resume KEY`.
+The saved plan keeps its original acceptance program. Verrun checks the source and settings again
+and asks before continuing.
 
 ### Describe a task before it is registered
 
