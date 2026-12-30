@@ -28,26 +28,32 @@ WAIVABLE = {
 }
 
 
-def waived(gates, *, files=0, test_updates=0, contract_migration=False):
+def _within(count, limit):
+    return isinstance(count, int) and not isinstance(count, bool) and 0 < count <= limit
+
+
+def waived(gates, *, files=None, only_size=False, test_updates=None):
     """Names of the rules this approval may skip under `gates`.
 
-    files: paths in the scope. test_updates: changed places in existing tests. contract_migration: the
-    scope warning is about a contract changed together with a migration, which stays the owner's.
-    Only an autonomous run waives anything, and only inside the limits the owner set.
+    files: the number of paths in the scope. only_size: the scope warning is about that number and nothing
+    else. The same rule also carries warnings about deletions, moved tests, the build file and a contract
+    changed with a migration, and those stay the owner's: a caller that does not know leaves it out.
+    test_updates: the number of changed places in existing tests.
+    Only an autonomous run waives anything, only inside the limits the owner set, and never without a count.
     """
     if gates.approvals != "autonomous":
         return frozenset()
     names = set()
-    if not contract_migration and files <= min(gates.max_files, FILE_CEILING):
+    if only_size is True and _within(files, min(gates.max_files, FILE_CEILING)):
         names.add("unattended_scope")
-    if 0 < test_updates <= min(gates.max_test_updates, TEST_UPDATE_CEILING):
+    if _within(test_updates, min(gates.max_test_updates, TEST_UPDATE_CEILING)):
         names.add("changed_test_lines")
     return frozenset(names)
 
 
 def remaining(rules, names):
-    """`rules` without the waived ones, in the same order. A name in ALWAYS is never dropped."""
-    drop = frozenset(names) - frozenset(ALWAYS)
+    """`rules` without the waived ones, in the same order. Only a rule in WAIVABLE is ever dropped."""
+    drop = frozenset(names) & frozenset(WAIVABLE)
     return tuple(rule for rule in rules if rule.__name__ not in drop)
 
 

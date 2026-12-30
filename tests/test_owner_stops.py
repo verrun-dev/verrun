@@ -28,16 +28,30 @@ class WaivedStopsTest(unittest.TestCase):
         pending = Pending(SCOPE, scope_warning=LARGE, budget=40, calls=7)
         self.assertEqual(decide(STANDARD, pending, files=24), LARGE)
         self.assertEqual(decide(STRICT, pending, files=24), LARGE)
-        self.assertIsNone(decide(FLOW, pending, files=24))
+        self.assertIsNone(decide(FLOW, pending, files=24, only_size=True))
 
     def test_a_scope_over_the_owners_own_limit_still_stops_a_flow_run(self):
         pending = Pending(SCOPE, scope_warning=LARGE, budget=40, calls=7)
-        self.assertEqual(decide(resolve({"profile": "flow", "max_files": 20}), pending, files=24), LARGE)
+        self.assertEqual(decide(resolve({"profile": "flow", "max_files": 20}), pending, files=24, only_size=True),
+                         LARGE)
 
-    def test_a_contract_changed_with_a_migration_stays_with_the_owner(self):
-        warning = "The scope changes an API contract together with a migration"
-        pending = Pending(SCOPE, scope_warning=warning, budget=40, calls=7)
-        self.assertEqual(decide(FLOW, pending, files=4, contract_migration=True), warning)
+    def test_a_scope_warning_about_anything_but_size_stays_with_the_owner(self):
+        for warning in ("A person must approve source deletions and test moves",
+                        "A person must approve changes to the build file",
+                        "The scope changes an API contract together with a migration"):
+            with self.subTest(warning=warning):
+                pending = Pending(SCOPE, scope_warning=warning, budget=40, calls=7)
+                self.assertEqual(decide(FLOW, pending, files=4), warning)
+
+    def test_a_large_scope_is_waived_only_for_a_known_number_of_files(self):
+        for files in (None, 0, -5, True, 4.0, "4"):
+            with self.subTest(files=files):
+                self.assertEqual(owner_stops.waived(FLOW, files=files, only_size=True), frozenset())
+
+    def test_changed_test_lines_are_waived_only_for_a_known_count(self):
+        for updates in (None, 0, -1, True, 2.0, "2"):
+            with self.subTest(updates=updates):
+                self.assertEqual(owner_stops.waived(FLOW, test_updates=updates), frozenset())
 
     def test_changed_test_lines_stop_a_standard_run_and_not_a_flow_run_inside_its_limit(self):
         pending = Pending(SCOPE, test_updates=True, budget=40, calls=7)
@@ -49,7 +63,7 @@ class WaivedStopsTest(unittest.TestCase):
     def test_only_an_autonomous_run_waives_anything(self):
         for gates in (STANDARD, STRICT, resolve({"profile": "flow", "approvals": "guided"})):
             with self.subTest(profile=gates.profile):
-                self.assertEqual(owner_stops.waived(gates, files=3, test_updates=1), frozenset())
+                self.assertEqual(owner_stops.waived(gates, files=3, only_size=True, test_updates=1), frozenset())
 
 
 class PermanentStopsTest(unittest.TestCase):
@@ -67,13 +81,21 @@ class PermanentStopsTest(unittest.TestCase):
         self.assertEqual(set(cases), set(owner_stops.ALWAYS))
         for name, pending in cases.items():
             with self.subTest(rule=name):
-                self.assertIsNotNone(decide(FLOW, pending, files=FLOW.max_files, test_updates=5))
+                self.assertIsNotNone(decide(FLOW, pending, files=FLOW.max_files, only_size=True, test_updates=5))
 
     def test_a_permanent_rule_cannot_be_dropped_by_name(self):
         kept = owner_stops.remaining(RULES, set(owner_stops.ALWAYS) | set(owner_stops.WAIVABLE))
         self.assertEqual({rule.__name__ for rule in kept}, set(owner_stops.ALWAYS))
         self.assertEqual([rule.__name__ for rule in owner_stops.remaining(RULES, ())],
                          [rule.__name__ for rule in RULES])
+
+    def test_a_rule_nobody_has_classified_cannot_be_dropped(self):
+        def new_rule(pending):
+            return "stop"
+
+        kept = owner_stops.remaining((*RULES, new_rule), {"new_rule"})
+        self.assertIn(new_rule, kept)
+        self.assertEqual(owner_stops.unclassified((*RULES, new_rule)), ("new_rule",))
 
 
 class SeriesAndRouteTest(unittest.TestCase):
