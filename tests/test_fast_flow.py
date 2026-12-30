@@ -176,7 +176,7 @@ class HelpTest(FastFlow):
         self.assertEqual(code, 0)
         self.assertLess(output.index("Two commands to remember"), output.index("Everyday"))
         short = output.split("One task from start to finish:", 1)[1].split("Everyday:", 1)[0]
-        for words in ('init', 'new "what you want" --auto', 'status', 'resume ID --auto', 'diff ID',
+        for words in ('init', 'feature "what you want"', 'status', 'resume ID --auto', 'diff ID',
                       'resume ID, without --auto', 'leaves merging and pushing to you'):
             self.assertIn(words, short)
         subcommands = app.build_parser()._subparsers._group_actions[0].choices

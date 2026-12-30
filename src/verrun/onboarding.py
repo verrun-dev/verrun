@@ -358,7 +358,7 @@ def next_steps(found):
         return ["agy", f"{cli()} setup"]
     if setup_problems(found) or missing_consents(found, found.get("used", ())):
         return [f"{cli()} setup"]
-    new = f'{cli()} new "Describe your change" --auto'
+    new = f'{cli()} feature "Describe your change"'
     repository = found.get("repository") or {}
     if repository.get("commit") is False:
         return [*first_commit_steps("Initial commit"), f"{cli()} check"]

@@ -1792,7 +1792,7 @@ class OnboardingTest(Presentation):
         return said.split("\nNext\n")[-1].splitlines()
 
     def test_a_first_setup_needs_only_the_providers_it_saved(self):
-        start = ['    ./verrun new "Describe your change" --auto']
+        start = ['    ./verrun feature "Describe your change"']
         cases = (("only codex", ("codex",), ["codex", "y", "y", ""], ["codex"]),
                  ("only claude, both consents", ("claude",), ["claude", "y", "y", "y", ""], ["claude"]),
                  ("only gemini, a catalog", ("gemini",), ["gemini", "y", "y", ""], ["gemini"]),
@@ -1981,7 +1981,7 @@ class OnboardingTest(Presentation):
 
     def test_setup_ends_with_the_next_step_the_saved_settings_allow(self):
         cases = (("consents declined", (), "", ["", ""], ["./verrun setup"]),
-                 ("ready", (), "", ["y", "y"], ['./verrun new "Describe your change" --auto']),
+                 ("ready", (), "", ["y", "y"], ['./verrun feature "Describe your change"']),
                  ("a status unclear", ("codex",), "could not verify", ["y", "y"], ["./verrun doctor --auth"]),
                  ("gemini signed out", ("gemini",), "sign-in required", ["y", "y"], ["agy", "./verrun setup"]))
         for name, names, state, answers, expected in cases:
@@ -2084,7 +2084,7 @@ class OnboardingTest(Presentation):
         _, said, _ = self.setup_with(machine(providers=("claude",)), ["y", "", ""])
         self.assertTrue(load_config(self.root / ".verrun/verrun.toml")["verrun"]["subscription_confirmed"])
         self.assertNotIn("Setup incomplete", said)
-        self.assertIn('./verrun new "Describe your change" --auto', said)
+        self.assertIn('./verrun feature "Describe your change"', said)
 
     def test_all_providers_and_no_confirmation_need_no_personal_file(self):
         _, said, _ = self.setup_with(machine(), ["", "n"])
@@ -2164,7 +2164,7 @@ class DoctorAuthTest(Presentation):
         code, output = self.doctor(checked())
         self.assertEqual(code, 0, output)
         self.assertIn("Status: READY", output)
-        self.assertTrue(output.rstrip().endswith('./verrun new "Describe your change" --auto'))
+        self.assertTrue(output.rstrip().endswith('./verrun feature "Describe your change"'))
         sign_in_line = " ".join(output.split()).partition("A valid sign-in does not show")[2].partition(".")[0]
         self.assertTrue(sign_in_line, "doctor_text prints the sign-in billing disclaimer")
         self.assertIn("purchased credits", sign_in_line,

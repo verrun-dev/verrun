@@ -340,7 +340,7 @@ class EmptyProjectTest(Overview):
         text, commands = self.read()
         self.assertIn("Saved lessons · none yet", text)
         self.assertIn("Suggestions from completed tasks · none waiting", text)
-        self.assertEqual(commands, [OFF, './verrun new "what you want" --auto'])
+        self.assertEqual(commands, [OFF, './verrun feature "what you want"'])
         self.assertFalse(self.local.exists(), "looking creates nothing")
 
     def test_without_lessons_and_turned_off_the_next_step_is_to_turn_them_on(self):

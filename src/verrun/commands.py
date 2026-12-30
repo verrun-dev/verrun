@@ -12,11 +12,11 @@ from .suggest_menu import ACCEPTED as SUGGEST_MAX, SHOWN as SUGGEST_DEFAULT
 HELP = """\
 Verrun: from one sentence to a tested, reviewed change you approve. Automate the work, keep the control.
 
-Two commands to remember: new starts a task and status shows what to do next.
+Two commands to remember: feature starts a change and status shows what to do next.
 
 One task from start to finish:
   init                        set up this project once
-  new "what you want" --auto  allow checks and model calls through a local commit on verrun/ID
+  feature "what you want"     in a terminal, confirm checks and the call limit for an automatic run
   status                      see whether you need to act
   resume ID --auto            continue if status allows it
   diff ID                     inspect the result before you integrate it
@@ -25,7 +25,8 @@ An interrupted model call needs your confirmation in a terminal with resume ID, 
 Your working branch stays in place. Verrun leaves merging and pushing to you.
 
 Everyday:
-  new [KIND] "..."      KIND is feature (the default), bug, improvement, refactor, docs or security
+  new [KIND] "..."      step by step for a feature (default), bug, improvement, refactor, docs or security
+  new bug "..." --auto  automatic approvals for a bug within your project rules
   status [ID]           all tasks or just one
   resume ID             continue with manual approvals
   diff ID               the change, in the terminal or with --open in your diff viewer
@@ -43,7 +44,7 @@ Step by step, instead of answering the questions of new:
 More:
   suggest [KIND]        up to three choices in one call, or up to five with --limit 5
   feature SPEC.md       start a feature from Markdown or a quoted description
-  refactor SPEC.md      start a refactor from Markdown or a quoted description
+  refactor SPEC.md      same automatic workflow for a refactoring
   feature --plan FILE   preview a JSON plan, or add --auto to run in a private clone
   feature --resume      continue the only unfinished feature, or specify its ID
   check                 the build checks on the working tree, without a model call or a task
@@ -67,7 +68,7 @@ AUTO_HELP = ("ask once at the terminal to run build checks before the first mode
 
 CHECKPOINTS = {"scope": "baseline", "plan": "plan", "final": "final"}
 DEFAULT_BUDGET = "calculated from the route and correction limits"
-MAX_CALLS_HELP = ("with --auto: total model calls for the task including prior calls, retries and "
+MAX_CALLS_HELP = ("in an automatic run: total model calls for the task including prior calls, retries and "
                   f"corrections. The default is {DEFAULT_BUDGET}.")
 
 
@@ -101,7 +102,7 @@ def interactive_help():
 def automatic_options(sub):
     sub.add_argument("--auto", action="store_true", help=AUTO_HELP)
     sub.add_argument("--ask-at", action="append", choices=tuple(CHECKPOINTS),
-                     help="with --auto, ask you at this approval in a terminal. Repeat to choose more. "
+                     help="in an automatic run, ask you at this approval in a terminal. Repeat to choose more. "
                           "Choosing plan requires a pipeline with a plan stage.")
 
 
@@ -204,6 +205,8 @@ def build_parser():
             sub.add_argument("--file", type=Path, dest="request_file", metavar="REQUEST.md",
                              help="use a UTF-8 Markdown or text request with the normal task options, including --auto")
             if name in ("feature", "refactor"):
+                sub.description = (f"In an interactive terminal, {name} runs automatically after confirmation. "
+                                   f"Team approvals still apply. For one task step by step, use {cli()} new {name}.")
                 if name == "refactor":
                     sub.set_defaults(command="feature", kind="refactor", resume=None)
                     sub.epilog = "Continue a saved multi-part refactor with verrun feature --resume."

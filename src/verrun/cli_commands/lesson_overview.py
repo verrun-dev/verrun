@@ -33,7 +33,7 @@ def run(root, cfg, local):
                      "", *setting_lines(on), "", *saved_lines(root, cfg, on, entries, problem),
                      "", *suggestion_lines(offered, covered, unavailable, on, problem)]))
     if on and not (entries or offered or unavailable or problem):
-        print(ui.next_steps([f'{cli()} new "what you want" --auto']))
+        print(ui.next_steps([f'{cli()} feature "what you want"']))
     return 1 if problem else 0
 
 

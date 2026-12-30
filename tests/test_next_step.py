@@ -20,7 +20,7 @@ MARK = "F047"
 
 
 def new_step():
-    return f'{cli()} new "Describe your change" --auto'
+    return f'{cli()} feature "Describe your change"'
 
 
 def found_with(repository=None, *, consent=True):
@@ -50,7 +50,7 @@ class NextStepTest(unittest.TestCase):
         self.assertEqual(steps, ["git status --short", "git add --interactive",
                                  "git diff --cached --name-only", 'git commit -m "Initial commit"', f"{cli()} check"],
                          f"{MARK}: with no commit the files are committed first, then checked")
-        self.assertEqual([step for step in steps if " new " in step], [],
+        self.assertEqual([step for step in steps if " new " in step or " feature " in step], [],
                          f"{MARK}: no task can start before the first commit")
 
     def test_commit_without_task_checks_then_new(self):
