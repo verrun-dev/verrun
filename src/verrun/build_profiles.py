@@ -1,10 +1,13 @@
 """Trusted build profiles. Technology proposals supply data only, never runtime hooks."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 
 
 from .kernel import BUILD_TOOLS
@@ -49,6 +52,48 @@ def gradle_javas(cwd):
                     yield java
 
 
+_JAVA_VERSIONS = ContextVar("precheck_java_versions", default=None)
+
+
+@contextmanager
+def precheck_java_versions():
+    """Share successful version probes only between the two checks of a single baseline restore."""
+    token = _JAVA_VERSIONS.set({})
+    try:
+        yield
+    finally:
+        _JAVA_VERSIONS.reset(token)
+
+
+def _jdk_stat(path):
+    info = path.stat()
+    return path, info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _jdk_stamp(candidate, cwd, environment):
+    """Only direct modular JDKs qualify. Discovery and OS launchers always run again."""
+    try:
+        java = candidate.resolve(strict=True)
+        home = java.parent.parent
+        if java != home / "bin/java" or not candidate.is_absolute():
+            return None
+        suffix = ".dylib" if sys.platform == "darwin" else ".so"
+        lib = home / "lib"
+        launcher = lib / ("libjli" + suffix)
+        if not launcher.exists():
+            launcher = lib / "jli" / launcher.name
+        files = (home, java, home / "release", lib / "modules", launcher,
+                 lib / ("libjava" + suffix), lib / "server" / ("libjvm" + suffix))
+        fingerprints = tuple(_jdk_stat(path) for path in files)
+        # A shell wrapper might select another installation even while its bytes are unchanged.
+        with java.open("rb") as stream:
+            if stream.read(4) not in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                return None
+        return candidate, cwd, tuple(sorted(environment().items())), fingerprints
+    except (OSError, RuntimeError):
+        return None
+
+
 def java_runtimes(cwd, required, configured=None):
     if not required:
         return {}
@@ -72,17 +117,25 @@ def java_runtimes(cwd, required, configured=None):
         yield from gradle_javas(cwd)
 
     seen = set()
+    memo = _JAVA_VERSIONS.get()
     for candidate in candidates():
         if candidate in seen:
             continue
         seen.add(candidate)
         if not candidate.is_file():
             continue
-        proc = metadata([str(candidate), "-version"], cwd)
-        description = (proc.stderr or proc.stdout).splitlines()
-        if proc.code == 0 and description and (match := re.search(r'version "(\d+)', description[0])):
-            version = int(match.group(1))
-            found.setdefault(version, (candidate.resolve().parent.parent, description[0]))
+        stamp = _jdk_stamp(candidate, cwd, environment) if memo is not None else None
+        if stamp and stamp in memo:
+            version, description = memo[stamp]
+        else:
+            proc = metadata([str(candidate), "-version"], cwd)
+            lines = (proc.stderr or proc.stdout).splitlines()
+            if proc.code or not lines or not (match := re.search(r'version "(\d+)', lines[0])):
+                continue
+            version, description = int(match.group(1)), lines[0]
+            if stamp and stamp == _jdk_stamp(candidate, cwd, environment):
+                memo[stamp] = (version, description)
+        found.setdefault(version, (candidate.resolve().parent.parent, description))
         if all(version in found for version in required):
             break
     return found
