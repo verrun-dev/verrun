@@ -6,9 +6,10 @@ import re
 import shlex
 import tempfile
 
-from .. import commit, feature_plan
+from .. import commit, feature_plan, intake
 from ..cli import cli
 from ..core import Blocked, require, safe_path
+from ..features import dependencies
 from ..kernel.fs import environment_path
 from ..policy import approval_points
 from .feature import proposal
@@ -46,25 +47,31 @@ def _outline(text):
 
 def document(text, existing, rules):
     intro, sections = _outline(text)
-    parts, last = [], {}
-    for number, (title, paths, notes) in enumerate(sections, 1):
-        key = f"F{number:03}"
+    scopes = []
+    for number, (_, paths, _) in enumerate(sections, 1):
         tests, files = [], []
         for path in paths:
             (tests if rules.writable_test(path) else files).append(path)
-        require(tests and files, f"{key} needs both implementation and test files. List each as - path")
-        needs = {last[path] for path in paths if path in last}
-        if parts:
-            needs.add(parts[-1]["id"])
-        part = {"id": key, "title": title, "requirements": [f"R{number}"],
+        require(tests and files, f"F{number:03} needs both implementation and test files. List each as - path")
+        scopes.append((files, tests))
+    try:
+        # The owner's order is explicit: every part builds on the one before it, also without a shared file.
+        derived = dependencies.derive([([number] if number else [], paths)
+                                       for number, (_, paths, _) in enumerate(sections)],
+                                      existing, appended=(intake.CHANGELOG,))
+    except ValueError as exc:
+        raise Blocked(str(exc)) from exc
+    parts = []
+    for number, ((title, _, notes), (files, tests), links) in enumerate(
+            zip(sections, scopes, derived, strict=True), 1):
+        part = {"id": links.id, "title": title, "requirements": [f"R{number}"],
                 "implementation_files": files, "test_files": tests,
-                "dependencies": sorted(needs), "requires_source": sorted(needs),
-                "carries": [path for path in paths if path in existing or path in last]}
+                "dependencies": links.dependencies, "requires_source": links.requires_source,
+                "carries": links.carries}
         body = "\n\n".join(filter(None, (intro, "\n".join(notes).strip())))
         if body:
             part["description"] = body
         parts.append(part)
-        last.update(dict.fromkeys(paths, key))
     return {"version": feature_plan.VERSION, "requirements": [part["requirements"][0] for part in parts],
             "parts": parts}
 
