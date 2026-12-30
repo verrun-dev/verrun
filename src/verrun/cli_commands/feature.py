@@ -34,10 +34,16 @@ def proposal(root, cfg, file, start):
     """Check both the proposed graph and the project's real writer boundaries before creating anything."""
     try:
         doc = json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
-        tree = commit.tree(root, start, local_only=True)
-        plan = feature_plan.plan(doc, set(tree))
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise Blocked("Use one UTF-8 JSON feature plan") from exc
+    return validate(root, cfg, doc, start)
+
+
+def validate(root, cfg, doc, start):
+    """A composer and a hand-written plan must pass exactly the same checks."""
+    tree = commit.tree(root, start, local_only=True)
+    try:
+        plan = feature_plan.plan(doc, set(tree))
     except ValueError as exc:
         raise Blocked(str(exc)) from exc
     seen, titles = {}, set()
@@ -136,14 +142,25 @@ def run(root, cfg, args):
     if args.prepare is None:
         return result
     target = args.prepare.absolute()
-    path = args.acceptance
+    locked = lock_acceptance(root, cfg, plan, args.acceptance, start)
+    branch, shared = private_clone(root, cfg, target, start)
+    if (target / ".verrun/verrun.local.toml").exists():
+        result["personal_gates"] = True
+    require(proposal(target, shared, args.file, start) == plan,
+            "The prepared scope differs from the preview. Check the committed workspace settings")
+    return {**result, **register(root, target, shared, plan, start, branch, args.kind, args.acceptance, locked)}
+
+
+def lock_acceptance(root, cfg, plan, path, start):
     require(path and path.isprintable() and redact(path) == path, "Invalid acceptance path")
     try:
         together.usage([p["id"] for p in plan["parts"]], path)
-        locked = together.acceptance_files(root, cfg, path, start)
-        mode, blob = locked.entries[path]
+        return together.acceptance_files(root, cfg, path, start)
     except together.Usage as exc:
         raise Blocked(str(exc)) from exc
+
+
+def private_clone(root, cfg, target, start):
     require(not commit.text(root, "status", "--porcelain", "--untracked-files=no", local_only=True),
             "Commit tracked changes before preparing a feature. Only committed files enter the clone")
     tracked = commit.tree(root, start, local_only=True)
@@ -168,23 +185,37 @@ def run(root, cfg, args):
                 stream.write(f"{key} = {json.dumps(value)}\n")
         shared = load_config(config)
         require(approval_points.identity(shared) == policy, "Cannot carry the selected approval requirements")
-        result["personal_gates"] = True
-    require(proposal(target, shared, args.file, start) == plan,
-            "The prepared scope differs from the preview. Check the committed workspace settings")
+    return branch, shared
+
+
+def register(root, target, shared, plan, start, branch, kind, path, locked, *, managed=False, specs=None):
+    """Pin tasks, the graph, their input bytes and any composer specifications in the private checkout."""
+    local = safe_path(target, ".verrun/local")
+    policy = approval_points.identity(shared)
+    require(locked or managed and path is None, "Only a managed feature can omit the owner check")
+    mode = blob = None
+    if locked:
+        require(locked.matches(target) and locked.matches(root), "The acceptance files changed during preparation")
+        mode, blob = locked.entries[path]
     require(not commit.text(target, "status", "--porcelain", "--untracked-files=all", local_only=True),
             "The private clone was changed before registration")
-    require(locked.matches(target) and locked.matches(root), "The acceptance files changed during preparation")
-    ids = {}
-    parts = [_register(target, shared, local, part, args.kind, ids) for part in plan["parts"]]
-    order = {"version": 1, "branch": branch, "start": start, "requirements": plan["requirements"],
-             "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    ids, parts = {}, []
+    for part in plan["parts"]:
+        entry = _register(target, shared, local, part, kind, ids)
+        if specs and part["id"] in specs:
+            spec = specs[part["id"]]
+            checked(json.dumps(spec, ensure_ascii=False))
+            entry["specification"] = spec
+        parts.append(entry)
+    order = {"version": 2 if managed else 1, "branch": branch, "start": start,
+             "requirements": plan["requirements"], "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
     if policy:
         order["approval_policy"] = policy
     file = safe_path(local, "batch/order.json")
     write_json(file, order)
     pin = sha(read_regular(file))
     write_json(safe_path(local, "batch/pin.json"), pin)
-    return {**result, "directory": str(target), "branch": branch, "registered": ids, "pin": pin}
+    return {"directory": str(target), "branch": branch, "registered": ids, "pin": pin}
 
 
 def text(result):
