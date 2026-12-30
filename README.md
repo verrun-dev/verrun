@@ -120,7 +120,7 @@ verrun init
 git status --short
 ```
 
-Review and commit `.verrun/verrun.toml` and `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
+Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
 
 **Try one small task.** The published beta supports this single-task workflow. Review the build permissions and model call limit before answering `y`. Omit `--auto` for step-by-step approval.
 
