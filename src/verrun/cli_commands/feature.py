@@ -12,6 +12,7 @@ from ..log_safety import read_regular
 from ..features import acceptance
 from ..features.plan_advice import REMEDIES
 from ..policy import approval_points
+from ..policy.verification_choice import choose
 from .request_input import checked, read_input
 
 
@@ -92,9 +93,7 @@ def validate(root, cfg, doc, start):
         if part.get("deletes"):
             require(all(cfg["file_rules"].writable_production(p) for p in part["deletes"]),
                     "Only production sources can be removed in the last part")
-            choice = approval_points.gates(cfg)
-            require(not choice or choice.accepts_verification("preserve"),
-                    "Deleting files requires preserve verification, which this profile excludes")
+            choose(cfg, "refactor", deletes=True)
         checked(_request(part))
         detail = {**part, "paths": [], "verification": "green"}
         if part.get("deletes"):
@@ -207,6 +206,8 @@ def run(root, cfg, args):
     _, plan, files = preview(root, cfg, read_document(args.file), start)
     require(args.kind == "refactor" or not any(part.get("deletes") for part in plan["parts"]),
             "Only a refactoring deletes files. Add --kind refactor, or remove deletes from the plan")
+    for part in plan["parts"]:
+        choose(cfg, args.kind, deletes=bool(part.get("deletes")))
     limit = approval_points.limit(cfg, feature_plan.OWNER_FILES)
     result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan, limit)}
     if files:

@@ -73,7 +73,7 @@ class ComposeTest(unittest.TestCase):
         proc = ProcessResult(["fake"], 0, 0.01, "", "")
         return AgentResult(proc, {"report": "proposed", "composition": {"parts": []}}, model["model"], {}, "fake")
 
-    def compose(self, root, cfg, request, *, ask, check):
+    def compose(self, root, cfg, request, *, ask, check, kind):
         self.assertEqual(request, self.args.description)
         first = ask("propose", {"type": "object"})
         self.assertEqual(first, {"parts": []})
@@ -202,7 +202,7 @@ class ComposeTest(unittest.TestCase):
         self.invoke.assert_not_called()
 
     def test_budget_is_enforced_by_the_caller_even_if_composer_requests_more(self):
-        def repeat(*args, ask, check):
+        def repeat(*args, ask, check, kind):
             for _ in range(4):
                 ask("retry", {"type": "object"})
 

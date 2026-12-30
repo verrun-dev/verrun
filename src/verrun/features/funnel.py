@@ -14,6 +14,7 @@ from ..feature_plan import OWNER_FILES
 from ..log_safety import read_regular, redact_history
 from ..metrics import engine_identity
 from ..policy import approval_points
+from ..policy.verification_choice import VerificationConflict, choose
 from ..providers import Providers, effort_of, redact
 from . import acceptance
 from .feature_routing import keeps_order, milestone_order, needs_plan
@@ -122,6 +123,19 @@ def _specifications(cfg, result):
     return specs
 
 
+def _proof(cfg, kind):
+    """What the planner must know about the project's proof. A certain conflict stops before consent and any call."""
+    try:
+        mode = choose(cfg, kind)
+    except VerificationConflict as error:
+        raise VerificationConflict(f"{error} No model call was started.") from error
+    return {"preserve": "The project requires preserve verification. In every part, new tests use only declarations "
+                        "that exist before that part and pass both before and after it. Never change existing tests.\n",
+            "red": "The project requires RED verification. Every part needs a test file with a test that fails on "
+                   "the code before that part, through a declaration that already exists. Never invent a failure.\n",
+            }.get(mode, "")
+
+
 def try_run(root, cfg, local, args, typed, *, command, ask):
     """Return None for the existing single-task CLI, otherwise the managed runner's exit code."""
     path = getattr(args, "acceptance", None)
@@ -130,6 +144,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     _options(args)
     request = checked(args.description)
     require(ask is not None, "Use an interactive terminal to confirm feature planning and project checks")
+    proof = _proof(cfg, args.kind)
     role = assigned_role(cfg, cfg["default_pipeline"], "refiner")
     model = profile(cfg, role)
     subscription, claude = automatic_run.permissions(cfg, args)
@@ -161,6 +176,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         if args.kind == "refactor":
             prompt_text = ("This is a refactoring. Keep public behavior and compatibility unless the request "
                            "explicitly changes them. Require regression evidence for each part.\n" + prompt_text)
+        prompt_text = proof + prompt_text
         if milestones:
             prompt_text = (f"Keep all {milestones} numbered milestones separate, even in a small request. "
                            "Include their dependencies in depends_on.\n" + prompt_text)
@@ -187,7 +203,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
                         "Keep every requested change and its evidence.")
         return planned
 
-    result = composer.compose(root, cfg, request, ask=propose, check=check)
+    result = composer.compose(root, cfg, request, ask=propose, check=check, kind=args.kind)
     unchanged()
     require(result.calls == calls, "Feature planning call count differs from the recorded calls")
     require(result.kind in ("plan", "single"), "Feature planning did not return a valid plan")

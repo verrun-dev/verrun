@@ -4,7 +4,7 @@
 
 The model proposes the parts. IDs, order, carried files and source dependencies are derived in `dependencies`.
 This module checks the result against the same rules as an owner's own plan, and gives a refusal back to the
-model at most REPAIRS times. It writes no file, registers no task and starts no provider: `ask` does the call,
+model at most REPAIRS times. A conflict with the project's policy stops at once. It writes no file, registers no task and starts no provider: `ask` does the call,
 and the caller owns its budget, its consent and what happens to the plan.
 """
 from copy import deepcopy
@@ -17,6 +17,7 @@ from .. import commit, feature_plan, intake
 from ..core import Blocked, require
 from ..discovery import discovery
 from ..log_safety import redact_history
+from ..policy.verification_choice import VerificationConflict, choose
 from ..prompts import fill
 from ..technologies._feature_requests import SYSTEMS
 from ..workflow_context import PromptContext
@@ -152,7 +153,7 @@ def _criteria(cfg, raw, where):
                 + ", ".join(checks))
 
 
-def _specification(answer, raw, part):
+def _specification(answer, raw, part, verification):
     wanted = {item["id"]: item["text"] for item in answer["requirements"]}
     code = lambda paths: "\n".join(f"- `{path}`" for path in paths) or "None"
     proof = {f"AC{number}": item for number, item in enumerate(raw["criteria"], 1)}
@@ -167,7 +168,7 @@ def _specification(answer, raw, part):
         "Examples": "Not applicable",
         "Scope": f"Implementation:\n{code(part['implementation_files'])}\n\nTests:\n{code(part['test_files'])}"
                  + (f"\n\nDelete:\n{code(part['deletes'])}" if part.get("deletes") else "")
-                 + f"\n\nVerification: {_verification(part)}.",
+                 + f"\n\nVerification: {verification}.",
         "Security and compatibility": raw["constraints"],
         "Dependencies": ", ".join(part["dependencies"]) or "None",
         "Out of scope": raw["out_of_scope"],
@@ -182,14 +183,21 @@ def _specification(answer, raw, part):
     return text
 
 
-def _verification(part):
-    return "preserve" if part.get("deletes") else "green"
+def _verifications(cfg, kind, parts, single):
+    """How each part is verified. A single task goes on with the original request, so its refiner decides."""
+    if single:
+        return ["preserve" if part.get("deletes") else "green" for part in parts]
+    modes = [choose(cfg, kind, deletes=bool(part.get("deletes"))) for part in parts]
+    for part, mode in zip(parts, modes, strict=True):
+        require(mode != "red" or part["test_files"],
+                f"{part['id']} needs a test file: the project requires a failing test before each change")
+    return modes
 
 
 def _standard_check(root, cfg, document, tree):
     planned = feature_plan.plan(document, set(tree))
     for part in planned["parts"]:
-        detail = {**part, "paths": [], "verification": _verification(part)}
+        detail = {**part, "paths": [], "verification": "preserve" if part.get("deletes") else "green"}
         try:
             intake.validate_scope(root, cfg, detail)
         except Blocked as error:
@@ -197,23 +205,24 @@ def _standard_check(root, cfg, document, tree):
     return planned
 
 
-def _composed(root, cfg, answer, tree, check):
+def _composed(root, cfg, answer, tree, check, kind):
     _shape(answer, SCHEMA)
     scaffold = _scaffold(answer["scaffold"], tree)
     document = _document(answer, tree)
+    files = {path for part in document["parts"] for path in part["implementation_files"] + part["test_files"]}
+    single = not scaffold and len(files) <= feature_plan.OWNER_FILES
+    modes = _verifications(cfg, kind, document["parts"], single)
     planned = check(root, _with_module(cfg, scaffold), document, tree)
     specs, details = {}, {}
-    for index, (raw, part) in enumerate(zip(answer["parts"], document["parts"], strict=True)):
+    for index, (raw, part, mode) in enumerate(zip(answer["parts"], document["parts"], modes, strict=True)):
         _criteria(cfg, raw, f"parts[{index}]")
-        text = _specification(answer, raw, part)
+        text = _specification(answer, raw, part, mode)
         specs[part["id"]] = part["description"] = text
-        details[part["id"]] = {"title": part["title"], "risk": raw["risk"], "verification": _verification(part)}
+        details[part["id"]] = {"title": part["title"], "risk": raw["risk"], "verification": mode}
     planned = check(root, _with_module(cfg, scaffold), document, tree)  # now with the text the parts are registered with
     if scaffold:
         document["scaffold"] = scaffold
-    files = {path for part in document["parts"] for path in part["implementation_files"] + part["test_files"]}
-    kind = "single" if not scaffold and len(files) <= feature_plan.OWNER_FILES else "plan"
-    return dict(kind=kind, document=document, planned=planned, specs=specs, details=details,
+    return dict(kind="single" if single else "plan", document=document, planned=planned, specs=specs, details=details,
                 assumptions=tuple(line.strip() for line in answer["assumptions"] if line.strip()))
 
 
@@ -239,11 +248,12 @@ def _repair(prompt, answer, refusal):
             f"List positions count from 0 and F001 is the first part. Correct this and return the whole answer again.{shown}")
 
 
-def compose(root, cfg, request, *, ask, check=_standard_check):
+def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature"):
     """Ask for the parts of a request until they pass the check, at most 1 + REPAIRS times.
 
     ask(prompt, schema) returns the model's answer as a dict in the shape of `schema`. What it raises goes
     through unchanged. check(root, cfg, document, tree) returns the checked plan or raises Blocked or ValueError.
+    kind is what the parts are registered as.
     """
     require(isinstance(request, str) and request.strip(), "Describe the feature")
     require(redact_history(request) == request, "Remove credentials from the feature request")
@@ -254,7 +264,9 @@ def compose(root, cfg, request, *, ask, check=_standard_check):
     for call in range(1, REPAIRS + 2):
         answer = ask(prompt, SCHEMA)
         try:
-            return Composition(calls=call, refusals=tuple(refusals), **_composed(root, cfg, answer, tree, check))
+            return Composition(calls=call, refusals=tuple(refusals), **_composed(root, cfg, answer, tree, check, kind))
+        except VerificationConflict as error:
+            raise VerificationConflict(f"{error} No task was started.") from error
         except (Blocked, ValueError) as error:
             refusal = " ".join(redact_history(str(error)).split())[:REFUSAL_CHARS]
             refusals.append(refusal)
