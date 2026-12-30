@@ -54,6 +54,8 @@ class FromOneSentenceTest(AutoRun):
         self.assertIn("Nothing was merged or pushed", output)
 
     def test_terminal_feature_without_flags_records_automatic_approvals_and_local_commit(self):
+        # A configured terminal run has saved consent. Fresh clones are covered in test_first_request.
+        (self.root / ".verrun/verrun.local.toml").write_text(BOTH)
         self.terminal = True
         head = self.git("rev-parse", "HEAD")
         with patch.object(app.ui, "in_ci", return_value=False):
@@ -156,6 +158,7 @@ class FromOneSentenceTest(AutoRun):
 
 class SelectedApprovalsTest(AutoRun):
     def test_feature_with_all_approvals_uses_the_plan_pipeline_even_when_fast_was_recommended(self):
+        (self.root / ".verrun/verrun.local.toml").write_text(BOTH + 'preferred_pipeline = "fast"\n')
         self.terminal, self.answer = True, "commit"
         code, output = self.auto("feature", "Keep path encoding stable", "--auto", "--ask-at", "scope",
                                  "--ask-at", "plan", "--ask-at", "final")

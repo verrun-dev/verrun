@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Offer setup inside the first interactive feature or refactor request and check for committed shared settings before spending a private planning call.
+
 - Preview and choose a checkout workflow once with `verrun config workflow`. Apply it across private feature parts while retaining risk escalation, team verification and approval requirements.
 
 ## 0.8.0b3 (beta 3), 2026-12-30

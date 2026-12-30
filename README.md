@@ -9,11 +9,12 @@
 Verrun (Verified Run) runs your coding agents from the terminal. Describe one change or give it a Markdown spec. Verrun works in a copy of your project, runs your build, reads the test reports and asks a separate reviewer to check the diff. You decide when to merge.
 
 ```sh
-verrun init
 verrun feature "Reject negative prices and allow zero"
 ```
 
-Run `init` once in a trusted repository. Confirm the checks and call budget in your terminal. Verrun handles routine approvals within your team's rules.
+Start in a Git repository you trust. At a terminal, Verrun offers setup if needed and keeps your request.
+Confirm the checks and call budget. Verrun handles routine approvals within your team's rules.
+For a multi-part request, [commit the shared settings first](#quick-start).
 
 [See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 

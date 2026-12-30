@@ -43,6 +43,9 @@ def _source(root, cfg):
     tree = commit.tree(root, head, local_only=True)
     require(not any(p.casefold().startswith(".verrun/local/") or p.casefold() == ".verrun/verrun.local.toml"
                     for p in tree), "The starting commit includes private settings or task state")
+    require(".verrun/verrun.toml" in tree,
+            "A private feature needs committed project settings. Review and commit .verrun/verrun.toml and "
+            "the ignore rules in .verrun/.gitignore first. Keep verrun.local.toml private.")
     names = [p for p in tree if selected(cfg, p)]
     fingerprint, manifest = read_manifest(root, names)
     require(not commit.manifest_differences(root, tree, manifest, local_only=True),
@@ -142,11 +145,15 @@ def _proof(cfg, kind):
             }.get(mode, "")
 
 
+def needs_composition(args):
+    return getattr(args, "compose", False) or getattr(args, "acceptance", None) is not None or needs_plan(args.description)
+
+
 def try_run(root, cfg, local, args, typed, *, command, ask):
     """Return None for the existing single-task CLI, otherwise the managed runner's exit code."""
     path = getattr(args, "acceptance", None)
     proof = _proof(cfg, args.kind)
-    if not (getattr(args, "compose", False) or path is not None or needs_plan(args.description)):
+    if not needs_composition(args):
         return None
     _options(args)
     request = checked(args.description)

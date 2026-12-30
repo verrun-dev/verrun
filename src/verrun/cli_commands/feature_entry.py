@@ -1,6 +1,63 @@
 """Dispatch a feature or refactoring after input and project settings have been checked."""
 
 
+def first_request(root, args, *, command, ask):
+    """Offer setup for a direct request only. Keep the parsed request in memory across setup."""
+    from .. import initialize, ui
+    from ..cli import cli
+    from ..core import load_config, require
+    from .automatic_run import permissions
+
+    if args.command != "new" or args.interactive is False or ui.in_ci():
+        return None
+    shared = root / initialize.SHARED
+    if not shared.is_file():
+        initialize.check_earlier_settings(root)
+        step = "init"
+    else:
+        if (root / initialize.LOCAL_FILE).exists() or args.subscription_only or initialize.context_only(root):
+            return None
+        cfg = load_config(shared)
+        if not cfg["verrun"].get("interactive", True) or permissions(cfg, args)[0]:
+            return None
+        step = "setup"
+    if initialize.git_root(root) != root.resolve():
+        return None
+    from ..features.funnel import needs_composition
+    planning = needs_composition(args)
+    if planning and step == "init":
+        print("A private plan needs shared settings committed to Git. You can commit them after setup.")
+    question = f"Run {cli()} {step} in this trusted repository and continue this request"
+    if not ui.ask_yes_no(ask, question, enter="stop"):
+        print(f"No task registered. Run {cli()} {step} when ready.")
+        return 1
+    code = command([step], root, chained=True)
+    if code:
+        return code
+    require(shared.is_file() and not initialize.context_only(root),
+            f"No task registered. Configure the project checks with {cli()} init first.")
+    require(initialize.committed(root),
+            "No task registered. Review and commit the initial project files, then repeat your request.")
+    cfg = load_config(shared)
+    require(permissions(cfg, args)[0],
+            f"No task registered. Review subscription permission with {cli()} setup before starting.")
+    if planning and initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode:
+        print("Keep this terminal open. In a second terminal, review and commit the shared settings.")
+        files = initialize.SHARED
+        if (root / initialize.IGNORE_FILE).is_file():
+            files += " " + initialize.IGNORE_FILE
+        print(f"  git status --short\n  git add -- {files}")
+        print(f'  git diff --cached -- {files}\n  git commit --only -m "Configure Verrun checks" -- {files}')
+        print("Keep verrun.local.toml private. Verrun will recheck the project before planning.")
+        if not ui.ask_yes_no(ask, "Continue after committing the shared settings", enter="stop"):
+            print("Setup kept. No task registered.")
+            return 1
+        require(not initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode,
+                "Shared settings are still missing from HEAD. Commit .verrun/verrun.toml before planning.")
+    print("Setup complete. Continuing your original request.")
+    return None
+
+
 def terminal_defaults(args):
     """Only a direct, interactive request for work may default to automatic approvals.
 

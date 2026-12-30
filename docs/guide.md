@@ -19,7 +19,15 @@ verrun feature "Add a date filter"
 
 Use `init` once to review the build settings and continue to provider setup. Review and commit the shared settings before your first task. Keep `.verrun/verrun.local.toml` private. If you skipped the initial checks, you can run `verrun check` separately.
 
-In 0.8.0 beta 3, a direct `feature` or `refactor` request in an interactive terminal uses automatic approvals within project rules.
+In a terminal you can also start with `verrun feature "Add a date filter"` or `verrun refactor SPEC.md`.
+If shared settings are missing, Verrun offers `init`. In a fresh clone with shared settings but no personal
+file or subscription permission, it offers `setup`. Answering yes keeps the request in memory through setup.
+Enter stops before registration. No extra standalone check is offered in that path. The normal request
+still needs its own permissions. For a large first request the terminal can wait while
+you review and commit shared settings in another terminal. Confirm to keep going. CI, redirected
+streams, `--non-interactive`, `new`, JSON plans and resumes never start this dialog.
+
+A direct `feature` or `refactor` request in an interactive terminal uses automatic approvals within project rules.
 
 **When should I type yes?** On a first interactive `verrun init` with detected build checks, review each step.
 

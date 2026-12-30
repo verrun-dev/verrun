@@ -1273,6 +1273,12 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
             interface = controller.Controller(root, make_flow, look, terminal_confirm)
         return controller.serve(interface, sys.stdin, sys.stdout)
     interactive = at_terminal()
+    if feature_request and direct and not chained and interactive:
+        from .cli_commands import feature_entry
+        code = onboarding_step("First request", lambda: feature_entry.first_request(
+            root, args, command=main, ask=input))
+        if code is not None:
+            return code
     initializing = args.command == "init"
     if args.command in {"init", "setup"} and sys.stdout.isatty() and not getattr(args, "json", False):  # once per typed command: init going on to setup is this same call
         print(progress.banner(sys.stdout) if ui.enabled() else progress.WORDMARK + "\n\n", end="")
@@ -1393,7 +1399,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "setup":
         code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
                                                      provider=getattr(args, "provider", None)))
-        if code or not initializing or not interactive:
+        if code or not initializing or not interactive or chained:  # the continuing request has its own checks
             return code
         def offer_check():
             if ui.ask_yes_no(input, f"Run {cli()} check now?"):

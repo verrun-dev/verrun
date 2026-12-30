@@ -1,0 +1,129 @@
+"""First use at a terminal continues the same parsed request only after successful setup."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import test_check
+from verrun import main as app
+from verrun.core import Blocked
+from verrun.providers import Providers
+
+
+class FirstRequest(test_check.Check):
+    def setUp(self):
+        super().setUp()
+        self.out = self.enterContext(redirect_stdout(StringIO()))
+        self.tty = self.enterContext(patch.object(app, "at_terminal", return_value=True))
+        self.ci = self.enterContext(patch.object(app.ui, "in_ci", return_value=False))
+        self.answer = self.enterContext(patch("builtins.input", return_value="y"))
+        self.start = self.enterContext(patch.object(app, "start", return_value=0))
+        self.configure = self.enterContext(patch.object(app, "setup", side_effect=self.setup_project))
+        self.enterContext(patch.object(app.check, "run", side_effect=AssertionError("duplicate build")))
+        self.enterContext(patch.object(Providers, "invoke", side_effect=AssertionError("live model")))
+        self.personal = self.settings.with_name("verrun.local.toml")
+
+    def setup_project(self, root, cfg, **kwargs):
+        self.personal.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
+        return 0
+
+    def test_fresh_clone_uses_setup_and_continues_with_the_file_as_read(self):
+        request = self.root / "SPEC.md"
+        request.write_text("Keep totals stable")
+        def answer(prompt):
+            request.write_text("Change the entire contract instead")
+            return "yes"
+        self.answer.side_effect = answer
+        self.assertEqual(app.main(["refactor", str(request)], self.root), 0)
+        self.configure.assert_called_once()
+        self.start.assert_called_once()
+        args = self.start.call_args.args[4]
+        self.assertEqual((args.kind, args.description, args.auto), ("refactor", "Keep totals stable", True))
+        self.assertIn("Continuing your original request", self.out.getvalue())
+
+    def test_init_chains_setup_once_and_does_not_offer_an_extra_build(self):
+        content = self.settings.read_bytes()
+        self.settings.unlink()
+        def init(root, engine, **kwargs):
+            self.settings.write_bytes(content)
+            return 0
+        with patch.object(app.initialize, "init", side_effect=init), \
+                patch.object(app.initialize, "continue_to_setup", return_value=True):
+            self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
+        self.assertEqual(self.answer.call_count, 1)
+        self.configure.assert_called_once()
+        self.start.assert_called_once()
+
+    def test_large_first_request_waits_for_committed_settings_and_keeps_the_same_request(self):
+        self.git("rm", "--cached", ".verrun/verrun.toml")
+        self.git("commit", "-qm", "start before configuration")
+        content = self.settings.read_bytes()
+        self.settings.unlink()
+        def init(*args, **kwargs):
+            self.settings.write_bytes(content)
+            return 0
+        def answer(prompt):
+            if "git commit --only" in self.out.getvalue():
+                self.git("add", "--", ".verrun/verrun.toml")
+                self.git("commit", "-qm", "owner accepted shared settings")
+            return "yes"
+        self.answer.side_effect = answer
+        with patch.object(app.initialize, "init", side_effect=init), \
+                patch.object(app.initialize, "continue_to_setup", return_value=True), \
+                patch.object(app, "terminal_answer", return_value="n") as planning:
+            with self.assertRaisesRegex(Blocked, "Declined"):
+                app.main(["feature", "Change 60 files"], self.root)
+        self.assertEqual(self.answer.call_count, 2)
+        self.assertIn("read-only copy", planning.call_args.args[0])
+        self.assertEqual(self.git("ls-files", "--", ".verrun/verrun.local.toml"), "")
+        self.assertFalse((self.root / ".verrun/local/tasks").exists())
+
+    def test_decline_and_interrupt_leave_no_registration_or_settings(self):
+        self.settings.unlink()
+        for response, code in (("", 1), (EOFError(), 130)):
+            self.answer.side_effect = [response]
+            self.assertEqual(app.main(["feature", "Check totals"], self.root), code)
+            self.assertFalse(self.settings.exists())
+            self.assertFalse(self.personal.exists())
+            self.assertFalse((self.root / ".verrun/local/tasks").exists())
+        self.start.assert_not_called()
+
+    def test_failed_setup_or_missing_permission_does_not_start_a_task(self):
+        self.configure.side_effect = None
+        self.configure.return_value = 1
+        self.assertEqual(app.main(["feature", "Check totals"], self.root), 1)
+        self.configure.return_value = 0
+        with self.assertRaisesRegex(Blocked, "No task registered"):
+            app.main(["feature", "Check totals"], self.root)
+        self.assertFalse((self.root / ".verrun/local/tasks").exists())
+        self.start.assert_not_called()
+
+    def test_ci_scripts_previews_chained_requests_and_new_do_not_trigger_setup(self):
+        self.settings.unlink()
+        for argv, terminal, ci, chained in ((["feature", "x"], False, False, False),
+                                             (["feature", "x"], True, True, False),
+                                             (["feature", "x"], True, False, True),
+                                             (["feature", "x", "--non-interactive"], True, False, False),
+                                             (["feature", "--plan", "plan.json"], True, False, False),
+                                             (["feature", "--resume"], True, False, False),
+                                             (["new", "x"], True, False, False)):
+            self.tty.return_value, self.ci.return_value = terminal, ci
+            with self.subTest(argv=argv), self.assertRaisesRegex(Blocked, "not set up"):
+                app.main(argv, self.root, chained=chained)
+        self.answer.assert_not_called()
+
+    def test_private_planning_requires_committed_settings_before_consent_or_calls(self):
+        self.git("rm", "--cached", ".verrun/verrun.toml")
+        self.git("commit", "-qm", "leave config untracked")
+        with self.assertRaisesRegex(Blocked, "committed project settings"):
+            app.main(["feature", "Change 60 files", "--subscription-only"], self.root)
+        self.answer.assert_not_called()
+        self.start.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
