@@ -1341,17 +1341,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(findings.run(root, cfg, local, args))
         return 0
     if feature_request:
+        from .cli_commands import feature_entry
         ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
-        if command == "new":
-            from .features import funnel
-            result = funnel.try_run(root, cfg, local, args, typed, command=main, ask=ask)
-            if result is not None:
-                return result
-        elif args.resume is not None or args.auto:
-            from .cli_commands import feature
-            from .features import runner
-            document = None if args.resume is not None else feature.read_document(args.file)
-            return runner.run(root, cfg, args, typed, document, command=main, ask=ask)
+        result = feature_entry.start(root, cfg, local, args, typed, command=main, ask=ask, emit=emit)
+        if result is not None:
+            return result
     if command in {"new", "intake"}:
         return register_request(root, cfg, local, screen, args, invocation)
     if command == "doctor":
@@ -1360,14 +1354,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local),
                                                        verbose=args.verbose))
         return 0 if verdict else 1
-    if command == "feature":
-        if args.draft_plan:
-            from .cli_commands import draft_plan as feature
-        else:
-            from .cli_commands import feature
-        result = feature.run(root, cfg, args)
-        emit(result) if args.json else print(feature.text(result))
-        return 0
     if command == "check" and args.integrated is not None:
         from .cli_commands.batch_integrate import Integration
         from . import together
