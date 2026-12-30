@@ -43,6 +43,41 @@ def first_eligible(
     )
 
 
+@dataclass(frozen=True)
+class Step:
+    """One live queue decision. An isolation stop names a task even if none is eligible."""
+    action: str
+    entry: tuple[str, dict] | None = None
+
+    def after_stage(self, stage: str) -> "Step":
+        """Resolve an isolated choice with the selected task's fresh stage, without selecting again."""
+        if self.action != "check_stage":
+            raise ValueError("Only an isolated task awaiting its stage can be checked")
+        return Step("interrupted_stage" if stage in INTERRUPTED else "resume", self.entry)
+
+
+def next_step(
+    pending: list[tuple[str, dict]],
+    completed: set[str],
+    *,
+    isolated: bool,
+    unattended_available: bool,
+) -> Step:
+    """Choose from select_pending's order without consuming a task or marking it complete.
+
+    The isolation check takes precedence over unmet dependencies for any nonempty batch.
+    Only check_stage asks the caller to read the task again before dispatch.
+    """
+    if not pending:
+        return Step("empty")
+    first = first_eligible(pending, completed)
+    if not unattended_available:
+        return Step("isolation_required", first or pending[0])
+    if first is None:
+        return Step("unmet_dependencies")
+    return Step("check_stage" if isolated else "run", first)
+
+
 def dependency_cycles(tasks: dict, closed_ids: set[str]) -> set[str]:
     """Open tasks on, or waiting for, a cycle. Remove tasks that wait on no other open task first."""
     open_ids = tasks.keys() - closed_ids
