@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hide credentials split by control characters in failure messages for disputed or changed tests.
 - In a preserve task, reject an impossible test move during refinement when Verrun can already prove a conflict, such as a renamed test method.
 - Allow two test classes to move into one when only one of them uses an unchanged test helper.
 - Distinguish earlier approvals from current ones in `verrun status` when an open task needs a new baseline.

@@ -38,6 +38,15 @@ def check(*failures, gate="MAVEN-JAVA-21", **facts):
 class RedFailures(unittest.TestCase):
     """Which failed checks leave nothing but accepted RED tests to explain."""
 
+    def test_control_spaces_inside_a_key_or_after_bearer_hide_the_entire_value(self):
+        first, last = "Zq7" * 4, "Xw9" * 5
+        for space in "\v\f\x1c\x1d\x1e\x1f":
+            for form, value in (("inside", "sk-" + first + space + last), ("between", "Bearer" + space + first + last)):
+                with self.subTest(code=ord(space), form=form):
+                    text = red_in_green.failure_line({**JVM_FAILED, "message": value})
+                    self.assertTrue("[redacted]" in text and first not in text and last not in text)
+        self.assertTrue(red_in_green.failure_line({**JVM_FAILED, "message": "1\f2\n3\t4"}).endswith("1 2 3 4"))
+
     def test_a_failure_is_matched_to_its_accepted_test_in_both_report_shapes(self):
         for accepted, failed in ((JVM, JVM_FAILED), (PYTHON, PYTHON_FAILED)):
             with self.subTest(failed=failed["test"]):

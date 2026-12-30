@@ -9,8 +9,7 @@ that may correct the test here also turns wrong code green, so nobody but the ow
 from pathlib import PurePosixPath
 import re
 
-from ..log_safety import redact_history
-from ..providers import redact
+from ..log_safety import diagnostic_line
 from ..quality import identity_text, plain
 
 CODE = "test_disputed"
@@ -89,8 +88,7 @@ def named(report, failures):
 
 
 def one_line(text, limit):
-    kept = "".join(c for c in str(text) if c.isprintable() or c.isspace())
-    return redact(" ".join(redact_history(kept).split()))[:limit]
+    return diagnostic_line(str(text))[:limit]
 
 
 def failure_line(item):

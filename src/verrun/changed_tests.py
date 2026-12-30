@@ -6,15 +6,13 @@ specification says whether the test or the code was wrong: this names the tests 
 saved gates and calls, so a resumed task gives the same answer, and it adds nothing to the state.
 """
 from . import call_budget
-from .log_safety import redact_history
-from .providers import redact
+from .log_safety import diagnostic_line
 
 MESSAGE = 200  # characters shown of what a test said
 
 
 def one_line(text):
-    kept = "".join(c for c in str(text or "") if c.isprintable() or c.isspace())
-    line = redact(" ".join(redact_history(kept).split()))
+    line = diagnostic_line(str(text or ""))
     return line if len(line) <= MESSAGE else line[:MESSAGE - 1] + "…"
 
 

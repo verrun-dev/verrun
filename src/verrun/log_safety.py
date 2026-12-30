@@ -130,6 +130,20 @@ def redact_history(text):
     return text
 
 
+CONTROL_SPACES = dict.fromkeys(map(ord, "\v\f\x1c\x1d\x1e\x1f"))
+
+
+def diagnostic_line(text):
+    """Make one line before the caller limits its length. A control space can separate a Bearer label
+    from its value or split the value itself. Withhold the line when either reading reveals a credential."""
+    kept = "".join(c for c in text if c.isprintable() or c.isspace())
+    joined = kept.translate(CONTROL_SPACES)
+    safe = redact_history(kept)
+    if kept != joined and (safe != kept or redact_history(joined) != joined):
+        return "[redacted]"
+    return redact(" ".join(safe.split()))
+
+
 def unescape(inner):
     """The text of a quoted stretch without its JSON escapes. An invalid escape stays as it is."""
     try:

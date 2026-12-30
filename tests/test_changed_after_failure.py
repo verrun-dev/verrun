@@ -40,6 +40,15 @@ class FromTheSavedRecord(unittest.TestCase):
     def names(self, data):
         return [item["test"] for item in found(data)]
 
+    def test_control_spaces_do_not_leave_part_of_a_key_in_the_saved_failure_summary(self):
+        first, last = "Zq7" * 4, "Xw9" * 5
+        for split in "\v\f\x1c\x1d\x1e\x1f":
+            item = {**LIMIT, "message": "key = sk-" + first + split + last}
+            data = record([gate("one", item)], [run("correct", "one"), run("tests", "one")])
+            with self.subTest(code=ord(split)):
+                text = found(data)[0]["message"]
+                self.assertTrue("[redacted]" in text and first not in text and last not in text)
+
     def test_a_failure_that_only_the_tests_answered_is_found_with_its_first_result(self):
         data = record([gate("one", LIMIT), gate("two")],
                       [run("correct", "one"), run("tests", "one"), run("final-review", "two")])
