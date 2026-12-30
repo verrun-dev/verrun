@@ -43,7 +43,7 @@ def context(task, data, directory, answer):
     require(answer is None or pending, "No open question to answer")
     previous = data.get("refinement_answers", [])
     # A fresh baseline discards a stale scope, but the same task retains the owner's answers.
-    if not pending and not previous:
+    if not pending and not previous and (data.get("refinement") or not data.get("runs")):
         return {}
     require(isinstance(previous, list) and all(isinstance(v, str) for v in previous),
             "Invalid saved clarification")
@@ -52,7 +52,7 @@ def context(task, data, directory, answer):
         answers.append(checked_answer(data, answer))
     evidence = {}
     if original := original_request(task, directory):
-        evidence["Original registered request (keep its requirements)"] = original
+        evidence["Original registered request (keep requirements unless the owner superseded them)"] = original
     if answers:
         require(sum(len(v.encode()) for v in answers) <= LIMIT, "Combined answers exceed 32 KB")
         evidence["Owner answers in order (clarification only, no approval). Incorporate them in the specification"] = (

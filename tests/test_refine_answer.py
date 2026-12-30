@@ -85,6 +85,18 @@ class RefineAnswerTest(auto.AutoRun):
         self.assertIn(ANSWER, self.providers.inputs[-1])
         self.assertEqual(self.state()["approvals"], {})
 
+    def test_source_change_before_the_first_answer_keeps_the_request_on_refresh(self):
+        self.pending()
+        (self.root / "README.md").write_text("Separate change.\n")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "Update the instructions")
+        with self.assertRaisesRegex(Blocked, "refine F001"):
+            self.cli("refine", "F001", "--answer", ANSWER)
+        self.ok("refine", "F001")
+        self.assertIn(REQUEST, self.providers.inputs[-1])
+        self.assertNotIn(ANSWER, self.providers.inputs[-1])
+        self.assertEqual(self.state()["approvals"], {})
+
     def test_plain_refine_remains_available_after_a_question(self):
         self.pending()
         self.ok("refine", "F001")
