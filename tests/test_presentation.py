@@ -299,6 +299,22 @@ class Presentation(resilience.Fixture):
 
 
 class ApprovalTest(Presentation):
+    def test_final_requires_accepted_red_not_a_check_with_red_in_its_name(self):
+        self.completed()
+        flow = self.flow()
+        binding = flow.data["approvals"]["final"]["binding"]
+
+        def summary():
+            return views.approval_summary(flow, "final", binding)
+
+        message = "new tests failed before the fix (RED)"
+        self.assertIn(message, summary())
+        flow.data.pop("red_test_text")
+        flow.data["gates"] = [dict(gate, gate="CREDIT") for gate in flow.data["gates"]
+                              if gate["candidate"] == binding["diff_hash"]]
+        self.assertIn("CREDIT passed", summary())
+        self.assertNotIn(message, summary())
+
     def test_each_approval_says_what_and_why_and_stores_exactly_what_was_shown(self):
         output = self.completed()
         kinds = [kind for kind, _, _ in self.asked]

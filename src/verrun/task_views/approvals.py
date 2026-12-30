@@ -187,8 +187,8 @@ def final(flow, binding, diff, updates, *, command, file_name, colour):
     data = flow.data
     checks = gate_lines([gate for gate in latest_gates(data, binding["diff_hash"]).values()
                          if gate["gate"] != TESTS_FIRST])
-    # RED ran on the tests alone, before the fix existed, so it belongs to an earlier candidate.
-    if any("RED" in gate["gate"] and gate["passed"] for gate in data.get("gates", [])):
+    # Only an accepted RED locks the test text. A check name such as CREDIT proves nothing about RED.
+    if flow.red_route() and data.get("red_test_text"):
         checks.insert(0, "new tests failed before the fix (RED)")
     path = (flow.state.directory / data["exported_diff"]["path"]).relative_to(flow.root).as_posix()
     pairs = [("Why", ["The candidate passed the build checks and an independent review.",
