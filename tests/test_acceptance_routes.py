@@ -6,6 +6,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from test_auto_run import AutoRun, NEW
+from verrun import main
 from verrun.contract import acceptance
 from verrun.kernel import Blocked
 import test_verrun as fixture
@@ -33,7 +35,10 @@ class AcceptanceRoutes(unittest.TestCase):
                      "Use a scratch probe", "Run an ad hoc Java caller", "Manual CLI smoke test",
                      "Manually run `app --foo`", "Use temporary probes", "Run the CLI manually",
                      "Document the API. Also run javap", "Run javap with no arguments",
-                     "Run the scratch\nprobe", "Run a manual CLI test and document the result"):
+                     "Run the scratch\nprobe", "Run a manual CLI test and document the result",
+                     "Source inspection and a javap comparison are both required",
+                     "Verify the docs and run a manual CLI check", "Execute `javap` by hand",
+                     "A manual run of the CLI must succeed", "Compile scratch `Compat.kt` as a probe"):
             with self.subTest(text), self.assertRaises(Blocked):
                 self.check("AC2 [check: CONSUMERS] " + text)
 
@@ -42,7 +47,10 @@ class AcceptanceRoutes(unittest.TestCase):
                      "No scratch probes are needed.", "Document the manual CLI workflow.",
                      "The README describes how to run javap.", "A public method appears in the source.",
                      "Run the regular test suite.", "Existing tests cover the CLI output.",
-                     "Use source inspection instead of temporary probes."):
+                     "Use source inspection instead of temporary probes.",
+                     "The README shows a manual CLI example.", "Inspect src/AppProbe.kt for consistency.",
+                     "Change the docs for the manual CLI run.", "No javap comparison is required.",
+                     "Inspect the source of HealthProbe.", "Source inspection of javap support."):
             with self.subTest(text):
                 self.check(text)
         self.check(ABI, outcome="needs_clarification")
@@ -62,3 +70,61 @@ class AcceptanceRoutes(unittest.TestCase):
                "quality": {"checks": [dict(name="ABI", argv=["/jdk/bin/javap", "com.example.Client"])]}}
         self.check("[check: ABI] compares javap descriptors.", cfg=cfg)
         self.check("Run LinkedProbe.kt", test_files=["shop-dsl/src/test/kotlin/LinkedProbe.kt"])
+
+
+class AcceptanceRetry(AutoRun):
+    def refusals(self, stage, *failures):
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        invoke = self.providers.invoke
+        answers = iter(failures)
+
+        def answer(role, model, prompt, cwd, schema):
+            result = invoke(role, model, prompt, cwd, schema)
+            if result.data["stage"] == stage:
+                bad = next(answers, None)
+                if stage == "refine" and bad:
+                    heading = "## Acceptance criteria"
+                    self.assertIn(heading, result.data["report"])
+                    result.data["report"] = result.data["report"].replace(heading, heading + "\n" + bad)
+                if stage == "plan":
+                    result.data["plan_files"] = [{"path": fixture.PROD_PATH, "change": "modify"},
+                                                 {"path": fixture.TEST_PATH, "change": "add_tests"}]
+                    result.data["report"] = bad or f"AC9 Test the unchanged result in [test: {fixture.TEST_PATH}]."
+            return result
+
+        self.providers.invoke = answer
+
+    def test_refinement_repair_is_before_approval_and_preserves_reviews(self):
+        self.refusals("refine", ABI)
+        code, output = self.auto(*NEW, "--max-calls", "8")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages()[:5], ["refine", "refine", "plan", "review", "review"])
+        first, retry = self.providers.inputs[:2]
+        self.assertIn("CONSUMERS (production only)", first)
+        self.assertIn("AC9 requires a manual or scratch execution", retry)
+        self.assertNotIn(ABI, self.flow().spec_path.read_text())
+
+    def test_no_retry_beyond_budget_or_approval_of_impossible_proof(self):
+        self.refusals("refine", ABI)
+        code, output = self.auto(*NEW, "--max-calls", "1")
+        self.assertEqual(code, main.STOPPED, output)
+        self.assertEqual(self.stages(), ["refine"])
+        self.assertEqual(self.state()["approvals"], {})
+
+    def test_plan_is_checked_even_with_valid_declarations_before_any_review(self):
+        self.refusals("plan", "AC9 Compare javap descriptors.")
+        code, output = self.auto(*NEW, "--max-calls", "8")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages()[:5], ["refine", "plan", "plan", "review", "review"])
+        correction = self.providers.inputs[2]
+        self.assertIn("Missing evidence route", correction)
+        self.assertIn("AC9 requires an unconfigured javap execution", correction)
+        self.assertIn("MAVEN-JAVA-21, CONSUMERS, MAVEN-JAVA-11", correction)
+
+    def test_plan_with_repeated_unavailable_execution_cannot_reach_review(self):
+        self.refusals("plan", "AC9 Run scratch probes.", "AC9 Compile ExtraProbe.kt.")
+        code, output = self.auto(*NEW, "--max-calls", "8")
+        self.assertEqual(code, main.STOPPED, output)
+        self.assertIn("a probe outside test_files", output)
+        self.assertEqual(self.stages(), ["refine", "plan", "plan"])
+        self.assertNotIn("plan", self.state()["approvals"])

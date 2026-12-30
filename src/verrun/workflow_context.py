@@ -4,6 +4,7 @@ import re
 from .core import assigned_role, json_sha, profile, project_document, writer_edits
 from . import discovery, lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
+from .contract import acceptance
 from .rules import stage_verdicts_with_scope
 from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
 from .test_selectors import refine_selectors
@@ -115,6 +116,9 @@ class PromptContext:
             segments.append(("role_task", self.refine_wording()))
         else:
             segments.extend(self.stage_segments(stage, allowed))
+        if stage == "refine" or stage in PLAN_STAGES:
+            checks = acceptance.check_names(self.cfg, None if stage == "refine" else self.task)
+            segments.append(("role_task", self.wording("acceptance", checks=checks)))
         history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
         if history and (field := self.progress_field()):
             segments.append(("role_task", self.wording("review-progress" if field == "previous_findings_resolved"

@@ -1,0 +1,2 @@
+Evidence for each AC must come from an automated test in test_files [test: PATH], an applicable quality.checks entry [check: NAME], or source inspection for directly visible facts. Use exact paths and check names. Available checks: ${checks}.
+Never promise manual CLI runs, scratch probes or separate javap comparisons. Preserve required behavior and its proof.

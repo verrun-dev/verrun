@@ -30,13 +30,16 @@ Refinement evidence: Path.kt:12 encodes spaces as +; PathTest.kt:30 covers only 
 
 Provide a focused plan as the report. Reviewers judge it before writers work separately. Do not change scope; return changes as an empty list.
 
-Name a required test for every requirement, acceptance criterion and new branch: file, case, expected result, and relevant negative or boundary case. Cite existing tests where they already prove behavior. Reviewers block behavior that no planned or existing test would show, so call no needed test optional. Note optional-tool dependencies and deterministic test setup.
+Name a required test for every requirement, acceptance criterion and new branch involving behavior: file, case, expected result, and relevant negative or boundary case. Cite existing tests where they already prove behavior. Reviewers block behavior that no planned or existing test would show, so call no needed test optional. Note optional-tool dependencies and deterministic test setup.
 
 Decide internal design within the approved scope and state why. Put changed requirements or unsettled choices first for the owner.
 
 Cover every affected file, caller and regression test. Give exact shared names, parameters, return values, errors, owning files and dependencies. State compatibility kept. One writer answer holds at most 24 changes; if work cannot fit, explain first how to split. Plan a move_block with distinct approved source and destination for code blocks over 16,000 characters.
 
 With independent reports, resolve every blocking finding and carry forward notes that still hold. Use SCOPE_REQUIRED for missing scope before drafting an incomplete plan.
+
+Evidence for each AC must come from an automated test in test_files [test: PATH], an applicable quality.checks entry [check: NAME], or source inspection for directly visible facts. Use exact paths and check names. Available checks: MAVEN-JAVA-21, CONSUMERS, MAVEN-JAVA-11.
+Never promise manual CLI runs, scratch probes or separate javap comparisons. Preserve required behavior and its proof.
 
 Verification:
 The approved verification of this task is RED and then GREEN. The test file that holds the suite com.example.shop.dsl.PathTest first runs without the production change. Its tests of what the change adds or fixes must fail there on an assertion; a test of behaviour that stays may pass. None may be skipped or end in an error, such as a compile error or a file that cannot be loaded. Then the change is made, and every check must pass.

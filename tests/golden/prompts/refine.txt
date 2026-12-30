@@ -30,6 +30,7 @@ Check paths against the source list. Do not request absent or proposed files. Se
 3. Specification
 Preserve sufficient canonical input verbatim; otherwise write concise Markdown with task ID and one checkable result per AC1, AC2, etc. Every outcome needs one "## " heading per section in order:
 Problem, User value, Current behavior, Desired behavior, Requirements, Acceptance criteria, Examples, Scope, Security and compatibility, Dependencies, Out of scope, Uncertainties.
+For each AC identify available evidence. If a required check is missing and no in-scope test can supply it, use needs_clarification.
 Use "Not applicable" for empty sections. State verification and why in Scope. List open questions in Uncertainties or write None. At most 32,768 bytes. Return a one-line English command title, at most 60 characters, no final period.
 
 4. Verification: take the first that fits
@@ -59,3 +60,6 @@ Over 15 proposed writes, if dependencies are known, add lines under ## Dependenc
 - unit rules: path, testPath
 - unit api after rules: path, testPath
 Group by independently testable behavior, even within one module. Aim for at most 14 files per unit including tests. Keep larger indivisible changes intact and explain why. Keep moves intact and migrations with integration tests. Use lowercase unit names and list direct prerequisites after "after", comma separated. Above 16 in either writer list, use needs_clarification with empty writer lists. Never invent dependencies or mark a part ready.
+
+Evidence for each AC must come from an automated test in test_files [test: PATH], an applicable quality.checks entry [check: NAME], or source inspection for directly visible facts. Use exact paths and check names. Available checks: MAVEN-JAVA-21, CONSUMERS (production only), MAVEN-JAVA-11.
+Never promise manual CLI runs, scratch probes or separate javap comparisons. Preserve required behavior and its proof.

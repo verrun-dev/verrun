@@ -1,10 +1,11 @@
 """PlanRound for the task workflow."""
 from . import openapi
 from .call_budget import Unauthorized
+from .contract import acceptance
 from .core import Blocked, derived_owner, require
 from .corrections import NO_CORRECTION
 from .intake import unapproved_modified_files, unapproved_new_files, changed_existing_test_lines, plan_file_conflicts
-from .plan_scope import PlanConflict
+from .plan_scope import EvidenceConflict, PlanConflict
 from .rules import blocking_findings, shown_finding
 from .workflow_context import REREVIEW_EARLIER
 
@@ -61,6 +62,8 @@ class PlanRound:
         """The same stop for any plan text and declaration. way: a way on that is named before the others."""
         tests, implementation = self.task.get("test_files") or [], self.task.get("implementation_files") or []
         approved = [*tests, *implementation]
+        if issue := acceptance.problem(self.cfg, self.task, plan.splitlines()):
+            raise EvidenceConflict(issue, way)
         if declared is not None:
             self.stop_on_declared_files(declared, tests, implementation, approved, way)
             return
