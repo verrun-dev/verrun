@@ -2,6 +2,7 @@
 import re
 import tomllib
 
+from .approval_summary import scheduled
 from .. import intake, onboarding
 from ..cli import cli
 from ..core import Blocked, load_config, require, safe_path, selected
@@ -34,14 +35,6 @@ def _setting(text, choice):
     raise Blocked(f"Cannot safely remove [strictness]. Remove that table in {onboarding.LOCAL_FILE}.")
 
 
-def _points(cfg):
-    points = approval_points.required_points(cfg)
-    result = ", ".join(points) or "none scheduled"
-    if "plan" not in points and approval_points.required(cfg, "plan"):
-        result += " (+ plan if created)"
-    return result
-
-
 def _checks(policy):
     return (f"{policy.verification.upper()} · {policy.review} review"
             + (" · changelog required" if policy.require_changelog else ""))
@@ -56,7 +49,7 @@ def _options(cfg, shared, out):
         except Blocked as error:
             out(f"  {name:10} unavailable · {error}")
         else:
-            out(f"  {name:10} {_points(proposed)} · {_checks(gates)}")
+            out(f"  {name:10} {scheduled(proposed)} · {_checks(gates)}")
     out("  team       restore project settings. Team requirements always apply.")
 
 
@@ -66,7 +59,7 @@ def _summary(cfg, personal, out):
     if policy and policy.overrides:
         name += f" (based on {policy.base})"
     out(f"Profile  {name} · {'this checkout' if personal else 'team'}")
-    out(f"Approvals with --auto  {_points(cfg)}")
+    out(f"Approvals with --auto  {scheduled(cfg)}")
     if policy:
         out(f"Minimum checks  {_checks(policy)}")
         if policy.require_changelog and not (selected(cfg, intake.CHANGELOG)

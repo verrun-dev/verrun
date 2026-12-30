@@ -1,4 +1,5 @@
 """Choose the steps for this checkout without changing verification or approval settings."""
+from .approval_summary import scheduled
 from .. import onboarding
 from ..cli import cli
 from ..core import Blocked, load_config, require, safe_path
@@ -53,8 +54,7 @@ def run(root, words, out=print):
         except Blocked as error:
             out(f"  {kind}  {diagnostic_line(str(error))}")
             continue
-        points = ", ".join(choice.approvals) or "none scheduled"
-        out(f"  {kind}  {choice.verification.upper()} · {points}")
+        out(f"  {kind}  {choice.verification.upper()} · {scheduled(cfg)}")
     out("Risk, changed tests or team rules can require a plan and extra approvals.")
     out(f"Choose once with {usage}. See team requirements with {cli()} config profile.")
     return 0

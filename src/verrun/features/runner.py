@@ -9,27 +9,7 @@ from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
 from . import acceptance, journal, private, receipts
-
-
-def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
-    require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
-    lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
-    if files:
-        lines.append("  Create and commit the new module first: " + ", ".join(files))
-    for part in parts:
-        title = part.get("title") or cfg["tasks"][part["id"]]["title"]
-        lines.append(f"  {part['id']}  {title}  [{', '.join(part['requirements'])}]")
-        lines.append("    Files: " + ", ".join(part["implementation_files"] + part["test_files"]))
-        if deletes := part.get("deletes") or part.get("delete_files"):
-            lines.append("    Delete: " + ", ".join(deletes))
-    limit = automatic_run.budget_for(None, None, planned=True, security_review=True, cfg=cfg)
-    lines.extend([f"Up to {limit} model calls per part including earlier calls. Project approval rules apply.",
-                  "Parts run in isolation. The final project checks run with your account's permissions.",
-                  f"Also run the committed acceptance program: {path}" if path else "No separate acceptance program.",
-                  f"On success, create verrun/{key} here. No switch, merge or push."])
-    prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"
-    question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt} [y/N] (Enter = No) "
-    require(automatic_run.affirmative(ask(question)), "Declined. No feature work was started")
+from .confirmation import confirm
 
 
 def _prepare(root, cfg, args, document, specs, ask, key):
@@ -38,12 +18,9 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     kind = getattr(args, "kind", None) or "feature"
     require(kind in ("feature", "refactor") and (kind == "refactor" or not any(p.get("deletes") for p in plan["parts"])),
             "Use --kind refactor for a plan that deletes files")
-    from ..policy.verification_choice import choose
-    for part in plan["parts"]:
-        choose(cfg, kind, deletes=bool(part.get("deletes")))
     path = acceptance.selected(cfg, args)
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
-    _confirm(ask, cfg, key, plan["parts"], path, files=files)
+    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files)
     private.check_source(root, {"start": start, "settings": private.settings(cfg)})
     target = private.location(root, key, create=True)
     branch, shared = feature.private_clone(root, cfg, target, start)
@@ -109,7 +86,7 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
                                 check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         batch.preview()
-        _confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
+        confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]

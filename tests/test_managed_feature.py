@@ -162,6 +162,19 @@ class RunnerTest(Fixture):
         self.assertFalse(self.commands)
         self.assertFalse((self.home / ".local").exists())
 
+    def test_workflow_and_minimum_proof_are_visible_before_the_private_build(self):
+        from verrun.features.confirmation import confirm
+        self.cfg["verrun"].update(preferred_pipeline="fast", ask_at=["final"])
+        confirm(self.answer, self.cfg, self.key, [self.part], None, kind="feature")
+        self.assertIn("Workflow preference: fast", self.prompts[0])
+        self.assertIn("scheduled owner approvals per part: final", self.prompts[0])
+        self.assertIn("Minimum proof: GREEN for every part", self.prompts[0])
+        removed = {**self.part, "id": "F018", "deletes": ["src/old.py"]}
+        confirm(self.answer, self.cfg, self.key, [self.part, removed], None, kind="refactor")
+        self.assertIn("Minimum proof: GREEN for F017", self.prompts[1])
+        self.assertIn("Minimum proof: PRESERVE for F018", self.prompts[1])
+        self.assertEqual(self.commands, [])
+
     def test_owner_consent_is_transient_and_resume_checks_the_external_pin(self):
         self.assertEqual(self.launch(), 2)
         self.assertIn("model calls per part", self.prompts[0])

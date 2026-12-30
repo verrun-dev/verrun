@@ -15,7 +15,8 @@ from ..feature_plan import OWNER_FILES
 from ..log_safety import read_regular, redact_history
 from ..metrics import engine_identity
 from ..policy import approval_points
-from ..policy.verification_choice import VerificationConflict, choose
+from ..policy.verification_choice import VerificationConflict
+from ..policy.workflow_choice import resolve
 from ..providers import Providers, effort_of, redact
 from . import acceptance
 from .feature_routing import keeps_order, milestone_order, needs_plan
@@ -135,7 +136,7 @@ def _specifications(cfg, result):
 def _proof(cfg, kind):
     """What the planner must know about the project's proof. A certain conflict stops before consent and any call."""
     try:
-        mode = choose(cfg, kind)
+        mode = resolve(cfg, kind).verification
     except VerificationConflict as error:
         raise VerificationConflict(f"{error} No model call was started.") from error
     return {"preserve": "The project requires preserve verification. In every part, new tests use only declarations "

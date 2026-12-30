@@ -1,0 +1,44 @@
+"""Present one terminal decision for the whole managed feature, including its policy floor."""
+from .. import progress
+from ..cli_commands import automatic_run
+from ..kernel.errors import require
+from ..cli_commands.approval_summary import scheduled
+from ..policy.workflow_choice import resolve
+
+
+def _requirements(cfg, kind, parts):
+    # Before registration use the request kind. On resume recover it from the pinned tasks.
+    proof = {}
+    for part in parts:
+        task_kind = kind or cfg["tasks"][part["id"]]["kind"]
+        choice = resolve(cfg, task_kind, deletes=bool(part.get("deletes") or part.get("delete_files")))
+        proof.setdefault(choice.verification.upper(), []).append(part["id"])
+    selected = cfg["verrun"].get("preferred_pipeline", "auto")
+    yield f"Workflow preference: {selected} · scheduled owner approvals per part: {scheduled(cfg)}"
+    if len(proof) == 1:
+        yield f"Minimum proof: {next(iter(proof))} for every part. Risk can add a plan or approvals."
+    else:
+        for mode, keys in proof.items():
+            yield f"Minimum proof: {mode} for {', '.join(keys)}"
+
+
+def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False):
+    require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
+    lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
+    lines.extend(_requirements(cfg, kind, parts))
+    if files:
+        lines.append("  Create and commit the new module first: " + ", ".join(files))
+    for part in parts:
+        title = part.get("title") or cfg["tasks"][part["id"]]["title"]
+        lines.append(f"  {part['id']}  {title}  [{', '.join(part['requirements'])}]")
+        lines.append("    Files: " + ", ".join(part["implementation_files"] + part["test_files"]))
+        if deletes := part.get("deletes") or part.get("delete_files"):
+            lines.append("    Delete: " + ", ".join(deletes))
+    limit = automatic_run.budget_for(None, None, planned=True, security_review=True, cfg=cfg)
+    lines.extend([f"Up to {limit} model calls per part including earlier calls. Project approval rules apply.",
+                  "Parts run in isolation. The final project checks run with your account's permissions.",
+                  f"Also run the committed acceptance program: {path}" if path else "No separate acceptance program.",
+                  f"On success, create verrun/{key} here. No switch, merge or push."])
+    prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"
+    question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt} [y/N] (Enter = No) "
+    require(automatic_run.affirmative(ask(question)), "Declined. No feature work was started")

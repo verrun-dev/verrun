@@ -61,7 +61,7 @@ If your brief is in the current directory, start here.
 verrun feature SPEC.md
 ```
 
-Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first, then review the proposed parts before Verrun runs them. The project’s approval rules apply to each part.
+Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first. The next prompt shows the workflow preference, minimum test evidence, scheduled approvals and files for the proposed parts. Review the whole plan before Verrun runs it.
 
 **The shop example** below comes from an earlier beta. It keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
 
