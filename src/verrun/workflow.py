@@ -458,10 +458,13 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             progress.say("[VERRUN] refine · a recorded suggestion holds this request and is not reused: "
                          f"{suggest.REUSE_REASONS[unused['reason']]} · the refiner is asked")
         suggestions, evidence = discovery(self.root, self.cfg, self.task, spec)
+        from .workflow_steps import build_scope, clarification
+        extra = clarification.context(self.task, self.data, self.state.directory, getattr(self, "refinement_answer", None))
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
         context = refinement.context_for(self.root, self.cfg, self.task, self.data, suggestions, evidence,
                                          fresh, unused, hints_for=cochange.hints, leads=suggest.leads)
+        context.update(extra)
         refused = []
         while True:
             item = content = None
@@ -503,6 +506,21 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 if draft:
                     context["Refused specification"] = draft
                 continue
+            if (not refused and getattr(self, "auto", False) and not getattr(self, "pinned_part", None)
+                    and detail["outcome"] == "needs_clarification" and not self.data.get("refinement")
+                    and build_scope.permission_question(self.cfg, self.data["baseline"].get("manifest", {}),
+                                                        self.task["id"], spec, content)):
+                advice = ("The controller allows proposing these existing build files together with source edits. "
+                          "Respect the request and exclusions. Return ready if complete. No approval is implied.")
+                if self.allow_auto_continuation(
+                    Stop("BLOCKED", resume_stage="REFINING", reason=advice, task_id=self.task["id"],
+                         event_code="refinement_scope"),
+                    key=f"refine_validation:{self.data['baseline']['fingerprint']}",
+                ):
+                    refused.append(advice)
+                    context["Build file eligibility"] = advice
+                    progress.say("[VERRUN] REFINING · retrying a build file permission question once")
+                    continue
             break
         self.required_test_classes(detail)
         self.data.pop("refine_refusals", None)

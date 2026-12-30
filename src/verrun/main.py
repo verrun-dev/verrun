@@ -1232,7 +1232,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if getattr(args, "json", False):
         progress.style(False)
     direct = typed is None
-    typed = typed or shlex.join([cli(), *argv])
+    if args.command == "refine" and args.answer is not None:
+        # Setup can repeat this command. Never echo the answer, including the --answer=TEXT form.
+        typed = shlex.join([cli(), "refine", args.task, "--answer", "your answer"])
+    else:
+        typed = typed or shlex.join([cli(), *argv])
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
         resolve(args, new_request)
@@ -1449,8 +1453,24 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
                 return code
             flow = flow_for(root, cfg, task, state, args)
             return commit_command(flow, args.message) if command == "commit" else worktree_command(flow, screen, args)
+
+    def task_flow(current):
+        if command != "refine" or args.answer is None:
+            return flow_for(root, cfg, task, current, args)
+        from .workflow_steps.clarification import checked_answer
+        answer = checked_answer(current.data, args.answer)
+        flow = flow_for(root, cfg, task, current, args)
+        # Verify the saved question before a refusal could change the task or restart refinement.
+        try:
+            flow.prepare(write=False)
+        except Blocked as error:
+            raise Blocked(f"{error}. Check the task and run {cli()} refine {task['id']} "
+                          "to refresh the question before answering.", code=error.code) from None
+        flow.refinement_answer = answer
+        return flow
+
     if command in {"show", "diff"} or dry:
-        flow = flow_for(root, cfg, task, state, args)
+        flow = task_flow(state)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
     # A nested refine is never an explicit request to resume an interrupted task. Between steps the
     # owner can pause, cancel or advance it from another terminal, including during a delivery question.
@@ -1487,7 +1507,7 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
             return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
-        flow = flow_for(root, cfg, task, state, args)
+        flow = task_flow(state)
         if auto and (reason := auto.checkpoint_problem(flow)):
             progress.say(f"[VERRUN] Automatic run stopped: {reason}.")
             return STOPPED
@@ -1645,8 +1665,8 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         # Drift that nothing has recorded yet, for instance one that only status has seen: the refinement
         # starts again, as it does for recorded drift below. Any other stop is left to prepare().
         restart_refinement(flow)
-    if command == "refine" and not flow.data["approvals"]:
-        # Nothing approved yet, so drift only means: start the refinement again.
+    if command == "refine" and args.answer is None and not flow.data["approvals"]:
+        # Nothing approved yet. Restart on drift unless an answer belongs to the old question.
         try:
             flow.prepare()
         except Blocked:

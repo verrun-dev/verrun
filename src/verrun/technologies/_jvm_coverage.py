@@ -4,10 +4,11 @@ import re
 
 REPORT_SETUP = "Configure a separate JUnit report group for "
 BUILD_METADATA = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+BUILD_PATHS = BUILD_METADATA | {"gradle/libs.versions.toml"}
 
 
 def is_build_descriptor(name):
-    return name.rsplit("/", 1)[-1] in BUILD_METADATA or name == "gradle/libs.versions.toml"
+    return name.rsplit("/", 1)[-1] in BUILD_METADATA or name in BUILD_PATHS
 
 
 def keeps_integration_enabled(check):

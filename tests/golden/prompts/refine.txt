@@ -22,7 +22,7 @@ A synthetic specification.
 Specify the complete change for one scope approval. Return refinement metadata and the specification. No edits or implementation plan.
 
 1. Outcome
-Check code, unreleased fixes and known tasks for already_implemented or duplicate. Use needs_clarification only for owner decisions or exceeded limits, and state one concrete question in Uncertainties. Leave implementation choices to planning. Use ready only for complete, valid scope.
+Check code, unreleased fixes and known tasks for already_implemented or duplicate. When the request or an owner answer already specifies an allowed change, include the necessary files and return ready if otherwise complete. Do not ask for permission to propose them. Use needs_clarification only for unresolved owner decisions or exceeded limits, and state one concrete question in Uncertainties. Leave implementation choices to planning. Use ready only for complete, valid scope.
 
 2. Evidence
 Check paths against the source list. Do not request absent or proposed files. Search the whole snapshot for affected symbols, callers, fixtures, old values and messages. Read relevant files once. Read-only context goes in paths only; never add closed or .env* files to writer lists. Cite affected assertions briefly in findings.
@@ -41,7 +41,7 @@ c. Choose RED only for a reproducible behavior gap in existing declarations, the
 Use null red_suite for GREEN and preserve without added tests.
 
 5. Scope
-Use plain repo-relative paths without . or .. segments. paths are existing read-only evidence. test_files are .kt or .java files under */src/test in the listed modules (shop-dsl, shop-functions). GREEN may span modules. For preserve across modules set red_suite to null and exercise each affected service through its existing API. RED normally needs one module; implementation_files are .kt or .java files under */src/main, or the documentation README.md, CHANGELOG.md, AGENTS.md or .md files under docs. * matches one folder. At most 16 entries per list, findings included. Unique entries, each at most 500 characters.
+Use plain repo-relative paths without . or .. segments. paths are existing read-only evidence. test_files are .kt or .java files under */src/test in the listed modules (shop-dsl, shop-functions). GREEN may span modules. For preserve across modules set red_suite to null and exercise each affected service through its existing API. RED normally needs one module; implementation_files are .kt or .java files under */src/main, or the documentation README.md, CHANGELOG.md, AGENTS.md or .md files under docs. Existing build files in the snapshot (build.gradle, build.gradle.kts, gradle/libs.versions.toml, pom.xml, settings.gradle, settings.gradle.kts relative to the project root or a configured module root) may also go in implementation_files. Propose required build edits with the source changes for one scope decision. The controller obtains owner approval after refinement. * matches one folder. At most 16 entries per list, findings included. Unique entries, each at most 500 characters.
 Name only necessary writes, including both ends of move_block. Include every test file needing additions or exact updates even with one RED suite. Ready requires implementation_files and, for non-documentation security work, test_files. For production changes the controller adds an existing writable CHANGELOG.md if space permits. Never create it.
 
 6. Existing test lines

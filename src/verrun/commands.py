@@ -286,6 +286,9 @@ def build_parser():
             sub.add_argument("--max-calls", type=int, metavar="N", help=MAX_CALLS_HELP)
         if name == "refine":
             sub.add_argument("--provider", choices=sorted(ADAPTERS))
+            sub.add_argument("--answer", metavar="TEXT",
+                             help="answer a pending clarification and refine again. Leave out secrets. "
+                                  "Your shell may keep this text in its history")
             sub.add_argument("--no-check", action="store_true", help=NO_CHECK_HELP)
             sub.add_argument("--check", action="store_true", help=CHECK_HELP)
         if name in {"run", "resume"}:

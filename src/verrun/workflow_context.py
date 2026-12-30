@@ -7,6 +7,7 @@ from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_m
 from .rules import stage_verdicts_with_scope
 from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
 from .test_selectors import refine_selectors
+from .workflow_steps import build_scope
 
 PLAN_STAGES = {"plan", "consolidate"}
 
@@ -206,7 +207,8 @@ class PromptContext:
             "implementation_scope": listed(production)
                                     + (f", or the documentation {listed(documents)}" if documents else "")
                                     + (", or a named authoritative_editable OpenAPI contract"
-                                       if editable_contracts else ""),
+                                       if editable_contracts else "")
+                                    + build_scope.wording(self.cfg, self.data.get("baseline", {}).get("manifest")),
         }
 
     def operation_scope(self, detail):

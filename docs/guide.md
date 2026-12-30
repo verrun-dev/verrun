@@ -119,6 +119,25 @@ verrun diff F001 --open   # the same change in your own diff viewer
 verrun commit F001     # the approved change as one commit on its own branch, verrun/F001
 ```
 
+### Answering a question
+
+When refinement stops at `REFINED` with `needs_clarification`, even during `--auto`, keep the task ID.
+For example, if F001 asks which clients to support, run
+
+```sh
+verrun show F001
+verrun refine F001 --answer "Keep both clients compatible with Java 11."
+verrun show F001
+```
+
+The refiner gets the registered request, including any original `--file` text, and your answers in order.
+Keep secrets out of answers. The task and your shell history can retain them. An answer grants no approval.
+If the specification is ready, use `verrun run F001 --auto` for automatic execution or follow the manual steps above.
+
+For JVM projects the refiner can propose existing build descriptors at the project or configured module roots.
+In `--auto`, a question solely about controller permission for such a requested edit can get one retry within
+the approved call limit. A genuine question or a repeated clarification still goes to you.
+
 ### Model calls need your yes
 
 The test writer receives up to 1,024 bytes of location data from the approved scope and baseline. The engine uses the project's classification and selector settings. It can point to a regular test file already named as context in the same directory. Examples give no permission to edit. A GREEN-only task gets no RED selector, and an ambiguous selection produces no map. All verification requirements remain in force.

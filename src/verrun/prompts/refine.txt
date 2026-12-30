@@ -1,7 +1,7 @@
 Specify the complete change for one scope approval. Return refinement metadata and the specification. No edits or implementation plan.
 
 1. Outcome
-Check code, unreleased fixes and known tasks for already_implemented or duplicate. Use needs_clarification only for owner decisions or exceeded limits, and state one concrete question in Uncertainties. Leave implementation choices to planning. Use ready only for complete, valid scope.
+Check code, unreleased fixes and known tasks for already_implemented or duplicate. When the request or an owner answer already specifies an allowed change, include the necessary files and return ready if otherwise complete. Do not ask for permission to propose them. Use needs_clarification only for unresolved owner decisions or exceeded limits, and state one concrete question in Uncertainties. Leave implementation choices to planning. Use ready only for complete, valid scope.
 
 2. Evidence
 Check paths against the source list. Do not request absent or proposed files. Search the whole snapshot for affected symbols, callers, fixtures, old values and messages. Read relevant files once. Read-only context goes in paths only; never add closed or .env* files to writer lists. Cite affected assertions briefly in findings.

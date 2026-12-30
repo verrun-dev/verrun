@@ -173,6 +173,37 @@ class PromptFixture(unittest.TestCase):
         return flow.compact_prompt(stage, role, binding, allowed, dict(context)).encode()
 
 
+class BuildScopePromptTest(PromptFixture):
+    def test_the_refiner_can_propose_existing_build_files_for_one_owner_decision(self):
+        flow = self.flow()
+        flow.cfg["quality"]["modules"] = ["client", "lib/core"]
+        flow.cfg["workspace"] = {"files": ["pom.xml"], "prefixes": ["client/", "lib/"]}
+        flow.data["baseline"] = {"manifest": {
+            name: {"kind": kind} for name, kind in [
+                ("pom.xml", "F"), ("client/pom.xml", "X"), ("lib/core/build.gradle.kts", "F"),
+                ("lib/core/gradle/libs.versions.toml", "F"), ("client/settings.gradle", "M"),
+                ("lib/core/build.gradle", "L"), ("client/nested/pom.xml", "F"),
+                ("client/other.xml", "F"), ("other/pom.xml", "F"), ("settings.gradle.kts", "F")]}}
+        scope = flow.scope_wording()["implementation_scope"]
+        for name in ("client/pom.xml", "lib/core/build.gradle.kts", "lib/core/gradle/libs.versions.toml"):
+            self.assertIn(name, scope)
+        for name in ("client/nested/pom.xml", "client/other.xml", "other/pom.xml",
+                     "client/settings.gradle", "lib/core/build.gradle,"):
+            self.assertNotIn(name, scope)
+        self.assertIn("owner approval", scope)
+        self.assertIn(scope, flow.refine_wording())
+
+    def test_single_jvm_root_and_no_module_project_use_the_same_rule_as_intake(self):
+        flow = self.flow()
+        flow.cfg["quality"].update(modules=[], red={"selector_kind": "jvm_class"})
+        scope = flow.scope_wording()["implementation_scope"]
+        self.assertIn("pom.xml", scope)
+        self.assertIn("settings.gradle.kts", scope)
+        self.assertNotIn("configured module", scope)
+        flow.cfg["quality"]["red"] = {"selector_kind": "file_path"}
+        self.assertNotIn("pom.xml", flow.scope_wording()["implementation_scope"])
+
+
 class PromptSegmentsTest(PromptFixture):
     def test_prompt_breakdown_separates_common_rules_role_task_and_project_evidence(self):
         detail = refinement()

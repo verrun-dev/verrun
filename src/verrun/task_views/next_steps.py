@@ -249,7 +249,13 @@ def stage_step(data, *, planned, cmd, delivery_reader=None, diff_path=None, patc
         return {"text": "Refine the request against the repository (one model call).",
                 "commands": [cmd("refine", live=True)]}
     if stage == "REFINED":
-        if data.get("refinement", {}).get("outcome", "ready") != "ready":
+        outcome = data.get("refinement", {}).get("outcome", "ready")
+        if outcome == "needs_clarification":
+            return {"text": "Read the question, then choose one refine command. Replace the example with your answer "
+                            "or retry without an answer.",
+                    "commands": [cmd("show"), cmd("refine", "--answer", '"your answer"', live=True),
+                                 cmd("refine", live=True)]}
+        if outcome != "ready":
             return {"text": "Read the outcome and its open questions, then decide whether to refine again.",
                     "commands": [cmd("show"), cmd("refine", live=True)]}
         if "baseline" not in data["approvals"]:
