@@ -1,7 +1,7 @@
-"""Let the test writer investigate a developer's objection after a failed GREEN compile."""
+"""Hand a test-local compiler error or a corroborated developer objection back to the test writer."""
 import re
 
-from . import build_recheck, candidate_test_request
+from . import build_recheck, candidate_test_request, compiler_diagnostics
 from ..build_profiles import MAVEN_LOCATION, build_profile
 from ..call_budget import PENDING_IMPLEMENTATION
 from ..core import Blocked, require
@@ -39,23 +39,46 @@ def type_errors(record, path, text):
     return True
 
 
-def eligible(flow, path):
-    """The build marker pins the complete candidate, including its production changes."""
+def _can_return(flow):
+    """No change of role can replace an approval, an assertion failure or an in-flight correction."""
     data = flow.data
     excluded = ("verified_candidate", "stale", "pending_scope", "red_test_text", "red_tests",
                 "test_failures", "before_updates", PENDING_IMPLEMENTATION)
-    if (data["stage"] != "IMPLEMENTATION" or flow.task.get("verification") != "green"
-            or not data.get("correction_reason") or not data.get("correction_history")
+    if (flow.task.get("verification") != "green"
             or any(data.get(key) for key in excluded)
             or "set_aside" in data or flow.updated_paths() or flow.progress_tests()
             or build_recheck.has_pending_candidate(data.get("auto_recheck")) is not None
-            or not isinstance(path, str) or path not in data["edits"] or not flow.new_test(path)
             or not data.get("approvals") or not flow.has_approval("baseline")
             or flow.planned() and not flow.has_approval("plan")):
         return False
-    # A previously failing assertion must keep its owner decision. A type error cannot replace that evidence.
-    if any(gate.get("gate") != "TESTS-BEFORE-IMPLEMENTATION" and not gate.get("passed")
-           and gate.get("failure_details") for gate in data["gates"]):
+    return not any(gate.get("gate") != "TESTS-BEFORE-IMPLEMENTATION" and not gate.get("passed")
+                   and gate.get("failure_details") for gate in data["gates"])
+
+
+def direct(flow, records):
+    """Only the current GREEN run, with every gate pinned to one approved candidate."""
+    if flow.data.get("stage") != "GREEN_VERIFICATION":
+        return None
+    record = syntax_failure(records, flow.task.get("verification"), compiler=True)
+    if record is None or not record.get("command") or not record.get("syntax_diagnostics"):
+        return None
+    candidate = flow.candidate_hash()
+    evidence = record.get("evidence")
+    if (not evidence or not evidence.startswith("green-evidence-") or not _can_return(flow)
+            or any(gate.get("candidate") != candidate or gate.get("evidence") != evidence for gate in records)):
+        return None
+    edits = flow.data["edits"]
+    tests = {path: edits[path] for path in flow.task["test_files"] if path in edits and flow.new_test(path)}
+    profile = build_profile(record["command"]).summary_kind
+    return compiler_diagnostics.local_error(record, tests, profile=profile, maven_location=MAVEN_LOCATION)
+
+
+def eligible(flow, path):
+    """The build marker pins the complete candidate, including its production changes."""
+    data = flow.data
+    if (data["stage"] != "IMPLEMENTATION" or not data.get("correction_reason")
+            or not data.get("correction_history") or not isinstance(path, str)
+            or path not in data["edits"] or not flow.new_test(path) or not _can_return(flow)):
         return False
     marker = data.get("green_correction")
     candidate = flow.candidate_hash()

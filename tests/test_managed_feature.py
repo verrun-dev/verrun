@@ -1,0 +1,270 @@
+"""Managed feature transactions use real private repositories, with no live provider or Maven invocation."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.cli_commands import feature
+from verrun.core import Blocked, load_config
+from verrun.features import private, runner
+from verrun.providers import Providers
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+
+def commit(root):
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=Test", "-c", "user.email=owner@example.invalid", "commit", "-qm", "fixture")
+    return git(root, "rev-parse", "HEAD")
+
+
+class Fixture(unittest.TestCase):
+    key = "feature-012345abcdef"
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1",
+                                     GIT_CONFIG_GLOBAL=os.devnull, XDG_CONFIG_HOME=str(self.home)))
+        self.enterContext(patch.object(Providers, "invoke", side_effect=AssertionError("no live models")))
+        self.root = self.home / "project"
+        shutil.copytree(Path(__file__).parent / "fixtures/python-project", self.root,
+                        ignore=shutil.ignore_patterns("local", "build", "__pycache__"))
+        git(self.root, "init", "-qb", "main")
+        (self.root / "acceptance.py").write_text("raise SystemExit(0)\n")
+        self.start = commit(self.root)
+        self.local = Path(".verrun/verrun.local.toml")
+        (self.root / self.local).write_text(
+            '[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\nlessons = false\n'
+            '[roles.developer]\neffort = "high"\n[strictness]\nprofile = "flow"\n')
+        self.cfg = load_config(self.root / ".verrun/verrun.toml")
+
+
+class PrivateTest(Fixture):
+    def prepare(self):
+        self.target = private.location(self.root, self.key, create=True)
+        _, shared = feature.private_clone(self.root, self.cfg, self.target, self.start)
+        self.active = private.carry_choices(self.target, self.cfg, shared)
+        self.record = private.save(self.root, self.target, self.start, "a" * 64, self.cfg)
+        (self.target / "src/extra.py").write_text("answer = 42\n")
+        self.tip = commit(self.target)
+
+    def test_only_non_secret_choices_cross_to_the_clone_and_only_one_ref_returns(self):
+        self.prepare()
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(private.location(self.root, self.key), self.target)
+        self.assertNotIn("subscription", (self.target / self.local).read_text())
+        self.assertNotIn("authorized", (self.target / self.local).read_text())
+        self.assertEqual(self.active["roles"]["developer"]["effort"], "high")
+        self.assertFalse(self.active["verrun"]["lessons"])
+        self.assertEqual(self.active["strictness"]["profile"], "flow")
+        self.assertEqual(git(self.target, "remote"), "")
+        self.assertEqual(private.restore(self.root, self.target, self.cfg), self.record)
+        private.publish(self.root, self.target, self.record, self.key, self.tip)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
+        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), self.tip)
+        self.assertEqual(git(self.root, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertFalse((self.root / "src/extra.py").exists())
+        self.assertFalse((self.root / ".git/FETCH_HEAD").exists())
+
+    def test_no_overwrite_on_branch_collision_or_source_drift(self):
+        self.prepare()
+        git(self.root, "branch", "verrun/" + self.key)
+        with self.assertRaisesRegex(Blocked, "Cannot create"):
+            private.publish(self.root, self.target, self.record, self.key, self.tip)
+        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), self.start)
+        (self.root / "src/calc.py").write_text("mine = 1\n")
+        with self.assertRaisesRegex(Blocked, "source or its settings"):
+            private.publish(self.root, self.target, self.record, self.key, self.tip)
+        self.assertEqual((self.root / "src/calc.py").read_text(), "mine = 1\n")
+
+    def test_reject_escape_symlink_and_shared_storage(self):
+        with self.assertRaises(Blocked):
+            private.location(self.root, "../escape", create=True)
+        target = private.location(self.root, self.key, create=True)
+        target.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(Blocked):
+            private.location(self.root, self.key)
+        target.parent.chmod(0o755)
+        with self.assertRaisesRegex(Blocked, "0700"):
+            private.location(self.root, self.key)
+
+
+class RunnerTest(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.args = SimpleNamespace(acceptance=None, kind="feature")
+        self.part = {"id": "F017", "title": "Add another operation", "requirements": ["R1"],
+                     "dependencies": [], "requires_source": [], "implementation_files": ["src/new.py"],
+                     "test_files": ["tests/test_new.py"]}
+        self.doc = {"version": 1, "requirements": ["R1"], "parts": [self.part]}
+        self.specs = {"F017": {"report": "# F017 Test\n\nOriginal F017.", "refinement": {}}}
+        self.commands = []
+        self.prompts = []
+        self.output = self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(patch.object(runner, "uuid4", return_value=SimpleNamespace(hex=self.key[8:])))
+
+    def stop(self, argv, target, **kwargs):
+        self.commands.append((argv, target, kwargs))
+        return 2
+
+    def answer(self, prompt):
+        self.prompts.append(prompt)
+        return "yes"
+
+    def launch(self, command=None):
+        return runner.run(self.root, self.cfg, self.args, "feature initial request", self.doc,
+                          command=command or self.stop, ask=self.answer, specs=self.specs)
+
+    def test_cli_runs_plan_and_resumes_same_private_order_without_changing_workspace(self):
+        from verrun import main as app
+        plan = self.home / "plan.json"
+        plan.write_text(json.dumps(self.doc))
+        launch = app.main
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", side_effect=self.answer), patch.object(app, "main", self.stop):
+            self.assertEqual(launch(["feature", "--plan", str(plan)], self.root), 0)
+            self.assertFalse(self.commands)
+            self.assertEqual(launch(["feature", str(plan), "--auto"], self.root), 2)
+            self.assertEqual(launch(["feature", "--resume", self.key], self.root), 2)
+            self.assertEqual(len(self.commands), 2)
+            self.assertEqual(self.commands[0], self.commands[1])
+            self.assertEqual(len(self.prompts), 2)
+            self.assertIn("Continue the saved feature", self.prompts[1])
+            for conflict in (["--plan", str(plan)], ["--acceptance", "acceptance.py"], ["--kind", "refactor"],
+                             ["--json"], ["--compose"], ["--non-interactive"], ["other request"]):
+                with self.subTest(conflict=conflict), self.assertRaises(Blocked):
+                    launch(["feature", "--resume", self.key, *conflict], self.root)
+            with self.assertRaises(Blocked):
+                launch(["feature", "--resume", "../other"], self.root)
+        self.assertFalse((self.root / ".verrun/local").exists())
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
+
+    def test_denial_or_malformed_plan_creates_no_work_or_clone(self):
+        with self.assertRaisesRegex(Blocked, "Declined"):
+            runner.run(self.root, self.cfg, self.args, "", self.doc, command=self.stop, ask=lambda _: "")
+        self.part["test_files"] = []
+        with self.assertRaises(Blocked):
+            self.launch()
+        self.assertFalse(self.commands)
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_owner_consent_is_transient_and_resume_checks_the_external_pin(self):
+        self.assertEqual(self.launch(), 2)
+        self.assertIn("model calls per part", self.prompts[0])
+        self.assertIn("tests/test_new.py", self.prompts[0])
+        argv, target, kwargs = self.commands[0]
+        self.assertEqual(argv[:3], ["run-all", "--isolated", "--integrate"])
+        self.assertEqual(argv[4:], ["--subscription-only", "--authorize-claude"])
+        self.assertNotIn("--authorize-claude", kwargs["typed"])
+        self.assertIn("feature --resume " + self.key, self.output.getvalue())
+        order = target / ".verrun/local/batch/order.json"
+        stored = json.loads(order.read_text())
+        self.assertIsNone(stored["acceptance"])
+        self.assertEqual(stored["parts"][0]["specification"]["report"], "# F001 Test\n\nOriginal F017.")
+        self.assertNotIn("consent", order.read_text())
+        self.assertNotIn("authorized", (target / self.local).read_text())
+        self.args.resume, self.doc = self.key, None
+        personal = self.root / self.local
+        personal.write_text(personal.read_text().replace(" = true", " = false"))
+        self.cfg = load_config(self.root / ".verrun/verrun.toml")
+        self.assertEqual(self.launch(), 2)
+        self.assertEqual(self.commands[-1][0], argv[:4])
+        (target / self.local).write_text((target / self.local).read_text() + "\n# changed\n")
+        with self.assertRaisesRegex(Blocked, "settings changed"):
+            self.launch()
+        order.write_text(order.read_text() + " ")
+        from hashlib import sha256
+        (order.parent / "pin.json").write_text(json.dumps(sha256(order.read_bytes()).hexdigest()))
+        with self.assertRaisesRegex(Blocked, "pin"):
+            self.launch()
+        self.assertEqual(len(self.commands), 2)
+
+    def test_owner_check_cannot_be_removed_or_replaced_on_resume(self):
+        self.args.acceptance = "acceptance.py"
+        self.assertEqual(self.launch(), 2)
+        self.assertIn("acceptance.py", self.prompts[0])
+        self.args.resume, self.doc = self.key, None
+        with self.assertRaisesRegex(Blocked, "already identifies"):
+            self.launch()
+        self.args.acceptance = None
+        (self.commands[0][1] / "acceptance.py").write_text("raise SystemExit(1)\n")
+        with self.assertRaises(Blocked):
+            self.launch()
+        self.assertEqual(len(self.commands), 1)
+
+    def test_60_file_plan_uses_one_terminal_confirmation_and_one_pinned_queue(self):
+        parts = []
+        for i in range(6):
+            parts.append({**self.part, "id": f"F{i+1:03}", "title": f"Module {i}",
+                          "implementation_files": [f"src/part{i}_{j}.py" for j in range(9)],
+                          "test_files": [f"tests/test_part{i}.py"]})
+        self.doc["parts"] = parts
+        self.assertEqual(self.launch(), 2)
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(len(self.commands), 1)
+        argv, target, _ = self.commands[0]
+        self.assertEqual(runner._integration(target, argv[3]).preview()["remaining"], [p["id"] for p in parts])
+        self.assertFalse((self.root / ".verrun/local").exists())
+
+    def test_control_characters_in_a_supplied_spec_do_not_reach_the_order(self):
+        self.specs["F017"]["report"] += "\x03"
+        with self.assertRaises(Blocked):
+            self.launch()
+        self.assertFalse(self.commands)
+        self.assertFalse(any(self.home.rglob("order.json")))
+
+    def test_real_queue_preserves_work_after_red_build_and_checks_again_before_return(self):
+        from verrun import check, delivery, main as app
+        from verrun.cli_commands import batch_order, batch_run
+        from verrun.core import State
+
+        tips = {}
+        builds = []
+
+        def complete(root, cfg, key, typed, flags, part):
+            self.assertEqual(flags, ["--subscription-only", "--authorize-claude"])
+            branch = git(root, "branch", "--show-current")
+            git(root, "switch", "-qc", "verrun/" + key)
+            edits = {"src/new.py": "answer = 42\n", "tests/test_new.py": "assert 42 == 42\n"}
+            for path, text in edits.items():
+                (root / path).write_text(text)
+            tips[key] = commit(root)
+            git(root, "switch", "-q", branch)
+            state = State(root / ".verrun/local" / key, cfg["tasks"][key])
+            state.data.update(stage="COMPLETED", edits=edits, baseline={"commit": self.start, "manifest": {}})
+            state.save()
+            return 0
+
+        def build(root, *args, **kwargs):
+            builds.append(git(root, "rev-parse", "HEAD"))
+            return {"passed": len(builds) == 2, "verification_coverage": {"status": "VERIFIED"}}
+
+        # Each part's isolated model run and proof have their own tests. Use the real queue, Git journal,
+        # integrated-check CLI and tree comparison. Only the second full build succeeds.
+        self.enterContext(patch.object(app, "unattended_execution_available", return_value=True))
+        isolated = self.enterContext(patch.object(batch_run.BatchRunner, "_isolated_part", side_effect=complete))
+        self.enterContext(patch.object(batch_order, "prove",
+                                      side_effect=lambda r, l, cfg, part, base: tips[part["id"]]))
+        self.enterContext(patch.object(delivery, "verified_delivery", side_effect=lambda flow: tips[flow.task["id"]]))
+        self.enterContext(patch.object(check, "run", side_effect=build))
+        self.assertEqual(self.launch(app.main), 1, self.output.getvalue())
+        self.assertEqual(git(self.root, "branch", "--format=%(refname:short)"), "main")
+        self.args.resume, self.doc = self.key, None
+        self.assertEqual(self.launch(app.main), 0, self.output.getvalue())
+        self.assertEqual(isolated.call_count, 1)
+        self.assertEqual(builds, [tips["F001"]] * 2)
+        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), tips["F001"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)

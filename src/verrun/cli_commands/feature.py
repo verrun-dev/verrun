@@ -32,14 +32,52 @@ def _request(part):
 
 def proposal(root, cfg, file, start):
     """Check both the proposed graph and the project's real writer boundaries before creating anything."""
+    return validate(root, cfg, read_document(file), start)
+
+
+def read_document(file):
     try:
-        doc = json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
-        tree = commit.tree(root, start, local_only=True)
-        plan = feature_plan.plan(doc, set(tree))
+        return json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise Blocked("Use one UTF-8 JSON feature plan") from exc
+
+
+def preview(root, cfg, document, start):
+    """Show a prospective scaffold before approval. Only the prepared clone can validate its new writer rules."""
+    try:
+        document = feature_plan.normalized(document)
+        if "scaffold" not in document:
+            return document, validate(root, cfg, document, start), ()
+        from ..features import scaffold
+        files, settings = scaffold.preview(root, document["scaffold"])
+        tree = set(commit.tree(root, start, local_only=True)) | set(files)
+        plan = feature_plan.plan(document, tree)
     except ValueError as exc:
         raise Blocked(str(exc)) from exc
+    for part in plan["parts"]:
+        checked(_request(part))
+        _reserve_note(root, settings, part, tree)
+    return {key: value for key, value in document.items() if key != "scaffold"}, plan, files
+
+
+def _reserve_note(root, cfg, part, tree):
+    """Include an automatically reserved changelog in the preview, approval and final pin."""
+    files = part["implementation_files"]
+    reserved = intake.with_changelog(root, cfg, files)
+    if reserved != files:
+        require(intake.CHANGELOG in tree, "Commit the changelog before including it in a feature")
+        part["implicit_note"] = True
+        part["implementation_files"] = reserved
+
+
+def validate(root, cfg, doc, start):
+    """A composer and a hand-written plan must pass exactly the same checks."""
+    tree = commit.tree(root, start, local_only=True)
+    try:
+        plan = feature_plan.plan(doc, set(tree))
+    except ValueError as exc:
+        raise Blocked(str(exc)) from exc
+    require("scaffold" not in plan, "A module scaffold needs a managed feature. Add --auto instead of --prepare")
     seen, titles = {}, set()
     names = {name.casefold(): name for name in tree}
     note = intake.CHANGELOG
@@ -74,12 +112,7 @@ def proposal(root, cfg, file, start):
             require((path in tree and target.is_file()) or (path not in tree and not target.exists()),
                     "A proposed file is untracked, missing or already a directory")
             seen[path] = key
-        # The refinement step also reserves a writable changelog. Include it in the pin and size warning.
-        reserved = intake.with_changelog(root, cfg, files)
-        if reserved != files:
-            require(note in tree, "Commit the changelog before including it in a feature")
-            part["implicit_note"] = True
-            part["implementation_files"] = reserved
+        _reserve_note(root, cfg, part, tree)
     require(not any(parent.as_posix() in seen for name in seen for parent in Path(name).parents),
             "A feature file cannot contain another file")
     # A prerequisite needs all its delivered files. A later writer may already have replaced one.
@@ -127,23 +160,37 @@ def _register(root, cfg, local, part, kind, ids):
 
 def run(root, cfg, args):
     start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
-    plan = proposal(root, cfg, args.file, start)
+    _, plan, files = preview(root, cfg, read_document(args.file), start)
     require(args.kind == "refactor" or not any(part.get("deletes") for part in plan["parts"]),
             "Only a refactoring deletes files. Add --kind refactor, or remove deletes from the plan")
     limit = approval_points.limit(cfg, feature_plan.OWNER_FILES)
     result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan, limit)}
+    if files:
+        require(args.prepare is None, "A module scaffold needs a managed feature. Add --auto instead of --prepare")
+        result["scaffold_files"] = list(files)
     require((args.prepare is None) == (args.acceptance is None), "Use --prepare DIRECTORY and --acceptance FILE together")
     if args.prepare is None:
         return result
     target = args.prepare.absolute()
-    path = args.acceptance
+    locked = lock_acceptance(root, cfg, plan, args.acceptance, start)
+    branch, shared = private_clone(root, cfg, target, start)
+    if (target / ".verrun/verrun.local.toml").exists():
+        result["personal_gates"] = True
+    require(proposal(target, shared, args.file, start) == plan,
+            "The prepared scope differs from the preview. Check the committed workspace settings")
+    return {**result, **register(root, target, shared, plan, start, branch, args.kind, args.acceptance, locked)}
+
+
+def lock_acceptance(root, cfg, plan, path, start):
     require(path and path.isprintable() and redact(path) == path, "Invalid acceptance path")
     try:
         together.usage([p["id"] for p in plan["parts"]], path)
-        locked = together.acceptance_files(root, cfg, path, start)
-        mode, blob = locked.entries[path]
+        return together.acceptance_files(root, cfg, path, start)
     except together.Usage as exc:
         raise Blocked(str(exc)) from exc
+
+
+def private_clone(root, cfg, target, start):
     require(not commit.text(root, "status", "--porcelain", "--untracked-files=no", local_only=True),
             "Commit tracked changes before preparing a feature. Only committed files enter the clone")
     tracked = commit.tree(root, start, local_only=True)
@@ -168,27 +215,64 @@ def run(root, cfg, args):
                 stream.write(f"{key} = {json.dumps(value)}\n")
         shared = load_config(config)
         require(approval_points.identity(shared) == policy, "Cannot carry the selected approval requirements")
-        result["personal_gates"] = True
-    require(proposal(target, shared, args.file, start) == plan,
-            "The prepared scope differs from the preview. Check the committed workspace settings")
+    return branch, shared
+
+
+def _checked_spec(value):
+    """JSON encoding alone would hide embedded control characters from the text checks."""
+    if isinstance(value, str):
+        checked(value)
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            checked(name)
+            _checked_spec(item)
+    elif isinstance(value, list):
+        for item in value:
+            _checked_spec(item)
+
+
+def register(root, target, shared, plan, start, branch, kind, path, locked, *, managed=False, specs=None):
+    """Pin tasks, the graph, their input bytes and any composer specifications in the private checkout."""
+    local = safe_path(target, ".verrun/local")
+    policy = approval_points.identity(shared)
+    require(locked or managed and path is None, "Only a managed feature can omit the owner check")
+    mode = blob = None
+    if locked:
+        require(locked.matches(target) and locked.matches(root), "The acceptance files changed during preparation")
+        mode, blob = locked.entries[path]
     require(not commit.text(target, "status", "--porcelain", "--untracked-files=all", local_only=True),
             "The private clone was changed before registration")
-    require(locked.matches(target) and locked.matches(root), "The acceptance files changed during preparation")
-    ids = {}
-    parts = [_register(target, shared, local, part, args.kind, ids) for part in plan["parts"]]
-    order = {"version": 1, "branch": branch, "start": start, "requirements": plan["requirements"],
-             "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    ids, parts = {}, []
+    for part in plan["parts"]:
+        entry = _register(target, shared, local, part, kind, ids)
+        if specs and part["id"] in specs:
+            spec = specs[part["id"]]
+            prefix = f"# {part['id']} "
+            report = spec.get("report") if isinstance(spec, dict) else None
+            if isinstance(report, str) and report.startswith(prefix):
+                spec = {**spec, "report": f"# {entry['id']} " + report[len(prefix):]}
+            _checked_spec(spec)
+            checked(json.dumps(spec, ensure_ascii=False))
+            entry["specification"] = spec
+        parts.append(entry)
+    order = {"version": 2 if managed else 1, "branch": branch, "start": start,
+             "requirements": plan["requirements"], "parts": parts, "acceptance": path, "mode": mode, "blob": blob}
+    if managed:
+        from .batch_order import private_choices
+        order["choices"] = private_choices(target)
     if policy:
         order["approval_policy"] = policy
     file = safe_path(local, "batch/order.json")
     write_json(file, order)
     pin = sha(read_regular(file))
     write_json(safe_path(local, "batch/pin.json"), pin)
-    return {**result, "directory": str(target), "branch": branch, "registered": ids, "pin": pin}
+    return {"directory": str(target), "branch": branch, "registered": ids, "pin": pin}
 
 
 def text(result):
     lines = [f"Feature plan · {len(result['parts'])} parts from {result['start'][:12]} · no model call"]
+    if "scaffold_files" in result:
+        lines.append("  First create and commit the Maven module: " + ", ".join(result["scaffold_files"]))
     for part in result["parts"]:
         label = part["id"]
         registered = result.get("registered", {}).get(label)
@@ -206,6 +290,8 @@ def text(result):
                       "Review the order in .verrun/local/batch/order.json, then preview it in the clone.",
                       "  cd " + shlex.quote(result["directory"]),
                       f"  {cli()} run-all --isolated --integrate {result['pin']} --dry-run"])
+    elif "scaffold_files" in result:
+        lines.append("Preview only. To run the module scaffold and the plan in a private clone, add --auto.")
     else:
         lines.append("Preview only. To register the parts, add --prepare NEW_DIRECTORY --acceptance FILE.")
     return "\n".join(progress.printable(line) for line in lines)

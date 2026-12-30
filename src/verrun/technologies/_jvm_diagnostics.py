@@ -132,6 +132,7 @@ def matches_test_source(diagnostics, tests, *, envelope, location):
 
 
 _GRADLE_TASK = re.compile(r"((?::[\w.-]+)*):compile(Java|Kotlin)")
+_GRADLE_TEST_TASK = re.compile(r"((?::[\w.-]+)*):compileTest(Kotlin)")
 _JAVAC = re.compile(r"(/[^:]+\.java):[1-9]\d*: error: .+")
 _KOTLINC = re.compile(r"e: file://(/[^:]+\.kt):[1-9]\d*:[1-9]\d* .+")
 
@@ -158,35 +159,54 @@ def _javac_errors(lines, paths):
     return count > 0 and lines[-1] == f"{count} error" + ("s" if count > 1 else "")
 
 
-def gradle_compile_failure(streams, root, changed):
-    """Recognise only complete plain Gradle failures with the conventional module path."""
+def _gradle_failure(streams, pattern):
+    """Require a sole failed compile task, its own diagnostics and a complete Gradle footer."""
     out, err = streams
     failed = re.findall(r"^> Task (\S+) FAILED[ \t]*$", out, re.M)
-    if len(failed) != 1 or not (task := _GRADLE_TASK.fullmatch(failed[0])):
-        return False
+    if len(failed) != 1 or not (task := pattern.fullmatch(failed[0])):
+        return None
     if any(line.strip() and not line.startswith((
             "> Task ", "Welcome to Gradle ", "Here are the highlights", " - ", "For more details see ",
             "To honour the JVM settings ", "Daemon will be stopped ", "[Incubating] Problems report "))
             and not re.fullmatch(r"\d+ actionable tasks?: .+", line) for line in out.splitlines()):
-        return False
+        return None
     diagnostic, _, failure = err.partition("FAILURE: Build failed with an exception.")
     reason, _, advice = failure.partition("* Try:")
     if not re.fullmatch(r"(?:> (?:Run with |Check your code |Get more help )[^\n]+\n)+\s*"
                         r"BUILD FAILED in [\d.hms ]+", advice.strip()):
-        return False
+        return None
     lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
     details = [line.strip() for line in reason.splitlines() if line.strip()]
     if (not lines or any(len(line) > 600 for line in lines) or len(details) < 3
             or details[0] != "* What went wrong:" or not re.fullmatch(
                 rf"Execution failed for task '{re.escape(task[0])}'(?: \(registered by [^()]+\))?\.", details[1])):
-        return False
+        return None
     module = task[1].lstrip(":").replace(":", "/")
-    prefix = (module + "/" if module else "") + f"src/main/{task[2].lower()}/"
+    if task[2] == "Kotlin" and details[2:] != [
+            "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
+            "> Compilation error. See log for more details"]:
+        return None
+    return module + "/" if module else "", task[2], lines, details
+
+
+def gradle_compile_failure(streams, root, changed):
+    """Recognise only complete plain Gradle failures with the conventional module path."""
+    if not (failure := _gradle_failure(streams, _GRADLE_TASK)):
+        return False
+    module, language, lines, details = failure
+    prefix = module + f"src/main/{language.lower()}/"
     paths = {str(root / name) for name in changed if name.startswith(prefix)}
-    if task[2] == "Java":
+    if language == "Java":
         return (details[2] == "> Compilation failed; see the compiler output below."
                 and details[3:] == lines and _javac_errors(lines, paths))
-    return (details[2:] == [
-        "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork",
-        "> Compilation error. See log for more details"]
-        and all((hit := _KOTLINC.fullmatch(line)) and hit[1] in paths for line in lines))
+    return all((hit := _KOTLINC.fullmatch(line)) and hit[1] in paths for line in lines)
+
+
+def gradle_test_diagnostics(streams):
+    """The declared module and its test root must agree with the compiler location."""
+    if len(streams) == 2 and (failure := _gradle_failure(streams, _GRADLE_TEST_TASK)):
+        module, _, lines, _ = failure
+        if len(lines) == 1 and (hit := _KOTLINC.fullmatch(lines[0])):
+            if hit[1].rpartition("/candidate/")[2].startswith(module + "src/test/kotlin/"):
+                return lines
+    return []

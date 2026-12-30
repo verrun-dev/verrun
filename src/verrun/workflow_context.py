@@ -2,12 +2,13 @@
 import json
 import re
 from .core import assigned_role, json_sha, profile, project_document, writer_edits
-from . import discovery, lesson_review, module_red, openapi, progress, prompts, scope_users, writer_locations
-from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS, allows_multiple_test_folders
+from . import discovery, lesson_review, openapi, progress, prompts, scope_users, writer_locations
+from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS
+from .contract import acceptance
 from .rules import stage_verdicts_with_scope
 from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
 from .test_selectors import refine_selectors
-from .workflow_steps import build_scope
+from .contract import scope
 
 PLAN_STAGES = {"plan", "consolidate"}
 
@@ -115,6 +116,9 @@ class PromptContext:
             segments.append(("role_task", self.refine_wording()))
         else:
             segments.extend(self.stage_segments(stage, allowed))
+        if stage == "refine" or stage in PLAN_STAGES:
+            checks = acceptance.check_names(self.cfg, None if stage == "refine" else self.task)
+            segments.append(("role_task", self.wording("acceptance", checks=checks)))
         history = stage == "final-review" and role == "code_reviewer" and self.data.get("correction_history")
         if history and (field := self.progress_field()):
             segments.append(("role_task", self.wording("review-progress" if field == "previous_findings_resolved"
@@ -174,44 +178,9 @@ class PromptContext:
         return wording
 
     def scope_wording(self):
-        """Where tests, production code and documentation live, as [classification] and [quality] say it."""
-        rules, modules = self.cfg["file_rules"], self.cfg["quality"].get("modules", [])
-        # A configuration preview has no task snapshot yet.
+        """A configuration preview has no task snapshot yet."""
         baseline = getattr(self, "data", {}).get("baseline") or {}
-        listed = lambda names: " or ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
-        folders = lambda directories: listed(["/".join(directory) for directory in directories])
-        source = listed(list(rules.source_extensions))
-        documents = [*rules.documentation_files,
-                     *(f"{listed(list(rules.documentation_extensions))} files under {'/'.join(directory)}"
-                       for directory in rules.documentation_directories)]
-        locations = [f"under {folders(rules.test_directories)}"] if rules.test_directories else []
-        if rules.test_patterns:
-            locations.append(f"matching {listed(rules.test_patterns)}")
-        production = ([f"{source} files under {folders(rules.production_directories)}"]
-                      if rules.production_directories else [])
-        production.extend(getattr(rules, "production_files", ()))
-        editable_contracts = "authoritative_editable" in self.cfg.get("contracts", {}).get("openapi", {}).values()
-        test_scope = f"{source} files {listed(locations)}"
-        if not allows_multiple_test_folders(self.cfg["quality"]):
-            if len(modules) > 1:
-                test_scope += (f" in the listed modules ({', '.join(modules)}). GREEN may span modules. "
-                               "For preserve across modules set red_suite to null and exercise each affected "
-                               "service through its existing API. RED normally needs one module")
-            else:
-                test_scope += ", all under one top folder" + (f" ({listed(modules)})" if modules else "")
-            if module_red.available(self.cfg["quality"]):
-                test_scope += (". With a reviewed plan RED can instead select one unit test class and add "
-                               "integration tests in other listed modules with a dedicated integration report. "
-                               "Add a new method in each such class, put the RED marker in an assertion message "
-                               "in every test file and keep each package aligned with its path")
-        return {
-            "test_scope": test_scope,
-            "implementation_scope": listed(production)
-                                    + (f", or the documentation {listed(documents)}" if documents else "")
-                                    + (", or a named authoritative_editable OpenAPI contract"
-                                       if editable_contracts else "")
-                                    + build_scope.wording(self.cfg, baseline.get("manifest")),
-        }
+        return scope.wording(self.cfg, baseline.get("manifest"))
 
     def operation_scope(self, detail):
         """Group approved paths once, using baseline existence, not the writer's candidate or plan prose."""

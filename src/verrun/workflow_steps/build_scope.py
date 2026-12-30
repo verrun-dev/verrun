@@ -1,43 +1,8 @@
-"""Describe build inputs to the refiner. Only intake and the owner can grant access."""
+"""Recognise redundant questions using the same snapshot contract as refinement."""
 import re
 
-from .. import chosen, discovery
-from ..classification import build_descriptor
-from ..kernel.config_primitives import build_output, selected
-from ..technologies._jvm_coverage import BUILD_PATHS
-
-NAMES = tuple(sorted(BUILD_PATHS))
-
-
-def candidates(cfg, manifest):
-    """Bound lookup by the configured modules, independent of the source tree's size."""
-    quality = cfg["quality"]
-    for module in ("", *quality.get("modules", ())):
-        for name in NAMES:
-            path = f"{module}/{name}" if module else name
-            if ((manifest.get(path) or {}).get("kind") in {"F", "X"}
-                    and build_descriptor(quality, path) and selected(cfg, path)
-                    and not build_output(path, quality.get("build_directories", ()))
-                    and discovery.writable_impl_candidate(cfg, path)):
-                yield path
-
-
-def wording(cfg, manifest):
-    quality = cfg["quality"]
-    names = [name for name in NAMES if build_descriptor(quality, name)]
-    if not names:
-        return ""
-    roots = "the project root" + (" or a configured module root" if quality.get("modules") else "")
-    options = f"{', '.join(names)} relative to {roots}"
-    if manifest is not None:
-        paths = list(candidates(cfg, manifest))
-        if not paths:
-            return ""
-        if len(", ".join(paths).encode()) <= 4096:
-            options = ", ".join(paths)
-    return (f". Existing build files in the snapshot ({options}) may also go in implementation_files. "
-            "Propose required build edits with the source changes for one scope decision. "
-            "The controller obtains owner approval after refinement")
+from .. import chosen
+from ..contract.scope import candidates
 
 
 def permission_question(cfg, manifest, task_id, request, content):

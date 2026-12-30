@@ -26,6 +26,10 @@ class PlanConflict(Blocked):
         self.reason = reason
 
 
+class EvidenceConflict(PlanConflict):
+    """The draft promises evidence outside the approved tests and applicable quality checks."""
+
+
 def operations(flow):
     """Group the actual write grant by operation. Read access alone never enters these groups."""
     manifest = flow.data.get("baseline", {}).get("manifest", {})
@@ -70,7 +74,7 @@ def conflict(flow, item, strict=False, way=""):
     strict: an automatic run also refuses a wrong operation on an approved file. A person's run has never stopped
     for that alone, so nobody is asked for a model call because of it. way: see PlanRound.check_plan."""
     files = item.get("plan_files")
-    text = flow.read_artifact(item["artifact"]) if files is None else ""
+    text = flow.read_artifact(item["artifact"])
     try:
         flow.check_plan(text, files, way)
     except PlanConflict as stop:
@@ -126,6 +130,8 @@ def repair(flow, item, stage, role, context):
     rejected = json.dumps(misplaced(flow, item.get("plan_files")), ensure_ascii=False)
     context = {**(context or {}), "Plan correction": flow.wording(
         "plan-scope-repair", rejected=rejected, plan=flow.read_artifact(item["artifact"]))}
+    if isinstance(stop, EvidenceConflict):
+        context["Missing evidence route"] = stop.reason
     saved = flow.saved_call(stage, role, flow.model_for(role), {**flow.binding(diff=False), "stage": stage}, (),
                             context)[3]
     step = decide(facts(flow, stage, role, corrected=was_corrected(flow, item), saved=saved))

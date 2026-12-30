@@ -419,6 +419,8 @@ def commit_command(flow, first=None, *, approved=False):
     key = flow.task["id"]
     try:
         planned = commit.plan(flow, first)
+        from .workflow_steps.owner_evidence import commit_note
+        commit_note(flow, planned)
         made = planned["existing"]
         if made:
             print(f"{key} is already committed: {made[:10]} on {planned['branch']}. Nothing was created.")
@@ -1247,6 +1249,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         typed = shlex.join([cli(), "resume", args.task, "--retry-agent", "--test-feedback", "your observation",
                             *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else []),
                             *(["--auto"] if args.auto else [])])
+    feature_request = args.command == "feature"
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
         # A chained suggestion is model text, never permission to read a local file.
@@ -1337,6 +1340,18 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         from . import findings
         emit(findings.run(root, cfg, local, args))
         return 0
+    if feature_request:
+        ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
+        if command == "new":
+            from .features import funnel
+            result = funnel.try_run(root, cfg, local, args, typed, command=main, ask=ask)
+            if result is not None:
+                return result
+        elif args.resume is not None or args.auto:
+            from .cli_commands import feature
+            from .features import runner
+            document = None if args.resume is not None else feature.read_document(args.file)
+            return runner.run(root, cfg, args, typed, document, command=main, ask=ask)
     if command in {"new", "intake"}:
         return register_request(root, cfg, local, screen, args, invocation)
     if command == "doctor":
@@ -1707,6 +1722,13 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         print(f"Additional scope requires {views.command(flow, 'approve')} before resuming.")
         return STOPPED if auto else 1
     if command == "approve":
+        from .workflow_steps import owner_evidence
+        if not args.baseline and owner_evidence.eligible(flow.data):
+            if not owner_evidence.accept(flow, terminal=at_terminal(), ask=terminal_answer):
+                print("Not approved. The candidate and review are unchanged.")
+                return 1
+            print(owner_evidence.NOTE)
+            return commit_command(flow, approved=True)
         if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
                                  screen=screen):
             return 1

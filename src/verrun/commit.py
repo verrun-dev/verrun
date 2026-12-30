@@ -22,6 +22,9 @@ from .policy.candidate import OWNER, candidate_digest, deleted_files
 from .verification import skips
 
 
+ATTRIBUTION = "Generated-by: Verified Run (Verrun) https://github.com/verrun-dev/verrun"
+EXCEPTION_NOTE = "Code review remains UNVERIFIED. The terminal owner accepted the external evidence gap."
+
 TYPES = {"feature": "feat", "improvement": "feat", "bug": "fix", "security": "fix", "refactor": "refactor",
          "docs": "docs"}
 MODES = {"F": "100644", "X": "100755", "L": "120000"}  # a manifest entry's kind as Git stores it
@@ -479,17 +482,22 @@ def plan(flow, first=None):
     label = strictness_receipt(data)
     actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
     by = "the owner" if actor == OWNER else f"an automatic run ({cut_command(actor.removeprefix('automatic · '))})"
+    exception = (data.get("final_review") or {}).get("verdict") == "UNVERIFIED"
+    if exception or approval.get("exception") == "external_evidence":
+        require(exception and actor == OWNER and approval.get("exception") == "external_evidence"
+                and approval.get("review_verdict") == "UNVERIFIED" and not binding.get("final_review_skipped"),
+                "A missing external check requires an explicit owner decision", code="review_evidence")
     message = "\n".join([
         first.strip() if first else header(flow.task.get("kind"), files, title, project=flow.cfg.get("project") or "",
                                            rules=flow.cfg["file_rules"]), "",
         textwrap.fill(summary, 72), "",
-        textwrap.fill(proof + f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
+        EXCEPTION_NOTE if exception else textwrap.fill(proof + f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
                       break_on_hyphens=False), "",
         *(f"Derived by {entry}: " + ", ".join(repr(path) for path, name in sorted(data.get("derived", {}).items())
                                                if name == entry) + "\n"
           for entry in dict.fromkeys(data.get("derived", {}).values())),
         *([f"Verrun-Strictness: {label['claim']} (chosen {label['profile']})"] if label else []),
-        f"Verrun-Task: {key}", trailer(candidate), ""])
+        ATTRIBUTION, f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
             "deleted": deleted, "message": message, "existing": existing,
             "position": position(flow.root, base["commit"], sorted(data["edits"]), name)}

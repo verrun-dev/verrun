@@ -16,6 +16,7 @@ from .core import (Blocked, INTERRUPTED, STAGE_ROLES, assigned_role, cross_provi
                    json_sha, now, profile, require, safe_path, sha, snapshot, tree_signature, write_json)
 from .verification import skips
 from . import adoption, call_budget, checkpoints, cochange, correction_metrics, corrections, lesson_review, openapi
+from .contract import acceptance
 from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
@@ -59,6 +60,13 @@ from .model_call import AGENTS_READ, answer, read_agents, recorded_call, require
 from .log_safety import (LOG_DEPTH, OMITTED, WITHHELD, QUOTED, PARTLY, ESCAPE, ESCAPED, GAP, BREAK, LINE,
                          broken_credential, BROKEN, BROKEN_URL, WORD, ORDINARY, PORT, broken_spans, redact_saved,
                          unescape, log_text, read_regular, clean_native_log, redact_history, saved_log)
+
+
+def checked_refinement(root, cfg, task, fields, spec):
+    """Apply the same acceptance checks to a new answer and to a suggestion proposed for reuse."""
+    detail = validate_refinement(root, cfg, task, fields, spec)
+    acceptance.check_refinement(cfg, detail, spec)
+    return detail
 
 
 def refinement_checkpoint(artifact, detail, requested):
@@ -438,7 +446,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.owner_pipeline = pipeline
         self.reuse_refused = None
         fresh = getattr(self.providers, "retry_agent", False)
-        reused = self.suggested_refinement(spec) if suggestion_reuse.allowed(self.data["stage"], provider, fresh) else None
+        can_reuse = suggestion_reuse.allowed(self.data["stage"], provider, fresh)
+        if can_reuse and refinement.use_pinned(self, spec, refinement_checkpoint):
+            return
+        reused = self.suggested_refinement(spec) if can_reuse else None
         if reused:
             self.prepare()
             content, detail, record, requested = reused
@@ -474,7 +485,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     item = self.invoke("refine", "refiner", context=context, provider=provider)
                 require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
                 content = self.read_artifact(item["artifact"])
-                detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
+                detail = checked_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
                 refinement.check_pin(getattr(self, "pinned_part", None), detail)
             except Blocked as error:
                 issue = refusal(error, automatic=getattr(self, "auto", False))
@@ -539,7 +550,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
         self.reuse_refused = None
         reused, self.reuse_refused = suggestion_reuse.examine(self, spec, find=suggest.matching_suggestion,
-                                                               validate=validate_refinement)
+                                                               validate=checked_refinement)
         return reused
 
     def chosen(self, detail):
@@ -567,6 +578,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         detail = pending["detail"]
         refinement.check_pin(getattr(self, "pinned_part", None), detail)
         content = self.read_artifact(pending["artifact"])
+        acceptance.check_refinement(self.cfg, detail, content)
         spec = self.spec_path.read_text()
         if self.data["stage"] in INTERRUPTED:
             require(self.data["resume_stage"] == "REFINING", "Unexpected pending-refinement checkpoint")

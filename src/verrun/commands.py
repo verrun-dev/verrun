@@ -43,7 +43,8 @@ Step by step, instead of answering the questions of new:
 More:
   suggest [KIND]        up to three choices in one call, or up to five with --limit 5
   feature "..."         start a feature, also from Markdown with feature --file REQUEST.md
-  feature --plan FILE   preview a JSON plan or prepare a separate clone for its parts
+  feature --plan FILE   preview a JSON plan, or add --auto to run in a private clone
+  feature --resume ID   continue a saved multi-part feature from the original checkout
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
@@ -202,14 +203,18 @@ def build_parser():
                              help="use a UTF-8 Markdown or text request with the normal task options, including --auto")
             if name == "feature":
                 sub.add_argument("--plan", type=Path, metavar="PLAN.json",
-                                 help="preview a multi-part JSON plan without a model call")
+                                 help="preview a multi-part JSON plan without a model call, or add --auto to execute it")
+                sub.add_argument("--compose", action="store_true",
+                                 help="ask for a plan even if the request looks small (terminal confirmation)")
+                sub.add_argument("--resume", metavar="FEATURE_ID",
+                                 help="continue a saved private feature from the original checkout")
                 sub.add_argument("--draft-plan", type=Path, metavar="PLAN.json",
                                  help="draft a new plan offline from --file REQUEST.md (## per part, - per file)")
                 sub.add_argument("--kind", choices=("feature", "refactor"), help="task kind for all parts")
                 sub.add_argument("--prepare", type=Path, metavar="DIRECTORY",
                                  help="register the plan in a new private clone outside this repository")
                 sub.add_argument("--acceptance", metavar="FILE",
-                                 help="with --prepare, a committed acceptance file outside the workspace")
+                                 help="committed owner check outside the workspace (required with --prepare)")
                 sub.add_argument("--json", action="store_true", help=machine)
         else:
             sub.add_argument("file", type=Path)

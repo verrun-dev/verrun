@@ -1,10 +1,10 @@
 """Assemble a refinement request and check the answer against an owner's pinned order."""
 import json
 
-from .. import feature_plan, scope_advice
+from .. import feature_plan, progress, scope_advice
 from ..discovery import snapshot_index
 from ..intake import CHANGELOG, HEADINGS, REFINEMENT
-from ..kernel import require
+from ..kernel import require, sha
 from ..policy import approval_points
 from ..workflow_context import READ_ONLY_CONTEXT_HEADING, partition_refine_suggestions
 
@@ -74,3 +74,25 @@ def check_pin(part, detail):
                 "Refined specification differs from the pinned file lists. For ready, use exactly "
                 "the requested tests, implementation files and deletions. If that scope is "
                 "insufficient use needs_clarification.", code="refinement_scope")
+
+
+def use_pinned(flow, request, checkpoint):
+    """Only a complete, checked proposal can replace the first refiner call. Approval is still ahead."""
+    part = getattr(flow, "pinned_part", None)
+    if not part or "specification" not in part:
+        return False
+    from ..features.pinned_specification import examine
+    proposal = examine(flow, part, request, check_pin)
+    if proposal is None:
+        progress.say("[VERRUN] refine · pinned specification incomplete or invalid · asking the refiner")
+        return False
+    content, detail, requested = proposal
+    flow.prepare()  # Recheck the source, policy and request immediately before saving the checkpoint.
+    artifact = flow.artifact(f"history/pinned-refine-{sha(content.encode())}.md", content)
+    pending = checkpoint(artifact, detail, requested)
+    flow.data.setdefault("reused", []).append("pinned:refine")
+    flow.data["pending_refinement"] = pending
+    flow.state.move("REFINING", "Checked pinned feature specification")
+    progress.say("[VERRUN] refine · validated pinned feature specification · no model call")
+    flow.finish_refinement(pending)
+    return True

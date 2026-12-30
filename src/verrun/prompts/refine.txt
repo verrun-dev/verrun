@@ -9,6 +9,7 @@ Check paths against the source list. Do not request absent or proposed files. Se
 3. Specification
 Preserve sufficient canonical input verbatim; otherwise write concise Markdown with task ID and one checkable result per AC1, AC2, etc. Every outcome needs one "## " heading per section in order:
 Problem, User value, Current behavior, Desired behavior, Requirements, Acceptance criteria, Examples, Scope, Security and compatibility, Dependencies, Out of scope, Uncertainties.
+For each AC identify available evidence. If a required check is missing and no in-scope test can supply it, use needs_clarification.
 Use "Not applicable" for empty sections. State verification and why in Scope. List open questions in Uncertainties or write None. At most 32,768 bytes. Return a one-line English command title, at most 60 characters, no final period.
 
 4. Verification: take the first that fits

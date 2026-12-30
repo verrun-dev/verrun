@@ -68,6 +68,8 @@ def render(data, read_artifact, changed=()):
         lines.append("- No matching GREEN records available")
     for item in changed:
         lines.append(f"- {literal(item['test'])} failed in an earlier GREEN. {changed_tests.what_changed(item)}.")
+    if data["approvals"]["final"].get("exception") == "external_evidence":
+        lines.append("- Code review UNVERIFIED. The terminal owner accepted missing external evidence.")
     if evidence["final_review"] == "APPROVED":
         lines.append("- Final review approved")
         lines.extend(excerpt(data, read_artifact))

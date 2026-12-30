@@ -128,10 +128,13 @@ class NoCheckAtATerminalTest(ByDefault):
 
 
 class NothingToCheckTest(ByDefault):
-    def test_a_trusted_record_at_a_terminal_runs_none_and_does_not_announce(self):
-        self.stored = ("current", {"passed": True})
-        code, output = self.new_at(before.found(False))
+    def test_a_verified_hit_at_a_terminal_reports_reuse_without_announcing_a_build(self):
+        self.stored = ("current", {"passed": True, "precheck": "synthetic"})
+        with patch.object(before.precheck.precheck_cache, "restored", return_value=True) as restored:
+            code, output = self.new_at(before.found(False))
+        restored.assert_called_once()
         self.assertEqual(self.runs, [], output)
+        self.assertIn("[CHECK] Baseline cache hit", output)
         self.assertNotIn(DEFAULT, output)
         self.assertNotIn("[CHECK] Project checks", output)
 
