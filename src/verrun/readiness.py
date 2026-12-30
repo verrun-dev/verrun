@@ -1,8 +1,7 @@
 """What the last verrun check found, kept as a small record that says whether it still holds.
 
-The record is a fact about one run on one source with one build setup. It is never evidence of a task and never an
-approval, and nothing in the engine reads it to skip a check: it lets a later command answer "did the checks pass
-here?" without a build and without a model. A damaged or missing file is no record, never an error.
+This is a summary for doctor, never evidence of a task or an approval. Only precheck may reuse it,
+and only with separate, validated baseline evidence. A damaged or missing file is no record.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -15,7 +14,7 @@ import tempfile
 from . import __version__
 from .verification import skips
 from .cli import cli
-from .core import VerrunError, identity, safe_path
+from .core import VerrunError, identity, json_sha, safe_path
 
 FOLDER, NAME = "check", "readiness.json"
 VERSION = 1
@@ -60,14 +59,17 @@ def record_of(cfg, base, found, started, ended):
             "passed": bool(found["passed"]), "checks": checks}
 
 
-def write(local, cfg, base, found, started, ended):
+def write(local, cfg, base, found, started, ended, *, precheck=None):
     """Replace the record: written beside the old one and moved over it, so a reader sees one or the other."""
     target = location(local)
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(prefix=".readiness-", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(handle, "w") as stream:
-            json.dump(record_of(cfg, base, found, started, ended), stream, indent=2)
+            record = record_of(cfg, base, found, started, ended)
+            if record["passed"] and precheck:
+                record["precheck"] = json_sha([record, precheck])
+            json.dump(record, stream, indent=2)
             stream.write("\n")
         os.replace(name, target)
     except BaseException:
@@ -83,7 +85,7 @@ def load(root, local):
         if not target.is_file():
             return None, "no record has been written"
         record = json.loads(target.read_text())
-    except (OSError, ValueError, VerrunError):
+    except (OSError, ValueError, RecursionError, VerrunError):
         return None, "the record is missing, a link or not JSON"
     if not isinstance(record, dict) or record.get("version") != VERSION:
         return None, f"the record is not version {VERSION}"

@@ -116,10 +116,10 @@ class WhichRecordIsTrustedTest(Gate):
         self.assertEqual(code, 0, output)
         return output
 
-    def test_a_current_record_that_passed_means_no_run_and_no_line(self):
+    def test_a_current_pass_without_a_baseline_binding_means_a_run(self):
         output = self.runs_with(("current", {"passed": True}))
-        self.assertEqual(self.runs, [])
-        self.assertNotIn("[CHECK] Project checks", output)
+        self.assertEqual(self.runs, [1])
+        self.assertIn("[CHECK] Project checks", output)
 
     def test_a_record_that_passed_and_is_stale_only_because_the_source_changed_means_a_run(self):
         self.runs_with(("stale", {"passed": True}, [readiness.SOURCE_REASON]))
