@@ -14,8 +14,8 @@ What a returned plan says, and nothing more:
 - every part writes at least one file, at most MAX_FILES in each list
 - a file is written by one part, or by several that follow each other through requires_source
 - a file that is there already is touched only by a part that says it carries it on
-- a part deletes only implementation files it carries, and no later part writes a deleted file or takes
-  it as its contract: a deletion is the last thing a plan does to a file
+- only the last part in the returned order deletes files, and only implementation files it carries:
+  a deletion is the last thing a plan does, so no part is built on a file that is gone
 - the parts can be done in the order returned: every dependency comes before its dependant
 
 It does not say that a part is the right size, that a test checks its requirement, or that the feature
@@ -184,13 +184,13 @@ def plan(document, existing):
 
     there = {_same(name) for name in existing}
     writers = {}  # file -> the IDs of the parts that write it, in the order of the plan
-    deleted = {}  # file -> the place in the order of the part that deletes it
-    for place, part in enumerate(ordered):
+    for part in ordered[:-1]:
+        if "deletes" in part:
+            _refuse(f"parts[{position[part['id']]}].deletes", "only the last part of a plan deletes files")
+    for part in ordered:
         index, carried = position[part["id"]], {_same(name) for name in extras[part["id"]]["carries"]}
         for name in part["implementation_files"] + part["test_files"]:
             file, before = _same(name), writers.setdefault(_same(name), [])
-            if file in deleted:
-                _refuse(f"parts[{index}]", "writes a file that an earlier part deletes")
             if not before and file not in there:
                 if file in carried:
                     _refuse(f"parts[{index}].carries",
@@ -201,15 +201,14 @@ def plan(document, existing):
             elif before and before[-1] not in part["requires_source"]:
                 _refuse(f"parts[{index}].requires_source", "must name the part that wrote a carried file last")
             before.append(part["id"])
-        deleted.update((_same(name), place) for name in part.get("deletes", ()))
-    for place, part in enumerate(ordered):
+    for part in ordered:
         index, extra = position[part["id"]], extras[part["id"]]
         if "control" in extra and _same(extra["control"]) in writers:
             _refuse(f"parts[{index}].control", "names a file that a part writes: a control is not written by the plan")
         if "contract" in extra:
             contract = _same(extra["contract"])
-            if deleted.get(contract, place) < place:
-                _refuse(f"parts[{index}].contract", "names a file that an earlier part deletes")
+            if contract in {_same(name) for name in part.get("deletes", ())}:
+                _refuse(f"parts[{index}].contract", "names a file that this part deletes")
             allowed = set(part["dependencies"]) | {part["id"]}
             if contract not in there and not allowed & set(writers.get(contract, ())):
                 _refuse(f"parts[{index}].contract", "names a file that neither exists nor is written by this part "

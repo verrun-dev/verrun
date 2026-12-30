@@ -299,22 +299,38 @@ class DeletesTest(unittest.TestCase):
         self.refused(bridge_refactor(), "parts[2].carries", "does not exist",
                      existing=BRIDGE_FILES - {"src/old_bridge.py"})
 
-    def test_no_later_part_may_write_a_deleted_file(self):
-        document = bridge_refactor()
-        document["parts"].append(_part("F004", "Bring it back", ["SAME"], ["F003"], ["src/old_bridge.py"], [],
-                                       source=["F003"], carries=["src/old_bridge.py"]))
-        self.refused(document, "parts[3]", "writes a file that an earlier part deletes")
+    def test_only_the_last_part_of_a_plan_deletes_files(self):
+        for extra in (_part("F004", "Bring it back", ["SAME"], ["F003"], ["src/old_bridge.py"], [],
+                            source=["F003"], carries=["src/old_bridge.py"]),
+                      _part("F004", "Document it", ["SAME"], ["F003"], ["docs/client.md"], [],
+                            contract="src/old_bridge.py"),
+                      _part("F004", "Unrelated work", ["SAME"], [], ["src/other.py"], ["tests/test_other.py"])):
+            with self.subTest(title=extra["title"]):
+                document = bridge_refactor()
+                document["parts"].append(extra)
+                self.refused(document, "parts[2].deletes", "only the last part of a plan deletes files")
 
-    def test_a_part_cannot_take_a_deleted_file_as_its_contract(self):
+    def test_the_last_part_is_the_last_in_the_returned_order_not_in_the_proposal(self):
         document = bridge_refactor()
-        document["parts"].append(_part("F004", "Document it", ["SAME"], ["F003"], ["docs/client.md"], [],
-                                       contract="src/old_bridge.py"))
-        self.refused(document, "parts[3].contract", "names a file that an earlier part deletes")
+        document["parts"].reverse()
+        planned = feature_plan.plan(document, set(BRIDGE_FILES))
+        self.assertEqual([part["id"] for part in planned["parts"]], ["F001", "F002", "F003"])
+        self.assertEqual(planned["parts"][-1]["deletes"], ["src/old_bridge.py"])
 
-    def test_the_deleting_part_must_come_after_every_part_that_needs_the_file(self):
+    def test_an_earlier_part_may_still_read_the_file_as_its_contract(self):
         document = bridge_refactor()
-        document["parts"][1]["contract"] = "src/old_bridge.py"   # F002 still reads the bridge: fine, it is earlier
+        document["parts"][1]["contract"] = "src/old_bridge.py"
         feature_plan.plan(document, set(BRIDGE_FILES))
+
+    def test_the_last_part_cannot_name_a_file_it_deletes_as_its_contract(self):
+        document = bridge_refactor()
+        document["parts"][2]["contract"] = "src/old_bridge.py"
+        self.refused(document, "parts[2].contract", "names a file that this part deletes")
+
+    def test_names_that_differ_only_in_case_are_one_file(self):
+        document = bridge_refactor()
+        document["parts"][2]["deletes"] = ["src/Old_Bridge.py"]
+        self.refused(document, "parts[2].deletes", "implementation files this part carries")
 
     def test_a_refusal_never_repeats_the_file_name(self):
         document = bridge_refactor()

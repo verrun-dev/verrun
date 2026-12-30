@@ -6,7 +6,7 @@
 
 - Check a prepared feature’s exact file lists before replacing its request, allow one budgeted correction, and show automatic integration in the queue.
 - Tell the refiner exactly where to put the full specification and distinguish a missing task ID from a size or redaction error.
-- Let a part of a refactoring plan list `deletes` with `verrun feature --plan PLAN.json --kind refactor`. The files are pinned, and no later part can write them.
+- Let the last part of a refactoring plan list `deletes` with `verrun feature --plan PLAN.json --kind refactor`. The files are pinned, and no other part can delete.
 
 - Interactive `init` and `setup` explain when to type `y` or `yes`, what Enter declines and which permissions were saved for the selected providers.
 - Start a feature with `verrun feature "…"` or supply Markdown with `verrun new feature --file request.md`. All task kinds accept `--file`.
