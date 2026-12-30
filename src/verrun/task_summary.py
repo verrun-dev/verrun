@@ -2,7 +2,7 @@
 import sys
 from textwrap import wrap
 
-from . import changed_tests, commit
+from . import changed_tests, commit, criteria
 from .kernel.errors import VerrunError
 from .log_safety import printable, redact_saved
 from .policy.candidate import candidate_digest, deleted_files
@@ -29,7 +29,8 @@ def excerpt(data, read_artifact):
     if not review:
         return []
     text = review if len(review) <= 1200 else review[:1199] + "…"
-    return ["", "## From the final review", ""] + [
+    return ["", "## From the final review", "",
+            f"A model wrote this. {criteria.UNLINKED}", ""] + [
         "    " + row for line in text.splitlines() for row in wrap(printable(line), width=92)
     ]
 

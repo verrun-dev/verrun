@@ -11,6 +11,8 @@ from .log_safety import redact_history
 from .providers import redact
 from .scope_mentions import heading_name
 
+UNLINKED = "Verrun does not link tests to individual requirements."
+CHECK_EACH = f"Check each requirement against the diff. {UNLINKED}"
 LIMIT = 10  # lines shown; the rest are counted
 WIDTH = 300  # characters of one shown line, with the mark that says it was cut
 NONE = re.compile(r"(none|n/a|not applicable)\.?", re.IGNORECASE)
@@ -24,7 +26,9 @@ def lines(spec):
     """Every written line of the Acceptance criteria section, in order. A line that goes on from the one above is
     joined to it. The next '## ' heading ends the section, except inside a code block."""
     found, inside, code, new = [], False, False, True
-    for line in redact_history("".join(c for c in spec if c.isprintable() or c in "\t\n\r\u00a0\u2028\u2029\u0085")).splitlines():
+    # No control character may split a credential, and no space may go: 1 3/4 would read as 13/4.
+    text = "".join(c for c in spec if c.isprintable() or c in "\t\n\r" or c > "\x7f" and c.isspace())
+    for line in redact_history(text).splitlines():
         if line.startswith("## ") and not code:
             inside, new = heading_name(line) == "acceptance criteria", True
         elif inside:
@@ -60,5 +64,5 @@ def shown(flow, binding, show):
     more = [f"  and {len(found) - LIMIT} more: {show}"] if len(found) > LIMIT else []
     report = (flow.data.get("final_review") or {}).get("artifact", {}).get("path")
     review = ["Read the model's assessment in " + flow.shown(report)] if report else []
-    return ["Check each requirement against the diff. Verrun does not link tests to individual requirements.",
+    return [CHECK_EACH,
             "The approved specification asks for:", *(f"  - {line}" for line in found[:LIMIT]), *more, *review]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve narrow spaces in numbers when showing the approved requirements.
+- Label the model’s assessment in `SUMMARY.md` and remind you to compare each requirement with the diff after an automatic run.
+
 ## 0.7.0b1 (beta 1), 2026-12-30
 
 - Check a feature across several task branches with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. Commit the acceptance file outside the workspace before starting the first task. The command checks the listed deliveries, rebuilds the combined source and runs your acceptance check in a fresh clone.

@@ -181,6 +181,20 @@ class UnconfirmedCriteria(unittest.TestCase):
     def test_a_no_break_space_in_a_number_is_not_shown_as_a_question_mark(self):
         self.assertEqual(self.listed(spec("- AC1. At most 50\u00a0000 orders.\n")), ["AC1. At most 50 000 orders."])
 
+    def test_every_kind_of_space_stays_a_space(self):
+        # Dropped, it would turn 1 3/4 into 13/4: another requirement than the approved one.
+        for space in ("\u00a0", "\u2003", "\u2009", "\u202f", "\u3000"):
+            with self.subTest(space=ascii(space)):
+                self.assertEqual(self.listed(spec(f"- AC1. A page is 1{space}3/4 inches.\n")),
+                                 ["AC1. A page is 1 3/4 inches."])
+
+    def test_a_control_character_does_not_split_a_credential(self):
+        for sign in ("\x0b", "\x0c", "\x1c", "\x1f"):
+            with self.subTest(sign=ascii(sign)):
+                shown = " ".join(self.listed(spec(f"- AC1. Uses {SECRET[:9]}{sign}{SECRET[9:]}\n")))
+                self.assertIn("[redacted]", shown)
+                self.assertNotIn(SECRET[3:9], shown)
+
 
 if __name__ == "__main__":
     unittest.main()

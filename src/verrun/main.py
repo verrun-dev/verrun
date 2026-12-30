@@ -23,7 +23,7 @@ from uuid import uuid4
 from . import (budget_hint, check, commit, initialize, precheck, progress, readiness, review_checks, ui, use_case,
                use_case_editor, worktree, reverify)
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
-from . import delivery, plan_scope, scope_requests
+from . import criteria, delivery, plan_scope, scope_requests
 from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
@@ -851,7 +851,7 @@ def auto_result(flow, *, interactive=False):
         if info and info["state"] == "patch":
             text, cmds = commit.patch_next_step(info)
             progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is verified and approved as a patch. "
-                         f"{text}\nNext: {cmds[0]}", panel="Summary")
+                         f"{text} {criteria.CHECK_EACH}\nNext: {cmds[0]}", panel="Summary")
             return 0
         elif info and info["state"] == "unverified":
             made = None
@@ -861,7 +861,7 @@ def auto_result(flow, *, interactive=False):
         made = None
     if made:
         progress.say_panel(f"\n[VERRUN] Automatic run finished: {key} is committed as {made[:10]} on {commit.branch(key)}. "
-                     "Nothing was merged or pushed: read it, then merge it yourself.", panel="Summary")
+                     f"Nothing was merged or pushed: read it, then merge it yourself. {criteria.CHECK_EACH}", panel="Summary")
         if interactive:
             offer_lessons(flow)
         return 0
