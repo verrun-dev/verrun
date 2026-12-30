@@ -28,7 +28,7 @@ from .delivery import verified_delivery
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .cli_commands import approval_rules, automatic_run, batch_queue, task_stops
+from .cli_commands import approval_rules, automatic_run, batch_decisions, batch_queue, task_stops
 from .cli_commands.approval_rules import PERSON_RISKS, calls_ahead
 from .cli_commands.automatic_run import (AUTO_STOPS, AutomaticRun, SUBSCRIPTION_REASON, affirmative,
                                          can_confirm_interruption, claude_note, claude_reason,
@@ -1194,26 +1194,29 @@ def run_all(root, cfg, local, args, typed):
         for line in batch_queue.preview_lines(pending, stages, completed, inspect):
             progress.say(line)
         return 0
-    if pending and not unattended_execution_available(isolated):
-        first = batch_queue.first_eligible(pending, completed)
-        stop_key = first[0] if first is not None else pending[0][0]
-        progress.say(f"[VERRUN] Batch stopped at {stop_key}. Unattended candidate checks require enforced "
-                     "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
-        return STOPPED
-    while pending:
-        eligible = batch_queue.first_eligible(pending, completed)
-        require(eligible is not None, "Batch has unmet dependencies")
-        key, task = eligible
-        pending.remove(eligible)
+    available = bool(pending) and unattended_execution_available(isolated)
+    while True:
+        step = batch_decisions.next_step(pending, completed, isolated=isolated, unattended_available=available)
+        if step.action == "empty":
+            return 0
+        require(step.entry is not None, "Batch has unmet dependencies")
+        key, task = step.entry
+        if step.action == "isolation_required":
+            progress.say(f"[VERRUN] Batch stopped at {key}. Unattended candidate checks require enforced "
+                         "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
+            return STOPPED
+        pending.remove(step.entry)
         progress.say(f"[VERRUN] Batch · {key}")
         flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
                  if getattr(args, opt.replace("-", "_"), False)]
         if pipeline:
             flags += ["--pipeline", pipeline]
-        if isolated:
+        if step.action == "run":
+            result = main(["run", key, "--non-interactive", *flags], root)
+        else:
             # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
             stage = State(safe_path(local, task["id"]), task).data["stage"]
-            if stage in INTERRUPTED:
+            if step.after_stage(stage).action != "resume":
                 progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
                 return STOPPED
             from .verification import isolated_java
@@ -1226,13 +1229,10 @@ def run_all(root, cfg, local, args, typed):
                 result = main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
             finally:
                 executor.cleanup()
-        else:
-            result = main(["run", key, "--non-interactive", *flags], root)
         if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
             progress.say(f"[VERRUN] Batch stopped at {key}")
             return result or 1
         completed.add(key)
-    return 0
 
 
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
