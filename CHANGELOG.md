@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Check for inherited tests in new Python test files, including base classes in other project files, when verifying a build or reusing its report.
 - Respect changes to the lessons setting when retrying refinement after a missing permission, and hide the final review hint if you turned lessons off during the run.
 - Run `verrun lessons` to see saved rules, when they apply and which completed tasks have suggestions waiting for review.
 - Compare acceptance criteria from the approved specification with the final diff. Verrun lists them separately from the checks that passed.

@@ -40,13 +40,17 @@ class InheritedTestEvidenceTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def manifest(self, edits):
+        existing = {file.relative_to(self.root).as_posix() for file in self.root.glob("tests/*.py")}
+        return read_manifest(self.root, sorted({*edits, *existing}))[1]
+
     def inventory(self, report, ran):
         return {"CHECK-tests": Counter(MethodId("", *REPORTS[report](*test)) for test in ran)}
 
     def accept(self, files, *ran, report="unittest", before=()):
         """These tests of TAX ran. Both the build and a replay of its proof accept the files."""
         edits, evidence = {**OTHER, **files}, self.root / "accepted"
-        _, manifest = read_manifest(self.root, list(edits))
+        manifest = self.manifest(edits)
         check_python_methods(self.root, manifest, edits,
                              self.inventory(report, [(TAX, *test.split(".")) for test in before]),
                              self.inventory(report, [OTHER_RAN, *((TAX, *test.split(".")) for test in ran)]),
@@ -56,7 +60,7 @@ class InheritedTestEvidenceTest(unittest.TestCase):
     def refuse(self, files, message, *ran, report="unittest"):
         """Only these tests of TAX ran. Both the build and a replay of its proof stop."""
         edits, evidence = {**OTHER, **files}, self.root / "refused"
-        _, manifest = read_manifest(self.root, list(edits))
+        manifest = self.manifest(edits)
         candidate = self.inventory(report, [OTHER_RAN, *((TAX, *test.split(".")) for test in ran)])
         with self.assertRaisesRegex(Blocked, "^MISSING_EVIDENCE: GREEN did not confirm .*" + message):
             check_python_methods(self.root, manifest, edits, {}, candidate)
@@ -102,6 +106,51 @@ class InheritedTestEvidenceTest(unittest.TestCase):
             with self.subTest(report=report):
                 self.accept(files, "Tax.test_tax", report=report)
                 self.accept({**files, TAX: files[TAX] + OWN}, "Tax.test_tax", "Rate.test_rate", report=report)
+
+    def test_a_file_that_inherits_every_test_from_another_file_needs_a_result_of_its_own(self):
+        for statement, base in (("from tests.support import Shared", "Shared"),
+                                ("from .support import Shared as Rates", "Rates"),
+                                ("from tests import support", "support.Shared"),
+                                ("import tests.support", "tests.support.Shared")):
+            source = f"import unittest\n{statement}\nclass Tax({base}, unittest.TestCase): rate = 1\n"
+            for report in REPORTS:
+                with self.subTest(statement=statement, report=report):
+                    self.accept({"tests/support.py": SHARED, TAX: source}, "Tax.test_tax", report=report)
+                    self.refuse({"tests/support.py": SHARED, TAX: source}, TAX, report=report)
+
+    def test_a_new_file_may_inherit_from_an_existing_one_and_through_others(self):
+        (self.root / "tests").mkdir()
+        (self.root / "tests/rates.py").write_text(SHARED)
+        (self.root / "tests/support.py").write_text("from tests.rates import Shared\nclass Rated(Shared): rate = 1\n")
+        source = "import unittest\nfrom tests.support import Rated\nclass Tax(Rated, unittest.TestCase): pass\n"
+        self.accept({TAX: source}, "Tax.test_tax")
+        self.refuse({TAX: source}, "Tax.test_tax")
+        declined = source.replace("pass", "test_tax = None")
+        self.accept({TAX: declined})
+
+    def test_inheritance_through_imports_stops_at_the_same_limit_as_test_class_discovery(self):
+        from verrun.technologies._python_discovery import MAX_IMPORT_DEPTH, _heirs
+
+        seen = []
+
+        def source(path):
+            seen.append(path)
+            return f"from tests.layer{len(seen) + 1} import Base\nclass Base(Base): pass\n"
+
+        _heirs(TAX, "from tests.layer1 import Base\nclass Tax(Base): pass\n", source)
+        self.assertLessEqual(len(seen), MAX_IMPORT_DEPTH + 1)
+        self.assertIn("tests/layer1.py", seen)
+
+    def test_only_tests_that_can_be_read_are_required(self):
+        for text in ("import unittest\nfrom library import Shared\nclass Tax(Shared, unittest.TestCase): pass\n",
+                     "import unittest\nclass Tax(unittest.TestCase): pass\n", "RATE = 1\n", "def broken(:\n"):
+            with self.subTest(text=text):
+                self.accept({TAX: text})
+        fixture = "import pytest\nclass Shared:\n    @pytest.fixture\n    def test_rate(self): return 1\n"
+        source = "from tests.support import Shared\nclass TestTax(Shared): pass\n"
+        for report in PYTEST:
+            with self.subTest(report=report):
+                self.accept({"tests/support.py": fixture, TAX: source}, report=report)
 
     def test_a_class_may_replace_or_decline_an_inherited_test(self):
         replaced = "class Vat(Shared, unittest.TestCase):\n    def test_tax(self): pass\n"

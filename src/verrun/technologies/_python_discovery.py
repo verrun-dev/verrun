@@ -3,6 +3,7 @@ import ast
 from pathlib import PurePosixPath
 
 
+MAX_IMPORT_DEPTH = 8
 UNITTEST_BASES = {"TestCase", "IsolatedAsyncioTestCase"}
 
 
@@ -59,7 +60,7 @@ def _resolve_import_paths(current_path, module, level):
 
 def _testcase_classes(path, text, read_source, *, _seen=None, _depth=0):
     """Collect module-level direct and indirect unittest.TestCase subclasses without executing project code."""
-    if _depth > 8 or not isinstance(text, str):
+    if _depth > MAX_IMPORT_DEPTH or not isinstance(text, str):
         return {}
     seen = set() if _seen is None else _seen
     if path in seen:
@@ -178,27 +179,63 @@ def _fixtures(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(map(is_fixture, fn.decorator_list))}
 
 
-def _heirs(tree):
-    """{(class, method): the classes that inherit the method from it}, for the module-level classes of one file."""
-    attributes = {}  # class: {name: the class whose method it is, or None for any other value}
+def _attributes(path, text, read_source, done, depth=0):
+    """{class: {name: the (file, class) whose method it is, or None for any other value}} for the module-level classes
+    of a file, with what they inherit from files that can be read. done holds the files read so far."""
+    if depth > MAX_IMPORT_DEPTH:
+        return {}
+    if path in done:
+        return done[path]
+    attributes = done[path] = {}  # already there for a file that imports itself through another one
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return attributes
+    fixtures, classes, modules = _fixtures(tree), {}, {}
+
+    def inherited(base):
+        if isinstance(base, ast.Name):
+            if base.id in attributes:
+                return attributes[base.id]
+            files, name = classes.get(base.id, ((), ""))
+        elif isinstance(base, ast.Attribute):
+            files, name = modules.get(ast.unparse(base.value), ()), base.attr
+        else:
+            return {}
+        for file in files:
+            source = read_source(file)
+            if source is not None:
+                return _attributes(file, source, read_source, done, depth + 1).get(name, {})
+        return {}
+
     for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        found = {}
-        for base in reversed(node.bases):  # the leftmost base decides
-            if isinstance(base, ast.Name):
-                found.update(attributes.get(base.id, {}))
-        for item in node.body:
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                found[item.name] = node.name
-            else:  # test_tax = None takes an inherited test away
-                found.update((part.id, None) for part in ast.walk(item)
-                             if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store))
-        attributes[node.name] = found
+        if isinstance(node, ast.Import):
+            modules.update((item.asname or item.name, _resolve_import_paths(path, item.name, 0)) for item in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            for item in node.names:
+                module = ".".join(filter(None, (node.module, item.name)))
+                classes[item.asname or item.name] = _resolve_import_paths(path, node.module, node.level), item.name
+                modules[item.asname or item.name] = _resolve_import_paths(path, module, node.level)
+        elif isinstance(node, ast.ClassDef):
+            found = {}
+            for base in reversed(node.bases):  # the leftmost base decides
+                found.update(inherited(base))
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    found[item.name] = None if (node.name, item.name) in fixtures else (path, node.name)
+                else:  # test_tax = None takes an inherited test away
+                    found.update((part.id, None) for part in ast.walk(item)
+                                 if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store))
+            attributes[node.name] = found
+    return attributes
+
+
+def _heirs(path, text, read_source):
+    """{((file, class), method): the classes of this file that inherit the method from it}."""
     heirs = {}
-    for heir, found in attributes.items():
+    for heir, found in _attributes(path, text, read_source, {}).items():
         for name, owner in found.items():
-            if owner not in (None, heir):
+            if owner not in (None, (path, heir)):
                 heirs.setdefault((owner, name), []).append(heir)
     return heirs
 
@@ -206,7 +243,10 @@ def _heirs(tree):
 def collected_methods(path, text, declarations, read_source, known, native, new_file):
     """Use actual test owners first, then the discovery conventions of unittest and pytest."""
     cases = _testcase_classes(path, text, read_source)
-    tree = ast.parse(text)  # declarations already came from a successful parse
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []  # such a file declares nothing either
     fixtures = _fixtures(tree)
     removed = {target.id for node in tree.body if isinstance(node, ast.Delete)
                for target in node.targets if isinstance(target, ast.Name)}
@@ -214,12 +254,22 @@ def collected_methods(path, text, declarations, read_source, known, native, new_
     test_file = filename.startswith("test") or filename.endswith("_test.py")
     new_module = new_file and test_file
     # In an existing file an inherited test may be an old one that moved to the mixin, and not a new test.
-    heirs = _heirs(tree) if new_module else {}
-    reported = any(known(item) for owner, name in declarations for item in (owner, *heirs.get((owner, name), ())))
+    heirs = _heirs(path, text, read_source) if new_module else {}
+    reported = any(known(item) for owner, name in declarations
+                   for item in (owner, *heirs.get(((path, owner), name), ())))
     # A new test module with only unrecognised classes may be missing its TestCase base.
     # Do not let a different file supply the only proof that anything was collected.
     unreported = native and new_module and not cases and not reported
-    required, inherited = [], []
+
+    def missing(owner, name):
+        # A runner reports an inherited test under each class that inherits it. A class in the reports has run,
+        # and may have dropped a test when it was made, so only a class that is missing there must show one.
+        return [(heir, name) for heir in heirs.get((owner, name), ()) if heir not in removed and not known(heir)
+                and (heir in cases or (not native and heir.startswith("Test")))]
+
+    # A test that a new module inherits from another file is new here, also when that file is not.
+    required, inherited = [], [test for owner, name in heirs if owner[0] != path and name.startswith("test")
+                               for test in missing(owner, name)]
     for owner, name in declarations:
         if owner in cases and owner in removed:
             # A deleted TestCase base is discovered through its surviving concrete subclasses.
@@ -237,11 +287,7 @@ def collected_methods(path, text, declarations, read_source, known, native, new_
             if unreported or (owner.startswith("Test") and not (native and cases)):
                 required.append((owner, name))
             else:
-                # A runner reports an inherited test under each class that inherits it. A class in the reports has run,
-                # and may have dropped a test when it was made, so only a class that is missing there must show one.
-                inherited += [(heir, name) for heir in heirs.get((owner, name), ())
-                              if heir not in removed and not known(heir)
-                              and (heir in cases or (not native and heir.startswith("Test")))]
+                inherited += missing((path, owner), name)
         elif not native or (not cases and test_file):
             required.append((owner, name))
     if native:

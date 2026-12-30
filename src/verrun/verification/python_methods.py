@@ -129,7 +129,7 @@ def _new_tests(path, before, text, read_source, reported, new_file):
     from ..technologies._python_discovery import collected_methods
 
     declared = sorted(_declared_tests(text) - _declared_tests(before))
-    if not declared:
+    if not declared and not new_file:  # a new file may inherit all its tests from another one
         return []
     known = partial(reported.has, "owner_hashes", path)
     return sorted(set(collected_methods(path, text, declared, read_source, known, reported.native, new_file)))
