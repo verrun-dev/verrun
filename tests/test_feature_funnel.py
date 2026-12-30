@@ -77,7 +77,12 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(request, self.args.description)
         first = ask("propose", {"type": "object"})
         self.assertEqual(first, {"parts": []})
-        return SimpleNamespace(kind="plan", document=first, calls=1, specs={"F001": "checked"})
+        report = "# F001: Add operation\n\n## Problem\nA new operation is required."
+        part = {"id": "F001", "title": "Add operation", "implementation_files": ["src/operation.py"],
+                "test_files": ["tests/test_operation.py"], "description": report}
+        first["parts"].append(part)
+        return SimpleNamespace(kind="plan", document=first, calls=1, specs={"F001": report},
+                               details={"F001": {"title": part["title"], "risk": "normal", "verification": "green"}})
 
     def test_feature_keyword_routes_the_file_or_explicit_compose_before_registration(self):
         from verrun import main as app
@@ -110,8 +115,13 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(self.run_feature(), 2)
         self.assertEqual(self.ask.call_count, 1)
         self.assertIn("3 calls", self.ask.call_args.args[0])
-        self.assertEqual(self.runner.run.call_args.args[4], {"parts": []})
-        self.assertEqual(self.runner.run.call_args.kwargs["specs"], {"F001": "checked"})
+        part = self.runner.run.call_args.args[4]["parts"][0]
+        proposal = self.runner.run.call_args.kwargs["specs"]["F001"]
+        self.assertEqual(proposal["report"], part["description"].replace("F001:", "F001"))
+        self.assertEqual(proposal["refinement"]["implementation_files"], part["implementation_files"])
+        self.assertEqual(proposal["refinement"]["risk"], "normal")
+        self.assertEqual(proposal["refinement"]["pipeline"], self.cfg["default_pipeline"])
+        self.assertEqual(proposal["refinement"]["findings"], [])
         files = list(self.local.glob("features/*/result.json"))
         self.assertEqual(len(files), 1)
         result = json.loads(files[0].read_text())

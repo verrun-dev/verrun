@@ -106,6 +106,29 @@ def _call(root, cfg, local, provider, role, model, base, number, prompt, schema)
         return payload["composition"]
 
 
+def _specifications(cfg, result):
+    """Only pair complete composer output with its own files. Refinement rechecks it against each actual base."""
+    specs = {}
+    for part in result.document["parts"]:
+        key = part["id"]
+        report = result.specs.get(key)
+        meta = result.details.get(key)
+        if not isinstance(report, str) or not isinstance(meta, dict) or meta.get("title") != part["title"]:
+            continue
+        if report != part.get("description") or not report.startswith(f"# {key}: "):
+            continue
+        if "risk" not in meta or meta.get("verification") not in ("green", "preserve"):
+            continue
+        detail = {"outcome": "ready", "title": meta["title"], "risk": meta["risk"],
+                  "pipeline": cfg["default_pipeline"], "verification": meta["verification"], "red_suite": None,
+                  "paths": [], "findings": [], "test_files": part["test_files"],
+                  "implementation_files": part["implementation_files"]}
+        if part.get("deletes"):
+            detail["delete_files"] = part["deletes"]
+        specs[key] = {"report": report.replace(f"# {key}: ", f"# {key} ", 1), "refinement": detail}
+    return specs
+
+
 def try_run(root, cfg, local, args, typed, *, command, ask):
     """Return None for the existing single-task CLI, otherwise the managed runner's exit code."""
     path = getattr(args, "acceptance", None)
@@ -146,6 +169,8 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     result = composer.compose(root, cfg, request, ask=propose)
     unchanged()
     require(result.calls == calls, "Feature planning call count differs from the recorded calls")
+    for assumption in getattr(result, "assumptions", ()):
+        progress.say("  Proposed assumption: " + " ".join(checked(assumption).split()))
     if result.kind == "single":
         require(path is None, "The acceptance program requires a multi-part order. No task was started")
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
@@ -153,4 +178,4 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     require(result.kind == "plan", "Feature planning did not return a valid plan")
     from . import runner
     return runner.run(root, cfg, args, typed, result.document, command=command, ask=ask,
-                      specs=getattr(result, "specs", None))
+                      specs=_specifications(cfg, result))
