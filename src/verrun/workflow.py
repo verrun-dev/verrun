@@ -50,8 +50,8 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import (build_recheck, candidate_test_request, green_test_request, model_roles, quality_evidence,
-                             red_in_green, refinement, review_progress, suggestion_reuse)
+from .workflow_steps import (build_recheck, candidate_test_request, green_test_request, green_writers, model_roles,
+                             quality_evidence, red_in_green, refinement, review_progress, suggestion_reuse)
 from .workflow_steps.red_feedback import still_lost
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
@@ -811,7 +811,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         with ExitStack() as pending, ExitStack() as running:
             pending.callback(shutil.rmtree, run_dir, ignore_errors=True)
             write_json(schema, schema_definition)
-            self.make_model_snapshot(work, self.data["edits"] if edited else None)
+            self.make_model_snapshot(work, green_writers.snapshot(self, stage, edited))
             signature = tree_signature(work)
             start, timer = now(), time.monotonic()
             progress.say(f"[MODEL] {self.task['id']} · {stage} · {assigned} · {model['provider']}/{model['model']} "
@@ -1743,6 +1743,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                     self.state.move(self.data["resume_stage"], "Owner approved the additional scope")
 
     def _advance(self, stop):
+        self.stop_before = stop
         while True:
             self.prepare()
             if self.on_stage:
@@ -1790,7 +1791,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if stage in {"TEST_IMPLEMENTATION", "IMPLEMENTATION"}:
             self.check_migration_setup()
         if stage == "GREEN_VERIFICATION" and "set_aside" in self.data and not self.red_route():
-            if self.test_route() and not self.preserve_route():
+            if (self.test_route() and not self.preserve_route()
+                    and not green_writers.current(self)):
                 self.tests_before_implementation()
             self.data["edits"].update(self.data.pop("set_aside"))
             self.state.save()

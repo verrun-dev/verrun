@@ -7,6 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
+from .workflow_steps import green_writers
 from .workflow_steps import build_recheck, candidate_test_request, green_test_request, red_in_green
 from .call_budget import PENDING_IMPLEMENTATION
 from .class_evidence import MissingTestMethod
@@ -81,8 +82,7 @@ def write_tests(flow):
                         + flow.final_reviews())
     flow.data.pop("round_check", None)  # checked once; a later rejected-proposal retry is not a new round
     try:
-        result = flow.invoke("tests", "test_writer",
-                             flow.task["test_files"], context, edited=bool(correcting or flow.data["edits"]))
+        result = green_writers.tests(flow, context, edited=bool(correcting or flow.data["edits"]))
     except Rejected as error:
         flow.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
                          proposal=error.proposal)
@@ -155,7 +155,7 @@ def write_tests(flow):
         flow.state.move("GREEN_VERIFICATION", "Tests corrected by the test writer; production changes kept")
         return
     red = flow.task.get("verification", "red") == "red"
-    if not red and not flow.preserve_route():
+    if not red and not flow.preserve_route() and not green_writers.current(flow):
         flow.tests_before_implementation()
     flow.state.move("RED_VERIFICATION" if red else "IMPLEMENTATION", "Test-only change prepared")
 
@@ -215,12 +215,9 @@ def second_answer(flow, stage, role, context, stop, key, what, used=0):
     return True
 
 
-def write_implementation(flow):
-    correcting = flow.data.get("correction_reason")
-    role = flow.implementation_role()
-    if role == "developer" and not correcting and (request := candidate_test_request.prior_request(flow)):
-        candidate_test_request.return_to_writer(flow, request)
-        return
+def _implementation_context(flow, role, correcting):
+    if not correcting and role == "developer" and green_writers.separate(flow):
+        return green_writers.implementation_context(flow)
     context = {"Approved test diff and candidate": flow.diff_text(model=True),
                "Gate or review evidence summary": correcting or json.dumps(flow.data["gates"][-1:]),
                **flow.plan_notes()}
@@ -245,6 +242,16 @@ def write_implementation(flow):
                     "Do not request update_existing_test. Implement the approved behavior, never adjust it to "
                     "fit a wrong assertion. Report any suspected test defect for independent verification.\n"
                     + json.dumps(created))
+    return context
+
+
+def write_implementation(flow):
+    correcting = flow.data.get("correction_reason")
+    role = flow.implementation_role()
+    if role == "developer" and not correcting and (request := candidate_test_request.prior_request(flow)):
+        candidate_test_request.return_to_writer(flow, request)
+        return
+    context = _implementation_context(flow, role, correcting)
     failing = flow.data.get("test_failures") if correcting else None
     if failing:
         context["A failing test may itself be wrong"] = (
@@ -264,8 +271,7 @@ def write_implementation(flow):
     for attempt in range(1, attempts + 1):
         try:
             with flow.continuation(retry):
-                result = flow.invoke(stage_name, role,
-                                     flow.task["implementation_files"], context, edited=True, because=because)
+                result = green_writers.implementation(flow, stage_name, role, context, because)
             break
         except candidate_test_request.CandidateTestRequest as request:
             candidate_test_request.return_to_writer(flow, request)

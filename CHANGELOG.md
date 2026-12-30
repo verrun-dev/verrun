@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Compose Markdown features into checked parts in a private clone, including an approved new module when needed. Resume with `feature --resume KEY`.
+- Check requested acceptance evidence against the proposed tests and configured build checks before approval.
+- Give planned GREEN writers independent source copies. Combine their changes for the first build and route confirmed test-local compiler errors to the test writer.
+- Keep repository-local Git authorship for unsigned batches and module creation. Show specific recovery commands for signing and review stops.
+
 - Add Verified Run as a co-author of candidate and feature commits by default. Use `git config verrun.coAuthor false` to opt out.
 - Respect Git commit signing for local deliveries. If signing fails, unlock the key and retry without another model call.
 

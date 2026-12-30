@@ -350,8 +350,7 @@ class AdapterAcceptanceTest(unittest.TestCase):
         self.assertEqual(flow.data["stage"], "COMPLETED")
         self.assertEqual(made, git(repo, "rev-parse", "verrun/F001"))
         self.assertNotIn("correct", [stage for stage, _, _ in provider.recorded])
-        preview = next(g for g in flow.data["gates"] if g["gate"] == "TESTS-BEFORE-IMPLEMENTATION")
-        self.assertEqual(preview["outcome"], "failed")
+        self.assertNotIn("TESTS-BEFORE-IMPLEMENTATION", [g["gate"] for g in flow.data["gates"]])
         green = [g for g in flow.data["gates"] if g["gate"] == "DEMO" and g.get("baseline_inventory")]
         self.assertTrue(green)
         self.assertTrue(green[-1]["passed"])

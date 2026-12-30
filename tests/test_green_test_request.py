@@ -41,7 +41,7 @@ class GreenTestRequest(AutoRun):
                     data["changes"] = [{"path": TEST, "before": "", "after": BAD}]
                 else:
                     self.assertEqual((cwd / TEST).read_text(), BAD)
-                    self.assertEqual((cwd / legacy.PROD_PATH).read_text(), "implemented\n")
+                    self.assertEqual((cwd / legacy.PROD_PATH).read_text(), "dirty original\n")
                     self.assertIn(OBJECTION, prompt)
                     self.assertNotIn("forged edit", prompt)
                     if not sibling:

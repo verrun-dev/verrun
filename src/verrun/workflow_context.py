@@ -9,6 +9,7 @@ from .rules import stage_verdicts_with_scope
 from .scope_advice import FILE_LIST_LIMIT, PART_SIZE, SCOPE_REVIEW_FILES
 from .test_selectors import refine_selectors
 from .contract import scope
+from .workflow_steps import green_writers
 
 PLAN_STAGES = {"plan", "consolidate"}
 
@@ -34,7 +35,7 @@ PROMPT_CONTEXT = "prompt_context"
 WRITER_MAPS = 1  # every row of the test writer's map, and a map of the implementation files for their writer
 SCOPE_USERS = 2  # for those who plan and review: the files outside the scope that import or name a scope file
 HANDOFFS = 3  # scope by operation, live review metadata and candidate-bound writer references
-CONTEXT_LEVEL = HANDOFFS  # what a task refined by this engine gets
+CONTEXT_LEVEL = green_writers.GENERATION  # what a task refined by this engine gets
 USER_STAGES = PLAN_STAGES | PLAN_REVIEWS | {"final-review"}
 WRITER_STAGES = {"tests", "implement", "correct"}
 CRITERION = re.compile(r"\bAC-?\d{1,5}\b")
@@ -206,6 +207,8 @@ class PromptContext:
     def writer_binding(self, key):
         # Test claims concern the writer's additions, before the controller applies approved replacements.
         edits = self.tests_before_updates() if key == "tests" else writer_edits(self.data)
+        if key == "implementation" and green_writers.separate(self):
+            edits = {p: edits[p] for p in self.task["implementation_files"] if p in edits}
         return json_sha([self.binding(), self.data["task_hash"], self.approved_scope(), edits])
 
     def remember_writer(self, key, result):
@@ -217,6 +220,8 @@ class PromptContext:
 
     def writer_leads(self, stage):
         """Pass only identifiers also present in the spec or live registry, never arbitrary writer prose."""
+        if stage == "implement" and green_writers.separate(self):
+            return None
         keys = ("tests", "implementation") if stage == "final-review" else ("tests",)
         leads = {}
         for key in keys:

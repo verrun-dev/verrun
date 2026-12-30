@@ -423,6 +423,22 @@ OWNER_EVIDENCE = (
 )
 # Stops that carry a code but go on from the checkpoint. Without a code the note is all there is to go by.
 CODED_ACTIONS = {
+    "git_config": (
+        "Check the Git setting named in the stop message, then retry the local commit.",
+        ("commit",), False,
+    ),
+    "git_signing": (
+        "Unlock your signing key and check the signing program, then retry the local commit without another model call.",
+        ("commit",), False,
+    ),
+    "plan_approval": (
+        "Check and approve the current plan before starting the writers.",
+        ("approve",), False,
+    ),
+    "provider_independence": (
+        "Assign the test writer and developer to different providers, then resume.",
+        ("resume",), True,
+    ),
     "timeout": (
         "The call or the build passed its time limit. Raise timeout_seconds in .verrun/verrun.toml if the work needs "
         "longer, then resume.",

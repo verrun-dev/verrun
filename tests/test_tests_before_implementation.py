@@ -1,4 +1,4 @@
-"""F041: on the GREEN route the new tests run once before the implementation writer is called.
+"""Compatibility with tasks refined before independent GREEN writers. On the legacy GREEN route the new tests run once before the implementation writer is called.
 
 The run uses the [quality.red] command on the approved source with only the test changes. Its result is a fact for
 the writers, the final reviewer and the views, never RED evidence, and it never stops the task. The workflow runs
@@ -131,6 +131,7 @@ class Fixture(unittest.TestCase):
         flow = self.flow
         with redirect_stdout(StringIO()):
             flow.refine()
+            flow.data["prompt_context"] = 3  # saved tasks retain the original tests-first preview
             flow.approve("baseline", self.confirm)
             flow.advance()
             self.assertEqual(flow.data["stage"], "PLAN_APPROVAL_REQUIRED", "fixture: the plan is reviewed")
