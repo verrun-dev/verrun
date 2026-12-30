@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prefer repository lessons that cover more of the task’s files when equally relevant lessons compete for space.
+- Keep a matching lesson current when it falls outside the prompt budget. Saving the match adds no use unless a model saw the lesson and returned a validated answer.
 - Preserve narrow spaces in numbers when showing the approved requirements.
 - Label the model’s assessment in `SUMMARY.md` and remind you to compare each requirement with the diff after an automatic run.
 

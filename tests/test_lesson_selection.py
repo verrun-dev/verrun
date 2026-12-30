@@ -32,6 +32,33 @@ def chosen(entries, **options):
 
 
 class Selection(unittest.TestCase):
+    def test_only_direct_matches_survive_the_item_limit_and_refresh_never_moves_backwards(self):
+        entries = [lesson(1, "Task", ["src/cart/"], used=42), lesson(2, "Lead", ["lib/"]),
+                   lesson(3, "Nearby", ["src/other/"]), lesson(4, "General", [])]
+        selected, text, omitted = lessons._select_with_fit(
+            entries, role="developer", paths=["src/cart/a.py"], leads=["lib/b.py"], max_items=0)
+        self.assertEqual((selected, text, omitted), ([], "", entries[:2]))
+        # A second role saw the lead. Count a single use even if it also matched elsewhere.
+        saved = lessons.mark_lessons_used(entries, ["L002"], task_id="F010", fit_ids=["L001", "L002"])
+        self.assertEqual(saved[0], entries[0])
+        self.assertEqual(saved[1], dict(entries[1], last_used_task=10, uses=1))
+
+    def test_more_distinct_files_win_a_tie_before_recency(self):
+        paths = ["src/app/api/a.py", "src/app/b.py", "src/app/c.py"]
+        broad = lesson(1, "All three", ["src/app/"])
+        recent = lesson(2, "One", [paths[0]], used=5)
+        self.assertEqual(chosen([recent, broad], paths=paths, max_items=1), ["L001"])
+        # A duplicate in discovery or a second matching pattern is still one file.
+        recent["paths"].append("src/app/api/")
+        pair = lesson(3, "Two", paths[1:])
+        self.assertEqual(chosen([recent, pair], paths=paths[:2], leads=[paths[0], paths[2]]), ["L003", "L002"])
+
+    def test_a_broad_lead_cannot_outrank_one_direct_hit(self):
+        entries = [lesson(1, "Task", ["app/a.py"]), lesson(2, "Leads", ["lib/"]),
+                   lesson(3, "Neighbour", ["app/b.py"]), lesson(4, "General", [])]
+        self.assertEqual(chosen(entries, paths=["app/a.py"], leads=["lib/a.py", "lib/b.py"]),
+                         ["L001", "L002", "L003", "L004"])
+
     def test_a_lesson_about_a_lead_follows_the_lessons_about_the_task(self):
         entries = [lesson(1, "Top folder", ["orders/src/other/"]), lesson(2, "Lead", ["shared/src/Audit.java"]),
                    lesson(3, "Task", ["orders/src/Order.java"]), lesson(4, "General", []),

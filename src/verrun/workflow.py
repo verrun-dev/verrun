@@ -691,7 +691,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         key = json_sha(parts)
         return safe_path(self.state.directory, f"deliverables/{key}.json")
 
-    def saved_call(self, stage, role, model, binding, allowed=(), context=None, *, lessons_used=None):
+    def saved_call(self, stage, role, model, binding, allowed=(), context=None, *, lessons_used=None, lessons_fit=None):
         """The prompt and schema of this call, where its result is saved, and whether a saved one may be reused.
 
         Reuse is checked again when the result is read (digest, artifact, delivery); --retry-agent asks for a new one.
@@ -699,7 +699,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.require_independent_provider(role, model["provider"])
         # A rereview prompt always carries the earlier parts of its role, whoever builds the context.
         context = {**(context or {}), **self.earlier_context(stage, role)}
-        prompt = self.compact_prompt(stage, role, binding, allowed, context, lessons_used=lessons_used)
+        prompt = self.compact_prompt(stage, role, binding, allowed, context, lessons_used=lessons_used,
+                                     lessons_fit=lessons_fit)
         schema_definition = self.schema_for(stage, allowed, role=role)
         registry = self.review_round(stage, role).before if self.gives_findings(stage, role) else None
         cached = self.deliverable(binding, model, prompt, schema_definition, allowed, registry=registry)
@@ -756,9 +757,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                             ("refiner", "developer", "architect", "tester")]
             require(any(p["provider"] == provider for p in alternatives), "No profile configured for that refinement provider")
             model = next(p for p in alternatives if p["provider"] == provider)
-        lessons_used = {}
+        lessons_used, lessons_fit = {}, {}
         prompt, schema_definition, cached, reuse = self.saved_call(
-            stage, role, model, binding, allowed, context, lessons_used=lessons_used)
+            stage, role, model, binding, allowed, context, lessons_used=lessons_used, lessons_fit=lessons_fit)
         # The exact same task, source, model, prompt and schema can recover a paused correction.
         # Revalidate the refusal as usual to reconstruct its reason. It can never become a result.
         correction = False
@@ -812,6 +813,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 record["scope_feedback"] = context["Previous scope refused by the engine"]
             if lessons_used:
                 record["lessons"] = lessons_used
+            if lessons_fit:
+                record["lessons_fit"] = lessons_fit
             running.enter_context(recorded_call(run_dir, record, work, model, timer,
                                                 lambda path: self.shown(path.relative_to(self.state.directory))))
             # Persist the repair with the call charge. A failed sign-in or quota check spends neither.

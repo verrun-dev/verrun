@@ -289,12 +289,21 @@ def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, file_rul
     every lesson about a path. Configured production and test paths use files in the same folder as
     neighbours. Other paths share a top folder, nearest first. With `existing`, a lesson of which no file is
     left is selected only when the task is about one of its paths, as when the task adds the file again.
+    Break ties by the number of distinct targets and leads covered, then by recency and ID.
     Returns (selected_entries, rendered_text).
     """
+    chosen, text, _ = _select_with_fit(lessons, role=role, paths=paths, leads=leads, existing=existing,
+                                       file_rules=file_rules, max_items=max_items, max_bytes=max_bytes)
+    return chosen, text
+
+
+def _select_with_fit(lessons, *, role, paths=(), leads=(), existing=None, file_rules=None, max_items=5, max_bytes=1024):
+    """Also return direct matches that lost their place to the item or byte limit."""
     require(role in VALID_ROLES, f"Unknown role: {role!r}")
     require(type(max_items) is int and max_items >= 0, "max_items must be a non-negative integer")
     require(type(max_bytes) is int and max_bytes >= 0, "max_bytes must be a non-negative integer")
     targets, leads = tuple(paths), tuple(leads)
+    files = set(targets).union(leads)
     gone = {entry["id"] for entry in missing_lessons(lessons, existing)} if existing is not None else set()
     ranked = []
     for entry in lessons:
@@ -304,33 +313,35 @@ def select_lessons(lessons, *, role, paths=(), leads=(), existing=None, file_rul
         if rank is None or (rank > 1 and entry["id"] in gone):
             continue
         near = _nearness(entry["paths"], (*targets, *leads)) if rank == 2 else 0
-        ranked.append((rank, -near, -entry["last_used_task"], entry["id"], entry))
-    ranked.sort(key=lambda item: item[:4])
-    chosen, lines, used_bytes = [], [], 0
-    for *_, entry in ranked:
-        if len(chosen) >= max_items:
-            break
+        covered = sum(any(covers(pattern, path) for pattern in entry["paths"]) for path in files) if rank < 2 else 0
+        ranked.append((rank, -near, -covered, -entry["last_used_task"], entry["id"], entry))
+    ranked.sort(key=lambda item: item[:-1])
+    chosen, lines, fit, used_bytes = [], [], [], 0
+    for rank, *_, entry in ranked:
         line = f"- [{entry['id']}] {entry['title']}: {entry['rule']}"
         added = len(line.encode("utf-8")) + (1 if lines else 0)
-        if used_bytes + added > max_bytes:
+        if len(chosen) >= max_items or used_bytes + added > max_bytes:
+            if rank < 2 and entry["paths"]:
+                fit.append(entry)
             continue
         chosen.append(entry)
         lines.append(line)
         used_bytes += added
-    return chosen, "\n".join(lines)
+    return chosen, "\n".join(lines), fit
 
 
-def mark_lessons_used(lessons, used_ids, *, task_id):
-    """Return a copy of lessons with last_used_task and uses incremented for used active IDs."""
+def mark_lessons_used(lessons, used_ids, *, task_id, fit_ids=()):
+    """Refresh active matches, counting only lessons shown to a model as uses."""
     number = task_number(task_id)
-    wanted = set(used_ids)
+    shown = set(used_ids)
+    wanted = shown.union(fit_ids)
     updated = []
     for entry in lessons:
         if entry["id"] in wanted and entry["status"] == "active":
             updated.append({
                 **entry,
                 "last_used_task": max(entry["last_used_task"], number),
-                "uses": entry["uses"] + 1,
+                "uses": entry["uses"] + int(entry["id"] in shown),
             })
         else:
             updated.append(dict(entry))
@@ -338,7 +349,7 @@ def mark_lessons_used(lessons, used_ids, *, task_id):
 
 
 def stale_lessons(lessons, *, current_task, window=STALE_TASK_WINDOW):
-    """Active lessons that have not been used for at least `window` tasks."""
+    """Active lessons with no saved use or direct match for at least `window` tasks."""
     require(type(window) is int and window >= 1, "window must be a positive integer")
     current = task_number(current_task)
     return [entry for entry in lessons

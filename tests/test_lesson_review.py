@@ -279,6 +279,83 @@ class LessonReviewTest(unittest.TestCase):
         data["lessons_counted"] = [entry["id"]]
         self.assertEqual(lesson_review.usage(data, [entry]), [])
 
+    def fill_prompt(self, role="code_reviewer", paths=("README.md",)):
+        # At 300 characters per rule three fit the 1024-byte budget and one falls just outside it.
+        return [self.add(f"Advice {n}", [role], paths, rule=str(n) + "r" * 299) for n in range(4)]
+
+    def test_a_matching_lesson_left_out_of_the_prompt_stays_current_without_a_use(self):
+        cards = self.fill_prompt()
+        self.add("Other role", ["planner"], ["README.md"])
+        self.add("Other file", ["code_reviewer"], ["docs/guide.md"])
+        self.add("General", ["code_reviewer"], rule="g" * 300)
+        before = self.file.read_bytes()
+        flow = self.completed()
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertNotIn("[L004]", self.reviewer.prompts[0])
+        run, = self.flow().data["runs"]
+        self.assertEqual(list(run["lessons"]), ["L001", "L002", "L003"])
+        self.assertEqual(run["lessons_fit"], {"L004": lesson_review.fingerprint(cards[3])})
+        self.assertNotIn("L004", self.output.getvalue())
+        retire, diff = self.approve("y", "n")
+        self.assertNotIn("L004", retire)
+        for key in ("L005", "L006", "L007"):
+            self.assertIn(key, retire)
+        self.assertIn("no use added) · L004", diff)
+        self.assertIn("+last_used_task = 31", diff)
+        self.assertEqual(diff.count("+uses = 1"), 3)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(self.approve("y", "y"), [retire, diff])
+        saved = lessons.load_lessons(self.root)
+        self.assertEqual(saved[3], dict(cards[3], last_used_task=31))
+        self.assertEqual([card["status"] for card in saved[4:7]], ["retired"] * 3)
+        self.assertEqual(self.approve(), [])
+        self.assertEqual(self.flow().approval_value("baseline")["lesson_context_sha256"],
+                         flow.approval_value("baseline")["lesson_context_sha256"])
+
+    def test_failed_runs_and_changed_lessons_do_not_refresh_a_match(self):
+        entry = self.fill_prompt()[-1]
+        flow = self.completed()
+        run, = flow.data["runs"]
+        failed = [dict(run, unfinished=True), dict(run, failure_kind="quota"),
+                  dict(run, failure="bad report"), dict(run, verdict=None)]
+        self.assertEqual(lesson_review.usage({"runs": failed}, [entry], field="lessons_fit"), [])
+        cards = lessons.load_lessons(self.root)
+        cards[3]["rule"] = "Now a different rule."
+        lessons.save_lessons(self.root, cards)
+        self.approve("y")
+        self.assertEqual(lessons.load_lessons(self.root)[3], cards[3])
+
+    def test_refiner_match_can_be_a_lead_but_never_a_generic_rule_without_targets(self):
+        cards = self.fill_prompt("refiner", ["src/calc.py"])
+        flow = self.flow()
+        flow.prepare()
+        fit = {}
+        lesson_review.context(flow, "refiner", {"Git co-change hints": "src/calc.py changed with README.md"}, {}, fit)
+        self.assertEqual(fit, {"L004": lesson_review.fingerprint(cards[3])})
+        flow.data["lesson_context"] = [dict(card, paths=[]) for card in cards]
+        flow.data["refinement"] = {"implementation_files": []}
+        fit = {}
+        lesson_review.context(flow, "refiner", {}, {}, fit)
+        self.assertEqual(fit, {})
+
+    def test_lessons_off_records_neither_exposure_nor_match(self):
+        self.fill_prompt()
+        self.config.with_name("verrun.local.toml").write_text("[verrun]\nlessons = false\n")
+        invoke = self.reviewer.invoke
+
+        def review(*args):
+            result = invoke(*args)
+            result.data.pop("learning_candidates")
+            return result
+
+        with patch.object(self.reviewer, "invoke", review):
+            flow = self.completed()
+        flow.collect_runs()
+        run, = flow.data["runs"]
+        self.assertTrue(lesson_review.declined(flow.data))
+        self.assertNotIn("lessons", run)
+        self.assertNotIn("lessons_fit", run)
+
     def test_usage_and_retirement_share_one_confirmed_write_and_never_double_count(self):
         self.add("Used", ["code_reviewer"])
         self.add("Unused", ["developer"])

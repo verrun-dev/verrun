@@ -80,7 +80,7 @@ def existing(flow):
     return {name for name, info in manifest.items() if info.get("kind") != "M"} if manifest else None
 
 
-def context(flow, role, evidence, used):
+def context(flow, role, evidence, used, fit=None):
     pinned = flow.data.get("lesson_context")
     if pinned is None:
         # Older approvals never acquire instructions that were absent when given.
@@ -100,20 +100,21 @@ def context(flow, role, evidence, used):
         ):
             paths.extend(evidence.get(key, "").splitlines())
         leads = secondary_leads(evidence, existing(flow))
-    selected, text = lessons.select_lessons(
+    selected, text, matched = lessons._select_with_fit(
         [lessons.validate_lesson(item) for item in pinned], role=role, paths=paths, leads=leads,
         existing=existing(flow), file_rules=getattr(flow, "cfg", {}).get("file_rules"), max_items=5, max_bytes=1024)
     if used is not None:
         used.update({item["id"]: fingerprint(item) for item in selected})
+    if fit is not None:
+        fit.update({item["id"]: fingerprint(item) for item in matched})
     return text
 
 
-def usage(data, entries):
-    """Count a lesson once per task with a validated response. This measures exposure, not benefit."""
-    # A run records the selected lessons before the provider starts, even for a quota refusal.
+def usage(data, entries, *, field="lessons"):
+    """Verified responses only. Both shown lessons and unshown matches are recorded before the call starts."""
     seen = {pair for run in data["runs"] if run.get("verdict") and not run.get("unfinished")
             and not run.get("failure_kind") and not run.get("failure")
-            for pair in run.get("lessons", {}).items()}
+            for pair in run.get(field, {}).items()}
     return [entry["id"] for entry in entries if entry["status"] == "active"
             and (entry["id"], fingerprint(entry)) in seen and entry["id"] not in data.get("lessons_counted", [])]
 
@@ -134,8 +135,9 @@ def retirement_candidates(flow, entries, used):
     return stale, gone
 
 
-STALE_REASON = f"No use saved in {lessons.LESSONS_PATH} for at least {lessons.STALE_TASK_WINDOW} tasks"
-STALE_NOTE = "These lessons may still have appeared in prompts. Usage counts change only when you save an update."
+STALE_REASON = f"No use or file match saved in {lessons.LESSONS_PATH} for at least {lessons.STALE_TASK_WINDOW} tasks"
+STALE_NOTE = ("These lessons may still have appeared in prompts. "
+              "Saving a file match alone keeps a lesson current without adding a use.")
 
 
 def still_on(flow):
@@ -153,14 +155,14 @@ def announce(flow):
     if not (pinned or data.get("learning_candidates")):
         return
     key = flow.task["id"]
-    used = usage(data, pinned)
-    stale, gone = retirement_candidates(flow, pinned, used)
+    current = usage(data, pinned) + usage(data, pinned, field="lessons_fit")
+    stale, gone = retirement_candidates(flow, pinned, current)
     if stale:
         progress.say(f"[VERRUN] {STALE_REASON} · " + ", ".join(item["id"] for item in stale) + "\n" + STALE_NOTE)
     if gone:
         progress.say("[VERRUN] Names no file among the source files this task began with · "
                      + ", ".join(item["id"] for item in gone))
-    if stale or gone or used or data.get("learning_candidates"):
+    if stale or gone or current or data.get("learning_candidates"):
         progress.say(f"[VERRUN] Review repository lessons with {cli()} approve {key} --lessons")
 
 
@@ -229,11 +231,12 @@ def publish(flow, confirm, *, inline=False):
     before = read_source(flow.root)
     entries = read(flow.root)
     used = usage(data, entries)
-    draft = lessons.mark_lessons_used(entries, used, task_id=key)
+    fit = usage(data, entries, field="lessons_fit")
+    draft = lessons.mark_lessons_used(entries, used, task_id=key, fit_ids=fit)
     require(all(item.get("task_id") == key for item in pending), "A learning candidate belongs to another task")
     proposals = validate_learning([{"title": item.get("title"), "rule": item.get("rule")} for item in pending])
     if not inline:
-        offer_retirement(flow, draft, used, confirm)
+        offer_retirement(flow, draft, used + fit, confirm)
     paths = sorted(set(flow.task["test_files"] + flow.task["implementation_files"]))
     accepted = []
     for item, proposal in zip(pending, proposals):
@@ -251,6 +254,8 @@ def publish(flow, confirm, *, inline=False):
     rendered = lessons.format_lessons_toml(draft)
     diff = "\n".join(unified_diff(original.splitlines(), rendered.splitlines(),
                                   "a/" + lessons.LESSONS_PATH, "b/" + lessons.LESSONS_PATH, lineterm=""))
+    if unshown := sorted(set(fit) - set(used)):
+        diff = f"File matches left out of the prompt (no use added) · {', '.join(unshown)}\n{diff}"
     require(redact(diff) == diff and all(c.isprintable() or c in "\n\t" for c in diff),
             "Cannot safely display the proposed lesson change")
     question = "Save" if inline else "Write exactly this change"
