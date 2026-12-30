@@ -263,8 +263,12 @@ class BuildProfile:
 
     def syntax_diagnostics(self, streams):
         """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
+        if self.summary_kind == "gradle":
+            from .technologies._jvm_diagnostics import gradle_test_diagnostics
+            return gradle_test_diagnostics(streams)
         if self.summary_kind != "maven":
-            return []
+            from .workflow_steps.compiler_diagnostics import other_diagnostics
+            return other_diagnostics(streams)
         from .technologies._jvm_diagnostics import syntax_diagnostics
         return syntax_diagnostics(streams, envelope=MAVEN_ENVELOPE, location=MAVEN_LOCATION)
 

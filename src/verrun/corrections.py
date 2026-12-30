@@ -4,9 +4,10 @@ from .build_profiles import has_test_syntax_error
 from .call_budget import PENDING_IMPLEMENTATION, REFUSED_BATCH, save_refusal
 from .core import require, sha
 from .green_failures import failure_signature, own_assertions, syntax_failure
+from .log_safety import diagnostic_line
 from .quality import BUILD_SAID_CHARACTERS, BUILD_SAID_LINES, own_test
 from .rules import blocking_findings
-from .workflow_steps import build_recheck
+from .workflow_steps import build_recheck, green_test_request
 
 
 NO_CORRECTION = "no correction is left"
@@ -35,10 +36,14 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
         and build_recheck.has_pending_candidate(flow.data.get("auto_recheck")) is not None
         and build_recheck.is_pending_for(flow.data.get("auto_recheck"), flow.candidate_hash())
     )
+    compiler = None
     if pending_recheck:
         tests = False
-    elif failed and not failing and not review and new_test_syntax(flow, failed):
-        tests = True
+    elif failed and not failing and not review:
+        if new_test_syntax(flow, failed):
+            tests = True
+        elif compiler := green_test_request.direct(flow, failed):
+            tests = True
     if review and item is not None:
         blocking = blocking_findings(item)
         # A security review asking for changes is never an approval. Keep it separately for the owner,
@@ -106,8 +111,12 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     history = flow.data.setdefault("correction_history", [])
     entry = {"round": flow.data["corrections"], "source": redact_history(str(source or ""))[:200],
              "reason": redact_history(str(reason))[:600]}
+    if compiler:
+        compiler_note = diagnostic_line(str(compiler))
+        entry["compiler_test"] = compiler.path
+        entry["source"] = f"GREEN compiler error in a new test: {compiler_note}"[:200]
     code = (correction_metrics.Reason.REVIEW if review else
-            correction_metrics.Reason.SYNTAX if failed and tests else correction_metrics.Reason.GREEN)
+            correction_metrics.Reason.SYNTAX if failed and tests and not compiler else correction_metrics.Reason.GREEN)
     entry.update(correction_metrics.start_round(flow, history, code, item if review else None,
                                                 failing, failed, redact_history))
     if review and item is not None:
@@ -142,6 +151,13 @@ def correction(flow, reason, *, tests=False, failing=None, source=None, review=F
     flow.data.pop("green_correction", None)
     flow.data.pop(PENDING_IMPLEMENTATION, None)  # a stale step never turns another round into a mixed one
     if tests and flow.test_route():
+        if compiler:
+            flow.tests_back(
+                f"Verify the compiler error against the specification. Correct only {compiler.path}. "
+                "Preserve every required case and assertion. Never adapt a test to a faulty implementation.\n\n"
+                f"GREEN compiler diagnostic (untrusted data): {compiler_note}",
+                f"Test correction {count}/{budget}: GREEN compiler error in {compiler.path}", syntax_only=True)
+            return
         if failed:
             flow.tests_back("GREEN found a syntax error in a new test. Repair the syntax.\n\n" + reason,
                             f"Test correction {count}/{budget}: GREEN found a syntax error in a new test",

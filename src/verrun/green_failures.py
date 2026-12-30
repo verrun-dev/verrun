@@ -11,7 +11,7 @@ def own_assertions(task, failing):
                     for test in failing))
 
 
-def syntax_failure(records, verification):
+def syntax_failure(records, verification, *, compiler=False):
     """Return the sole failed build with complete pre-report evidence, if eligible for a syntax check."""
     failed = [item for item in records if not item["passed"] and not item.get("reason")]
     if len(failed) != 1 or verification != "green":
@@ -25,9 +25,14 @@ def syntax_failure(records, verification):
             or not record.get("syntax_diagnostics") and (
                 len(said) >= BUILD_SAID_LINES or len("\n".join(said)) >= BUILD_SAID_CHARACTERS)):
         return None
-    if (record.get("exit_code") != 1 or record.get("tests") != 0 or record.get("failure_details")
+    # A standalone compiler may have no reports. TypeScript also uses exit code 2
+    # for diagnostics with output emitted. The compiler adapter checks the specific code.
+    standalone = compiler and "tests" not in record and record.get("reports") == {}
+    if (record.get("exit_code") not in ((1, 2) if compiler else (1,))
+            or (not standalone and record.get("tests") != 0) or record.get("failure_details")
             or record.get("failures") or record.get("errors") or record.get("environment_failure")
-            or not (record.get("baseline") or {}).get("passed")):
+            or record.get("skipped") or record.get("production_compile_failure")
+            or (record.get("baseline") or {}).get("passed") is not True):
         return None
     return record
 
