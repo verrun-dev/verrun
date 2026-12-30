@@ -21,6 +21,7 @@ from . import migrations, module_red, openapi, source_requirements, state_reset
 from .policy.candidate import OWNER, candidate_digest  # noqa: F401 (re-exported)
 from .classification import build_descriptor
 from .cli import cli
+from .policy import approval_points
 from .core import (INTERRUPTED, POLICY_DOCUMENTS, Blocked, build_output, derived_owner, identity,
                    independent_pairs, independent_reviewers, json_sha, now,
                    profile, project_document, require, require_sources_outside_build_folders, relative_path, safe_path,
@@ -745,6 +746,7 @@ class Rules:
         }
         # The project's files are read from the repository of the task; the prompt files and the guarded
         # modules from the engine that runs it, which may be another checkout.
+        policy.update(approval_points.identity(self.cfg))
         return json_sha([policy, self.pipeline, guarded_sources(),
                          {name: sha(path.read_bytes()) for name, path in documents.items()}, prompt_hashes()])
 
@@ -843,6 +845,7 @@ class Rules:
                  "task_hash": self.data["task_hash"], "policy_hash": self.data["policy_hash"]}
         detail = self.data.get("refinement")
         require(detail and detail["outcome"] == "ready", "Refine to a ready specification before approval")
+        value.update(approval_points.identity(self.cfg))
         value.update(risk=detail["risk"], pipeline=self.pipeline,
                      review_independence=self.cfg["pipelines"][self.pipeline].get("independence", "provider"),
                      scope=self.approved_scope())
@@ -853,6 +856,10 @@ class Rules:
             if found := {k: findings_digest(v) for k, v in reviews.items() if v.get("findings")}:
                 value["plan_findings"] = found
         if kind == "final":
+            if choice := approval_points.gates(self.cfg):
+                entry = approval_points.changelog_entry(self.diff_text({"CHANGELOG.md"}))
+                require(entry or not choice.require_changelog, "Project policy requires a new CHANGELOG.md entry")
+                value["changelog_entry"] = entry
             if self.security_review():
                 security = self.data["security_final_review"]
                 require(security["binding"] == {**self.binding(diff=True), "stage": "final-review"}
@@ -1042,11 +1049,21 @@ class Rules:
         if self.contract_migration_warning(self.data.get("refinement") or {}):
             if self.data["approvals"].get("baseline", {}).get("actor") != OWNER:
                 return False
-        return self.data["approvals"].get(kind, {}).get("binding") == self.approval_value(kind)
+        if not approval_points.eligible(self.cfg, self.cfg["pipelines"][self.pipeline]):
+            return False
+        record = self.data["approvals"].get(kind, {})
+        if approval_points.required(self.cfg, kind) and record.get("actor") != OWNER:
+            return False
+        return record.get("binding") == self.approval_value(kind)
 
     def approve(self, kind, confirm, actor=OWNER):
         """Store an approval of exactly what confirm was shown. actor: who said yes. An automatic run names
         its command there, so a stored approval always says whether a person gave it."""
+        require(actor == OWNER or not approval_points.required(self.cfg, kind),
+                f"Project policy requires owner approval at {kind}")
+        approval_points.check(self.cfg, self.cfg["pipelines"][self.pipeline],
+                              self.data.get("refinement") or self.task,
+                              final_edits=self.data["edits"] if kind == "final" else None)
         by = "Owner" if actor == OWNER else "Automatic run"
 
         def given_by_a_person():
@@ -1054,7 +1071,8 @@ class Rules:
                 warning = self.contract_migration_warning(self.data.get("refinement") or {})
                 if warning:
                     raise Blocked(warning)
-            require(kind != "baseline" or actor == OWNER or not self.test_updates(),
+            require(kind != "baseline" or actor == OWNER or not self.test_updates()
+                    or approval_points.permits_updates(self.cfg, self.test_updates()),
                     "A person approves a change of existing test lines, never an automatic run")
 
         if kind == "baseline" and (self.data.get("stale") or self.rules_changed):
@@ -1092,6 +1110,7 @@ class Rules:
             state_reset.reset_for_new_baseline(self.data)
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
                              agents=self.read_agents())
+            approval_points.remember(self.cfg, self.data)
             binding = self.approval_value("baseline")
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
             self.write_context()
@@ -1134,6 +1153,8 @@ class Rules:
                 self.data.pop(key, None)
         if kind == "final":
             require_approved_green(self)  # evidence can disappear while the owner inspects the diff
+        if kind == "baseline":
+            approval_points.remember(self.cfg, self.data)
         self.data["approvals"][kind] = {"binding": binding, "at": now(), "actor": actor}
         if kind == "plan":
             self.state.move("TEST_IMPLEMENTATION", f"{by} approved the source and exact reviewed plan")

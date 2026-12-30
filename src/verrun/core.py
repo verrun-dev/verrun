@@ -16,6 +16,7 @@ from .cli import cli
 from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .evidence.groups import group_conflict
+from .policy import approval_points
 from .kernel.config_primitives import validate_module_layout
 from .kernel import (BUILD_TOOLS, ENGINE, ENGINE_FILES, GIT_SYSTEM_OFF, INTERRUPTED, Blocked, VerrunError, atomic_write,
                      build_entry, build_output, check_programs, derived_owner, git_environment, git_read, json_sha,
@@ -414,8 +415,10 @@ def local_overrides(cfg, root):
         return
     with local.open("rb") as source:
         overrides = tomllib.load(source)
-    require(set(overrides) <= {"verrun", "quality", "providers", "roles", "pipelines", "display", "init"},
+    require(set(overrides) <= {"verrun", "quality", "providers", "roles", "pipelines", "display", "init", "strictness"},
             "Unsupported local configuration section")
+    if "strictness" in overrides:
+        cfg["strictness"] = approval_points.with_local(cfg.get("strictness"), overrides["strictness"])
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     # Presentation only, and checked leniently where it is used: a wrong value never stops the verrun.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
@@ -558,6 +561,7 @@ def load_config(path, *, include_local=True):
             require(cross_provider(primary, independent_reviewers(pipeline)),
                     f"{name} must preserve cross-provider review independence")
     require(cfg["default_pipeline"] in cfg["pipelines"], "Unknown default pipeline")
+    approval_points.validate(cfg)
     quality = cfg["quality"]
     checks = quality_checks(quality)
     require(quality.get("diff") == ["git", "diff", "--check"], "The whitespace check is git diff --check")

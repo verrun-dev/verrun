@@ -25,6 +25,7 @@ from . import (budget_hint, check, commit, initialize, precheck, progress, readi
 from . import cli_inspect, cli_worktree, controller, lesson_review, live_status
 from . import criteria, delivery, plan_scope, scope_requests
 from .delivery import verified_delivery
+from .policy import approval_points
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
@@ -588,7 +589,12 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
         # The scope approval of a task with changed test lines is the owner's own too, asked here at a terminal.
         lines = bool(auto and not risk and name == "baseline" and auto.asks_lines(flow))
         scope_warning = flow.scope_warning() if auto and auto.person and name == "baseline" else None
-        requested = bool(auto and auto.requested(name))
+        required = bool(auto and approval_points.required(flow.cfg, name))
+        if required and not auto.person:
+            progress.say(f"[VERRUN] Project policy requires owner approval at {name}. "
+                         f"Run {views.command(flow, 'resume')} in a terminal.")
+            return False
+        requested = required or bool(auto and auto.requested(name))
         own = bool(risk) or lines or bool(scope_warning) or requested
 
         def confirm(label, binding):
@@ -602,7 +608,7 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 # Automatic summaries pass through progress.say, which sanitises before painting.
                 summary = views.approval_summary(flow, label, binding, verbose=verbose, calls=calls,
                                                  colour=not auto and ui.enabled(),
-                                                 ask_at=auto.ask_at if auto else (),
+                                                 ask_at=(*auto.ask_at, *approval_points.required_points(flow.cfg)) if auto else (),
                                                  auto_lines=lines and not scope_warning)
                 planned[:] = [calls] if calls is not None and summary else []
             except (VerrunError, KeyError, OSError):
@@ -684,11 +690,11 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
     if stage == "PLAN_APPROVAL_REQUIRED":
         if not flow.has_approval("baseline") and not approve("baseline"):
             return False
-        if not auto or auto.asks(flow) or auto.requested("plan"):
+        if not auto or auto.asks(flow) or auto.requested("plan") or (auto.person and approval_points.required(flow.cfg, "plan")):
             offer_plan(flow, screen)
         return approve("plan")
     if stage == "FINAL_APPROVAL_REQUIRED":
-        if not auto or auto.asks(flow) or auto.requested("final"):
+        if not auto or auto.asks(flow) or auto.requested("final") or (auto.person and approval_points.required(flow.cfg, "final")):
             offer_review(flow, screen)
         return approve("final")
     data = dict(flow.data)
@@ -887,11 +893,13 @@ def auto_result(flow, *, interactive=False):
     return STOPPED
 
 
-def automatic_intro(typed, first=None):
+def automatic_intro(typed, first=None, *, cfg=None):
     from .workflow import SCOPE_REVIEW_FILES
     intro, stops, detail = automatic_run.automatic_intro_text(
         typed, first=first, scope_review_files=SCOPE_REVIEW_FILES,
     )
+    if cfg and (choice := approval_points.gates(cfg)):
+        stops = automatic_run.configured_stops(choice, approval_points.required_points(cfg))
     wrapped = ui.wrap(stops, indent="  ") if ui.terminal() else "  " + stops
     return ui.panel(intro + "\n" + wrapped + ("\n\n" + detail if detail else ""))
 
@@ -913,7 +921,7 @@ def enter_refinement(flow, args, session, typed, auto, flags, claude):
             return STOPPED
         if not check_commit_at_startup(flow, flow.root, flow.cfg, auto):
             return STOPPED
-        print(automatic_intro(typed, first), flush=True)
+        print(automatic_intro(typed, first, cfg=flow.cfg), flush=True)
     else:
         try:
             go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
@@ -1800,7 +1808,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
     if (auto and command in {"run", "resume"} and flow.data["stage"] not in INTERRUPTED
             and not getattr(args, "recheck", False) and (reason := task_stops.unready_for_auto(flow))):
         if invocation.direct:
-            print(automatic_intro(invocation.typed), flush=True)
+            print(automatic_intro(invocation.typed, cfg=flow.cfg), flush=True)
         return _unready(flow, reason)
     if auto and isinstance(flow.quality, Quality):
         if not auto.allow_builds(flow):
@@ -1875,7 +1883,7 @@ def _advance_task(flow, screen, args, show_stage, invocation):
         # The approvals are answered by the rules of Auto, so the run goes on as an interactive one does.
         interactive = True
         if invocation.direct:
-            print(automatic_intro(invocation.typed), flush=True)
+            print(automatic_intro(invocation.typed, cfg=flow.cfg), flush=True)
         if reason := auto.checkpoint_problem(flow) or task_stops.unready_for_auto(flow):
             return _unready(flow, reason)
         flow.more_calls = auto.more(flow)

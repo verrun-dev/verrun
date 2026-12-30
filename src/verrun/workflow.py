@@ -28,6 +28,7 @@ from .discovery import snapshot_index
 from .finding_routing import (edits_route, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
 from .metrics import AUTONOMY_KINDS, chronological_runs, engine_identity
+from .policy import approval_points
 from .policy.candidate import deleted_files
 from .intake import (CHANGELOG, HEADINGS, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
@@ -267,11 +268,12 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
     def scope_warning(self):
         count = len(scope_of(self.task))
         warning = self.contract_migration_warning(self.task)
-        if count > SCOPE_REVIEW_FILES:
+        limit = approval_points.limit(self.cfg, SCOPE_REVIEW_FILES)
+        if count > limit:
             size = (f"Large scope · {count} files. Consider splitting the task before approving more than "
-                    f"{SCOPE_REVIEW_FILES} files")
+                    f"{limit} {'file' if limit == 1 else 'files'}")
             warning = f"{size}. {warning}" if warning else size
-        advice = self.split_advice()
+        advice = self.split_advice() if count > limit or not count else None
         return f"{warning}.\n{advice}" if warning and advice else warning or advice
 
     def configure_scope(self, detail):
@@ -567,6 +569,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         needed = planned_instead(self.cfg, self.task, detail)
         if needed and getattr(self, "replaced", None) != (detail["pipeline"], needed):
             self.replaced = (detail["pipeline"], needed)
+            if not approval_points.eligible(self.cfg, self.cfg["pipelines"][detail["pipeline"]]):
+                progress.say(f"[VERRUN] Pipeline {needed} selected to meet the project's plan and review requirements.")
+                return {**detail, "pipeline": needed}
             progress.say(f"[VERRUN] Pipeline {needed} instead of the recommended {detail['pipeline']}: "
                          f"{plan_reason(self.task, detail)}, and {detail['pipeline']} takes "
                          + ("low risk only." if not detail.get("test_updates") else

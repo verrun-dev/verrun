@@ -259,6 +259,39 @@ request an approval the task has already passed. Required approvals, consent, ch
 still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JSON feature plans and
 `run-all`.
 
+### Set team approval requirements
+
+For automatic runs, put required owner decisions in the existing `[verrun]` table in
+`.verrun/verrun.toml`. For example, `ask_at = ["plan", "final"]` selects a planned pipeline and keeps
+both decisions with a person. A terminal `--ask-at` adds decisions. An unattended run waits when
+it reaches one. Resume the same task at a terminal.
+
+With no `[strictness]` table existing projects keep their previous behaviour. To choose a profile,
+add a separate top-level table to the shared file, or choose one for yourself in
+`.verrun/verrun.local.toml`. A local choice can only tighten a shared profile.
+
+```toml
+[strictness]
+profile = "flow"
+max_files = 24
+max_test_updates = 2
+```
+
+- `flow` allows automatic approvals with `--auto` for up to 32 files (16 per list) and five
+  exact test updates. A test update still needs a reviewed plan. A build descriptor or a contract
+  and database migration together still requires owner approval.
+- `standard` asks at final approval and requires cross-provider review. The default thresholds
+  for owner review are 15 files and zero changes to existing test lines.
+- `strict` asks at scope, plan and final approval. It requires a reviewed plan, RED before GREEN,
+  cross-provider review and a new changelog entry.
+
+Thresholds say when the owner needs to review the scope. The 16-file limit per list and five-update
+limit still apply. Override individual minimums with `approvals` (autonomous, guided or manual),
+`planning` (off, plan or reviewed-plan), `verification` (green, preserve or red), `review`
+(same-provider or cross-provider) and `require_changelog` (true or false). A stronger pipeline may
+still run. A single-provider setup needs a session-based pipeline and a compatible profile.
+Changing these requirements invalidates earlier approvals on open tasks.
+
 ### Scope extensions and large features
 
 Describe the full use case, including error handling, existing contracts and affected tests. The refiner can name up to 16 implementation or documentation files and 16 test files. A plan can only use the approved scope.

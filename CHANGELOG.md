@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set team approval points and opt into a flow, standard or strict profile with per-gate overrides. Local settings can tighten team requirements.
+
 - Check a prepared feature’s exact file lists before replacing its request, allow one budgeted correction, and show automatic integration in the queue.
 - Tell the refiner exactly where to put the full specification and distinguish a missing task ID from a size or redaction error.
 

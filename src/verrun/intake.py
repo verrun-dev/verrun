@@ -15,6 +15,7 @@ from .core import (Blocked, atomic_write, build_output, enumerate_source, relati
                    sha, write_json)
 from .discovery import discovery  # noqa: F401  the workflow and the tests import it from here
 from .kernel.config_primitives import module_for
+from .policy import approval_points
 from .providers import redact
 from .quality import red_file, selector_file
 from .test_selectors import SELECTOR_KINDS, selector_kind, valid_selector
@@ -165,7 +166,8 @@ def risk_source(task, detail):
 
 
 def planned_pipeline(cfg):
-    return next((name for name, pipeline in cfg["pipelines"].items() if pipeline.get("plan", True)), None)
+    return next((name for name, pipeline in cfg["pipelines"].items()
+                 if pipeline.get("plan", True) and approval_points.eligible(cfg, pipeline)), None)
 
 
 def planned_instead(cfg, task, detail):
@@ -176,7 +178,11 @@ def planned_instead(cfg, task, detail):
     validated yet.
     """
     recommended = cfg["pipelines"].get(detail.get("pipeline")) if isinstance(detail.get("pipeline"), str) else None
-    if recommended is None or recommended.get("plan", True) or detail.get("risk") not in RISKS:
+    if recommended is None or detail.get("risk") not in RISKS:
+        return None
+    if not approval_points.eligible(cfg, recommended):
+        return planned_pipeline(cfg)
+    if recommended.get("plan", True):
         return None
     simple = task_risk(task, detail) == "low" and not detail.get("test_updates") and not detail.get("delete_files")
     return None if simple else planned_pipeline(cfg)
@@ -334,6 +340,7 @@ def validate_refinement(root, cfg, task, detail, spec):
     require(not missing, f"Refined specification is missing required sections ({', '.join(missing)})")
     if detail["outcome"] == "ready":
         prod = with_changelog(root, cfg, prod)
+        approval_points.check(cfg, cfg["pipelines"][pipeline], {**detail, "implementation_files": prod})
     return {**detail, "title": title, "risk": risk, "implementation_files": prod}
 
 

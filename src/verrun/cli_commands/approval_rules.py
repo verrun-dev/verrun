@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from .. import call_budget, changed_tests, scope_mentions
+from ..policy import approval_points
 
 # An automatic run never approves a task of this risk: a person does. Risk security is approved automatically,
 # and still gets its independent security review of the plan and of the candidate, which must end in APPROVED.
@@ -73,7 +74,8 @@ class TaskFacts:
 
     @cached_property
     def test_updates(self):
-        return bool(self._flow.test_updates())
+        updates = self._flow.test_updates()
+        return bool(updates and not approval_points.permits_updates(self._flow.cfg, updates))
 
     @cached_property
     def contradictions(self):

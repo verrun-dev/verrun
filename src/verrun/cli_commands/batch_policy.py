@@ -6,6 +6,7 @@ source checkout or provider session.
 from types import SimpleNamespace
 
 from .. import call_budget
+from ..policy import approval_points
 from ..core import INTERRUPTED, VerrunError, assigned_role, profile
 from ..provider_contract import valid_model
 from ..rules import Rules
@@ -91,12 +92,14 @@ def approval_blocker(cfg, task, data, isolated):
         if "baseline" in data.get("approvals", {}):
             return None
         scope = set(detail.get("test_files") or ()) | set(detail.get("implementation_files") or ())
-        if (not isolated or detail.get("risk") in PERSON_RISKS or detail.get("test_updates")
-                or len(scope) > SCOPE_LIMIT_FILES
+        if (not isolated or approval_points.required(cfg, "scope") or detail.get("risk") in PERSON_RISKS
+                or detail.get("test_updates") and not approval_points.permits_updates(cfg, detail["test_updates"])
+                or len(scope) > approval_points.limit(cfg, SCOPE_LIMIT_FILES)
                 or Rules.contract_migration_warning(SimpleNamespace(cfg=cfg), detail)
                 or untested_production(task.get("kind"), detail, cfg["file_rules"])):
             return "owner_approval_required"
     elif stage in {"PLAN_APPROVAL_REQUIRED", "FINAL_APPROVAL_REQUIRED"}:
-        if not isolated or detail.get("risk") in PERSON_RISKS:
+        kind = "plan" if stage == "PLAN_APPROVAL_REQUIRED" else "final"
+        if not isolated or approval_points.required(cfg, kind) or detail.get("risk") in PERSON_RISKS:
             return "owner_approval_required"
     return None

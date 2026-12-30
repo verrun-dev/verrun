@@ -13,6 +13,7 @@ from ..commands import CHECKPOINTS, DEFAULT_BUDGET
 from ..core import Blocked, require
 from ..intake import planned_pipeline
 from .. import budget_hint, progress, readiness
+from ..policy import approval_points
 from . import approval_rules
 from .approval_rules import PERSON_RISKS, calls_ahead
 
@@ -183,6 +184,7 @@ def auto_batch_note(count, reason, approved, *, budget, allowed):
 
 
 def build_permit_question(flow, limit, shared_path, *, ask_at=()):
+    ask_at = tuple(dict.fromkeys((*ask_at, *approval_points.required_points(flow.cfg))))
     quality = flow.cfg["quality"]
     checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
                                                  *quality["checks"]])
@@ -296,7 +298,8 @@ class AutomaticRun:
         """Whether the scope approval of this task is asked of the owner at this terminal because the specification
         changes existing test lines. A task of risk deep has its own question (asks) and is not covered here.
         Only the scope approval is asked this way; the plan and the final approval stay automatic."""
-        return bool(self.person and flow.test_updates() and not self.asks(flow))
+        return bool(self.person and flow.test_updates() and not self.asks(flow)
+                    and not approval_points.permits_updates(flow.cfg, flow.test_updates()))
 
     def refusal(self, flow, label, calls, offer, asked=False, lines=False):
         """Why this approval is left to a person, or None when the automatic run may give it."""
@@ -388,3 +391,12 @@ class AutomaticRun:
                 return True
             return extend(flow, len(calls), reason=budget_hint.round_purpose(calls))
         return answer
+
+
+def configured_stops(choice, points):
+    approvals = ", ".join(points) or "no scheduled owner approvals"
+    updates = choice.max_test_updates if choice.approvals == "autonomous" else 0
+    return (f"Profile {choice.profile} · {approvals}. Limits before owner review include "
+            f"{choice.max_files} files and {updates} changes to existing test lines. "
+            "Build files, contract and migration changes together, deep risk, disputed tests, "
+            "changed inputs, blocked checks and the model call limit can still stop this run.")

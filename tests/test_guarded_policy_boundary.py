@@ -17,6 +17,9 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures/python-project"
 
 ENFORCEMENT = (
     "quality.py",
+    "policy/strictness.py",
+    "policy/approval_points.py",
+    "policy/owner_stops.py",
     "feature_evidence.py",
     "verification/python_methods.py",
     "green_requirements.py",

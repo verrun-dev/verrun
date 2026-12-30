@@ -6,6 +6,7 @@ import re
 from .. import commit, delivery, readiness, together
 from ..core import Blocked, State, load_config, require, safe_path, sha, writer_edits
 from ..kernel import json_sha
+from ..policy import approval_points
 from ..feature_plan import scope_matches
 from ..log_safety import read_regular
 from ..workflow import Workflow
@@ -38,8 +39,11 @@ def load_order(root, local, pin):
 
 def setup(cfg):
     """A change in the active build or cost rules invalidates a started queue. Never save consent."""
-    return json_sha([readiness.setup_digest(cfg), cfg["budget"], cfg["pipelines"],
-                     cfg["verrun"]["max_correction_iterations"], cfg["classification"]])
+    fields = [readiness.setup_digest(cfg), cfg["budget"], cfg["pipelines"],
+              cfg["verrun"]["max_correction_iterations"], cfg["classification"]]
+    if policy := approval_points.identity(cfg):
+        fields.append(policy)
+    return json_sha(fields)
 
 
 def checkout(root, order):
