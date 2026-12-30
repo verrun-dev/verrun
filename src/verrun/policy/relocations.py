@@ -3,10 +3,13 @@ from ..core import safe_path
 from ..kernel import require
 from ..kernel.config_primitives import module_for
 from ..technologies._jvm_test_rules import transferred_methods
+from .moved_helpers import check_helpers
 
 
 def check_tests(root, cfg, detail, edits):
-    """Match each declared source to its own destinations, even for identical method names."""
+    """Match each declared source to its own destinations, even for identical method names.
+
+    Returns the files that belong to the move: the original and new test files and the helpers copied for them."""
     from ..intake import validate_relocations
 
     def key(loc):
@@ -25,19 +28,21 @@ def check_tests(root, cfg, detail, edits):
         for (owner, method), declaration in methods.items():
             identity = module, owner, method
             require(identity not in index, f"Ambiguous test move at {path} for {method}")
-            index[identity] = declaration
+            index[identity] = path, declaration
 
     # Several checks can report one method, and each report group then declares its own move. GREEN reconciles
     # every group. In the source it is one method, and all its declared destinations must be intact copies.
-    destinations = {}
+    destinations, moved = {}, set()
     for move in detail["test_moves"]:
         destinations.setdefault(key(move["from"]), set()).update(map(key, move["to"]))
     for source, targets in destinations.items():
-        declaration = originals.pop(source, None)
+        origin, declaration = originals.pop(source, (None, None))
         require(declaration, f"Missing original test method for {source}")
         for expected in sorted(targets):
-            require(transferred.pop(expected, None) == declaration,
+            path, copy = transferred.pop(expected, (None, None))
+            require(copy == declaration,
                     f"Moved JVM test must keep its original annotated method and assertions, including the fixture at {expected}")
+            moved.add((origin, path))
     require(not originals and not transferred,
             f"Undeclared moved test methods: {sorted(originals.keys() | transferred.keys())}")
-    return paths
+    return paths | check_helpers(root, cfg, moved, edits)
