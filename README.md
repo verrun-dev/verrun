@@ -107,7 +107,7 @@ $ git diff HEAD...verrun/feature-8955fc8350ac
 *Terminal excerpts from a real Maven pilot. We captured init separately on a fresh copy and shortened the output. The pilot used a configured provider, cached dependencies and a local signing key. All three commits passed `git verify-commit`.*
 
 > [!NOTE]
-> The multipart workflow above is in the **0.8.0b1 preview**. The [published Homebrew beta](#get-started) is **0.7.0b1**. To check a local source copy, run `./verrun --version` from the Verrun repository.
+> The multipart workflow requires **0.8.0b1** or later. Run `verrun --version` to check your copy, or [install the beta](#get-started). For an interrupted feature, use its saved feature key with `verrun feature --resume`.
 
 ## Quick start
 
@@ -270,15 +270,15 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install the published beta (0.7.0b1)**
+**Install Verrun 0.8.0 beta 1**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.7.0b1`.
-Run `verrun --version` to confirm you are using **0.7.0b1**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b1`.
+Run `verrun --version` to confirm you are using **0.8.0b1**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -292,15 +292,15 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 - **Does the next task need the previous change?** Add `--requires-source F001` to `verrun new` or `verrun intake` to check the [verified files](docs/controller.md#offline-batch-checks) before starting. Later release notes can coexist with a changelog Verrun added to scope automatically. Use `--depends-on F001` for ordering alone.
 - **README.md or AGENTS.md missing?** Interactive `init` lets you continue to setup and offers to draft missing or empty documents with one model call. You see the text before it is saved. In a repository without source code it first asks up to five short questions about what the project is for and what it will be built with.
 - **Another build tool?** [Configure checks for one project](docs/guide.md#the-build-checks-are-configuration) or [add a one-file technology plugin](docs/TECHNOLOGIES.md) to the engine. The [plugin walkthrough](docs/plugin-quickstart.md#6-where-to-start-when-extending-the-engine) says which file to edit for a technology, report format, selector kind or build profile.
-- **What goes in Git?** `.verrun/verrun.toml` and `.verrun/.gitignore`. Your personal settings and the task files stay local, and `init` writes the ignore rules.
+- **What goes in Git?** Commit `.verrun/verrun.toml` and any ignore rules added by `init`. Your personal settings and task files stay local.
 - **Costs.** Calls count against your subscription. Purchased credits and extra usage are settings in your provider account, so check them first. Verrun limits the number of calls, not their size.
 
 </details>
 
 <details>
-<summary>Upgrading to 0.7.0 beta 1 with open tasks</summary>
+<summary>Upgrading to 0.8.0 beta 1 with open tasks</summary>
 
-> **[Verrun 0.7.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.7.0b1)** changes guarded code and prompts. See [all changes](CHANGELOG.md#070b1-beta-1-2026-12-30).
+> **[Verrun 0.8.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.8.0b1)** changes how the engine binds approvals to the rules and evidence. Prompt wording alone no longer invalidates approvals made with the new engine. See [all changes](CHANGELOG.md#080b1-beta-1-2026-12-30).
 
 Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
 
@@ -362,7 +362,7 @@ At a terminal you can fix the files and type `r` to recheck, type `p` for a veri
 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition; approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds.
 - **Managed features (0.8 preview).** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume an interrupted private run with `verrun feature --resume KEY`. See the [terminal example](#see-it-in-action).
-- **Manually linked tasks (also in 0.7.0 beta 1).** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
+- **Manually linked tasks.** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
 - **Changing a rule.** Verrun proposes exact changes to existing assertions. Review the diff once and answer `y`. A `before_red` change proves the old code fails; a `before_green` change updates a related expectation after that proof.
 - **Refactors.** For unchanged behaviour, `preserve` checks the full baseline test inventory without requiring a failing test. Optional characterisation tests must already pass on the original code. `move_block` transfers blocks larger than 16,000 characters verbatim.
 - **Repository lessons.** A reviewer can suggest a short rule after a task. Review it after an interactive automatic run or later with `verrun approve F001 --lessons`. Run `verrun lessons` to inspect saved rules, or `verrun config lessons off` to opt out in one checkout. [How selection and approval work](docs/guide.md#repository-lessons).
