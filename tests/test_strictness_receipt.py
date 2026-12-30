@@ -1,0 +1,99 @@
+"""The label on a delivery says what ran, and never calls a run stricter than it was."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun.policy import receipt
+from verrun.policy.candidate import OWNER
+from verrun.policy.strictness import PROFILES, resolve
+
+AUTO = "verrun run F001 --auto"
+STRICT_RUN = {"plan": True, "plan_reviews": 2, "verification": "red", "review": "cross-provider",
+              "approvals": {"baseline": OWNER, "plan": OWNER, "final": OWNER},
+              "files": 6, "test_updates": 0, "skipped_tests": 0, "changelog": True}
+FLOW_RUN = {"plan": False, "verification": "green", "review": "same-provider",
+            "approvals": {"baseline": AUTO, "final": AUTO},
+            "files": 24, "test_updates": 3, "skipped_tests": 0, "changelog": False}
+
+
+class StampTest(unittest.TestCase):
+    def test_a_run_that_met_every_gate_of_a_profile_may_be_called_by_its_name(self):
+        for name, ran in (("strict", STRICT_RUN), ("flow", FLOW_RUN)):
+            with self.subTest(profile=name):
+                label = receipt.stamp(PROFILES[name], ran)
+                self.assertEqual((label["claim"], label["shortfalls"]), (name, []))
+
+    def test_a_flow_run_is_never_labelled_strict(self):
+        label = receipt.stamp(PROFILES["strict"], FLOW_RUN)
+        self.assertEqual(label["claim"], "unverified")
+        text = "\n".join(label["shortfalls"])
+        for expected in ("planning: asked for reviewed-plan, ran off", "verification: asked for red, ran green",
+                         "review: asked for cross-provider, ran same-provider",
+                         "the owner approves scope, and the run approved it",
+                         "the owner approves final, and the run approved it",
+                         "max_files: 24 is over the limit of 15", "require_changelog"):
+            self.assertIn(expected, text)
+
+    def test_a_stricter_run_than_asked_for_keeps_the_chosen_name(self):
+        label = receipt.stamp(PROFILES["flow"], STRICT_RUN)
+        self.assertEqual((label["claim"], label["profile"], label["shortfalls"]), ("flow", "flow", []))
+        self.assertEqual(label["ran"]["planning"], "reviewed-plan")
+
+    def test_own_gates_are_never_called_by_a_profile_name(self):
+        gates = resolve({"profile": "strict", "max_files": 8})
+        label = receipt.stamp(gates, STRICT_RUN)
+        self.assertEqual((label["claim"], label["base"], label["overrides"]), ("custom", "strict", ["max_files"]))
+
+    def test_what_the_task_did_not_record_is_unknown_and_never_passed(self):
+        label = receipt.stamp(PROFILES["strict"], {})
+        self.assertEqual(label["claim"], "unverified")
+        self.assertEqual(label["ran"]["review"], "unknown")
+        self.assertIn("review: asked for cross-provider, and the task recorded none", label["shortfalls"])
+        self.assertIn("allow_skipped_tests: skipped tests are not allowed, and the task recorded no count",
+                      label["shortfalls"])
+
+    def test_one_reviewed_plan_review_is_a_plan_and_not_a_reviewed_plan(self):
+        ran = {**STRICT_RUN, "plan_reviews": 1}
+        self.assertIn("planning: asked for reviewed-plan, ran plan", receipt.shortfalls(PROFILES["strict"], ran))
+
+    def test_skipped_tests_are_a_shortfall_unless_the_owner_allowed_them(self):
+        ran = {**FLOW_RUN, "skipped_tests": 2}
+        self.assertIn("allow_skipped_tests: 2 tests were skipped", receipt.shortfalls(PROFILES["flow"], ran))
+        allowed = resolve({"profile": "flow", "allow_skipped_tests": True})
+        self.assertEqual(receipt.shortfalls(allowed, ran), [])
+        self.assertEqual(receipt.stamp(allowed, ran)["ran"]["skipped_tests"], 2)
+
+    def test_a_scope_over_the_limit_is_met_when_the_owner_approved_it(self):
+        ran = {**STRICT_RUN, "files": 24}
+        self.assertEqual(receipt.shortfalls(PROFILES["strict"], ran), [])
+        by_run = {**ran, "approvals": {"baseline": AUTO, "plan": OWNER, "final": OWNER}}
+        self.assertIn("max_files: 24 is over the limit of 15, and no owner approved the scope",
+                      receipt.shortfalls(PROFILES["strict"], by_run))
+
+
+class LinesTest(unittest.TestCase):
+    def test_the_summary_names_the_choice_and_what_ran(self):
+        text = "\n".join(receipt.lines(receipt.stamp(PROFILES["flow"], FLOW_RUN)))
+        self.assertIn("## Strictness", text)
+        self.assertIn("- Chosen: flow", text)
+        self.assertIn("- Review: asked for same-provider, ran same-provider", text)
+        self.assertIn("- Approvals: autonomous; given by the owner: none", text)
+        self.assertIn("Every gate of the flow profile was met.", text)
+
+    def test_a_shortfall_is_said_in_the_summary(self):
+        text = "\n".join(receipt.lines(receipt.stamp(PROFILES["strict"], FLOW_RUN)))
+        self.assertIn("- Not met:", text)
+        self.assertIn("did not meet the strictness it was configured for", text)
+        self.assertNotIn("Every gate", text)
+
+    def test_own_gates_are_named_as_the_owners_selection(self):
+        gates = resolve({"profile": "strict", "max_files": 8})
+        text = "\n".join(receipt.lines(receipt.stamp(gates, STRICT_RUN)))
+        self.assertIn("- Chosen: strict with its own max_files", text)
+        self.assertIn("not a named profile", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
