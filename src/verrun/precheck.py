@@ -1,12 +1,13 @@
 """Before a task spends its first model call: do the project's own checks pass on the source as it is?
 
-The answer comes from the record verrun check keeps (readiness.py) when that record is of this exact source and
-setup and passed, and from one run of the checks otherwise. A failure here is the project's, not the writer's, so no model is asked. The
-record never replaces a GREEN, a RED or an approval, and a failed record is never trusted without a new run.
+The refiner consumes a model call, even when only reading. Keep it behind a verified baseline or
+one fresh run. A cold build can fail or the tree can change before its snapshot is fit for refinement.
+Neither the record nor the cache replaces a GREEN, a RED or an approval.
 """
 import subprocess
+import time
 
-from . import check, readiness, setup_check
+from . import check, precheck_cache, readiness, setup_check
 from .cli import cli
 from .core import VerrunError, enumerate_source, git_read
 
@@ -19,9 +20,18 @@ def wanted(cfg, task):
     return bool(cfg["quality"].get("checks")) and task.get("kind") not in DOCUMENTATION
 
 
-def trusted(answer):
-    """Only a current record that passed: a stale record is of another source or setup, so it means a run."""
-    return answer[0] == "current" and bool(answer[1]["passed"])
+def trusted(answer, root, cfg, local, cache, quality, task_id):
+    """Verify the same build permission before probing tools, even if the build can be reused."""
+    if answer[0] != "current" or answer[1].get("passed") is not True or not answer[1].get("precheck"):
+        return False
+    if quality is not None:
+        check.validate_permit(quality, root, cfg, task_id, "probe")
+        check.validate_permit(quality, root, cfg, task_id, "check")
+        if quality.execution.isolated:
+            return False
+    else:
+        quality = check.Quality(cfg, cache)
+    return precheck_cache.restored(root, cfg, local, quality, answer[1])
 
 
 def uncommitted_note(root, cfg):
@@ -73,8 +83,13 @@ def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=
     announce is one line said only when a check really runs, never when a trusted record is used."""
     if not wanted(cfg, task):
         return True
-    if trusted(readiness.read(root, cfg, local)):
+    started = time.monotonic()
+    answer = readiness.read(root, cfg, local)
+    if trusted(answer, root, cfg, local, cache, quality, task_id):
+        say(f"[CHECK] Baseline cache hit · same source, tools and policy · {time.monotonic() - started:.1f} s")
         return True
+    if answer[0] in ("current", "stale") and answer[1].get("passed") is True:
+        say("[CHECK] Baseline changed or evidence incomplete · rechecking the working tree")
     if announce:
         say(announce)
     options = {"quality": quality, "task_id": task_id} if quality is not None else {}

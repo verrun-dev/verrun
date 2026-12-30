@@ -129,11 +129,12 @@ class Gate(unittest.TestCase):
         self.assertIn("Needed by: [[quality.checks]] LINT in .verrun/verrun.toml.", text)
         run.assert_called_once()
 
-    def test_a_trusted_record_is_not_questioned_and_nothing_is_probed(self):
+    def test_a_bare_readiness_pass_does_not_hide_a_new_build_failure(self):
         passed, text, run, looked = self.gate([], record=("current", {"passed": True}))
-        self.assertEqual((passed, text), (True, ""))
-        run.assert_not_called()
-        looked.assert_not_called()
+        self.assertFalse(passed)
+        self.assertIn("BLOCKED", text)
+        run.assert_called_once()
+        looked.assert_called_once()
 
     def test_an_explanation_that_cannot_be_given_does_not_hide_the_failure(self):
         said = []

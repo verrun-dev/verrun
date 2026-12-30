@@ -13,7 +13,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from . import baseline_cache, checkpoints, readiness, ui, verification_coverage
+from . import baseline_cache, checkpoints, precheck_cache, readiness, ui, verification_coverage
 from .build_execution import setup_digest
 from .cli import cli
 from .evidence.groups import report_key
@@ -21,6 +21,7 @@ from .core import (Blocked, VerrunError, build_folder_problem, build_output, enu
                    identity, read_manifest, require, safe_path, snapshot)
 from .quality import Quality, only_skipped
 from .build_profiles import fetcher
+from .verification import skips
 
 FOLDER = "check"  # in the local directory, beside the folders of the tasks and never one of them
 RED = "not tried: verrun check runs the checks of [[quality.checks]], and [quality.red] needs the test file of a task"
@@ -166,18 +167,6 @@ def source_identity(root, cfg):
     return identity(root, cfg)
 
 
-def inventory_key(root, cfg, base, quality):
-    """Workspace checks run the full list. A task requesting a different list needs its own inventory."""
-    options = cfg["quality"]
-    if not base["commit"] or not any(item.get("reports") for item in options["checks"]):
-        return None
-    try:
-        return baseline_cache.key(base, options, quality.runtime_identity(root),
-                                  baseline_cache.policy_digest(root, cfg), options["checks"])
-    except (VerrunError, OSError, subprocess.SubprocessError):
-        return None
-
-
 def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     """Copy the working tree, run every configured check in the copy, and say what each did. quiet: the lines a
     running check prints go to standard error, so that standard output can hold one JSON document."""
@@ -201,6 +190,9 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
     require(not kept.is_symlink(), f"{kept.relative_to(root).as_posix()} is a link: remove it")
     started, began = time.monotonic(), readiness.moment()
     with one_run(home), tempfile.TemporaryDirectory(prefix="verrun-workspace-check-") as temporary:
+        # An interrupted or failed retry invalidates the previous pass, even for identical inputs.
+        readiness.location(local).unlink(missing_ok=True)
+        proof = None
         work, evidence = Path(temporary) / "tree", Path(temporary) / "logs"
         evidence.mkdir()
         try:
@@ -214,7 +206,7 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                                   subrun=quality.subrun() if quality is not None else None)
             if integration:
                 quality.integration_patterns = set(coverage.required.values())
-            key = None if setup_problem else inventory_key(root, cfg, base, quality)
+            key, stamp = (None, None) if setup_problem else precheck_cache.inputs(root, cfg, base, quality)
             checks = {check["name"]: check for check in options["checks"]}
             records = []
             if setup_problem:
@@ -258,30 +250,36 @@ def run(root, cfg, local, cache, *, quiet=False, quality=None, task_id=None):
                 found["stopped"] = found["stopped"] or str(error)
             found["changed_source_files"] = sorted(quality.changed)
             found["written_outside_build_directories"] = sorted(quality.written)
+            if (key and not found["stopped"] and (key, stamp) != precheck_cache.inputs(root, cfg, base, quality)):
+                found["stopped"] = "Build tools or policy changed during the checks. Run the checks again."
+            if not found["stopped"] and source_identity(root, cfg) != base:
+                found["stopped"] = "Source changed during the checks. Run the checks again."
             if (key and not found["stopped"] and not quality.changed and not quality.written
                     and quality.inventories and len(found["checks"]) == len(checks)
                     and checkpoints.reusable({"records": records}, "green")
-                    and all(not r.get(k) for r in records for k in ("failures", "errors", "skipped"))
-                    and key == inventory_key(root, cfg, base, quality) and source_identity(root, cfg) == base):
+                    and all(skips.consistent(r) for r in records)
+                    and all(skips.passing_group(g) for r in records for g in r.get("reports", {}).values())):
                 baseline_cache.store(local / "cache/baseline", key, evidence, quality.inventories)
+                proof = precheck_cache.proof(stamp, options["checks"], quality.inventories)
         finally:
             # One folder of logs, replaced by every run: the output of each command and the reports that were read.
             shutil.rmtree(kept, ignore_errors=True)
             shutil.move(evidence, kept)
-    found["logs"] = kept.relative_to(root).as_posix()
-    found["seconds"] = round(time.monotonic() - started, 1)
-    found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
-        found["stopped"] or found["changed_source_files"] or found["written_outside_build_directories"])
-    reported = any(verification_coverage.clean_group(group)
-                   for item in found["checks"] for group in item.get("groups", ()))
-    status = "MANUAL CONFIGURATION" if setup_problem else "VERIFIED" if found["passed"] and reported else "UNVERIFIED"
-    if integration_status and integration_status != "VERIFIED":
-        status = integration_status
-    found["verification_coverage"] = coverage.describe(status, found["stopped"] if integration else
-                                                       setup_problem or evidence_problem)
-    if base["commit"] and (found["checks"] or found["stopped"]):
-        written = readiness.write(local, cfg, base, found, began, readiness.moment())
-        found["readiness"] = written.relative_to(root).as_posix()
+        found["logs"] = kept.relative_to(root).as_posix()
+        found["seconds"] = round(time.monotonic() - started, 1)
+        found["passed"] = bool(found["checks"]) and all(item["passed"] for item in found["checks"]) and not (
+            found["stopped"] or found["changed_source_files"] or found["written_outside_build_directories"])
+        reported = any(verification_coverage.clean_group(group)
+                       for item in found["checks"] for group in item.get("groups", ()))
+        status = "MANUAL CONFIGURATION" if setup_problem else "VERIFIED" if found["passed"] and reported else "UNVERIFIED"
+        if integration_status and integration_status != "VERIFIED":
+            status = integration_status
+        found["verification_coverage"] = coverage.describe(status, found["stopped"] if integration else
+                                                           setup_problem or evidence_problem)
+        if base["commit"] and (found["checks"] or found["stopped"]):
+            written = readiness.write(local, cfg, base, found, began, readiness.moment(),
+                                      precheck=proof if status == "VERIFIED" else None)
+            found["readiness"] = written.relative_to(root).as_posix()
     return found
 
 
