@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require proof that inherited Python tests ran when the same change adds their support module, including tasks that start with a failing test or preserve behaviour.
 - Prefer repository lessons that cover more of the task’s files when equally relevant lessons compete for space.
 - Keep a matching lesson current when it falls outside the prompt budget. Saving the match adds no use unless a model saw the lesson and returned a validated answer.
 - Preserve narrow spaces in numbers when showing the approved requirements.

@@ -27,7 +27,7 @@ SIGNATURES = {
     "new_python_tests": "(manifest, edits)",
     "check_python_methods": "(root, manifest, edits, baseline, candidate, updates=(), *, evidence=None)",
     "record_python_proof": "(evidence, proof)",
-    "verify_python_proof": "(evidence, root, manifest, edits, updates=())",
+    "verify_python_proof": "(evidence, root, manifest, edits, updates=(), *, written=None)",
 }
 # Written by the engine at 44d9b3a, before the proof had a module of its own, from the inventories below.
 SAVED = {

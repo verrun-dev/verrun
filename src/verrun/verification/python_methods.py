@@ -189,10 +189,10 @@ def _confirm_updates(path, before, updates, reported):
                         f"MISSING_EVIDENCE: GREEN did not run the updated test in {path}: {name}")
 
 
-def _check_python_with_proof(root, manifest, edits, proof, updates=()):
+def _check_python_with_proof(root, manifest, edits, proof, updates=(), written=None):
     paths = _python_paths(edits, updates)
     reported, seen = _Reported(proof), {}
-    read_source = partial(_read_python_source, root, manifest, edits)
+    read_source = partial(_read_python_source, root, manifest, {**(written or {}), **edits})
     # Even an owner without dots can identify a flat Python module. In that case
     # never let the same bare method name stand in for another file's report.
     by_owner = reported.has_dotted_owners or any(
@@ -219,8 +219,11 @@ def check_python_methods(root, manifest, edits, baseline, candidate, updates=(),
         record_python_proof(evidence, proof)
 
 
-def verify_python_proof(evidence, root, manifest, edits, updates=()):
-    """Re-verify saved Python method proof using the exact same rules as a fresh GREEN build."""
+def verify_python_proof(evidence, root, manifest, edits, updates=(), *, written=None):
+    """Re-verify saved Python method proof using the exact same rules as a fresh GREEN build.
+
+    A fresh build ends with this check too. written holds every test file of the change: a file outside edits is read
+    when a new test imports it, but needs no result of its own."""
     if not _python_paths(edits, updates):
         return
     path = safe_path(evidence, PYTHON_PROOF)
@@ -230,5 +233,5 @@ def verify_python_proof(evidence, root, manifest, edits, updates=()):
         proof = None
     require(isinstance(proof, dict) and proof.get("version") == 1,
             "MISSING_EVIDENCE: saved GREEN checkpoint lacks Python per-file test proof. Rerun GREEN.")
-    _check_python_with_proof(root, manifest, edits, proof, updates=updates)
+    _check_python_with_proof(root, manifest, edits, proof, updates, written)
     return proof

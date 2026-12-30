@@ -288,7 +288,8 @@ class Verification:
         green_requirements.require_mapped_jvm_tests(
             self.cfg["quality"], self.task, manifest, writer_edits(self.data), originals, classes)
         if inputs := self.python_proof_inputs():
-            python_proof = feature_evidence.verify_python_proof(evidence, self.root, manifest, *inputs)
+            python_proof = feature_evidence.verify_python_proof(evidence, self.root, manifest, *inputs,
+                                                                written=self.tests_before_updates())
             if self.data.get("plan_files") and self.planned():
                 green_requirements.require_planned_python_tests(self.declared_files(), manifest, inputs[0], python_proof)
         if proof := self.new_method_scope():

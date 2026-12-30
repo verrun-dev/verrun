@@ -74,6 +74,27 @@ class PythonCompanionProofTest(unittest.TestCase):
         self.fixture.extra.append((SECOND, "test_price"))
         self.fixture.check()
 
+    def test_a_test_inherited_from_a_new_support_module_needs_a_result_after_red_and_in_preserve(self):
+        helper, others = "tests/support.py", self.flow.data["edits"]
+        inherited = {
+            helper: "class Shared:\n    def test_tax(self): self.fail('never runs')\n",
+            SECOND: "import unittest\nfrom tests.support import Shared\nclass Rate(Shared, unittest.TestCase): pass\n"}
+        self.flow.task["test_files"].append(helper)
+        del others[SECOND]
+        for change in ({}, dict(kind="feature", verification="red", red_suite="test_added")):
+            self.flow.task.update(change)
+            with self.subTest(verification=self.flow.task["verification"]):
+                self.flow.data["edits"], self.fixture.extra = others, [(FIRST, "test_price")]
+                self.fixture.check()
+                saved = list(self.flow.data["quality_checkpoints"].values())[-1]["records"]
+                self.flow.data["edits"] = others | inherited
+                with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
+                    self.flow.check_feature_tests(saved, self.flow.state.directory / saved[0]["evidence"])
+                with self.assertRaisesRegex(Blocked, r"MISSING_EVIDENCE.*other_test.py"):
+                    self.fixture.check()
+                self.fixture.extra.append((SECOND, "test_tax"))
+                self.fixture.check()
+
     def test_support_modules_and_fixtures_do_not_need_a_result(self):
         helper = "tests/support.py"
         self.flow.task["test_files"].append(helper)
