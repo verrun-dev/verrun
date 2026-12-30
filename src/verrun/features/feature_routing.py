@@ -1,4 +1,5 @@
 """Language-agnostic routing of multi-part features before starting a model call."""
+from itertools import combinations
 import re
 
 from ..feature_plan import OWNER_FILES
@@ -6,7 +7,7 @@ from ..technologies._feature_requests import module_change
 
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|(?=\Z))", re.M | re.S)
 _INDENTED = re.compile(r"(?:\A|\n[ \t]*\n)(?:(?: {4}|\t)(?![ \t]*(?:[-*+]|\d{1,2}[.)])[ \t]).*(?:\n|$))+")
-_INLINE = re.compile(r"(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+_INLINE = re.compile(r"(?<!`)(`++)[^\n]*?(?<!`)\1(?!`)")
 
 _FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z0-9]{1,12}(?![\w.-])")
 _COUNT = re.compile(
@@ -34,11 +35,11 @@ _MODAL = r"(?:(?:is|must|should|will|can|er|skal|må|bør|vil|kan|kommer|runs|kj
 _STRUCTURED_DECL = re.compile(
     rf"(?:^[ \t]*(?:#{{1,6}}[ \t]+(?:\d{{1,2}}[.)][ \t]+)?|(?:[-*+]|\d{{1,2}}[.)])[ \t]+)"
     rf"(?:\*{{1,2}}|_{{1,2}})?{_LABEL}[ \t]*#?(\d{{1,2}})\b"
-    rf"|(?:^|(?<=[.;!?])[ \t]+)[ \t]*(?:\*{{2}}|_{{2}})[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b(?=[^\n*_]*(?:\*{{2}}|_{{2}}))"
-    rf"|(?:^|(?<=[.;!?])[ \t]+)[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b(?=[ \t]*(?:[:—–(]|-[ \t])))",
+    rf"|(?:^|(?<=[.;!?])[ \t]++)[ \t]*(?:\*{{2}}|_{{2}})[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b(?=[^\n*_]*(?:\*{{2}}|_{{2}}))"
+    rf"|(?:^|(?<=[.;!?])[ \t]++)[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b(?=[ \t]*(?:[:—–(]|-[ \t])))",
     re.I | re.M,
 )
-_PROSE_DECL = re.compile(rf"(?:^|(?<=[.;!?])[ \t]+)[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b", re.I | re.M)
+_PROSE_DECL = re.compile(rf"(?:^|(?<=[.;!?])[ \t]++)[ \t]*{_LABEL}[ \t]*#?(\d{{1,2}})\b", re.I | re.M)
 _DANGLING_REF = re.compile(rf"(?:\b{_DEP_VERB}:?|\b(?:on|på|av|til|and|og)|,|&)[ \t]*\Z", re.I)
 _INLINE_EDGE = re.compile(rf"\A[ \t]*{_MODAL}\b{_DEP_VERB}\b", re.I)
 _SUBJECT = re.compile(rf"\b{_LABEL}[ \t]*#?(\d{{1,2}})\b[ \t]*{_MODAL}\Z", re.I)
@@ -110,20 +111,40 @@ def _collect_edges(section, current, edges):
                 edges.add((owner, int(raw)))
 
 
-def ordered_milestones(request):
-    """True when numbered milestones 1..n outside code blocks declare a real backward dependency."""
+def milestone_order(request):
+    """Return the count and links for numbered milestones with explicit earlier prerequisites."""
     body = _INLINE.sub(" ", _without_code_blocks(request))
     decls = _declarations(body)
     numbers = [number for number, _, _ in decls]
     count = len(numbers)
     if count < 2 or numbers != list(range(1, count + 1)):
-        return False
+        return 0, set()
     edges = set()
     _collect_edges(body[:decls[0][1]], 0, edges)
     for index, (number, _, end) in enumerate(decls):
         next_start = decls[index + 1][1] if index + 1 < count else len(body)
         _collect_edges(body[end:next_start], number, edges)
-    return any(1 <= target < owner <= count and (target, owner) not in edges for owner, target in edges)
+    if not edges or not all(1 <= target < owner <= count for owner, target in edges):
+        return 0, set()
+    return count, edges
+
+
+def ordered_milestones(request):
+    return bool(milestone_order(request)[0])
+
+
+def keeps_order(parts, count, edges):
+    """Check explicit links transitively. Extra parts may split a milestone and shift its numbers."""
+    if len(parts) < count:
+        return False
+    ancestors = {}
+    for part in parts:
+        seen = set(part["dependencies"])
+        ancestors[part["id"]] = seen.union(*(ancestors[parent] for parent in seen))
+    # The composer limits answers to twelve parts. A split can add intermediate deliveries,
+    # but the planned graph must still contain the requested sequence in the same order.
+    return any(all(order[target - 1] in ancestors[order[owner - 1]] for owner, target in edges)
+               for order in combinations(ancestors, count))
 
 
 def needs_plan(request):

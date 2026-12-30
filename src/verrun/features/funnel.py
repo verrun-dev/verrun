@@ -16,7 +16,7 @@ from ..metrics import engine_identity
 from ..policy import approval_points
 from ..providers import Providers, effort_of, redact
 from . import acceptance
-from .feature_routing import needs_plan
+from .feature_routing import keeps_order, milestone_order, needs_plan
 
 MAX_CALLS = 3  # the initial composition plus at most two corrections, regardless of composer behaviour
 
@@ -141,7 +141,9 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         acceptance.lock(root, cfg, path, base["commit"])
     provider = Providers(cfg, subscription=subscription, claude=claude)
     model_call.require_quota(local, model)
-    prompt = (f"Plan this feature with {model['provider']}/{model['model']} on a read-only copy of the committed "
+    milestones, links = milestone_order(request)
+    intention = "refactoring" if args.kind == "refactor" else "feature"
+    prompt = (f"Plan this {intention} with {model['provider']}/{model['model']} on a read-only copy of the committed "
               f"workspace? Up to {MAX_CALLS} calls including corrections. No build or implementation yet. "
               "[y/N] (Enter = No) ")
     require(automatic_run.affirmative(ask(prompt)), "Declined. No model call was started")
@@ -156,6 +158,12 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         require(calls < MAX_CALLS, "Feature planning reached its model call limit. Review the request")
         unchanged()
         calls += 1
+        if args.kind == "refactor":
+            prompt_text = ("This is a refactoring. Keep public behavior and compatibility unless the request "
+                           "explicitly changes them. Require regression evidence for each part.\n" + prompt_text)
+        if milestones:
+            prompt_text = (f"Keep all {milestones} numbered milestones separate, even in a small request. "
+                           "Include their dependencies in depends_on.\n" + prompt_text)
         return _call(root, cfg, local, provider, role, model, base, calls, prompt_text, schema)
 
     from . import composer
@@ -163,6 +171,10 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
 
     def check(root, cfg, document, tree):
         planned = composer._standard_check(root, cfg, document, tree)
+        if milestones:
+            require(keeps_order(planned["parts"], milestones, links),
+                    f"Keep all {milestones} numbered milestones separate with their dependencies in depends_on",
+                    code="milestone_order")
         # Use the composer's bounded correction loop before creating the clone. A final valid but
         # indivisible part still goes to the ordinary owner gate. Never weaken a manual policy.
         # A production file, test and automatic note must be able to fit together.
@@ -184,7 +196,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     # The composer counts explicit files. An implicit note or a smaller project limit can make a
     # corrected split essential even when the combined explicit paths fit its single-task threshold.
     parts = result.document["parts"]
-    keep_split = len(parts) > 1 and _size(root, cfg, parts) > limit
+    keep_split = len(parts) > 1 and (milestones > 0 or _size(root, cfg, parts) > limit)
     if result.kind == "single" and not keep_split and path is None:
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
         return None

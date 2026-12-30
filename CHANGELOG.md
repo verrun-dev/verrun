@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep numbered, dependent milestones separate in English and Norwegian requests. Check that the plan preserves their order even when a milestone needs several parts.
+- Track earlier file owners when parts share files. Markdown drafts and generated plans now use the same dependency checks.
+
 - Choose a committed acceptance program once with `verrun config acceptance FILE`. New managed plans show it for confirmation, including plans with one part.
 
 - Continue the only unfinished multi-part run from its original checkout with `verrun feature --resume`. If several match, choose by ID.
