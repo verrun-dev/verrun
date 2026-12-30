@@ -29,7 +29,7 @@ from .policy import approval_points
 from .source_requirements import SourceRequired
 from .build_execution import BuildPermit, IsolatedExecution, setup_digest
 from .cli import INSTALLED, cli, started_as, use
-from .cli_commands import approval_rules, automatic_run, batch_decisions, batch_queue, task_stops
+from .cli_commands import approval_rules, automatic_run, batch_queue, task_stops
 from .cli_commands.approval_rules import PERSON_RISKS, calls_ahead
 from .cli_commands.automatic_run import (AUTO_STOPS, AutomaticRun, SUBSCRIPTION_REASON, affirmative,
                                          can_confirm_interruption, claude_note, claude_reason,
@@ -1171,129 +1171,12 @@ def suggest_command(root, cfg, local, args, invocation, interactive):
                 session=invocation.session, chained=True)
 
 
-def _isolated_part(root, cfg, key, typed, flags, part=None):
-    from .verification import isolated_java
-    tools = isolated_java.plan(root, cfg["quality"])
-    executor = IsolatedExecution()
-    try:
-        if tools:
-            executor.provision(tools)
-        auto = Auto(typed, executor=executor)
-        if part is not None:
-            auto.batch_part = part
-        return main(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
-    finally:
-        executor.cleanup()
-
-
-def _integrate(root, cfg, local, args, typed, flags):
-    from .cli_commands.batch_integrate import Integration
-    require(args.isolated and not args.priority and not args.pipeline,
-            "A pinned feature requires --isolated and runs without a priority or pipeline override")
-    batch = Integration(root, local, cfg, args.integrate)
-    if args.dry_run:
-        preview = batch.preview()
-        if args.json:
-            emit(preview)
-        else:
-            print(f"Private branch · {preview['branch']} · {len(preview['applied'])} integrated")
-            for key in preview["remaining"]:
-                print(f"  {key} · {preview['stages'][key]}")
-            print("Preview only. The final build and acceptance check are a separate command.")
-        return 0
-
-    def dispatch(part):
-        key = part["id"]
-        stage = State(safe_path(local, key), cfg["tasks"][key]).data["stage"]
-        if stage in INTERRUPTED or stage == "CANCELLED":
-            progress.say(f"[VERRUN] Batch stopped at {key}. Review the {stage} task before continuing.")
-            return STOPPED
-        if not unattended_execution_available(True):
-            progress.say("[VERRUN] Integration requires an available OS sandbox.")
-            return STOPPED
-        progress.say(f"[VERRUN] Batch · {key}")
-        return _isolated_part(root, cfg, key, typed, flags, part)
-
-    return batch.run(dispatch)
-
-
 def run_all(root, cfg, local, args, typed):
-    """Run eligible tasks in priority order, stopping at the first incomplete task."""
-    json_mode = bool(getattr(args, "json", False))
-    dry_run = bool(getattr(args, "dry_run", False))
-    require(not json_mode or dry_run, "run-all --json requires --dry-run")
-    pipeline = getattr(args, "pipeline", None)
-    if pipeline and "pipelines" in cfg and pipeline not in cfg["pipelines"]:
-        raise Blocked(f"Unknown pipeline: {pipeline}")
-    priority = getattr(args, "priority", None)
-    isolated = bool(getattr(args, "isolated", False))
-    flags = ["--" + opt for opt in ("subscription-only", "authorize-claude", "retry-agent")
-             if getattr(args, opt.replace("-", "_"), False)]
-    if pipeline:
-        flags += ["--pipeline", pipeline]
-    if getattr(args, "integrate", None) is not None:
-        return _integrate(root, cfg, local, args, typed, flags)
-    tasks = cfg["tasks"]
-
-    def inspect():
-        return batch_queue.inspect_queue(
-            root,
-            cfg,
-            local,
-            tasks=tasks,
-            priority=priority,
-            pipeline=pipeline,
-            isolated=isolated,
-            args=args,
-            state_reader=lambda item: State(safe_path(local, item["id"]), item),
-            unattended_available=bool(unattended_execution_available(isolated)),
-        )
-
-    if dry_run and json_mode:
-        emit(inspect())
-        return 0
-    stages = {key: State(safe_path(local, task["id"]), task).data["stage"]
-              for key, task in tasks.items()}
-    pending, completed = batch_queue.select_pending(tasks, stages, priority=priority)
-    if dry_run:
-        if isolated and pending:
-            from .verification import isolated_java
-            try:
-                tools = isolated_java.plan(root, cfg["quality"])
-            except VerrunError as error:
-                progress.say(f"[VERRUN] {error}")
-            else:
-                if tools:
-                    progress.say(f"[VERRUN] {isolated_java.PREVIEW}")
-        for line in batch_queue.preview_lines(pending, stages, completed, inspect):
-            progress.say(line)
-        return 0
-    available = bool(pending) and unattended_execution_available(isolated)
-    while True:
-        step = batch_decisions.next_step(pending, completed, isolated=isolated, unattended_available=available)
-        if step.action == "empty":
-            return 0
-        require(step.entry is not None, "Batch has unmet dependencies")
-        key, task = step.entry
-        if step.action == "isolation_required":
-            progress.say(f"[VERRUN] Batch stopped at {key}. Unattended candidate checks require enforced "
-                         "OS isolation. Use run-all --isolated with an available OS sandbox or run tasks interactively.")
-            return STOPPED
-        pending.remove(step.entry)
-        progress.say(f"[VERRUN] Batch · {key}")
-        if step.action == "run":
-            result = main(["run", key, "--non-interactive", *flags], root)
-        else:
-            # A batch may refine a new task, but cannot unpause an interrupted one or answer an owner prompt.
-            stage = State(safe_path(local, task["id"]), task).data["stage"]
-            if step.after_stage(stage).action != "resume":
-                progress.say(f"[VERRUN] Batch stopped at {key}. Review the interrupted task before resuming.")
-                return STOPPED
-            result = _isolated_part(root, cfg, key, typed, flags)
-        if result or State(safe_path(local, task["id"]), task).data["stage"] != "COMPLETED":
-            progress.say(f"[VERRUN] Batch stopped at {key}")
-            return result or 1
-        completed.add(key)
+    """Resolve the live CLI functions when the queue starts, including any injected implementations."""
+    from .cli_commands.batch_run import BatchRunner
+    runner = BatchRunner(command=main, automatic=Auto, executor=IsolatedExecution,
+                         available=unattended_execution_available, state=State, emit=emit, stopped=STOPPED)
+    return runner.run_all(root, cfg, local, args, typed)
 
 
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
