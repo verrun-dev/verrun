@@ -365,6 +365,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # stopped in BACKLOG has called no model yet, so the owner can still choose.
         if not self.data["approvals"] and ("baseline" not in self.data or self.data["stage"] == "BACKLOG"):
             lesson_review.pin(self)
+            from . import experience
+            experience.pin(self)
         # Keep a class conflict separate from the identity-drift handler in Rules.prepare.
         if write and (pending := self.data.get("pending_refinement")):
             self.required_test_classes(pending["detail"])
@@ -417,6 +419,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # An empty snapshot pins the decision to omit suggestions. Older tasks have no key.
         if (pinned := self.data.get("lesson_context")) is not None:
             value["lesson_context_sha256"] = json_sha(pinned)
+        if self.data.get("experience_context"):
+            value["experience_context_sha256"] = json_sha(self.data["experience_context"])
         return value
 
     def approve(self, *args, **kwargs):
@@ -1709,7 +1713,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         # checkpoint, previous writer response or final approval can establish anything about this attempt.
         keep = ("task_id", "pipeline", "events", "runs", "timing", "autonomy", "model_calls", "extra_calls_by",
                 "provider_override", "prior_model_runs", "clarified_unfinished",
-                "baseline", "agents", "lesson_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement",
+                "baseline", "agents", "lesson_context", "experience_context", PROMPT_CONTEXT, "task_hash", "policy_hash", "refinement",
                 "automatic_changelog", "scope_extensions", "plan", "plan_revisions",
                 "reviews", "review_round", "plan_review_round", "consolidation_from")
         proposal = copy(self)

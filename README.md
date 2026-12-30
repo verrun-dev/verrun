@@ -179,6 +179,11 @@ For the saved six-module pilot, the [delivery receipt](docs/guide.md#one-receipt
 reconstructs **one delivery with 19 calls**. That includes one planning call and 18 calls across six parts.
 New runs save the receipt automatically. Earlier runs are not imported.
 
+**Carry fixes forward.** If a new test missed a check, the next test writer working on related files
+gets a reminder to check test discovery. Verrun selects short, fixed tips from completed local work.
+It adds no model calls and grants no permissions. Use `verrun config lessons off` to opt out.
+[What stays local](docs/guide.md#learning-from-corrections).
+
 ## Quick start
 
 Start in a Git repository you trust. You'll need macOS or Linux, Git, Python 3.11+ and a signed-in `codex`, `claude` or `agy` CLI, or a [local model](docs/local-models.md). See [installation and sign-in](#get-started) for pipx and login commands.

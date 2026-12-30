@@ -318,6 +318,8 @@ class FeatureReceiptTest(Fixture):
         state.data.update(stage="COMPLETED", edits=edits, baseline={"commit": base, "manifest": {}},
                           runs=[{"stage": step, "provider": "local", "role": "developer", "prompt": "private prompt",
                                  "usage": {"input_tokens": 5}} for step in ("plan", "implement", "review")])
+        if key == "F001":
+            state.data["correction_history"] = [{"reason_code": "green_failure", "message": "raw previous failure"}]
         state.save()
         (state.directory / "SUMMARY.md").write_text("Proof for " + key + "\nAuthorization: Bearer abcdef1234567890\n")
         return 0
@@ -338,6 +340,7 @@ class FeatureReceiptTest(Fixture):
         return json.loads(self.output(*args, "--json"))
 
     def test_one_local_delivery_with_both_documents_and_all_calls_after_resume(self):
+        self.args.description = "Add export " + "a" * 128 + " and more text across all modules\nKeep behavior."
         self.build.return_value["passed"] = False
         self.assertEqual(self.launch(), 1)
         self.assertEqual(self.data("status", self.key)["tasks"][0]["stage"], "PAUSED")
@@ -349,6 +352,7 @@ class FeatureReceiptTest(Fixture):
             self.launch(resume=True)
         shutil.rmtree(private.location(self.root, self.key))
         task, = self.data("list")["tasks"]
+        self.assertEqual(task["title"], "Add export " + "a" * 128)
         self.assertEqual((task["stage"], task["kind"], task["calls"]), ("COMPLETED", "refactor", 7))
         self.assertEqual(self.data("status")["tasks"], [task])
         self.assertIn(self.key, self.output("list"))
@@ -370,6 +374,38 @@ class FeatureReceiptTest(Fixture):
         self.assertEqual((stats["tasks"]["total"], stats["tasks"]["completed"], stats["calls"]["total"]), (1, 1, 7))
         self.assertEqual(stats["tokens"]["total"]["input"], 37)
         self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertFalse((self.root / ".verrun/local/experience.json").exists())
+
+    def test_only_returned_work_teaches_the_original_checkout_and_the_next_private_order(self):
+        from verrun import experience
+
+        settings = self.root / self.local
+        settings.write_text(settings.read_text().replace("lessons = false", "lessons = true"))
+        self.cfg = load_config(self.root / ".verrun/verrun.toml")
+        memory = self.root / experience.STORE_PATH
+        self.build.return_value["passed"] = False
+        self.assertEqual(self.launch(), 1)
+        self.assertFalse(memory.exists())
+        self.build.return_value["passed"] = True
+        self.assertEqual(self.launch(resume=True), 0)
+        self.assertNotIn("raw previous failure", memory.read_text())
+        report = self.data("report", self.key)
+        self.assertEqual(report["parts"][0]["experience"], ["green_failure"])
+        self.assertEqual(report["changed_files"], 4)
+        owner = SimpleNamespace(root=self.root, cfg=self.cfg, task={"id": "F099"},
+                                data={"refinement": {"implementation_files": ["src/new0.py"]}})
+        experience.pin(owner)
+        self.assertIn(experience.TIPS["green_failure"][0], experience.context(owner, "developer"))
+        self.assertFalse((self.root / ".verrun/lessons.toml").exists())
+        following = "feature-aaaaaaaabbbb"
+        args = SimpleNamespace(kind="feature", feature_id=following)
+        with redirect_stdout(StringIO()):
+            runner.run(self.root, self.cfg, args, "request", self.doc,
+                       command=lambda *a, **kw: 2, ask=lambda _: "yes")
+        clone = private.location(self.root, following)
+        self.assertEqual(json.loads((clone / experience.STORE_PATH).read_text()), json.loads(memory.read_text()))
+        memory.unlink()
+        self.assertIn(experience.TIPS["green_failure"][0], experience.context(owner, "developer"))
 
     def test_branch_collision_does_not_emit_success_and_corrupt_receipt_is_not_trusted(self):
         git(self.root, "branch", "verrun/" + self.key)

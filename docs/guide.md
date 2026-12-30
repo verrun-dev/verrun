@@ -592,6 +592,24 @@ attention before verification. On errors the command can write a diagnostic to s
 A complete result covers the listed tasks. Verrun cannot infer an omitted requirement. Imports and
 other inputs outside the acceptance directory are outside the lock.
 
+### Learning from corrections
+
+For new tasks with lessons enabled, Verrun looks at up to 64 recent task folders and the local
+experience saved from delivered features and refactorings. It selects up to four fixed reminders
+by role and related files. The set of past corrections is captured when the task starts. For example,
+a developer working on a related module can get a reminder about missed boundary cases from a
+previous GREEN failure. The new change still has to pass its own checks.
+
+Inside a managed request, later parts can learn from completed earlier parts. The original checkout
+receives new guidance only after the result branch is returned. Up to 48 records live in
+`.verrun/local/experience.json` with a source ID, a known problem code, file paths and a timestamp.
+Only fixed advice enters the prompt through this mechanism. The files, diagnostic text and old model
+answers stay out of it. No extra model call is needed. The report lists the saved codes by part.
+
+Use `verrun config lessons off` to disable this in your checkout. Turning it off keeps existing history
+and excludes work started while it is off from future learning. Sharing a rule through
+`.verrun/lessons.toml` still requires your approval.
+
 ### Repository lessons
 
 A lesson is advice for future tasks in this repository. For example, after fixing a rounding error in checkout, a reviewer might suggest a rule to round the order total once. If you accept it, a developer working on checkout can see the rule in a later task. The model itself is unchanged. Verrun never adds these suggestions to `AGENTS.md`.

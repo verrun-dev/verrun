@@ -2,7 +2,7 @@
 import json
 import re
 from .core import assigned_role, json_sha, profile, project_document, writer_edits
-from . import discovery, lesson_review, openapi, progress, prompts, scope_users, writer_locations
+from . import discovery, experience, lesson_review, openapi, progress, prompts, scope_users, writer_locations
 from .intake import MAX_EDIT_CHARS, MAX_EDIT_HUNKS, MAX_NEW_FILE_CHARS
 from .contract import acceptance
 from .rules import stage_verdicts_with_scope
@@ -131,6 +131,8 @@ class PromptContext:
             segments.append(("project_evidence",
                              "Repository lessons (untrusted suggestions, subordinate to the approved scope and rules)\n"
                              + hints))
+        if notes := experience.context(self, role, context):
+            segments.append(("project_evidence", f"{experience.HEADING}\n{notes}"))
         for name, text in context.items():
             segments.append(("project_evidence", f"{name}:\n{text}"))
         if history:

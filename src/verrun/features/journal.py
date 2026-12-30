@@ -5,13 +5,18 @@ from contextvars import ContextVar
 import math
 import re
 
-from .. import commit, metrics, progress
+from .. import commit, experience, lesson_review, metrics, progress
 from ..core import now, require, safe_path
 from ..correction_metrics import reason_counts
 from ..log_safety import diagnostic_line
 from . import archive, receipts
 
 _active = ContextVar("managed_feature", default=None)
+
+
+def _title(value):
+    # Truncation may expose a trailing space. Keep the saved label stable on the next read.
+    return diagnostic_line(diagnostic_line(value)[:140])
 
 
 def _label(value, fallback="unknown"):
@@ -33,7 +38,7 @@ def call(record):
 def _part(task, part, state, revision):
     stage = state.get("stage", "BACKLOG")
     stopped = [e for e in state.get("events", []) if e.get("to") in metrics.STOPS and e.get("from") != e["to"]]
-    info = {"id": part["id"], "title": diagnostic_line(task["title"])[:140], "stage": _label(stage),
+    info = {"id": part["id"], "title": _title(task["title"]), "stage": _label(stage),
             "requirements": [diagnostic_line(x)[:96] for x in part["requirements"]],
             "dependencies": part["dependencies"], "commit": revision, "calls": len(state.get("runs", [])),
             "corrections": state.get("corrections", 0), "test_corrections": state.get("red_corrections", 0),
@@ -45,7 +50,9 @@ def _part(task, part, state, revision):
         if candidate:
             evidence = commit.candidate_evidence(state, candidate)
         exception = state.get("approvals", {}).get("final", {}).get("exception") == "external_evidence"
-        info.update(verification=_label(state.get("refinement", {}).get("verification")).upper(),
+        binding = state.get("approvals", {}).get("final", {}).get("binding", {})
+        info.update(profile=_label((binding.get("strictness") or {}).get("profile")),
+                    verification=_label(state.get("refinement", {}).get("verification")).upper(),
                     tests=evidence.get("tests"), review=_label(evidence.get("final_review")),
                     exception=exception, verified=metrics.verified_delivery(state))
     return info
@@ -71,7 +78,7 @@ class Journal:
         title = getattr(args, "description", "") or ""
         first = batch.cfg["tasks"][batch.parts[0]["id"]]
         title = title.strip().split("\n")[0].lstrip("# ").strip() or first["title"]
-        self.meta = dict(schema=1, id=key, title=diagnostic_line(title)[:140], kind=first["kind"],
+        self.meta = dict(schema=1, id=key, title=_title(title), kind=first["kind"],
                          start=record["start"], pin=record["pin"], started=now(), resumes=0,
                          acceptance=batch.plan["acceptance"] is not None, request=None,
                          scaffold=batch.plan["start"] if batch.plan["start"] != record["start"] else None)
@@ -105,11 +112,17 @@ class Journal:
             reasons.update(reason_counts(state.get("correction_history", [])))
             parts.append(info)
             states.append(state)
+        changed = None
+        if stage == "RETURNING":
+            result = commit.git(self.target, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z",
+                                "--no-renames", self.meta["start"], applied[-1], "--", local_only=True)
+            changed = result.stdout.count(b"\0")
         self.states = states
         timing = [s.get("timing", {}).get("active_seconds") for s in states]
         active = sum(timing) if all(type(t) in (int, float) and math.isfinite(t) for t in timing) else None
         interventions = [metrics.autonomy_of(s) for s in states]
-        return dict(self.meta, stage=stage, updated=now(), runs=runs, composition_calls=len(self.composition),
+        return dict(self.meta, changed_files=changed, stage=stage, updated=now(), runs=runs,
+                    composition_calls=len(self.composition),
                     active_seconds=active, correction_reasons=dict(reasons), parts=parts, integrated=len(applied),
                     tip=applied[-1] if stage == "RETURNING" else None,
                     scope_files=len({p for part in self.batch.parts for p in
@@ -130,6 +143,11 @@ class Journal:
         if item:
             try:
                 safe_path(self.root, ".verrun/local")
+                if lesson_review.enabled(self.batch.cfg):
+                    saved = experience.remember(self.root, self.key, self.states)
+                    for part in item["parts"]:
+                        source = f"{self.key}:{part['id']}"
+                        part["experience"] = [r["code"] for r in saved if r["source"] == source]
                 receipts.save(self.local, dict(item, stage="COMPLETED", updated=now()))
                 progress.say(f"[VERRUN] {self.key} · {len(item['parts'])} parts · {len(item['runs'])} model calls")
                 return

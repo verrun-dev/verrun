@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse fixed, role-specific guidance from corrections in related completed tasks, including across private feature runs. Keep shared rules owner-approved.
+
 - Track a managed feature or refactoring as one local task. Keep a combined receipt, per-part documents and all planning and delivery calls across resumes.
 
 - Catch incompatible proof requirements before planning and apply the team minimum to every managed part, including small milestones.

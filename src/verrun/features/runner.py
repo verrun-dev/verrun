@@ -48,6 +48,9 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     target = private.location(root, key, create=True)
     branch, shared = feature.private_clone(root, cfg, target, start)
     active = private.carry_choices(target, cfg, shared)
+    from .. import experience, lesson_review
+    if lesson_review.enabled(cfg):
+        experience.carry(root, target)
     base = start
     if files:
         from . import scaffold

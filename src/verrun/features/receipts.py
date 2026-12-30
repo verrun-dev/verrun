@@ -56,6 +56,7 @@ def _measurements(item):
             return False
         if index < item["integrated"]:
             if not (REVISION.fullmatch(part["commit"]) and label(part["review"]) and label(part["verification"])
+                    and label(part["profile"]) and all(label(k) for k in part.get("experience", []))
                     and (part["tests"] is None or count(part["tests"])) and type(part["exception"]) is bool
                     and all(k in ("Specification", "Plan", "Summary", "Review") for k in part.get("documents", {}))):
                 return False
@@ -76,7 +77,8 @@ def read(local, key):
             and (item["scaffold"] is None or REVISION.fullmatch(item["scaffold"]))
             and _measurements(item) and item["title"] == diagnostic_line(item["title"]), "Invalid feature receipt")
     if item["stage"] in ("RETURNING", "COMPLETED"):
-        require(REVISION.fullmatch(item["tip"]) and item["integrated"] == len(item["parts"])
+        require(type(item["changed_files"]) is int and item["changed_files"] >= 0
+                and REVISION.fullmatch(item["tip"]) and item["integrated"] == len(item["parts"])
                 and item["parts"][-1]["commit"] == item["tip"], "Incomplete feature receipt")
     return item
 
@@ -111,6 +113,7 @@ def summary(item):
              f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
              + f" · {item['resumes']} resumes"]
     if item["stage"] == "COMPLETED":
+        lines.append(f"{item['changed_files']} files changed · {sum(p['stops'] for p in item['parts'])} recorded part stops")
         lines.append(f"Integrated checks passed on {item['tip'][:12]} · " +
                      ("acceptance passed" if item["acceptance"] else "no separate acceptance check"))
         if any(p.get("exception") for p in item["parts"]):
@@ -144,6 +147,10 @@ def markdown(item):
         if part.get("commit"):
             lines += [f"{part['verification']} · {part['tests'] if part['tests'] is not None else 'unknown'} tests · "
                       f"review {literal(part['review'])}", ""]
+            if part["profile"] != "unknown":
+                lines += [f"Selected profile {literal(part['profile'])}", ""]
+            if part.get("experience"):
+                lines += ["Local guidance saved for " + ", ".join(map(literal, part["experience"])), ""]
             if part["exception"]:
                 lines += ["Owner accepted an external evidence gap. Review remains UNVERIFIED.", ""]
         if part.get("documents"):
