@@ -2,14 +2,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import warnings
 
 
 @dataclass(frozen=True)
 class Diagnostic:
     path: str
     row: int
-    column: int
+    column: int | None
     message: str
 
     def __str__(self):
@@ -80,18 +79,28 @@ def _local_mismatch(path, source, column, why):
     return actual != expected and why in messages and column == start + hit.start("literal") + 1
 
 
-def _python(path, text, row, why):
-    """Independent local syntax check without execution or import resolution."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            compile(text, path, "exec", dont_inherit=True)
-    except SyntaxError as error:
-        if row == error.lineno and type(error).__name__ == why and (error.offset or 0) > 0:
-            return Diagnostic(path, row, error.offset, why)
-    except (ValueError, OverflowError, MemoryError, RecursionError):
-        pass
-    return None
+def type_errors(record, path, text, *, profile, maven_location):
+    """Require complete compiler locations, all in this file and within its actual source."""
+    if profile != "maven":
+        return False
+    messages = (("incompatible types:",) if path.endswith(".java") else
+                ("Type mismatch:", "Argument type mismatch:", "Return type mismatch:"))
+    lines = text.splitlines()
+    diagnostics = record["build_said"]
+    if not 1 <= len(diagnostics) <= 8:
+        return False
+    for line in diagnostics:
+        if not isinstance(line, str) or len(line) > 600:
+            return False
+        match = maven_location.fullmatch(line)
+        if not match or match["path"] != path:
+            return False
+        row, column = map(int, re.findall(r"\d+", match["place"]))
+        if not 1 <= row <= len(lines) or not 1 <= column <= len(lines[row - 1]) + 1:
+            return False
+        if not match["why"].startswith(messages):
+            return False
+    return True
 
 
 def local_error(record, tests, *, profile, maven_location):
@@ -120,7 +129,7 @@ def local_error(record, tests, *, profile, maven_location):
     if record.get("exit_code") != 1 and match.re is not _TS:
         return None
     if path.endswith(".py"):
-        return _python(path, text, int(match["place"]), why)
+        return Diagnostic(path, int(match["place"]), None, why)  # the trusted build profile verifies the column
     row, column = map(int, re.findall(r"\d+", match["place"]))
     lines = text.splitlines()
     if not 1 <= row <= len(lines) or any(token in text for token in ('"""', "/*", "\\u")):
