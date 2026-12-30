@@ -1,5 +1,7 @@
 """A reviewer cannot create a new owner exception by labelling prose."""
 from copy import deepcopy
+import json
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import unittest
@@ -7,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_auto_run import AutoRun
-from verrun import __version__
+from verrun import __version__, commit
 from verrun.contract import acceptance
 from verrun.invariants import facets
 from verrun.core import Blocked
@@ -96,7 +98,7 @@ class ExternalEvidence(unittest.TestCase):
 
 
 class ExternalApproval(AutoRun):
-    def test_reopen_terminal_decision_preserves_unverified_without_another_call(self):
+    def awaiting_owner(self):
         self.providers.detail.update(risk="security", pipeline="standard")
         original = self.providers.invoke
         build = self.gates.green
@@ -119,8 +121,11 @@ class ExternalApproval(AutoRun):
         self.assertEqual(state["stage"], "BLOCKED", output)
         self.assertTrue(owner.eligible(state), output)
         self.assertIn("approve F001", output)
-        calls = self.stages()
         self.terminal = True
+
+    def test_reopen_terminal_decision_preserves_unverified_without_another_call(self):
+        self.awaiting_owner()
+        calls = self.stages()
         self.look = "\n"
         self.auto("approve", "F001")
         self.assertFalse(self.committed())
@@ -134,3 +139,35 @@ class ExternalApproval(AutoRun):
         self.assertNotIn("engine", approval["binding"])
         self.assertIn("UNVERIFIED", self.git("show", "--format=%B", "-s", "verrun/F001"))
         self.assertIn("UNVERIFIED", self.ok("report", "F001"))
+        flow = self.flow()
+        self.assertEqual(commit.plan(flow)["existing"], self.git("rev-parse", "verrun/F001"))
+        flow.data["finding_registry"]["final"]["code_reviewer"]["entries"][0]["candidate"] = "old"
+        with self.assertRaises(Blocked):
+            commit.plan(flow)
+
+    def test_replaced_checkpoint_is_neither_approved_nor_overwritten(self):
+        self.awaiting_owner()
+        checkpoint = self.flow().state.file
+        before = checkpoint.read_bytes()
+        calls = self.stages()
+        accept = owner.accept
+        for target in ("external_evidence", "finding_registry", "edits"):
+            with self.subTest(target=target):
+                checkpoint.write_bytes(before)
+                replacement = self.state()
+                replacement[target].clear()
+                raw = json.dumps(replacement).encode()
+
+                def answering(flow, *, terminal, ask):
+                    def change_during_confirmation(question):
+                        checkpoint.write_bytes(raw)
+                        return "approve F001"
+                    return accept(flow, terminal=terminal, ask=change_during_confirmation)
+
+                with patch.object(owner, "accept", answering):
+                    code, output = self.auto("approve", "F001")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("Candidate or evidence changed during confirmation", output)
+                self.assertFalse(self.committed())
+                self.assertEqual(checkpoint.read_bytes(), raw)
+                self.assertEqual(self.stages(), calls)
