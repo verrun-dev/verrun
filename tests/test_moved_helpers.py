@@ -9,7 +9,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun.core import Blocked, load_config
+from verrun.intake import validate_scope
 from verrun.policy.relocations import check_tests
+from verrun.technologies._jvm_names import parse, used
 
 MODULES = ("domain", "web", "billing")
 CONFIG = """schema_version = 2
@@ -83,13 +85,13 @@ def move(source=None, *targets):
 DIRECT = importing("import org.junit.jupiter.api.*;", TEST.replace("Checks.same", "Assertions.assertEquals"))
 
 
-class MovedHelpersTest(unittest.TestCase):
+class Project(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.repository = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         subprocess.run(["git", "init", "-q", "--template=", str(cls.repository)], check=True)
 
-    def moved(self, base, edits, moves=None):
+    def moved(self, base, edits, moves=None, *, check=check_tests):
         """Check one proposal against a source tree. Gives the test files that belong to the move."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -98,9 +100,9 @@ class MovedHelpersTest(unittest.TestCase):
                 (root / path).write_text(text)
             shutil.copytree(self.repository / ".git", root / ".git")
             cfg = load_config(root / ".verrun/verrun.toml", include_local=False)
-            detail = dict(test_moves=moves or [move()], test_files=list(edits), verification="preserve",
+            detail = dict(test_moves=moves or [move()], test_files=list(edits), verification="preserve", paths=[],
                           implementation_files=[], delete_files=[path for path, text in edits.items() if not text])
-            return check_tests(root, cfg, detail, edits)
+            return check(root, cfg, detail, edits)
 
     def java(self, copies, *, test=TEST, base=None, moves=None):
         """RateTest moves from domain to web. Checks is its helper in domain."""
@@ -116,6 +118,8 @@ class MovedHelpersTest(unittest.TestCase):
             call(*args, **options)
         return str(refusal.exception)
 
+
+class MovedHelpersTest(Project):
     def test_an_unchanged_copy_belongs_to_the_move(self):
         copy = {COPY: CHECKS}
         self.assertIn(COPY, self.java(copy))
@@ -398,6 +402,19 @@ val amount = 1
                 self.assertIn(changed, self.refused(self.moved, base, {**edits, changed: CHECKS.replace(
                     "        assertEquals", "        if (true) return;\n        assertEquals")}, moves))
 
+    def test_a_large_module_is_read_once_however_many_tests_move(self):
+        files = {f"{DOMAIN}Case{number}Test.java": f"package shop;\nclass Case{number}Test {{}}\n"
+                 for number in range(4200)}
+        parse.cache_clear()
+        for path in sorted(files)[:3]:
+            used(path, files, lambda path: "domain")
+        self.assertEqual(parse.cache_info().misses, len(files))
+        # What was read is not kept after a check, whether it passes or not.
+        self.java({COPY: CHECKS})
+        self.assertEqual(parse.cache_info().currsize, 0)
+        self.refused(self.java, {COPY: emptied(CHECKS)})
+        self.assertEqual(parse.cache_info().currsize, 0)
+
     def test_a_helper_that_only_one_of_two_merged_test_classes_used(self):
         price = TEST.replace("RateTest", "PriceTest").replace("void net() { Checks.same", "void gross() { assertEquals")
         both = TEST.replace("RateTest", "BothTest").replace(
@@ -471,6 +488,206 @@ val amount = 1
         added = {WEB + "WebTest.java": "package shop;\nclass WebTest { @Test void web() { Checks.same(1, 1); } }\n"}
         self.assertEqual(self.java({**copies, **added}, test=test, base=base),
                          {OLD, NEW, WEB + "Limits.java"})
+
+
+class ImpossibleMovesTest(Project):
+    """The text of a moved test is given. A move that no writer could deliver is refused with its scope, and only then:
+    every early refusal here is one the check of the delivered files gives as well."""
+
+    def scoped(self, base, edits, moves=None):
+        """Judge the approved scope of a proposal, before any of it is written."""
+        return self.moved(base, edits, moves, check=lambda root, cfg, detail, _: validate_scope(root, cfg, detail))
+
+    def impossible(self, base, edits, moves=None):
+        self.refused(self.moved, base, edits, moves)
+        return self.refused(self.scoped, base, edits, moves)
+
+    def left_to_the_writer(self, base, edits, moves=None):
+        """These edits can be delivered, so the scope is accepted."""
+        self.scoped(base, edits, moves)
+        self.assertTrue(self.moved(base, edits, moves))
+
+    def test_a_test_whose_cases_come_from_elsewhere_cannot_move(self):
+        for number, (annotation, call) in enumerate({
+                "@DisplayName": '@DisplayName("net") @Test void net()',
+                "@ParameterizedTest": "@ParameterizedTest void net()",
+                "@TestFactory": "@TestFactory void net()",
+                "@TestTemplate": "@org.junit.jupiter.api.TestTemplate void net()"}.items()):
+            test = importing("\n" * number, TEST.replace("@Test void net()", call))
+            with self.subTest(annotation):
+                message = self.impossible({OLD: test}, {OLD: "", NEW: test})
+                for part in (f"{OLD}: line {test[:test.index(call)].count(chr(10)) + 1} has {annotation}",
+                             "separate commit", "where it is"):
+                    self.assertIn(part, message)
+        # The same words in a comment or a text say nothing about the test.
+        test = importing("// @DisplayName", TEST.replace("42", '"@TestFactory".length()'))
+        self.left_to_the_writer({OLD: test, HELPER: CHECKS}, {OLD: "", NEW: test, COPY: CHECKS})
+
+    def test_a_test_that_cannot_be_told_from_the_code_around_it_cannot_move(self):
+        twice = TEST.replace("    @Test", "    @Test void net(TestInfo info) {}\n    @Test")
+        public = KTEST.replace("\n}\n", "\n    fun rate() = 42\n}\n")
+        for old, new, test in ((OLD, NEW, twice), (KOLD, KNEW, public), (OLD, NEW, CHECKS)):
+            with self.subTest(test):
+                message = self.impossible({old: test}, {old: "", new: test})
+                self.assertIn(old, message)
+                self.assertIn("where it is", message)
+
+    def test_each_test_method_in_a_moved_file_needs_a_move_of_its_own(self):
+        test = TEST.replace(
+            "    @Test", "    @Test void zero() {}\n    @Nested class Fees { @Test void none() {} }\n    @Test")
+        edits = {OLD: "", NEW: test}
+        message = self.impossible({OLD: test}, edits)
+        self.assertIn(f"{OLD}: no move for shop.RateTest$Fees.none, shop.RateTest.zero", message)
+        message = self.impossible({OLD: TEST}, {OLD: "", NEW: TEST}, [move(), move(at("domain", method="gross"),
+                                                                                    at("web", method="gross"))])
+        self.assertIn(f"{OLD}: no test method shop.RateTest.gross", message)
+        # The folder is not always the package, so the names are written in full.
+        message = self.impossible({OLD: TEST}, {OLD: "", NEW: TEST}, [move(at("domain", "acme.shop.RateTest"))])
+        self.assertIn(f"{OLD}: no move for shop.RateTest.net; {OLD}: no test method acme.shop.RateTest.net", message)
+        quoted = KTEST.replace("}\n}\n", "}\n    @Test\n    fun `red \x1b[31mline`() {}\n}\n")
+        message = self.impossible({KOLD: quoted}, {KOLD: "", KNEW: quoted})
+        self.assertIn("no move for shop.RateTest.red [31mline.", message)
+        nested = "shop.RateTest$Fees"
+        self.left_to_the_writer({OLD: test, HELPER: CHECKS}, {**edits, COPY: CHECKS}, [
+            move(), move(at("domain", method="zero"), at("web", method="zero")),
+            move(at("domain", nested, "none"), at("web", nested, "none"))])
+
+    def test_a_moved_test_keeps_its_method_name_and_language(self):
+        renamed = TEST.replace("void net()", "void amount()")
+        message = self.impossible({OLD: TEST}, {OLD: "", NEW: renamed}, [move(None, at("web", method="amount"))])
+        self.assertIn("shop.RateTest.net cannot become shop.RateTest.amount", message)
+        message = self.refused(self.scoped, {OLD: TEST}, {OLD: "", KNEW: KTEST})
+        self.assertIn(f"{OLD} cannot become {KNEW}", message)
+        # The module, the package, the class and the number of copies are free.
+        other = TEST.replace("package shop;", "package shop.web;").replace("RateTest", "WebRateTest")
+        self.left_to_the_writer({OLD: DIRECT}, {OLD: "", NEW: DIRECT, BILLING + "RateTest.java": DIRECT},
+                                [move(None, at("web"), at("billing"))])
+        self.left_to_the_writer({OLD: TEST}, {OLD: "", WEB + "web/WebRateTest.java": other},
+                                [move(None, at("web", "shop.web.WebRateTest"))])
+
+    def test_two_tests_cannot_have_one_destination(self):
+        second, copy = (f"{place}FeeTest.java" for place in (DOMAIN, WEB))
+        fee = TEST.replace("RateTest", "FeeTest")
+        base, edits = {OLD: TEST, second: fee}, {OLD: "", second: "", NEW: TEST, copy: fee}
+        straight = [move(at("domain", name, check=check), at("web", name, check=check))
+                    for check in ("ALL", "NEXT") for name in ("shop.RateTest", "shop.FeeTest")]
+        self.left_to_the_writer(base, edits, straight)
+        swapped = [*straight[:2], *(move(one["from"], *other["to"])
+                                    for one, other in zip(straight[2:], straight[:1:-1]))]
+        message = self.impossible(base, edits, swapped)
+        for path in (NEW, copy):
+            self.assertIn(f"net in {second} and net in {OLD} cannot both become net in {path}", message)
+        # Classes with one name in two modules cannot become one, even when each has a check of its own.
+        other = BILLING + "RateTest.java"
+        message = self.impossible({OLD: TEST, other: TEST}, {OLD: "", other: "", NEW: TEST}, [
+            move(at("domain", check="ALL"), at("web", check="ALL")),
+            move(at("billing", check="NEXT"), at("web", check="NEXT"))])
+        self.assertIn(f"net in {other} and net in {OLD} cannot both become net in {NEW}", message)
+        # One file cannot have two tests with one method name either, not even when one is in a nested class.
+        both, deep = WEB + "BothTest.java", "    @Nested class Deep {\n    }\n}\n"
+        plain = DIRECT.replace("}\n}\n", "}\n" + deep)
+        nested = DIRECT.replace("    @Test", "    @Nested class Deep {\n    @Test").replace("}\n}\n", "}\n    }\n}\n")
+        merged = plain.replace(
+            "Deep {\n", "Deep {\n    @Test void net() { Assertions.assertEquals(42, new Rate().net()); }\n")
+        message = self.impossible(
+            {OLD: plain, second: nested.replace("RateTest", "FeeTest")},
+            {OLD: "", second: "", both: merged.replace("RateTest", "BothTest")},
+            [move(None, at("web", "shop.BothTest")),
+             move(at("domain", "shop.FeeTest$Deep"), at("web", "shop.BothTest$Deep"))])
+        self.assertIn(f"net in {second} and net in {OLD} cannot both become net in {both}", message)
+
+    def test_classes_with_different_code_around_their_tests_cannot_become_one(self):
+        price, both = DOMAIN + "PriceTest.java", WEB + "BothTest.java"
+        gross = DIRECT.replace("RateTest", "PriceTest").replace("net()", "gross()", 1)
+        merged = DIRECT.replace("RateTest", "BothTest").replace(
+            "    @Test", "    @Test void gross() { Assertions.assertEquals(42, new Rate().net()); }\n    @Test")
+        moves = [move(None, at("web", "shop.BothTest")),
+                 move(at("domain", "shop.PriceTest", "gross"), at("web", "shop.BothTest", "gross"))]
+        edits = {OLD: "", price: "", both: merged}
+        self.left_to_the_writer({OLD: DIRECT, price: gross}, edits, moves)
+        message = self.impossible({OLD: DIRECT, price: importing("import java.util.*;", gross.replace(
+            "class PriceTest", "class RateTest")).replace("class RateTest", "class PriceTest")}, edits, moves)
+        for part in (OLD, price, both):
+            self.assertIn(part, message)
+
+    def test_everything_that_is_wrong_with_the_moves_is_named_at_once(self):
+        names = [f"Case{number}Test" for number in range(12)]
+        base = {f"{DOMAIN}{name}.java": TEST.replace("RateTest", name).replace("@Test", '@DisplayName("a") @Test')
+                for name in names}
+        edits = {**dict.fromkeys(base, ""), **{path.replace("domain", "web", 1): text for path, text in base.items()}}
+        moves = [move(at("domain", f"shop.{name}"), at("web", f"shop.{name}")) for name in names]
+        message = self.impossible(base, edits, moves)
+        self.assertEqual(message.count("@DisplayName"), 10)
+        self.assertIn("; 2 more", message)
+        self.assertEqual(message.count("separate commit"), 1)
+
+    def test_another_class_with_the_name_of_a_helper_is_known_before_the_move(self):
+        loose = CHECKS.replace("(expected, actual);", "(expected, actual, 99);")
+        added = loose.replace("final class", "// The same checks as in domain.\nfinal class")
+        outer = "package shop;\nfinal class Checks { static void same(int a, int b) { Inner.same(a, b); } }\n"
+        inner, stub = CHECKS.replace("Checks", "Inner"), "package shop;\nclass Rate { int net() { return 42; } }\n"
+        none = "    static void none() {\n    }\n"
+        both = CHECKS.replace("    static void same", none + "    static void same")
+        edits = {OLD: "", NEW: TEST}
+        for name, base, changes, taken in (
+                ("not in the scope", {COPY: loose}, {}, COPY),
+                ("in the scope, where a writer can only add lines", {COPY: loose}, {COPY: added}, COPY),
+                ("the same lines in another order",
+                 {HELPER: both, COPY: CHECKS.replace("    }\n}", "    }\n" + none + "}")}, {}, COPY),
+                ("in another file", {SUPPORT: loose}, {COPY: CHECKS}, SUPPORT),
+                ("a stub of a production class", {WEB + "Rate.java": stub}, {COPY: CHECKS}, WEB + "Rate.java"),
+                ("used by a helper that is there already", {
+                    HELPER: outer, COPY: outer, DOMAIN + "Inner.java": inner,
+                    WEB + "Inner.java": loose.replace("Checks", "Inner")}, {}, WEB + "Inner.java")):
+            with self.subTest(name):
+                message = self.impossible({OLD: TEST, HELPER: CHECKS, **base}, {**edits, **changes})
+                for part in (taken, "already", "another name", "separate commit", "leave the tests where they are"):
+                    self.assertIn(part, message)
+        # Only some of the tests in a class can use the helper, and it can be joined by those of another class.
+        zero = "    @Test void zero() { assertEquals(0, 0); }\n"
+        whole, rest = TEST.replace("}\n}\n", "}\n" + zero + "}\n"), TEST[:TEST.index("    @Test")] + zero + "}\n"
+        base = {OLD: whole, HELPER: CHECKS, COPY: loose}
+        self.assertIn(COPY, self.impossible(base, {**edits, BILLING + "RateTest.java": rest}, [
+            move(), move(at("domain", method="zero"), at("billing", method="zero"))]))
+        self.assertIn(COPY, self.impossible(
+            {**base, OLD: TEST, DOMAIN + "ZeroTest.java": rest.replace("RateTest", "ZeroTest")},
+            {OLD: "", DOMAIN + "ZeroTest.java": "", NEW: whole},
+            [move(), move(at("domain", "shop.ZeroTest", "zero"), at("web", method="zero"))]))
+        # An import with the package leads to one class, also when the test itself changes package.
+        test = importing("import support.Checks;")
+        original, copy = (f"{module}/src/test/java/support/Checks.java" for module in ("domain", "web"))
+        base = {OLD: test, original: CHECKS.replace("shop", "support"), copy: loose.replace("shop", "support")}
+        self.assertIn(copy, self.impossible(base, {OLD: "", NEW: test}))
+        self.assertIn(copy, self.impossible(
+            base, {OLD: "", WEB + "web/RateTest.java": test.replace("package shop", "package shop.web")},
+            [move(None, at("web", "shop.web.RateTest"))]))
+        checks = "package shop\n\nobject Checks { fun same(a: Int, b: Int) { assertEquals(a, b) } }\n"
+        test, other = KTEST.replace("same(42", "Checks.same(42"), checks.replace("(a, b) }", "(a, b, 9) }")
+        self.assertIn(KCOPY, self.impossible({KOLD: test, KHELPER: checks, KCOPY: other}, {KOLD: "", KNEW: test}))
+
+    def test_a_helper_that_can_still_become_right_is_left_to_the_writer(self):
+        loose, edits = CHECKS.replace("(expected, actual);", "(expected, actual, 99);"), {OLD: "", NEW: TEST}
+        whole = TEST.replace("}\n}\n", "}\n    @Test void zero() { assertEquals(0, 0); }\n}\n")
+        zero = whole.replace("    @Test void net() { Checks.same(42, new Rate().net()); }\n", "")
+        elsewhere = [move(None, at("billing")), move(at("domain", method="zero"), at("web", method="zero"))]
+        support, wild = CHECKS.replace("package shop", "package support"), importing("import support.*;")
+        for name, base, changes, moves in (
+                ("lines can be added to it", {COPY: emptied(CHECKS)}, {COPY: CHECKS}, None),
+                ("the same helper is there", {COPY: CHECKS}, {}, None),
+                ("a copy nearer to the test", {"web/src/integrationTest/java/shop/Checks.java": loose},
+                 {COPY: CHECKS}, None),
+                ("a copy in the package of the test goes before a wildcard import",
+                 {OLD: wild, "domain/src/test/java/support/Checks.java": support,
+                  "web/src/test/java/support/Checks.java": loose.replace("package shop", "package support")},
+                 {NEW: wild, COPY: CHECKS}, None),
+                ("only the test that goes elsewhere used it", {OLD: whole, COPY: loose},
+                 {NEW: zero, BILLING + "RateTest.java": TEST, BILLING + "Checks.java": CHECKS}, elsewhere)):
+            with self.subTest(name):
+                self.left_to_the_writer({OLD: TEST, HELPER: CHECKS, **base}, {**edits, **changes}, moves)
+        # A Kotlin function can share its name with another one. Only the delivered copy tells them apart.
+        overload = "package shop\n\nfun same(expected: String, actual: String) {}\n"
+        self.left_to_the_writer({KOLD: KTEST, KHELPER: KCHECKS, KSUPPORT: overload},
+                                {KOLD: "", KNEW: KTEST, KCOPY: KCHECKS})
 
 
 if __name__ == "__main__":

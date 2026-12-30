@@ -461,8 +461,9 @@ def validate_scope(root, cfg, detail):
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")
     if "delete_files" in detail or "test_moves" in detail:
+        from .policy.impossible_moves import check_request
         try:
-            validate_relocations(root, cfg, detail)
+            check_request(root, cfg, detail, validate_relocations(root, cfg, detail))
         except Blocked as error:
             error.code = "refinement_scope"
             raise

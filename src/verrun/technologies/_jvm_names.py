@@ -39,8 +39,10 @@ class Source(NamedTuple):
     wildcards: frozenset
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=None)
 def parse(path, text):
+    """Kept until the caller clears it: each moved test looks through every test file of its modules, and a smaller
+    cache than that would read them all again each time."""
     kotlin, text = path.endswith(".kt"), tidy(text)
 
     def masked(templates):

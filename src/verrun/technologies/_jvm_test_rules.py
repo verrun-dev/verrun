@@ -16,6 +16,9 @@ TEST = re.compile(r"@(?:[\w.]+\.)?(?:Test|RepeatedTest|ParameterizedTest)\b")
 
 
 JUNIT_METHOD = re.compile(r"@(?:\w+\.)*(?:Test|RepeatedTest|ParameterizedTest|TestFactory|TestTemplate)\b")
+# Input sources or display labels outside the extracted method can change the cases under a stable count. Such
+# transfers need independent review outside this path.
+UNSTABLE = re.compile(r"@(?:\w+\.)*(ParameterizedTest|TestFactory|TestTemplate|DisplayName)\b")
 # Blanks at the end of a line, except in raw text, where they are part of a Kotlin value.
 LINE_END = re.compile(r'(""".*?""")|[ \t\r]+$', re.S | re.M)
 
@@ -111,8 +114,10 @@ def class_rules(tests, inventory, read, check, units):
     return lines, note
 
 
-def _fixture(text, bodies, owner):
-    """Compare surrounding code apart from the package and outer class named in the approved move."""
+def _fixture(text, bodies, owner, target="<owner>.<owner>"):
+    """The code around some test methods, with the package and outer class that the approved move gives it.
+
+    Without a target it can be compared before and after the move."""
     for body in bodies:
         before, _, after = text.partition(body)
         # A split may remove whole declaration lines, leaving a different number of tests.
@@ -121,16 +126,16 @@ def _fixture(text, bodies, owner):
             before, after = before[:start], after[1:]
         text = before + after
     code = NON_CODE.sub(lambda m: " " * len(m[0]), text)
-    package, _, name = owner.rpartition(".")
+    (package, _, name), (new_package, _, new_name) = owner.rpartition("."), target.rpartition(".")
     spans = []
     if (match := PACKAGE.search(code)) and match[1] == package:
-        spans.append(match.span(1))
-    classes = [m.span(2) for m in DECLARATION.finditer(code) if m[1] == "class" and m[2] == name]
+        spans.append((*match.span(1), new_package))
+    classes = [(*m.span(2), new_name) for m in DECLARATION.finditer(code) if m[1] == "class" and m[2] == name]
     if len(classes) == 1:
         spans.extend(classes)
     # Preserve exact imports, annotations, string literals, helpers and setup.
-    for start, end in sorted(spans, reverse=True):
-        text = text[:start] + "<owner>" + text[end:]
+    for start, end, new in sorted(spans, reverse=True):
+        text = text[:start] + new + text[end:]
     return text
 
 
@@ -139,43 +144,69 @@ def tidy(text):
     return LINE_END.sub(lambda match: match[1] or "", text).rstrip("\n") + "\n"
 
 
+def _comparable(text):
+    text = tidy(text)
+    package = PACKAGE.search(NON_CODE.sub(lambda m: " " * len(m[0]), text))
+    return (text[:package.start(1)] + text[package.end(1):] if package else text).split("\n")
+
+
 def first_difference(original, copy):
     """The first line where a copied source differs, or None. Its package name may differ, and blanks at line ends."""
-    lines = []
-    for text in map(tidy, (original, copy)):
-        package = PACKAGE.search(NON_CODE.sub(lambda m: " " * len(m[0]), text))
-        lines.append((text[:package.start(1)] + text[package.end(1):] if package else text).split("\n"))
-    return next((number for number, (old, new) in enumerate(zip_longest(*lines), 1) if old != new), None)
+    lines = zip_longest(_comparable(original), _comparable(copy))
+    return next((number for number, (old, new) in enumerate(lines, 1) if old != new), None)
 
 
-def transferred_methods(path, text):
-    """Index intact, unambiguous test declarations by their source owner and method."""
+def only_lacks_lines(original, copy):
+    """Whether a copied source can become the original with new lines alone. A writer can add no more to a test file."""
+    rest = iter(_comparable(original))
+    return all(line in rest for line in _comparable(copy))
 
+
+def follow_tests(path, text):
+    """Index the test declarations by source owner and method, each with the code around them.
+
+    A file where a move cannot follow every test gives no index, but the reason: a line and a name, never the code."""
     text = tidy(text)
-    code = NON_CODE.sub(" ", text)
+    code = NON_CODE.sub(lambda m: " " * len(m[0]), text)
     package = PACKAGE.search(code)
     owner = (package[1] + "." if package else "") + PurePosixPath(path).stem
     indexed = {}
     methods = declarations(text, owner, surefire=True)
-    # Input sources or display labels outside the extracted method can change the cases
-    # under a stable count. Such transfers need independent review outside this path.
-    if re.search(r"@(?:\w+\.)*(?:ParameterizedTest|TestFactory|TestTemplate|DisplayName)\b", code):
-        return {}
+
+    def unclear(offset, reason):
+        line = text.count("\n", 0, offset) + 1
+        return {}, f"line {line} {reason}"
+
+    if found := UNSTABLE.search(code):
+        return unclear(found.start(), f"has @{found[1]}")
     for body in _test_bodies(text):
+        at = text.index(body)
         masked = NON_CODE.sub(lambda m: m[0] if m[0].startswith("`") else " ", body)
         signature = re.search(r"\b(?:void|fun)\s+(`[^`]+`|\w+)\s*\(", masked)
         if not signature:
-            return {}
+            return unclear(at, "has a test method without an ordinary signature")
         name = signature[1].strip("`")
         keys = [key for key in methods if key[1] == name]
+        if not keys:
+            return unclear(at, f"has {name} outside the test class of the file")
         if len(keys) != 1 or keys[0] in indexed or text.count(body) != 1:
-            return {}
+            return unclear(at, f"has {name}, and another test method has the same name")
         if path.endswith(".kt"):
             tail = NON_CODE.sub(lambda m: " " if m[0].startswith("/") else m[0], text.partition(body)[2])
             if not re.match(r"\s*(?:[@}]|private\s+fun\b)", tail):
-                return {}
+                return unclear(at, f"has {name}, and the code after it is neither annotated nor a private function")
         indexed[keys[0]] = body
-    if indexed.keys() != methods:
-        return {}
+    if indexed.keys() != methods or not indexed:
+        return {}, "not every test method can be found" if methods else "it has no test methods"
     fixture = _fixture(text, indexed.values(), owner)
-    return {key: (body, fixture) for key, body in indexed.items()}
+    return {key: (body, fixture) for key, body in indexed.items()}, None
+
+
+def transferred_methods(path, text):
+    """Index intact, unambiguous test declarations by their source owner and method."""
+    return follow_tests(path, text)[0]
+
+
+def moved_text(text, leaving, owner, target):
+    """The text of a moved test file: a new package and class, and the test methods that go elsewhere are gone."""
+    return _fixture(tidy(text), leaving, owner, target)

@@ -234,6 +234,64 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.builds, [])
         self.assertNotIn("verrun/F001", self.git("branch"))
 
+    def refine_impossible(self, *answers, auto=False):
+        """The refiner declares each given set of moves in turn. Returns the flow, the provider and the stop."""
+        cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
+        key, _ = register(self.root, cfg, "Move rates without changing behavior", "refactor", "P1", [])
+        load_tasks(self.root, cfg)
+        task, waiting = cfg["tasks"][key], list(answers)
+        provider = Transfer({OLD: "", NEW: ORIGINAL}, self.tests, None)
+        ask, prompts = provider.invoke, []
+
+        def invoke(role, model, prompt, cwd, schema):
+            prompts.append(prompt)
+            provider.detail["test_moves"] = waiting.pop(0)
+            return ask(role, model, prompt, cwd, schema)
+
+        provider.invoke = invoke
+        flow = Workflow(self.root, cfg, task, State(self.root / ".verrun/local" / key, task), provider, Quality(cfg))
+        flow.auto, flow.call_limit, stop = auto, 18 if auto else None, None
+        try:
+            flow.refine()
+        except Blocked as error:
+            stop = error
+        self.assertEqual(self.builds, [])
+        return flow, prompts, stop
+
+    def test_a_move_that_nobody_can_deliver_stops_with_the_refinement(self):
+        renamed = [{"from": location("domain"), "to": [dict(location("web"), method="amount")]}]
+        flow, prompts, stop = self.refine_impossible(renamed)
+        self.assertEqual(len(prompts), 1)
+        self.assertRegex(str(stop), "shop.RateTest.net cannot become shop.RateTest.amount")
+        self.assertEqual(stop.code, "refinement_scope")
+        self.assertEqual(flow.data["stage"], "REFINING")
+
+    def test_an_automatic_run_asks_the_refiner_once_more_for_a_move_that_can_be_delivered(self):
+        renamed = [{"from": location("domain"), "to": [dict(location("web"), method="amount")]}]
+        kept = [{"from": location("domain"), "to": [location("web")]}]
+        flow, prompts, stop = self.refine_impossible(renamed, kept, auto=True)
+        self.assertIsNone(stop)
+        self.assertEqual(flow.data["stage"], "REFINED")
+        self.assertEqual(flow.data["refinement"]["test_moves"], kept)
+        self.assertNotIn("cannot become", prompts[0])
+        self.assertIn("shop.RateTest.net cannot become shop.RateTest.amount", prompts[1])
+
+    def test_an_automatic_run_asks_only_once_more(self):
+        renamed = [{"from": location("domain"), "to": [dict(location("web"), method="amount")]}]
+        _, prompts, stop = self.refine_impossible(renamed, renamed, renamed, auto=True)
+        self.assertEqual(len(prompts), 2)
+        self.assertRegex(str(stop), "shop.RateTest.net cannot become shop.RateTest.amount")
+
+    def test_another_helper_in_the_new_module_stops_with_the_refinement(self):
+        self.use_helper(CHECKS)
+        (self.root / COPY).parent.mkdir(parents=True)
+        (self.root / COPY).write_text(CHECKS.replace("assertEquals(a, b);", ""))
+        self.git("add", ".")
+        self.git("commit", "-qm", "another helper")
+        _, prompts, stop = self.refine_impossible([{"from": location("domain"), "to": [location("web")]}])
+        self.assertEqual(len(prompts), 1)
+        self.assertRegex(str(stop), f"{COPY}: line 3 differs from {HELPER}.*already")
+
     def test_each_check_must_declare_its_own_move(self):
         with self.assertRaisesRegex(Blocked, "lost without a declared move at NEXT-domain"):
             self.run_transfer(self.second_check()[:1])

@@ -6,24 +6,39 @@ from ..core import enumerate_source, safe_path
 from ..kernel import Blocked
 from ..kernel.config_primitives import module_for
 from ..technologies._jvm_names import SOURCES, parse, used
-from ..technologies._jvm_test_rules import first_difference
+from ..technologies._jvm_test_rules import first_difference, only_lacks_lines
 
 SHOWN = 10
 COPY = ("Copy a helper file whole and unchanged; only its package name may differ. If that does not compile in the "
         "new module, change the original first, in a separate commit before the move: add the imports it needs, or "
-        "give the part the moved tests use a file of its own.")
+        "give the part the moved tests use a file of its own")
 TAKEN = ("The new module already has other code under that name. Give one of the two another name, or make the files "
-         "the same, in a separate commit before the move, or leave the tests where they are.")
-REMOVE = "Remove or rename the new declaration, so that the moved tests still use the same code."
+         "the same, in a separate commit before the move, or leave the tests where they are")
+REMOVE = "Remove or rename the new declaration, so that the moved tests still use the same code"
 
 
-def check_helpers(root, cfg, moved, edits):
+def listed(found, separator="; "):
+    more = [f"{len(found) - SHOWN} more"] if len(found) > SHOWN else []
+    return separator.join([*found[:SHOWN], *more])
+
+
+def check_helpers(root, cfg, moved, edits, *, planned=False):
     """Follow the names the moved tests use, and the names their helpers use, from before to after the move.
 
     moved: each original test file with its new file. A name that came from test code must come from an unchanged copy
     of that file, and new test code must not take over a name that came from elsewhere. Returns the copies that only
     moved tests use, new or there already. Such a copy is part of the move: it has nothing new to prove on the original
-    code, and it may need production code that moves with it."""
+    code, and it may need production code that moves with it.
+
+    planned: nothing is delivered yet, and edits has only the moved tests. Then a name counts only when no other file
+    can take it, and a file only when new lines alone cannot make it right."""
+    try:
+        return _follow(root, cfg, moved, edits, planned)
+    finally:
+        parse.cache_clear()
+
+
+def _follow(root, cfg, moved, edits, planned):
     def module(path):
         return module_for(cfg["quality"], path)
 
@@ -54,6 +69,15 @@ def check_helpers(root, cfg, moved, edits):
         found = used(origin, {**namesakes, origin: original(origin)}, module).get(name, [])
         return found if all(map(is_test, found)) else []
 
+    def settled(name, target, path):
+        """Whether the name means this file whatever is written later: two types with one full name do not compile in
+        one source folder. Kotlin functions can share a name, and a wildcard import gives way to the own package."""
+        user, other = (parse(file, after(module(target))[file]) for file in (target, path))
+        folders = {str(PurePosixPath(file).parent).removesuffix(source.package.replace(".", "/"))
+                   for file, source in ((target, user), (path, other))}
+        return (other.offers[name.rpartition(".")[2]].is_type and len(folders) == 1
+                and ("." in name or user.package == other.package))
+
     existing = {path for path in enumerate_source(root, cfg)[0]
                 if path.endswith(SOURCES) and safe_path(root, path).is_file()}
     # A moved test that another one uses is compared method by method with its own original.
@@ -70,14 +94,16 @@ def check_helpers(root, cfg, moved, edits):
             plain = name.rpartition(".")[2]
             if plain not in parse(origin, original(origin)).words:
                 continue  # Another test class that moves into the same file brought this name, and answers for it.
-            sources = {path: earlier.get(name) or elsewhere(name, origin, path)
-                       for path in paths if path not in destinations}
+            sources = {path: earlier.get(name) or elsewhere(name, origin, path) for path in paths
+                       if path not in destinations and (not planned or settled(name, target, path))}
             same = {path: other for path, others in sources.items() for other in others
                     if not first_difference(original(other), visible[path])}
             todo += [(other, path) for path, other in same.items()]
             copies |= {path for path in same if not (path in existing and path in edits)}
             for path, others in sources.items():
                 if path in same:
+                    continue
+                if planned and any(only_lacks_lines(original(other), visible[path]) for other in others):
                     continue
                 if others and not same:
                     line = first_difference(original(others[0]), visible[path])
@@ -96,9 +122,8 @@ def check_helpers(root, cfg, moved, edits):
     if problems:
         # Name every file, so that one correction can mend them all. Paths and lines only, never source text.
         found, advice = zip(*(problems[path] for path in sorted(problems)))
-        more = [f"{len(found) - SHOWN} more"] if len(found) > SHOWN else []
-        raise Blocked(" ".join(["Moved tests must keep the test helpers they used.",
-                                "; ".join([*found[:SHOWN], *more]) + ".", *dict.fromkeys(advice)]))
+        raise Blocked(". ".join(["Moved tests must keep the test helpers they used", listed(found),
+                                 *dict.fromkeys(advice)]))
 
     # What a new test uses as well must pass on the original code together with that test.
     others = [path for path in edits if is_test(path) and edits[path] and path not in destinations | copies]

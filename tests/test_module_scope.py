@@ -1,5 +1,6 @@
 """A build file grants no adjacent paths and no automatic approval."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,8 @@ from verrun.classification import file_rules
 from verrun.core import Blocked
 from verrun.intake import production, validate_scope
 from verrun.rules import Rules
+
+MOVED = "package store\n\nclass Old {\n    @Test\n    fun price() { assertEquals(42, Price().net()) }\n}\n"
 
 
 class ModuleScope(unittest.TestCase):
@@ -76,7 +79,8 @@ class ModuleScope(unittest.TestCase):
 
     def relocation(self):
         old, new = "app/api/src/test/store/Old.kt", "lib/src/test/store/New.kt"
-        self.write(old)
+        self.write(old, MOVED)
+        subprocess.run(["git", "init", "-q", "--template=", str(self.root)], check=True)
         self.cfg["file_rules"] = file_rules(dict(source_extensions=[".kt"],
             production_directories=["app/api/src/main"], test_directories=["app/api/src/test", "lib/src/test"],
             documentation_extensions=[".md"], documentation_files=[], documentation_directories=[]))
@@ -129,4 +133,4 @@ class ModuleScope(unittest.TestCase):
         change["content"] = "replacement"
         with self.assertRaises(Blocked):
             validate_result(data, binding, "test", [old, new], delete_files=[old])
-        self.assertEqual((self.root / old).read_text(), "original")
+        self.assertEqual((self.root / old).read_text(), MOVED)
