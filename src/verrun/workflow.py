@@ -152,7 +152,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.call_limit = None  # --max-calls typed on this command: no call starts past it, approved or not
         self.last_deliverable = None  # where the latest invoke saves or found its deliverable
         self.verbose = False  # presentation only: prompt sizes and token counts in the progress lines
-        self.auto = False  # --auto was typed on this command; never saved
+        self.auto = False  # automatic for this invocation only, never saved
         self.confirm_scope = None
         self.confirm_destructive_migration = None
         self.scope_budget = None
@@ -1119,6 +1119,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         removals = self.approved_deletions() & set(allowed) if allowed else set()
         validate_result(payload, binding, stage, allowed, delete_files=removals)
         if stage == "refine":
+            if self.auto:
+                manifest = (self.data.get("baseline") or {}).get("manifest")
+                detail = refinement.source_context(self.root, self.cfg, manifest, detail)
             try:
                 validate_refinement(self.root, self.cfg, self.task, self.chosen(detail), report)
             except (RefusedTestUpdate, OversizedScope) as error:

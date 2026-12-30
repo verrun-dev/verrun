@@ -4,9 +4,34 @@ import json
 from .. import feature_plan, progress, scope_advice
 from ..discovery import snapshot_index
 from ..intake import CHANGELOG, HEADINGS, REFINEMENT
-from ..kernel import require, sha
+from ..kernel import require, safe_path, selected, sha
 from ..policy import approval_points
 from ..workflow_context import READ_ONLY_CONTEXT_HEADING, partition_refine_suggestions
+
+
+def source_context(root, cfg, manifest, detail):
+    """A proposed new writer is not a source file. Leave the original answer and both writer lists intact."""
+    if not isinstance(manifest, dict) or not isinstance(detail, dict) or detail.get("outcome") != "ready":
+        return detail
+    for field in ("paths", "test_files", "implementation_files"):
+        values = detail.get(field)
+        if not isinstance(values, list) or len(values) > scope_advice.FILE_LIST_LIMIT or not all(
+                isinstance(value, str) for value in values):
+            return detail  # let the ordinary validator report malformed or oversized lists
+    writers = set(detail["test_files"] + detail["implementation_files"])
+    new = set()
+    for path in detail["paths"]:
+        if path not in writers or path in manifest or not selected(cfg, path):
+            continue
+        try:
+            safe_path(root, path).stat()
+        except FileNotFoundError:
+            new.add(path)
+        except (OSError, ValueError):
+            continue  # no evidence of absence
+    if not new:
+        return detail
+    return {**detail, "paths": [path for path in detail["paths"] if path not in new]}
 
 
 def context_for(root, cfg, task, data, suggestions, evidence, fresh, unused, *, hints_for, leads):

@@ -106,6 +106,63 @@ class RefineRetryTest(unittest.TestCase):
         flow.call_limit = 2
         return flow
 
+    def test_auto_keeps_new_writers_without_asking_for_them_as_sources(self):
+        flow = self.flow("complete")
+        flow.auto = True
+        flow.call_limit = 1
+        new_test = legacy.TEST_PATH.replace("T.kt", "PriceTest.kt")
+        new_source = legacy.PROD_PATH.replace("P.kt", "Price.kt")
+        paths = [new_test, legacy.PROD_PATH, new_source, legacy.TEST_PATH]
+        self.providers.detail.update(paths=paths, test_files=[new_test], implementation_files=[new_source],
+                                     verification="green", red_suite=None)
+        flow.pinned_part = {"test_files": [new_test], "implementation_files": [new_source]}
+        self.assertIsNone(self.refine(flow))
+        self.assertEqual(self.refines(), 1)
+        self.assertEqual(flow.data["stage"], "REFINED")
+        result = flow.data["refinement"]
+        self.assertEqual(result["paths"], [legacy.PROD_PATH, legacy.TEST_PATH])
+        self.assertEqual(result["test_files"], [new_test])
+        self.assertEqual(result["implementation_files"], [new_source])
+        self.assertFalse(flow.data["approvals"])
+        saved, = (flow.state.directory / "deliverables").glob("*.json")
+        self.assertEqual(json.loads(saved.read_text())["result"]["refinement"]["paths"], paths)
+
+    def test_missing_reads_and_invalid_new_writers_still_block(self):
+        from verrun.workflow_steps.refinement import source_context
+        from verrun.intake import validate_scope
+
+        self.flow("complete")
+        new = legacy.TEST_PATH.replace("T.kt", "New.kt")
+        removed = legacy.TEST_PATH.replace("T.kt", "Removed.kt")
+        folder = Path(legacy.TEST_PATH).parent.as_posix()
+        link = self.root / new
+        outside = "private/Unsafe.kt"
+        manifest = {removed: {"kind": "M"}}
+
+        def check(read, writer):
+            detail = {**self.providers.detail, "paths": [read], "test_files": [writer]}
+            with self.assertRaises(Blocked):
+                validate_scope(self.root, self.cfg, source_context(self.root, self.cfg, manifest, detail))
+
+        pending = {**self.providers.detail, "paths": [new], "test_files": [new]}
+        self.assertIs(source_context(self.root, self.cfg, None, pending), pending)
+        unclear = {**pending, "outcome": "needs_clarification"}
+        self.assertIs(source_context(self.root, self.cfg, manifest, unclear), unclear)
+        check(new, legacy.TEST_PATH)
+        check(removed, removed)
+        check(outside, outside)
+        check(folder, folder)
+        check(folder + "/../escape.kt", folder + "/../escape.kt")
+        check(legacy.PROD_PATH.replace("P.kt", "Bad.kt"), legacy.PROD_PATH.replace("P.kt", "Bad.kt"))
+        link.symlink_to("absent")
+        check(new, new)
+
+    def test_manual_refinement_keeps_the_original_context_validation(self):
+        flow = self.flow("complete")
+        new = legacy.TEST_PATH.replace("T.kt", "New.kt")
+        self.providers.detail.update(paths=[new], test_files=[new], verification="green", red_suite=None)
+        self.assertIn("Invalid context input", str(self.refine(flow)))
+
     def test_pin_mismatch_uses_one_bounded_retry_before_replacing_the_specification(self):
         flow = self.pinned_flow("wrong-list", "complete")
         hint = flow.schema_for("refine", ())["properties"]["refinement"]["description"]

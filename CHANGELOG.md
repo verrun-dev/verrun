@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Avoid a repeat model call when the refiner also lists a proposed new file as an existing input. Automatic runs still validate the full write scope.
+
 - Start a feature or refactoring at an interactive terminal without `--auto`. Build permission, team approvals and limits still apply. Use `new` for step-by-step work.
 
 - See compatible pipelines and required approvals with `verrun config profile`. Choose `flow`, `standard` or `strict` locally, or restore team settings with `team`.
