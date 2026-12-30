@@ -1,6 +1,6 @@
 # Verrun guide
 
-Verrun turns a short change request into a tested Git commit on a dedicated local branch. It proposes which files may change, has agents write the tests and the change, runs the project's own build and test commands, and has a separate model review the result before anything is committed. You approve the scope and the final candidate, or hand those approvals to one command with `--auto`.
+Verrun turns a short change request into a tested Git commit on a dedicated local branch. It proposes which files may change, has agents write the tests and the change, runs the project's own build and test commands, and has a separate model review the result before anything is committed. Your team sets the minimum checks and approvals. You can choose to review more steps yourself.
 
 Verrun runs on your machine. Choose a signed-in provider CLI (`codex`, `claude`, `agy`) or
 [connect a local model](local-models.md). The optional local provider connects only to loopback
@@ -13,10 +13,13 @@ and sends no API keys. Use a trusted inference server with cloud forwarding disa
 Use Python 3.11+, Git, your project's build tools and a signed-in provider CLI. Follow [the installation instructions](../README.md#get-started) for your version of Verrun. Run these commands from your Git repository or a linked worktree.
 
 ```sh
-verrun init      # 1. Review the build settings and continue to provider setup
-verrun check     # 2. Run the project checks if you didn't already accept the offer
-verrun suggest   # 3. Choose a task by number and answer y to use --auto
+verrun init
+verrun feature "Add a date filter"
 ```
+
+Use `init` once to review the build settings and continue to provider setup. Review and commit the shared settings before your first task. Keep `.verrun/verrun.local.toml` private. If you skipped the initial checks, you can run `verrun check` separately.
+
+On main after 0.8.0 beta 2, a direct `feature` or `refactor` request in an interactive terminal uses automatic approvals within project rules. Homebrew beta 2 needs `--auto` for a single automatic task.
 
 **When should I type yes?** On a first interactive `verrun init` with detected build checks, review each step.
 
@@ -33,22 +36,22 @@ verrun suggest   # 3. Choose a task by number and answer y to use --auto
 
 Standalone `verrun setup` uses the same permission questions and leaves `verrun check` for you to run separately. With unchanged roles in your own settings, granting the last missing permission saves it immediately. At the unfinished setup menu, choose `back` to revisit a missed permission. See [Consents](#consents).
 
-**Already know what to change?** After setup, start one task with `verrun new "Add a date filter" --auto`.
+**Ready to start?** Review the build commands and call budget for your task.
 Answer `y` to allow the displayed checks and model budget for this run. Enter declines.
 Use `verrun status` if you need help, then follow the command it shows. A routine pause may allow
 `verrun resume F001 --auto`. After a model call with an unknown outcome, only you can continue with
 `verrun resume F001` at a terminal. The interrupted call still counts. Substitute your own task ID.
 Review `verrun diff F001` before integrating the branch. The automatic run never merges or pushes.
 
-**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service in Java or Kotlin. Review the generated files and make a first commit between steps 2 and 3.
+**Starting from scratch?** Run `git init` first. Choose a [starter](#starting-from-an-empty-repository) for Python with unittest or pytest, Java with Maven or Gradle, TypeScript with Yarn and Vitest, Go, or a Spring Boot service in Java or Kotlin. Review the generated files and make a first commit before starting a task.
 
 **Working in a large codebase?** Check the detected modules, commands and test reports during [setup](#starting-in-an-existing-codebase). If several proposals match, select the build you want. Use `verrun init --review-checks` to compare previously accepted checks. Run `verrun setup` if you deferred provider setup.
 
-If you already have a task in mind, replace step 3 with one of the following.
+For ideas, run `verrun suggest`. For a specific change, try one of these commands.
 
 ```sh
-verrun new feature "Accept a batch of invoices and report each validation error" --auto
-verrun new refactor "Move invoice parsing to its own module without changing behaviour" --auto
+verrun feature "Accept a batch of invoices and report each validation error"
+verrun refactor "Move invoice parsing to its own module without changing behaviour"
 verrun new bug "Reject duplicate invoice numbers within a batch" --auto
 ```
 
@@ -193,15 +196,19 @@ verrun refactor SPEC.md
 verrun new feature "Group discount" --file requirements.md --auto
 ```
 
-For a single task, `feature` and `refactor` use the matching `new` workflow. All task kinds accept
+On main after beta 2, direct terminal requests use the automatic workflow for a single task too.
+For step-by-step approvals, use `verrun new feature "Add a filter"` or `verrun new refactor SPEC.md`.
+These commands register one task. Use `feature` or `refactor` to let Verrun split a large request.
+All task kinds accept
 `new [KIND] --file FILE`. Use a regular UTF-8 Markdown or text file (`.md`, `.markdown` or `.txt`).
 The optional quoted title and the request together must fit in 32 KiB. The first line supplies the
 title when you omit it. The file's text becomes part of the request and may be sent to the configured
 models. Keep credentials and independent acceptance checks out of it. Editing the file later leaves
 the registered task unchanged. Use `--describe` for an interview or `--file` for a written request.
 
-Use `--non-interactive` to register only. In a terminal, `--auto` uses the usual permissions, limits,
-risk decisions and build checks. A new request does not give consent to use a subscription.
+For a single task, `--non-interactive` alone registers it without starting work. The terminal default
+does not apply in CI, with redirected input or output, or with interactive mode disabled.
+A JSON plan still needs explicit `--auto` for execution. A request never grants subscription permission.
 
 ### Let Verrun split a larger request
 
@@ -288,12 +295,13 @@ Replace the placeholder N in a budget command with your chosen total before runn
 
 ### Choose which approvals to give yourself
 
-At an interactive terminal, add `--ask-at` to `new`, a single-task `feature`, `run` or `resume` with
-`--auto`. Repeat it to choose several approvals. For example, use one of these commands.
+At an interactive terminal, add `--ask-at` to an automatic run. On main after beta 2 a single-task
+`feature` or `refactor` needs no other flag. With `new`, `run` and `resume`, include `--auto`.
+Repeat `--ask-at` to choose several approvals.
 
 ```sh
 verrun new bug "Keep encoded slashes in paths" --auto --ask-at final
-verrun feature --file request.md --auto --ask-at scope --ask-at plan
+verrun feature request.md --ask-at scope --ask-at plan
 verrun resume F001 --auto --ask-at final
 ```
 
@@ -313,11 +321,11 @@ still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JS
 On main after 0.8.0 beta 2, run `verrun config profile` in a configured checkout. It lists the
 current approvals for `--auto`, the compatible pipelines and any unavailable profiles. It makes
 no model call and changes no settings. For example, to approve each routine candidate yourself,
-choose `standard` once and run a single task with `--auto`.
+choose `standard` once and start a feature in your terminal.
 
 ```sh
 verrun config profile standard
-verrun feature "Reject negative prices and allow zero" --auto
+verrun feature "Reject negative prices and allow zero"
 ```
 
 For a registered task, `verrun refine F001 --pipeline standard` requests the planned workflow.

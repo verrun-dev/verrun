@@ -9,8 +9,11 @@
 Verrun (Verified Run) runs your coding agents from the terminal. Describe one change or give it a Markdown spec. Verrun works in a copy of your project, runs your build, reads the test reports and asks a separate reviewer to check the diff. You decide when to merge.
 
 ```sh
-verrun feature "Reject negative prices and allow zero" --auto
+verrun init
+verrun feature "Reject negative prices and allow zero"
 ```
+
+Run `init` once in a trusted repository. **On main after beta 2**, confirm the checks and call budget in your terminal. Verrun handles routine approvals within your team's rules. **On Homebrew beta 2**, add `--auto` for the same single-task workflow.
 
 [See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
@@ -57,7 +60,7 @@ If your brief is in the current directory, start here.
 verrun feature SPEC.md
 ```
 
-Verrun can handle the brief as one task or propose a plan for larger changes. Add `--auto` to run a single task automatically. For a multi-part plan, the parts run automatically after you confirm the plan, subject to your project's approval rules.
+Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first, then review the proposed parts before Verrun runs them. The project’s approval rules apply to each part.
 
 **The shop example** keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
 
@@ -174,7 +177,7 @@ git status --short
 
 Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
 
-**Try one small task.** The published beta supports this single-task workflow. Review the build permissions and model call limit before answering `y`. Omit `--auto` for step-by-step approval.
+**Try one small task.** The Homebrew beta 2 command below works on main too. Review the build permissions and model call limit before answering `y`. On main you can omit `--auto` in a terminal. For step-by-step approval on either version, use `verrun new feature "Reject negative prices and allow zero"`.
 
 ```sh
 verrun feature "Reject negative prices and allow zero" --auto
@@ -366,7 +369,7 @@ Finish important tasks first or stop active runs and back up `.verrun/local/` pr
 | Know that the build works before a model is called | `verrun check`, or add `--check` to `verrun new` |
 | Start a feature | `verrun feature "short request"` or `verrun feature SPEC.md` · [terminal example](#see-it-in-action) |
 | Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
-| Automate a task after allowing its build checks | `verrun new bug "..." --auto`, see below |
+| Automate a bug fix after allowing its build checks | `verrun new bug "..." --auto`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
 | Continue a task that stopped | `verrun status F001`, then `verrun resume F001` when indicated |
 | Go on after a stop on uncommitted files | Fix the files and answer `r`, or answer `p` for a patch. See [when it stops before the first call](#when-it-stops-before-the-first-call) |
@@ -391,7 +394,7 @@ Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 ```sh
 verrun config profile
 verrun config profile flow
-verrun feature "Reject negative prices and allow zero" --auto
+verrun feature "Reject negative prices and allow zero"
 ```
 
 | Profile | When you approve a routine task with `--auto` |
@@ -400,7 +403,7 @@ verrun feature "Reject negative prices and allow zero" --auto
 | `standard` | You approve the final candidate after cross-provider review. |
 | `strict` | You approve scope, plan and candidate. Requires a reviewed plan, a failing test before the fix, cross-provider review and a changelog entry. |
 
-Use `verrun config profile team` to restore project settings. The team can require more approvals in every profile.
+For one feature, keep just the final decision with `verrun feature "Add a date filter" --ask-at final`. Use `verrun config profile team` to restore project settings. The team can require more approvals in every profile.
 For one task, let Verrun choose a pipeline by risk or select a compatible one with `verrun refine F001 --pipeline standard`.
 A pipeline defines the steps. A profile sets the minimum checks and who approves them.
 
