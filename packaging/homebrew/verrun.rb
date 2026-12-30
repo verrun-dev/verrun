@@ -5,8 +5,8 @@ class Verrun < Formula
 
   desc "Local-first AI software engineering orchestration with human governance"
   homepage "https://github.com/verrun-dev/verrun"
-  url "https://github.com/verrun-dev/verrun/releases/download/v0.5.0b1/verrun-0.5.0b1.tar.gz"
-  sha256 "f4bbf43fb6f9f7511e2379c39893f402efdbba97805f509961e0d2b959c17119"
+  url "https://github.com/verrun-dev/verrun/releases/download/v0.6.0b1/verrun-0.6.0b1.tar.gz"
+  sha256 "8502feddef2e0e42b75d69227e4b00586eb64e32ffd4873ae61c7a41d7b402ba"
   license "Apache-2.0"
 
   depends_on "python@3.13"
