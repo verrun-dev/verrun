@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from . import baseline_cache, readiness
+from .build_profiles import precheck_java_versions
 from .core import VerrunError, check_programs, identity, json_sha
 from .evidence.groups import report_key
 
@@ -59,6 +60,7 @@ def proof(stamp, checks, inventories):
                              for name, group in inventories.items()}])
 
 
+@precheck_java_versions()
 def restored(root, cfg, local, quality, record):
     """Never trust the readiness summary by itself. Revalidate both sides of the evidence copy."""
     try:
