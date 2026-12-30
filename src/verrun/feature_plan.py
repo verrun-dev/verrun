@@ -27,7 +27,7 @@ VERSION = 1
 MAX_FILES = 16    # in each list of a part, as in the scope of a task
 OWNER_FILES = 15  # a part with more files than this, both lists together, needs the owner: see owner_review
 PART_KEYS = ("id", "title", "requirements", "dependencies", "requires_source", "implementation_files", "test_files")
-OPTIONAL_KEYS = ("carries", "control", "contract", "description", "deletes")
+OPTIONAL_KEYS = ("carries", "control", "contract", "description", "deletes", "kind")
 PART_ID = re.compile(r"F[0-9]{3,6}")
 REQUIREMENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MAX_PARTS, MAX_REQUIREMENTS, MAX_PATH_BYTES, MAX_TITLE = 200, 500, 200, 200
@@ -86,6 +86,8 @@ def _part(raw, index, requirements):
     where = f"parts[{index}]"
     if not isinstance(raw, dict):
         _refuse(where, "must be a table")
+    if "kind" in raw:
+        _refuse(f"{where}.kind", "only a separate first part can have kind scaffold")
     keys = set(raw)
     if not all(isinstance(key, str) for key in keys) or not set(PART_KEYS) <= keys <= set(PART_KEYS + OPTIONAL_KEYS):
         _refuse(where, "must have id, title, requirements, dependencies, requires_source, implementation_files "
@@ -153,9 +155,32 @@ def _order(parts):
     return ordered
 
 
+def normalized(document):
+    """A scaffold is a separate base commit before the first task. No writer scope may hide inside it."""
+    if not isinstance(document, dict):
+        _refuse("document", "must have exactly version, requirements and parts")
+    parts = document.get("parts")
+    first = parts[0] if isinstance(parts, list) and parts else None
+    if isinstance(first, dict) and first.get("kind") == "scaffold":
+        if "scaffold" in document or first.get("id", "F000") != "F000":
+            _refuse("parts[0]", "use exactly one scaffold, optionally named F000")
+        shell = {k: v for k, v in first.items() if k not in {"kind", "id"}}
+        if set(shell) == {"scaffold"}:
+            shell = shell["scaffold"]
+        document = {**document, "scaffold": shell, "parts": parts[1:]}
+    if "scaffold" in document:
+        shell = document["scaffold"]
+        if not (isinstance(shell, dict) and set(shell) == {"system", "module"} and shell["system"] == "maven"
+                and isinstance(shell["module"], str) and len(shell["module"]) <= 64
+                and re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", shell["module"])):
+            _refuse("scaffold", "use system maven and one simple lowercase module name")
+    return document
+
+
 def plan(document, existing):
     """Check an owner's proposal against the files that exist and return its parts in a workable order."""
-    if not isinstance(document, dict) or set(document) != {"version", "requirements", "parts"}:
+    document = normalized(document)
+    if set(document) - {"scaffold"} != {"version", "requirements", "parts"}:
         _refuse("document", "must have exactly version, requirements and parts")
     if type(document["version"]) is not int or document["version"] != VERSION:
         _refuse("version", f"must be {VERSION}")
@@ -169,6 +194,8 @@ def plan(document, existing):
     known = set(requirements)
     checked = [_part(raw, index, known) for index, raw in enumerate(raw_parts)]
     parts = [part for part, _ in checked]
+    if "scaffold" in document and any(part["id"] == "F000" for part in parts):
+        _refuse("parts", "F000 is reserved for the scaffold")
     extras = {part["id"]: extra for part, extra in checked}
     position = {}
     for index, part in enumerate(parts):
@@ -217,7 +244,10 @@ def plan(document, existing):
     for index, name in enumerate(requirements):
         if name not in tested:
             _refuse(f"requirements[{index}]", "belongs to no part that has a test file")
-    return {"version": VERSION, "requirements": requirements, "parts": ordered}
+    result = {"version": VERSION, "requirements": requirements, "parts": ordered}
+    if "scaffold" in document:
+        result["scaffold"] = dict(document["scaffold"])
+    return result
 
 
 def owner_review(planned, limit=OWNER_FILES):

@@ -3,29 +3,12 @@ from pathlib import Path
 import shlex
 from uuid import uuid4
 
-from .. import commit, feature_plan, intake, progress
+from .. import commit, intake, progress
 from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
-from ..cli_commands.request_input import checked
-from ..core import Blocked, load_config, require, safe_path
+from ..core import load_config, require, safe_path
 from . import private
-
-
-def _preview(root, cfg, document, start):
-    doc = {key: value for key, value in document.items() if key != "scaffold"}
-    if "scaffold" not in document:
-        return doc, feature.validate(root, cfg, doc, start), ()
-    from . import scaffold
-    files = scaffold.validate(root, document["scaffold"])
-    try:
-        # The new module is not in the original writer rules. Check those rules in the prepared clone.
-        plan = feature_plan.plan(doc, set(commit.tree(root, start, local_only=True)) | set(files))
-    except ValueError as exc:
-        raise Blocked(str(exc)) from exc
-    for part in plan["parts"]:
-        checked(feature._request(part))
-    return doc, plan, files
 
 
 def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
@@ -51,7 +34,7 @@ def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
 
 def _prepare(root, cfg, args, document, specs, ask, key):
     start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
-    doc, plan, files = _preview(root, cfg, document, start)
+    doc, plan, files = feature.preview(root, cfg, document, start)
     kind = getattr(args, "kind", None) or "feature"
     require(kind in ("feature", "refactor") and (kind == "refactor" or not any(p.get("deletes") for p in plan["parts"])),
             "Use --kind refactor for a plan that deletes files")
@@ -65,7 +48,7 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     base = start
     if files:
         from . import scaffold
-        base = scaffold.prepare(target, document["scaffold"])
+        base = scaffold.prepare(target, plan["scaffold"])
         active = load_config(target / ".verrun/verrun.toml")
     validated = feature.validate(target, active, doc, base)
     require(files or validated == plan, "The committed project does not match the proposed scope")

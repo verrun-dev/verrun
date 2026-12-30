@@ -91,6 +91,24 @@ class FeaturePlanTests(unittest.TestCase):
         self.assertNotIn(SECRET, message)
         return message
 
+    def test_scaffold_is_a_single_explicit_base_change_and_never_a_writer(self):
+        shell = {"system": "maven", "module": "shop-core"}
+        first = {"kind": "scaffold", **shell}
+        doc = small(first, one())
+        expected = {**small(one()), "scaffold": shell}
+        for form in (doc, small({"kind": "scaffold", "id": "F000", "scaffold": shell}, one()), expected):
+            original = copy.deepcopy(form)
+            self.assertEqual(feature_plan.plan(form, set()), expected)
+            self.assertEqual(form, original)
+        self.refused({**doc, "scaffold": shell}, where="parts[0]")
+        self.refused(small(one(), first), where="parts[1].kind")
+        self.refused(small(first, first, one()), where="parts[0].kind")
+        self.refused(small(first, one("F000")), where="parts")
+        self.refused(small(first), where="parts")
+        self.refused(small({**first, "implementation_files": ["src/other.py"]}, one()), where="scaffold")
+        self.refused(small({**first, "module": "../outside"}, one()), where="scaffold")
+        self.refused(small(one(kind="arbitrary")), where="parts[0].kind")
+
     def test_the_example_is_a_plan_of_thirty_to_sixty_new_files_in_a_workable_order(self):
         document = group_order()
         before = copy.deepcopy(document)

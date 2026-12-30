@@ -55,6 +55,46 @@ class ScaffoldTest(unittest.TestCase):
         return (self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"),
                 self.pom.read_bytes(), self.settings.read_bytes())
 
+    def test_cli_previews_both_shapes_and_only_prepares_in_a_separate_managed_clone(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from verrun import main as app
+
+        launch = app.main
+        before = self.snapshot()
+        part = {"id": "F001", "title": "Log requests", "dependencies": [], "requires_source": [],
+                "requirements": ["R1"], "implementation_files": [MODULE + "/src/main/java/shop/Log.java"],
+                "test_files": [MODULE + "/src/test/java/shop/LogTest.java"]}
+        file = self.tmp / "plan.json"
+        doc = {"version": 1, "requirements": ["R1"], "parts": [part], "scaffold": REQUEST}
+        for form in (doc, {**doc, "parts": [{"kind": "scaffold", **REQUEST}, part]}):
+            if form is not doc:
+                del form["scaffold"]
+            file.write_text(json.dumps(form))
+            with redirect_stdout(StringIO()) as captured:
+                self.assertEqual(launch(["feature", "--plan", str(file), "--json"], self.root), 0)
+            result = json.loads(captured.getvalue())
+            self.assertEqual(result["scaffold"], REQUEST)
+            self.assertEqual(len(result["scaffold_files"]), 5)
+            self.assertEqual(self.snapshot(), before)
+        with self.assertRaisesRegex(Blocked, "--auto"):
+            launch(["feature", str(file), "--prepare", str(self.tmp / "other")], self.root)
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", return_value="yes") as ask, \
+                patch.object(app, "main", return_value=2) as command, redirect_stdout(StringIO()):
+            self.assertEqual(launch(["feature", "--plan", str(file), "--auto"], self.root), 2)
+        ask.assert_called_once()
+        for path in result["scaffold_files"]:
+            self.assertIn(path, ask.call_args.args[0])
+        clone = command.call_args.args[1]
+        base = commit.text(clone, "rev-parse", "HEAD", local_only=True)
+        order = json.loads((clone / ".verrun/local/batch/order.json").read_text())
+        self.assertEqual(order["start"], base)
+        self.assertNotEqual(base, before[0])
+        self.assertEqual(order["parts"][0]["test_files"], part["test_files"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.root / MODULE).exists())
+
     def test_preview_and_commit_only_the_listed_files_and_verify_the_first_plan_part(self):
         before = self.snapshot()
         old = load_config(self.settings)["quality"]["checks"]

@@ -42,6 +42,22 @@ def read_document(file):
         raise Blocked("Use one UTF-8 JSON feature plan") from exc
 
 
+def preview(root, cfg, document, start):
+    """Show a prospective scaffold before approval. Only the prepared clone can validate its new writer rules."""
+    try:
+        document = feature_plan.normalized(document)
+        if "scaffold" not in document:
+            return document, validate(root, cfg, document, start), ()
+        from ..features import scaffold
+        files = scaffold.validate(root, document["scaffold"])
+        plan = feature_plan.plan(document, set(commit.tree(root, start, local_only=True)) | set(files))
+    except ValueError as exc:
+        raise Blocked(str(exc)) from exc
+    for part in plan["parts"]:
+        checked(_request(part))
+    return {key: value for key, value in document.items() if key != "scaffold"}, plan, files
+
+
 def validate(root, cfg, doc, start):
     """A composer and a hand-written plan must pass exactly the same checks."""
     tree = commit.tree(root, start, local_only=True)
@@ -49,6 +65,7 @@ def validate(root, cfg, doc, start):
         plan = feature_plan.plan(doc, set(tree))
     except ValueError as exc:
         raise Blocked(str(exc)) from exc
+    require("scaffold" not in plan, "A module scaffold needs a managed feature. Add --auto instead of --prepare")
     seen, titles = {}, set()
     names = {name.casefold(): name for name in tree}
     note = intake.CHANGELOG
@@ -136,11 +153,14 @@ def _register(root, cfg, local, part, kind, ids):
 
 def run(root, cfg, args):
     start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
-    plan = proposal(root, cfg, args.file, start)
+    _, plan, files = preview(root, cfg, read_document(args.file), start)
     require(args.kind == "refactor" or not any(part.get("deletes") for part in plan["parts"]),
             "Only a refactoring deletes files. Add --kind refactor, or remove deletes from the plan")
     limit = approval_points.limit(cfg, feature_plan.OWNER_FILES)
     result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan, limit)}
+    if files:
+        require(args.prepare is None, "A module scaffold needs a managed feature. Add --auto instead of --prepare")
+        result["scaffold_files"] = list(files)
     require((args.prepare is None) == (args.acceptance is None), "Use --prepare DIRECTORY and --acceptance FILE together")
     if args.prepare is None:
         return result
@@ -244,6 +264,8 @@ def register(root, target, shared, plan, start, branch, kind, path, locked, *, m
 
 def text(result):
     lines = [f"Feature plan · {len(result['parts'])} parts from {result['start'][:12]} · no model call"]
+    if "scaffold_files" in result:
+        lines.append("  First create and commit the Maven module: " + ", ".join(result["scaffold_files"]))
     for part in result["parts"]:
         label = part["id"]
         registered = result.get("registered", {}).get(label)
@@ -261,6 +283,8 @@ def text(result):
                       "Review the order in .verrun/local/batch/order.json, then preview it in the clone.",
                       "  cd " + shlex.quote(result["directory"]),
                       f"  {cli()} run-all --isolated --integrate {result['pin']} --dry-run"])
+    elif "scaffold_files" in result:
+        lines.append("Preview only. To run the module scaffold and the plan in a private clone, add --auto.")
     else:
         lines.append("Preview only. To register the parts, add --prepare NEW_DIRECTORY --acceptance FILE.")
     return "\n".join(progress.printable(line) for line in lines)
