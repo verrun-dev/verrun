@@ -79,6 +79,21 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(first, {"parts": []})
         return SimpleNamespace(kind="plan", document=first, calls=1, specs={"F001": "checked"})
 
+    def test_feature_keyword_routes_the_file_or_explicit_compose_before_registration(self):
+        from verrun import main as app
+        spec = self.root / "SPEC.md"
+        spec.write_text(self.args.description)
+        with patch.object(app, "terminal_answer", self.ask), patch.object(app, "at_terminal", return_value=True), \
+                patch.object(app.ui, "in_ci", return_value=False):
+            self.assertEqual(app.main(["feature", str(spec), "--subscription-only"], self.root), 2)
+            self.assertEqual(self.runner.run.call_args.args[2].kind, "feature")
+            self.args.description = "Tidy the interface"
+            self.assertEqual(app.main(["feature", "--compose", "--kind", "refactor", self.args.description,
+                                       "--subscription-only"], self.root), 2)
+            self.assertEqual(self.runner.run.call_args.args[2].kind, "refactor")
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertFalse((self.local / "tasks").exists())
+
     def test_small_goes_straight_to_the_existing_cli_without_reading_setup(self):
         self.args.description = "Make the total visible"
         self.args.subscription_only = False

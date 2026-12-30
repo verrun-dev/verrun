@@ -128,6 +128,30 @@ class RunnerTest(Fixture):
         return runner.run(self.root, self.cfg, self.args, "feature initial request", self.doc,
                           command=command or self.stop, ask=self.answer, specs=self.specs)
 
+    def test_cli_runs_plan_and_resumes_same_private_order_without_changing_workspace(self):
+        from verrun import main as app
+        plan = self.home / "plan.json"
+        plan.write_text(json.dumps(self.doc))
+        launch = app.main
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", side_effect=self.answer), patch.object(app, "main", self.stop):
+            self.assertEqual(launch(["feature", "--plan", str(plan)], self.root), 0)
+            self.assertFalse(self.commands)
+            self.assertEqual(launch(["feature", str(plan), "--auto"], self.root), 2)
+            self.assertEqual(launch(["feature", "--resume", self.key], self.root), 2)
+            self.assertEqual(len(self.commands), 2)
+            self.assertEqual(self.commands[0], self.commands[1])
+            self.assertEqual(len(self.prompts), 2)
+            self.assertIn("Continue the saved feature", self.prompts[1])
+            for conflict in (["--plan", str(plan)], ["--acceptance", "acceptance.py"], ["--kind", "refactor"],
+                             ["--json"], ["--compose"], ["--non-interactive"], ["other request"]):
+                with self.subTest(conflict=conflict), self.assertRaises(Blocked):
+                    launch(["feature", "--resume", self.key, *conflict], self.root)
+            with self.assertRaises(Blocked):
+                launch(["feature", "--resume", "../other"], self.root)
+        self.assertFalse((self.root / ".verrun/local").exists())
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
+
     def test_denial_or_malformed_plan_creates_no_work_or_clone(self):
         with self.assertRaisesRegex(Blocked, "Declined"):
             runner.run(self.root, self.cfg, self.args, "", self.doc, command=self.stop, ask=lambda _: "")

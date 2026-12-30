@@ -1247,6 +1247,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         typed = shlex.join([cli(), "resume", args.task, "--retry-agent", "--test-feedback", "your observation",
                             *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else []),
                             *(["--auto"] if args.auto else [])])
+    feature_request = args.command == "feature"
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
         # A chained suggestion is model text, never permission to read a local file.
@@ -1337,6 +1338,18 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         from . import findings
         emit(findings.run(root, cfg, local, args))
         return 0
+    if feature_request:
+        ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
+        if command == "new":
+            from .features import funnel
+            result = funnel.try_run(root, cfg, local, args, typed, command=main, ask=ask)
+            if result is not None:
+                return result
+        elif args.resume is not None or args.auto:
+            from .cli_commands import feature
+            from .features import runner
+            document = None if args.resume is not None else feature.read_document(args.file)
+            return runner.run(root, cfg, args, typed, document, command=main, ask=ask)
     if command in {"new", "intake"}:
         return register_request(root, cfg, local, screen, args, invocation)
     if command == "doctor":

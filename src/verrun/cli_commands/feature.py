@@ -32,11 +32,14 @@ def _request(part):
 
 def proposal(root, cfg, file, start):
     """Check both the proposed graph and the project's real writer boundaries before creating anything."""
+    return validate(root, cfg, read_document(file), start)
+
+
+def read_document(file):
     try:
-        doc = json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
+        return json.loads(read_input(file, 2_000_000), object_pairs_hook=_unique)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise Blocked("Use one UTF-8 JSON feature plan") from exc
-    return validate(root, cfg, doc, start)
 
 
 def validate(root, cfg, doc, start):
