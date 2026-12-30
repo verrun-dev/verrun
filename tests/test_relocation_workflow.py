@@ -234,13 +234,14 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.builds, [])
         self.assertNotIn("verrun/F001", self.git("branch"))
 
-    def refine_impossible(self, *answers, auto=False):
-        """The refiner declares each given set of moves in turn. Returns the flow, the provider and the stop."""
+    def refine_impossible(self, *answers, auto=False, **detail):
+        """The refiner declares each given set of moves in turn. Returns the flow, the prompts and the stop."""
         cfg = load_config(self.root / ".verrun/verrun.toml", include_local=False)
         key, _ = register(self.root, cfg, "Move rates without changing behavior", "refactor", "P1", [])
         load_tasks(self.root, cfg)
         task, waiting = cfg["tasks"][key], list(answers)
         provider = Transfer({OLD: "", NEW: ORIGINAL}, self.tests, None)
+        provider.detail.update(detail)
         ask, prompts = provider.invoke, []
 
         def invoke(role, model, prompt, cwd, schema):
@@ -265,6 +266,13 @@ class TransferTest(unittest.TestCase):
         self.assertRegex(str(stop), "shop.RateTest.net cannot become shop.RateTest.amount")
         self.assertEqual(stop.code, "refinement_scope")
         self.assertEqual(flow.data["stage"], "REFINING")
+
+    def test_a_production_file_can_be_deleted_when_no_test_moves(self):
+        flow, _, stop = self.refine_impossible([], test_files=[], delete_files=[OLD])
+        self.assertIsNone(stop)
+        self.assertEqual(flow.data["stage"], "REFINED")
+        self.assertEqual(flow.data["refinement"]["delete_files"], [OLD])
+        self.assertNotIn("test_moves", flow.data["refinement"])  # An empty list is not kept.
 
     def test_an_automatic_run_asks_the_refiner_once_more_for_a_move_that_can_be_delivered(self):
         renamed = [{"from": location("domain"), "to": [dict(location("web"), method="amount")]}]

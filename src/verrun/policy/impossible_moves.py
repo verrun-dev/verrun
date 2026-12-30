@@ -19,6 +19,8 @@ def check_request(root, cfg, detail, paths):
     paths: the original and new test files.
     The writer has no say in the text of a moved test, so the engine can write it and judge it already. All that
     depends on what a writer can still do is left to check_tests."""
+    if not paths:
+        return  # Only production files are deleted. The refinement then has no test_moves.
     deleted = paths.intersection(detail["delete_files"])
     texts = {path: safe_path(root, path).read_bytes().decode() for path in sorted(deleted)}
     found = {path: follow_tests(path, text) for path, text in texts.items()}
