@@ -45,7 +45,7 @@ More:
   feature SPEC.md       start a feature from Markdown or a quoted description
   refactor SPEC.md      start a refactor from Markdown or a quoted description
   feature --plan FILE   preview a JSON plan, or add --auto to run in a private clone
-  feature --resume ID   continue a saved multi-part feature from the original checkout
+  feature --resume      continue the only unfinished feature, or specify its ID
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
@@ -205,11 +205,11 @@ def build_parser():
             if name in ("feature", "refactor"):
                 if name == "refactor":
                     sub.set_defaults(command="feature", kind="refactor", resume=None)
-                    sub.epilog = "Continue a saved multi-part refactor with verrun feature --resume FEATURE_ID."
+                    sub.epilog = "Continue a saved multi-part refactor with verrun feature --resume."
                 else:
                     sub.add_argument("--kind", choices=("feature", "refactor"), help="task kind for all parts")
-                    sub.add_argument("--resume", metavar="FEATURE_ID",
-                                     help="continue a saved private feature from the original checkout")
+                    sub.add_argument("--resume", nargs="?", const=True, metavar="FEATURE_ID",
+                                     help="continue a saved feature here. Omit the ID when only one is unfinished")
                 sub.add_argument("--plan", type=Path, metavar="PLAN.json",
                                  help="preview a multi-part JSON plan without a model call, or add --auto to execute it")
                 sub.add_argument("--compose", action="store_true",

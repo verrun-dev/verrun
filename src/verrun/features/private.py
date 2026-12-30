@@ -19,16 +19,39 @@ def _private(path):
             "The feature store and clone must be private directories owned by you (mode 0700)")
 
 
-def location(root, key, *, create=False):
-    require(isinstance(key, str) and re.fullmatch("feature-[0-9a-f]{12}", key), "Use the feature ID shown at start")
+_KEY = re.compile("feature-[0-9a-f]{12}")
+
+
+def _store(root, *, create=False):
     parent = safe_path(Path.home(), ".local/share/verrun/batches")
     require(not parent.resolve().is_relative_to(root.resolve()), "The feature store must be outside the project")
     if create:
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    require(parent.exists(), "No saved feature here. Run feature --resume from the original repository")
+    require(parent.exists(), "No unfinished feature here. Run feature --resume from the original repository")
     _private(parent)
     project = sha(os.fsencode(root.resolve()))[:16]
-    target = safe_path(parent, project + "-" + key)
+    return parent, project + "-"
+
+
+def unfinished(root):
+    """Discover keys only. The runner still validates the clone, pinned order and current checkout."""
+    parent, prefix = _store(root)
+    published = set(commit.text(root, "for-each-ref", "--format=%(refname)", "refs/heads/verrun/",
+                                local_only=True).splitlines())
+    keys = []
+    for record in parent.iterdir():
+        if record.suffix != ".json" or not record.stem.startswith(prefix):
+            continue
+        key = record.stem[len(prefix):]
+        if _KEY.fullmatch(key) and "refs/heads/verrun/" + key not in published:
+            keys.append(key)
+    return sorted(keys)
+
+
+def location(root, key, *, create=False):
+    require(isinstance(key, str) and _KEY.fullmatch(key), "Use the feature ID shown at start")
+    parent, prefix = _store(root, create=create)
+    target = safe_path(parent, prefix + key)
     if create:
         require(not os.path.lexists(target) and not os.path.lexists(target.with_suffix(".json")),
                 "The new feature ID is already in use")

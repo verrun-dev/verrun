@@ -86,6 +86,12 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
     if resume is not None:
         require(document is None and getattr(args, "acceptance", None) is None,
                 "The saved feature already identifies its plan and any acceptance check")
+        if resume is True:
+            keys = private.unfinished(root)
+            require(keys, "No unfinished feature in this checkout. Start one from a description or SPEC.md")
+            require(len(keys) == 1, "Choose the feature to continue:\n" +
+                    "\n".join(f"  {cli()} feature --resume {item}" for item in keys))
+            resume = keys[0]
         key = resume
         target = private.location(root, key)
         record = private.restore(root, target, cfg)

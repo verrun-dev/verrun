@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Continue the only unfinished multi-part run from its original checkout with `verrun feature --resume`. If several match, choose by ID.
+
 - Start a refactoring with `verrun refactor SPEC.md` or a quoted request. Large changes use the same private plan and verification steps as features.
 
 ## 0.8.0b1 (beta 1), 2026-12-30
