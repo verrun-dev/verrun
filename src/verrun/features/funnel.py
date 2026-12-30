@@ -1,6 +1,5 @@
 """Route clearly large features through the composer without billing small requests for a size estimate."""
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import time
@@ -16,20 +15,10 @@ from ..log_safety import read_regular, redact_history
 from ..metrics import engine_identity
 from ..policy import approval_points
 from ..providers import Providers, effort_of, redact
-from ..technologies._feature_requests import module_change
 from . import acceptance
+from .feature_routing import needs_plan
 
 MAX_CALLS = 3  # the initial composition plus at most two corrections, regardless of composer behaviour
-
-
-_FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z0-9]{1,12}(?![\w.-])")
-_COUNT = re.compile(r"\b(\d{1,6})[ -]*(?:files?|filer(?:s)?)\b", re.I)
-
-
-def needs_plan(request):
-    """Stay on the ordinary path unless the request explicitly spans modules or a large file set."""
-    return (module_change(request) or any(int(n) > OWNER_FILES for n in _COUNT.findall(request))
-            or len(set(_FILE.findall(request))) > OWNER_FILES)
 
 
 def _options(args):

@@ -6,8 +6,8 @@ _MODULES = re.compile(
     r"\b(?:multi[- ]module|cross[- ]module|(?:multiple|several|all|across|flere|alle|tvers av)"
     r"(?:[ -]+(?:the|de|\d+|two|three|four|five|six|to|tre|fire|fem|seks|maven|gradle|jvm)){0,3}"
     r"[ -]+(?:modules|moduler|modulene)|"
-    r"(?:add|create|introduce|opprett|lag|legg til)\s+(?:(?:a|en)\s+)?(?:new|ny)"
-    r"(?:[ -]+(?:maven|gradle|jvm))?[ -]+(?:module|modul))\b", re.I)
+    r"(?:add|create|introduce|opprett|lag|legg til)\s+(?:(?:a|an|en|én|et|ett|one|1)\s+)?"
+    r"(?:(?:new|ny|nytt)(?:[ -]+(?:maven|gradle|jvm))?|(?:maven|gradle|jvm))[ -]+(?:module|modul))\b", re.I)
 
 
 def module_change(request):
