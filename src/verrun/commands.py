@@ -123,9 +123,15 @@ def build_parser():
     doctor.add_argument("--verbose", action="store_true", help="show full paths to installed tools")
     doctor.add_argument("--auth", action="store_true",
                         help="also ask each configured provider's CLI whether it is signed in (no model call)")
-    commands.add_parser(
-        "check", help="run the build checks on the working tree: no model call, no task").add_argument(
-        "--json", action="store_true", help=machine)
+    check_parser = commands.add_parser("check", help="run the build checks on the working tree: no model call, no task")
+    check_parser.add_argument("--json", action="store_true", help=machine)
+    check_parser.add_argument("--together", nargs="+", metavar="ID", default=[],
+                              help="ask whether exactly these finished tasks, in the order they build on each other, are "
+                                   "one complete delivery on the last commit. A task you leave out is not checked")
+    check_parser.add_argument("--acceptance", metavar="FILE",
+                              help="with --together: your own check of the whole, committed outside [workspace] before "
+                                   "the first task. It gets the path of a fresh clone and answers with its exit code. "
+                                   "Only this file is locked, not the files it imports")
     suggestions = commands.add_parser(
         "suggest", help="one model call that proposes small tasks backed by evidence in the code and its history")
     suggestions.add_argument("type", nargs="?", metavar="TYPE", help="only this kind: " + ", ".join(sorted(KINDS)))

@@ -1378,6 +1378,16 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(found) if args.json else print(doctor_text(root, found, checks=readiness.doctor_line(root, cfg, local),
                                                        verbose=args.verbose))
         return 0 if verdict else 1
+    if command == "check" and (args.together or args.acceptance):  # read-only: 0 complete, 1 not, 2 wrong use
+        from . import together
+        try:
+            found = together.run(root, cfg, local, check_cache(root, cfg), args.together, args.acceptance,
+                                 lambda task: flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args))
+        except together.Usage as error:
+            print(f"{ui.error_tag()} {progress.printable(str(error))}", file=sys.stderr)
+            return 2
+        emit(found) if args.json else print(together.text(found))
+        return 0 if found["complete"] else 1
     if command == "check":  # the checks of [quality] on the working tree: no provider, no consent, no task
         if not args.json:
             print(check.header(root, cfg), flush=True)
