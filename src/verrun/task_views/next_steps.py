@@ -7,6 +7,7 @@ Reads only the values and callbacks handed to it: no workflow, no views, no CLI,
 from functools import cached_property
 
 from ..core import INTERRUPTED
+from ..features.plan_advice import REMEDIES
 from ..progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW
 from ..status_views import step_commands
 from ..workflow_steps.feedback_eligibility import feedback_status
@@ -499,6 +500,8 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return {"text": "Resolve this, then look at the task again.", "commands": [cmd("status")]}
     if step == "quota":
         return quota_fn()
+    if step in {"refine", "fix_and_resume"} and stop.event_code in REMEDIES:
+        return {"text": "Check the saved request. " + REMEDIES[stop.event_code], "commands": [cmd("show")]}
     if step == "refine":
         cause = SPECIFIC_ACTIONS.get(stop.event_code, ("",))[0].partition(", then resume")
         return {"text": f"{cause[0] if cause[1] else 'Fix what stopped it'}, then refine the request against the "

@@ -65,8 +65,11 @@ class RequestTest(unittest.TestCase):
         with Path("SPEC.md").open("a") as f:
             f.write("## Fase 3: Bygger på fase 2.\n")
         self.calls.side_effect = [proposal(2) for _ in range(3)]
-        with self.assertRaisesRegex(Blocked, "milestone"):
+        with self.assertRaisesRegex(Blocked, "milestone") as stopped:
             app.main(["feature", "SPEC.md"], self.root)
+        self.assertIn("earlier milestone", str(stopped.exception))
+        self.assertIn("No task was started", str(stopped.exception))
+        self.assertEqual(self.calls.call_count, 3)
         self.run.assert_not_called()
 
     def test_expanding_a_milestone_must_retain_the_requested_dependency_chain(self):

@@ -10,6 +10,7 @@ from ..cli import cli
 from ..core import Blocked, load_config, require, safe_path, sha, write_json
 from ..log_safety import read_regular
 from ..features import acceptance
+from ..features.plan_advice import REMEDIES
 from ..policy import approval_points
 from .request_input import checked, read_input
 
@@ -129,8 +130,7 @@ def _check_sources(plan):
         for predecessor in part["requires_source"]:
             if predecessor not in implicit and note in written[predecessor] and last[note] != predecessor:
                 raise Blocked(f"{part['id']} needs the exact {predecessor} version of {note}, "
-                              f"but {last[note]} writes it later. Use the latest source or omit {note} "
-                              "from the file lists if the project adds release notes automatically.",
+                              f"but {last[note]} writes it later. " + REMEDIES["feature_note_replaced"],
                               code="feature_note_replaced")
             require(all(last[p] == predecessor for p in written[predecessor] if p != note),
                     "A required file has a later writer. Require the latest source instead")

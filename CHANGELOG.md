@@ -4,6 +4,7 @@
 
 ## 0.8.0b2 (beta 2), 2026-12-30
 
+- Explain how to fix milestone order and changelog dependencies before retrying a plan.
 - Detect conflicting manual changelog edits before starting a private plan. A strict project can still reserve release notes automatically.
 - Keep numbered, dependent milestones separate in English and Norwegian requests. Check that the plan preserves their order even when a milestone needs several parts.
 - Track earlier file owners when parts share files. Markdown drafts and generated plans now use the same dependency checks.

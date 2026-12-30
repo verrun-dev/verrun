@@ -21,6 +21,7 @@ from ..prompts import fill
 from ..technologies._feature_requests import SYSTEMS
 from ..workflow_context import PromptContext
 from . import dependencies
+from .plan_advice import REMEDIES
 
 REPAIRS = 2
 MAX_PARTS = 12
@@ -249,6 +250,7 @@ def compose(root, cfg, request, *, ask, check=_standard_check):
     tree = commit.tree(root, commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True), local_only=True)
     first = prompt = _prompt(root, cfg, request)
     refusals = []
+    advice = ""
     for call in range(1, REPAIRS + 2):
         answer = ask(prompt, SCHEMA)
         try:
@@ -256,6 +258,10 @@ def compose(root, cfg, request, *, ask, check=_standard_check):
         except (Blocked, ValueError) as error:
             refusal = " ".join(redact_history(str(error)).split())[:REFUSAL_CHARS]
             refusals.append(refusal)
+            advice = REMEDIES.get(getattr(error, "code", None), "")
             prompt = _repair(first, answer, refusal)
-    raise Blocked(f"No workable split after {REPAIRS + 1} answers. Last refusal: {refusals[-1]}",
+    message = f"No workable split after {REPAIRS + 1} answers. Last refusal: {refusals[-1]}"
+    if advice and advice not in message:
+        message += " " + advice
+    raise Blocked(message + " No task was started. Revise the request and run the original command again.",
                   code="composition_refused")

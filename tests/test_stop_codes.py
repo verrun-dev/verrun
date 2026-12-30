@@ -152,6 +152,14 @@ class ClientStopCodeAndSingleActionTest(unittest.TestCase):
                 self.assertNotIn("Fix what stopped it", step["text"])
                 self.assertNotEqual(step["text"], "stage")
 
+    def test_plan_input_errors_point_to_the_request_instead_of_repeating_a_model_call(self):
+        for code, detail in (("milestone_order", "earlier milestone"), ("feature_note_replaced", "CHANGELOG.md")):
+            for stage in ("BACKLOG", "GREEN_VERIFICATION"):
+                with self.subTest(code=code, stage=stage):
+                    step = self._step(stop_decisions.Stop("BLOCKED", stage, "Stopped", "F001", event_code=code))
+                    self.assertIn(detail, step["text"])
+                    self.assertEqual(step["commands"], ["./verrun show F001"])
+
     def test_a_coded_stop_before_refinement_names_its_cause(self):
         stop = stop_decisions.Stop("BLOCKED", "BACKLOG", "Stopped", "F001", event_code="environment_failure")
         step = self._step(stop)
