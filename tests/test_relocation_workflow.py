@@ -53,6 +53,9 @@ TEST = "domain/src/test/java/shop/RateTest.java"
 NEW = OLD.replace("domain/", "web/")
 TARGET = TEST.replace("domain/", "web/")
 EXTRA = "domain/src/test/java/shop/AnotherTest.java"
+HELPER = TEST.replace("RateTest", "Checks")
+COPY = TARGET.replace("RateTest", "Checks")
+CHECKS = "package shop;\nfinal class Checks {\n    static void same(int a, int b) { assertEquals(a, b); }\n}\n"
 ORIGINAL = "package shop;\nclass Rate { int net() { return 42; } }\n"
 BODY = "package shop;\nclass RateTest {\n    @Test void net() { assertEquals(42, new Rate().net()); }\n}\n"
 
@@ -69,19 +72,23 @@ class Transfer(legacy.FakeProviders):
                            paths=[OLD, TEST], title="Move rates", red_suite=None, findings=[], test_updates=[])
         self.changes = {"tests": tests, "implement": sources}
 
+    def edits(self, stage, cwd):
+        """What the writer sends. It leaves a file that is right already."""
+        before = {path: (cwd / path).read_text() if (cwd / path).exists() else "" for path in self.changes[stage]}
+        return [{"path": path, "before": before[path], "after": text}
+                for path, text in self.changes[stage].items() if text != before[path]]
+
     def invoke(self, role, model, prompt, cwd, schema):
         stage = re.match(r"Task (\S+) · (\S+) · ", prompt)[2]
         if stage in self.changes:
-            edits = [{"path": path, "before": (cwd / path).read_text() if (cwd / path).exists() else "",
-                      "after": text} for path, text in self.changes[stage].items()]
-            data = legacy.sample_result(dict(task_id="F001", stage=stage), "DELIVERED", edits)
+            data = legacy.sample_result(dict(task_id="F001", stage=stage), "DELIVERED", self.edits(stage, cwd))
             return legacy.AgentResult(legacy.ProcessResult(["fake"], 0, 0.01, "", ""), data, model["model"], {}, "fake")
         result = super().invoke(role, model, prompt, cwd, schema)
         if stage == "plan":
             result.data["plan_files"] = [
-                dict(path=path, change="create" if text and not (cwd / path).exists()
+                dict(path=edit["path"], change="create" if edit["after"] and not edit["before"]
                      else "change_tests" if kind == "tests" else "modify")
-                for kind, edits in self.changes.items() for path, text in edits.items()]
+                for kind in self.changes for edit in self.edits(kind, cwd)]
         if stage == "refine":
             result.data["refinement"].update(self.detail)
         return result
@@ -117,6 +124,7 @@ class TransferTest(unittest.TestCase):
         self.git("commit", "-qm", "base")
         self.start = self.git("rev-parse", "HEAD")
         self.missing = False
+        self.builds = []
         self.tests = {TEST: "", TARGET: BODY}
         self.enterContext(patch.object(Quality, "runtime_identity", return_value=[{"gradle": ["fake", 1]}, {}]))
         self.enterContext(patch.object(Quality, "process", autospec=True, side_effect=self.process))
@@ -130,6 +138,8 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((cwd / TARGET).exists(), moved)
         self.assertEqual((cwd / TEST).exists(), not moved)
         self.assertEqual((cwd / OLD).exists(), not moved)
+        self.assertEqual((cwd / COPY).exists(), (self.root / COPY).exists() or moved and COPY in self.tests)
+        self.builds.append(name)
         for module in ("domain", "web"):
             cases = '<testcase classname="shop.Keep" name="other"/>'
             if module == ("web" if moved else "domain") and not (moved and self.missing in (True, name)):
@@ -182,6 +192,47 @@ class TransferTest(unittest.TestCase):
         self.assertFalse(self.git("ls-tree", made, "--", TEST, OLD))
         latest = candidate_views.latest_gates(self.flow.data, self.flow.candidate_hash())
         self.assertTrue(latest["ALL"]["passed"] and latest["NEXT"]["passed"])
+
+    def use_helper(self, copy):
+        """The test checks through a helper in a file of its own. Both files have blanks that no new file can have."""
+        self.tests.update({TARGET: BODY.replace("assertEquals", "Checks.same"), COPY: copy})
+        for path, text in ((TEST, self.tests[TARGET]), (HELPER, CHECKS)):
+            (self.root / path).write_text(text.replace("{\n", "{  \n", 1))
+        self.git("add", ".")
+        self.git("commit", "-qm", "helper")
+
+    def test_an_unchanged_helper_follows_its_test_without_a_proof_of_its_own(self):
+        self.use_helper(CHECKS)
+        made = self.run_transfer()
+        self.assertEqual(self.git("show", f"{made}:{COPY}"), CHECKS.strip())
+        self.assertEqual(self.git("show", f"{made}:{TARGET}"), self.tests[TARGET].strip())
+        self.assertFalse(self.flow.needs_characterisation())
+
+    def test_a_helper_copy_is_not_built_on_the_original_code_with_a_new_test(self):
+        self.use_helper(CHECKS)
+        self.tests[EXTRA] = BODY.replace("RateTest", "AnotherTest")
+        made = self.run_transfer(self.second_check())
+        self.assertEqual(self.flow.characterisation_edits().keys(), {EXTRA})
+        self.assertEqual(self.git("show", f"{made}:{COPY}"), CHECKS.strip())
+
+    def test_an_approved_helper_that_is_there_already_needs_no_proof(self):
+        self.use_helper(CHECKS)
+        (self.root / COPY).parent.mkdir(parents=True)
+        (self.root / COPY).write_text(CHECKS)
+        self.git("add", ".")
+        self.git("commit", "-qm", "same helper")
+        self.start = self.git("rev-parse", "HEAD")
+        made = self.run_transfer()
+        self.assertEqual(self.git("show", f"{made}:{TARGET}"), self.tests[TARGET].strip())
+        self.assertFalse(self.git("diff", "--name-only", self.start, made, "--", COPY))
+
+    def test_a_changed_helper_stops_before_any_build(self):
+        self.use_helper(CHECKS.replace("assertEquals(a, b);", ""))
+        with self.assertRaisesRegex(Blocked, f"{COPY}: line 3 differs from {HELPER}.* Copy a helper file whole"):
+            self.run_transfer()
+        self.assertEqual(self.flow.data["stage"], "TEST_IMPLEMENTATION")
+        self.assertEqual(self.builds, [])
+        self.assertNotIn("verrun/F001", self.git("branch"))
 
     def test_each_check_must_declare_its_own_move(self):
         with self.assertRaisesRegex(Blocked, "lost without a declared move at NEXT-domain"):

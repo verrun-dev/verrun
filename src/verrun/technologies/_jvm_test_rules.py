@@ -1,5 +1,6 @@
 """Conservative JUnit source conventions for setup and test-writer additions."""
 from collections import Counter, defaultdict
+from itertools import zip_longest
 import json
 from pathlib import PurePosixPath
 import re
@@ -15,6 +16,8 @@ TEST = re.compile(r"@(?:[\w.]+\.)?(?:Test|RepeatedTest|ParameterizedTest)\b")
 
 
 JUNIT_METHOD = re.compile(r"@(?:\w+\.)*(?:Test|RepeatedTest|ParameterizedTest|TestFactory|TestTemplate)\b")
+# Blanks at the end of a line, except in raw text, where they are part of a Kotlin value.
+LINE_END = re.compile(r'(""".*?""")|[ \t\r]+$', re.S | re.M)
 
 
 def _test_bodies(text):
@@ -131,9 +134,24 @@ def _fixture(text, bodies, owner):
     return text
 
 
+def tidy(text):
+    """The text without the blanks that git diff --check refuses in a new file. No exact copy with them can pass."""
+    return LINE_END.sub(lambda match: match[1] or "", text).rstrip("\n") + "\n"
+
+
+def first_difference(original, copy):
+    """The first line where a copied source differs, or None. Its package name may differ, and blanks at line ends."""
+    lines = []
+    for text in map(tidy, (original, copy)):
+        package = PACKAGE.search(NON_CODE.sub(lambda m: " " * len(m[0]), text))
+        lines.append((text[:package.start(1)] + text[package.end(1):] if package else text).split("\n"))
+    return next((number for number, (old, new) in enumerate(zip_longest(*lines), 1) if old != new), None)
+
+
 def transferred_methods(path, text):
     """Index intact, unambiguous test declarations by their source owner and method."""
 
+    text = tidy(text)
     code = NON_CODE.sub(" ", text)
     package = PACKAGE.search(code)
     owner = (package[1] + "." if package else "") + PurePosixPath(path).stem

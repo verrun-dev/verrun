@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When moving Java or Kotlin tests between modules, check that copies of the test helpers they use still perform the same checks.
 - Check for inherited tests in new Python test files, including base classes in other project files, when verifying a build or reusing its report.
 - Respect changes to the lessons setting when retrying refinement after a missing permission, and hide the final review hint if you turned lessons off during the run.
 - Run `verrun lessons` to see saved rules, when they apply and which completed tasks have suggestions waiting for review.
