@@ -12,7 +12,7 @@ from . import module_red, openapi, scope_advice, scope_dependencies
 from .classification import build_descriptor
 from .policy.write_access import implementation_kind, test_candidate
 from .cli import cli
-from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
+from .core import (Blocked, State, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .discovery import discovery  # noqa: F401  the workflow and the tests import it from here
 from .kernel.config_primitives import module_for
@@ -95,6 +95,20 @@ def title_key(title):
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
+def registration_match(local, tasks, title, digest):
+    """A live or completed duplicate always wins over any number of cancelled matches."""
+    cancelled = None
+    wanted = title_key(title)
+    for key, task in tasks.items():
+        if title_key(task.get("title", "")) != wanted and task.get("intake_hash") != digest:
+            continue
+        if State(safe_path(local, key), task).data["stage"] != "CANCELLED":
+            return key, None
+        if cancelled is None or int(key[1:]) > int(cancelled[1:]):
+            cancelled = key
+    return None, cancelled
+
+
 def register(root, cfg, text, kind, priority, dependencies, *, imported=False, title=None, requires_source=()):
     require(kind in KINDS, "Unknown task kind")
     require(priority in PRIORITIES, "Unknown task priority")
@@ -111,15 +125,15 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
         dependencies = list(dict.fromkeys([*dependencies, *requires_source]))
         require(set(dependencies) <= set(cfg["tasks"]), "Dependency must be a registered task ID")
         digest = sha(text.encode())
-        for key, task in cfg["tasks"].items():
-            if title_key(task.get("title", "")) == title_key(title) or task.get("intake_hash") == digest:
-                if imported and requires_source:
-                    require(task.get("requires_source") == list(dict.fromkeys(requires_source)),
-                            f"Existing task {key} has different source requirements. Use a new first line.")
-                return key, False
-        ids = [int(key[1:]) for key in cfg["tasks"] if re.fullmatch(r"F\d{3,}", key)]
+        existing, cancelled = registration_match(local, cfg["tasks"], title, digest)
+        if existing:
+            if imported and requires_source:
+                require(cfg["tasks"][existing].get("requires_source") == list(dict.fromkeys(requires_source)),
+                        f"Existing task {existing} has different source requirements. Use a new first line.")
+            return existing, False
         parent = safe_path(local, "tasks")
-        ids += [int(p.name[1:]) for p in parent.glob("F*") if re.fullmatch(r"F\d{3,}", p.name)]
+        # Reserve IDs with incomplete intake or surviving state as well as fully registered tasks.
+        ids = [int(p.name[1:]) for area in (parent, local) for p in area.glob("F*") if re.fullmatch(r"F\d{3,}", p.name)]
         key = f"F{max(ids, default=0)+1:03d}"
         directory = parent / key
         directory.mkdir(mode=0o700, parents=True)
@@ -129,6 +143,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
                                                "dependencies": dependencies,
                                                **({"requires_source": list(dict.fromkeys(requires_source))}
                                                   if requires_source else {}),
+                                               **({"replaces_cancelled": cancelled} if cancelled else {}),
                                                "intake_hash": digest, "imported": imported})
         return key, True
 
