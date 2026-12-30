@@ -381,8 +381,12 @@ List existing files in the part's optional `carries` array. To edit a file again
 writer in both dependency arrays. `requires_source` checks that the earlier delivery is present.
 Normal file rules apply, including the 16-file limit per list and owner review over 15 files combined.
 Verrun counts an automatically reserved changelog in the preview. Each part needs an implementation
-file. The order does not support deletions or file moves. A refactoring can add a replacement API,
-update one Maven module at a time, then remove the old method from the original file.
+file. The order does not support file moves. With `verrun feature --plan PLAN.json --kind refactor`, a
+part can list `deletes`: implementation files that it carries and removes. No later part can write a
+deleted file, and the refined scope of that part must delete exactly those files. The deletion itself
+follows the rules of a single task: a refactoring that preserves behavior, in a pipeline with a plan
+stage. A refactoring can add a replacement API, update one Maven module at a time, then remove the old
+bridge class in its last part.
 
 ```sh
 verrun feature --plan tickets.json

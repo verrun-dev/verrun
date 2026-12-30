@@ -84,6 +84,39 @@ class FeatureTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             app.main([*self.flags, "--priority", "P1"], self.dest)
 
+    def deleting_plan(self):
+        """The last part removes src/calc.py, a file of the fixture that it carries."""
+        last = {**part(2), "implementation_files": ["src/step2.py", "src/calc.py"],
+                "carries": ["src/calc.py"], "deletes": ["src/calc.py"]}
+        self.file.write_text(json.dumps({"version": 1, "requirements": ["R1", "R2"], "parts": [part(1), last]}))
+
+    def test_a_refactoring_pins_the_deletions_of_its_last_part(self):
+        self.deleting_plan()
+        preview = self.cli(self.source, "feature", str(self.file), "--kind", "refactor", "--json")
+        self.assertEqual([p.get("deletes") for p in preview["parts"]], [None, ["src/calc.py"]])
+        data = self.cli(self.source, "feature", str(self.file), "--kind", "refactor", "--prepare", str(self.dest),
+                        "--acceptance", self.acceptance, "--json")
+        order = json.loads((self.dest / ".verrun/local/batch/order.json").read_text())
+        self.assertEqual([p.get("delete_files") for p in order["parts"]], [None, ["src/calc.py"]])
+        key = data["registered"]["F002"]
+        spec = (self.dest / f".verrun/local/tasks/{key}/SPEC.md").read_text()
+        self.assertIn("Delete: src/calc.py", spec)
+        self.assertTrue((self.dest / "src/calc.py").is_file())
+
+    def test_only_a_refactoring_may_delete_files(self):
+        self.deleting_plan()
+        for flags in ((), ("--kind", "feature")):
+            with self.subTest(flags=flags):
+                with self.assertRaises(Blocked) as caught:
+                    app.main(["feature", str(self.file), *flags, "--json"], self.source)
+                self.assertIn("--kind refactor", str(caught.exception))
+        self.assertFalse(self.dest.exists())
+
+    def test_an_order_without_deletions_is_registered_as_before(self):
+        self.prepare()
+        order = json.loads((self.local / "batch/order.json").read_text())
+        self.assertFalse(any("delete_files" in p for p in order["parts"]))
+
     def test_rejects_untrusted_or_ambiguous_destination(self):
         for dest, file in [(self.source / "child", self.acceptance), (self.tmp, self.acceptance),
                            (self.dest, "src/calc.py"), (self.dest, "not-tracked.py")]:

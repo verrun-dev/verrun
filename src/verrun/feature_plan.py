@@ -14,6 +14,8 @@ What a returned plan says, and nothing more:
 - every part writes at least one file, at most MAX_FILES in each list
 - a file is written by one part, or by several that follow each other through requires_source
 - a file that is there already is touched only by a part that says it carries it on
+- a part deletes only implementation files it carries, and no later part writes a deleted file or takes
+  it as its contract: a deletion is the last thing a plan does to a file
 - the parts can be done in the order returned: every dependency comes before its dependant
 
 It does not say that a part is the right size, that a test checks its requirement, or that the feature
@@ -25,7 +27,7 @@ VERSION = 1
 MAX_FILES = 16    # in each list of a part, as in the scope of a task
 OWNER_FILES = 15  # a part with more files than this, both lists together, needs the owner: see owner_review
 PART_KEYS = ("id", "title", "requirements", "dependencies", "requires_source", "implementation_files", "test_files")
-OPTIONAL_KEYS = ("carries", "control", "contract", "description")
+OPTIONAL_KEYS = ("carries", "control", "contract", "description", "deletes")
 PART_ID = re.compile(r"F[0-9]{3,6}")
 REQUIREMENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MAX_PARTS, MAX_REQUIREMENTS, MAX_PATH_BYTES, MAX_TITLE = 200, 500, 200, 200
@@ -87,7 +89,7 @@ def _part(raw, index, requirements):
     keys = set(raw)
     if not all(isinstance(key, str) for key in keys) or not set(PART_KEYS) <= keys <= set(PART_KEYS + OPTIONAL_KEYS):
         _refuse(where, "must have id, title, requirements, dependencies, requires_source, implementation_files "
-                       "and test_files, and may have carries, control, contract and description")
+                       "and test_files, and may have carries, control, contract, description and deletes")
     if not isinstance(raw["id"], str) or not PART_ID.fullmatch(raw["id"]):
         _refuse(f"{where}.id", "has an invalid ID")
     part = {
@@ -121,6 +123,11 @@ def _part(raw, index, requirements):
     carries = _paths(raw.get("carries", []), f"{where}.carries", limit=2 * MAX_FILES)
     if len(set(carries)) != len(carries) or not set(carries) <= set(files):
         _refuse(f"{where}.carries", "must name files of this part, each once")
+    deletes = _paths(raw.get("deletes", []), f"{where}.deletes")
+    if len(set(deletes)) != len(deletes) or not set(deletes) <= set(part["implementation_files"]) & set(carries):
+        _refuse(f"{where}.deletes", "must name implementation files this part carries, each once")
+    if deletes:
+        part["deletes"] = deletes
     extra = {"carries": set(carries)}
     for key in ("control", "contract"):
         if key in raw:
@@ -177,10 +184,13 @@ def plan(document, existing):
 
     there = {_same(name) for name in existing}
     writers = {}  # file -> the IDs of the parts that write it, in the order of the plan
-    for part in ordered:
+    deleted = {}  # file -> the place in the order of the part that deletes it
+    for place, part in enumerate(ordered):
         index, carried = position[part["id"]], {_same(name) for name in extras[part["id"]]["carries"]}
         for name in part["implementation_files"] + part["test_files"]:
             file, before = _same(name), writers.setdefault(_same(name), [])
+            if file in deleted:
+                _refuse(f"parts[{index}]", "writes a file that an earlier part deletes")
             if not before and file not in there:
                 if file in carried:
                     _refuse(f"parts[{index}].carries",
@@ -191,12 +201,15 @@ def plan(document, existing):
             elif before and before[-1] not in part["requires_source"]:
                 _refuse(f"parts[{index}].requires_source", "must name the part that wrote a carried file last")
             before.append(part["id"])
-    for part in ordered:
+        deleted.update((_same(name), place) for name in part.get("deletes", ()))
+    for place, part in enumerate(ordered):
         index, extra = position[part["id"]], extras[part["id"]]
         if "control" in extra and _same(extra["control"]) in writers:
             _refuse(f"parts[{index}].control", "names a file that a part writes: a control is not written by the plan")
         if "contract" in extra:
             contract = _same(extra["contract"])
+            if deleted.get(contract, place) < place:
+                _refuse(f"parts[{index}].contract", "names a file that an earlier part deletes")
             allowed = set(part["dependencies"]) | {part["id"]}
             if contract not in there and not allowed & set(writers.get(contract, ())):
                 _refuse(f"parts[{index}].contract", "names a file that neither exists nor is written by this part "
@@ -234,5 +247,10 @@ def differences(answers, observed):
 
 
 def scope_matches(part, detail):
-    return (not detail.get("delete_files")
+    """Whether a refined scope is the pinned one: the same files to write, and the same files to delete.
+
+    `part` is a part of a plan ("deletes") or of a registered order ("delete_files").
+    """
+    pinned = part.get("delete_files", part.get("deletes", []))
+    return (sorted(detail.get("delete_files") or []) == sorted(pinned)
             and all(sorted(detail.get(k, [])) == sorted(part[k]) for k in ("test_files", "implementation_files")))

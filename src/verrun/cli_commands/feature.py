@@ -20,10 +20,13 @@ def _unique(items):
 
 def _request(part):
     files = [p for p in part["implementation_files"] if not (part.get("implicit_note") and p == intake.CHANGELOG)]
-    return "\n".join([part["title"], part.get("description", ""), "Requirements: " + ", ".join(part["requirements"]),
-                      "Use exactly this file scope.",
-                      "Implementation: " + ", ".join(files),
-                      "Tests: " + ", ".join(part["test_files"])])
+    lines = [part["title"], part.get("description", ""), "Requirements: " + ", ".join(part["requirements"]),
+             "Use exactly this file scope.",
+             "Implementation: " + ", ".join(files),
+             "Tests: " + ", ".join(part["test_files"])]
+    if part.get("deletes"):
+        lines.append("Delete: " + ", ".join(part["deletes"]))
+    return "\n".join(lines)
 
 
 def proposal(root, cfg, file, start):
@@ -98,16 +101,21 @@ def _register(root, cfg, local, part, kind, ids):
     require(created, "Use a distinct title for each part")
     ids[part["id"]] = key
     folder = safe_path(local, f"tasks/{key}")
-    return {"id": key, "part": part["id"], "dependencies": [ids[k] for k in part["dependencies"]],
-            "requires_source": [ids[k] for k in part["requires_source"]],
-            "test_files": part["test_files"], "implementation_files": part["implementation_files"],
-            "requirements": part["requirements"], "spec": sha(read_regular(folder / "SPEC.md")),
-            "intake": sha(read_regular(folder / "intake.json"))}
+    entry = {"id": key, "part": part["id"], "dependencies": [ids[k] for k in part["dependencies"]],
+             "requires_source": [ids[k] for k in part["requires_source"]],
+             "test_files": part["test_files"], "implementation_files": part["implementation_files"],
+             "requirements": part["requirements"], "spec": sha(read_regular(folder / "SPEC.md")),
+             "intake": sha(read_regular(folder / "intake.json"))}
+    if part.get("deletes"):
+        entry["delete_files"] = part["deletes"]  # pinned: the refined scope must delete exactly these
+    return entry
 
 
 def run(root, cfg, args):
     start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
     plan = proposal(root, cfg, args.file, start)
+    require(args.kind == "refactor" or not any(part.get("deletes") for part in plan["parts"]),
+            "Only a refactoring deletes files. Add --kind refactor, or remove deletes from the plan")
     result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan)}
     require((args.prepare is None) == (args.acceptance is None), "Use --prepare DIRECTORY and --acceptance FILE together")
     if args.prepare is None:

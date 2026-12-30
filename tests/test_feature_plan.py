@@ -255,5 +255,94 @@ class FeaturePlanTests(unittest.TestCase):
             self.assertNotIn(word, source.replace("re.compile(", ""))
 
 
+def bridge_refactor():
+    """Expand, migrate, contract: a new client, the callers moved to it, and the old bridge removed last."""
+    return {"version": 1, "requirements": ["SAME"], "parts": [
+        _part("F001", "Add the new client", ["SAME"], [], ["src/new_client.py"], ["tests/test_new_client.py"]),
+        _part("F002", "Move the callers", ["SAME"], ["F001"], ["src/orders.py"], ["tests/test_orders.py"],
+              carries=["src/orders.py", "tests/test_orders.py"]),
+        _part("F003", "Remove the old bridge", ["SAME"], ["F002"], ["src/old_bridge.py"], ["tests/test_orders.py"],
+              source=["F002"], carries=["src/old_bridge.py", "tests/test_orders.py"], deletes=["src/old_bridge.py"]),
+    ]}
+
+
+BRIDGE_FILES = frozenset({"src/old_bridge.py", "src/orders.py", "tests/test_orders.py"})
+
+
+class DeletesTest(unittest.TestCase):
+    def refused(self, document, where, rule, existing=BRIDGE_FILES):
+        with self.assertRaises(ValueError) as caught:
+            feature_plan.plan(document, set(existing))
+        self.assertIn(where, str(caught.exception))
+        self.assertIn(rule, str(caught.exception))
+
+    def test_the_last_part_of_a_refactoring_may_delete_a_file_it_carries(self):
+        planned = feature_plan.plan(bridge_refactor(), set(BRIDGE_FILES))
+        self.assertEqual([part.get("deletes") for part in planned["parts"]], [None, None, ["src/old_bridge.py"]])
+
+    def test_a_plan_without_deletions_has_no_deletes_key(self):
+        planned = feature_plan.plan(group_order(), set(EXISTING))
+        self.assertFalse(any("deletes" in part for part in planned["parts"]))
+
+    def test_a_deleted_file_must_be_an_implementation_file_the_part_carries(self):
+        document = bridge_refactor()
+        document["parts"][2]["deletes"] = ["src/orders.py"]
+        self.refused(document, "parts[2].deletes", "implementation files this part carries")
+        document = bridge_refactor()
+        document["parts"][2]["deletes"] = ["tests/test_orders.py"]
+        self.refused(document, "parts[2].deletes", "implementation files this part carries")
+        document = bridge_refactor()
+        document["parts"][2]["deletes"] = ["src/old_bridge.py", "src/old_bridge.py"]
+        self.refused(document, "parts[2].deletes", "each once")
+
+    def test_a_file_that_was_never_there_cannot_be_deleted(self):
+        self.refused(bridge_refactor(), "parts[2].carries", "does not exist",
+                     existing=BRIDGE_FILES - {"src/old_bridge.py"})
+
+    def test_no_later_part_may_write_a_deleted_file(self):
+        document = bridge_refactor()
+        document["parts"].append(_part("F004", "Bring it back", ["SAME"], ["F003"], ["src/old_bridge.py"], [],
+                                       source=["F003"], carries=["src/old_bridge.py"]))
+        self.refused(document, "parts[3]", "writes a file that an earlier part deletes")
+
+    def test_a_part_cannot_take_a_deleted_file_as_its_contract(self):
+        document = bridge_refactor()
+        document["parts"].append(_part("F004", "Document it", ["SAME"], ["F003"], ["docs/client.md"], [],
+                                       contract="src/old_bridge.py"))
+        self.refused(document, "parts[3].contract", "names a file that an earlier part deletes")
+
+    def test_the_deleting_part_must_come_after_every_part_that_needs_the_file(self):
+        document = bridge_refactor()
+        document["parts"][1]["contract"] = "src/old_bridge.py"   # F002 still reads the bridge: fine, it is earlier
+        feature_plan.plan(document, set(BRIDGE_FILES))
+
+    def test_a_refusal_never_repeats_the_file_name(self):
+        document = bridge_refactor()
+        document["parts"][2]["deletes"] = [f"src/{SECRET}.py"]
+        with self.assertRaises(ValueError) as caught:
+            feature_plan.plan(document, set(BRIDGE_FILES))
+        self.assertNotIn(SECRET, str(caught.exception))
+
+
+class PinnedScopeTest(unittest.TestCase):
+    PART = {"test_files": ["tests/test_orders.py"], "implementation_files": ["src/old_bridge.py"]}
+
+    def detail(self, **extra):
+        return {"test_files": ["tests/test_orders.py"], "implementation_files": ["src/old_bridge.py"], **extra}
+
+    def test_a_part_without_deletions_refuses_a_refinement_that_deletes(self):
+        self.assertTrue(feature_plan.scope_matches(self.PART, self.detail()))
+        self.assertTrue(feature_plan.scope_matches(self.PART, self.detail(delete_files=[])))
+        self.assertFalse(feature_plan.scope_matches(self.PART, self.detail(delete_files=["src/old_bridge.py"])))
+
+    def test_a_part_that_deletes_needs_exactly_the_pinned_deletions(self):
+        for key in ("deletes", "delete_files"):
+            with self.subTest(key=key):
+                part = {**self.PART, key: ["src/old_bridge.py"]}
+                self.assertTrue(feature_plan.scope_matches(part, self.detail(delete_files=["src/old_bridge.py"])))
+                self.assertFalse(feature_plan.scope_matches(part, self.detail()))
+                self.assertFalse(feature_plan.scope_matches(part, self.detail(delete_files=["src/orders.py"])))
+
+
 if __name__ == "__main__":
     unittest.main()
