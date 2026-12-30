@@ -1,8 +1,8 @@
 # Releasing Verrun
 
-The repository is [verrun-dev/verrun](https://github.com/verrun-dev/verrun). See the [release history](https://github.com/verrun-dev/verrun/releases) for previous previews. The current beta is `v0.6.0b1`. The Homebrew tap `verrun-dev/homebrew-tap` tracks the published previews. Nothing is on PyPI.
+The repository is [verrun-dev/verrun](https://github.com/verrun-dev/verrun). See the [release history](https://github.com/verrun-dev/verrun/releases) for previous previews. The current beta is `v0.7.0b1`. The Homebrew tap `verrun-dev/homebrew-tap` tracks the published previews. Nothing is on PyPI.
 
-A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else. Use the same Python version string in the tag and both distribution filenames. For example, the title “Verrun 0.6.0 beta 1” corresponds to version `0.6.0b1`.
+A release is a tag `v<version>` on `main`. The version is `__version__` in `src/verrun/__init__.py`, and nothing else. Use the same Python version string in the tag and both distribution filenames. For example, the title “Verrun 0.7.0 beta 1” corresponds to version `0.7.0b1`.
 
 ## Before the tag
 
@@ -18,16 +18,16 @@ CI runs the same on Python 3.11 and the newest Python, on Linux and macOS, and c
 ## GitHub release
 
 ```sh
-git tag -a v0.6.0b1 -m "Verrun 0.6.0 beta 1"
-git push origin v0.6.0b1
-gh release create v0.6.0b1 --verify-tag dist/verrun-0.6.0b1-py3-none-any.whl dist/verrun-0.6.0b1.tar.gz --prerelease --title "Verrun 0.6.0 beta 1" --notes-file notes.md   # this version's section of CHANGELOG.md
+git tag -a v0.7.0b1 -m "Verrun 0.7.0 beta 1"
+git push origin v0.7.0b1
+gh release create v0.7.0b1 --verify-tag dist/verrun-0.7.0b1-py3-none-any.whl dist/verrun-0.7.0b1.tar.gz --prerelease --title "Verrun 0.7.0 beta 1" --notes-file notes.md   # this version's section of CHANGELOG.md
 ```
 
 From then on these work without PyPI:
 
 ```sh
-pipx install git+https://github.com/verrun-dev/verrun@v0.6.0b1
-uv tool install git+https://github.com/verrun-dev/verrun@v0.6.0b1
+pipx install git+https://github.com/verrun-dev/verrun@v0.7.0b1
+uv tool install git+https://github.com/verrun-dev/verrun@v0.7.0b1
 ```
 
 ## PyPI
@@ -37,7 +37,7 @@ Once, by the owner: create the project `verrun` on PyPI with a trusted publisher
 ```sh
 python3 -m pip install twine
 python3 -m twine check dist/*
-python3 -m twine upload dist/verrun-0.6.0b1*      # or a publish workflow using the trusted publisher
+python3 -m twine upload dist/verrun-0.7.0b1*      # or a publish workflow using the trusted publisher
 pipx install verrun && verrun --version
 ```
 
@@ -48,11 +48,11 @@ A version on PyPI can never be replaced. A fix is a new version.
 The tap is the repository `verrun-dev/homebrew-tap`, and `Formula/verrun.rb` in it is a copy of `packaging/homebrew/verrun.rb`. Per release, in a clone of the tap:
 
 ```sh
-shasum -a 256 dist/verrun-0.6.0b1.tar.gz            # goes into sha256 in the formula. The URL is the same file in the GitHub release
+shasum -a 256 dist/verrun-0.7.0b1.tar.gz            # goes into sha256 in the formula. The URL is the same file in the GitHub release
 brew tap verrun-dev/tap "$PWD"                    # the clone as the tap, so the formula is tested before it is pushed
 brew install --build-from-source verrun-dev/tap/verrun && brew test verrun-dev/tap/verrun
 brew audit --strict --online verrun-dev/tap/verrun
-git commit -am "verrun 0.6.0b1" && git push
+git commit -am "verrun 0.7.0b1" && git push
 brew uninstall verrun && brew untap verrun-dev/tap && brew install verrun-dev/tap/verrun
 "$(brew --prefix)/bin/verrun" --version           # the full path: another verrun earlier on PATH would answer instead
 ```

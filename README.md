@@ -12,9 +12,9 @@ Verrun (Verified Run) is a command-line tool for making changes in a Git reposit
 - **Done means checked.** Verrun reads the test reports from your build and checks that the required tests ran.
 - **It runs on your machine.** Use a signed-in `codex`, `claude` or `agy` CLI, or connect a [local model](docs/local-models.md) on loopback. Verrun needs no API key.
 
-> **[Verrun 0.6.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.6.0b1)** guides project setup, shows what earlier tasks taught the project with `verrun lessons`, and checks test transfers across modules. [See all changes](CHANGELOG.md#060b1-beta-1-2026-12-30).
+> **[Verrun 0.7.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.7.0b1)** lets you [check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts) against a test you wrote before the first task. [See all changes](CHANGELOG.md#070b1-beta-1-2026-12-30).
 >
-> **Upgrading with open tasks?** This release changes guarded engine code and model prompts. Finish important tasks first or stop active runs and back up `.verrun/local/` privately before continuing. A command that updates a task can clear earlier approvals, even if you decline a new one. Switching back alone does not restore them. Check `verrun status ID` before continuing. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
+> **Upgrading with open tasks?** This release changes guarded code and prompts. Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
 
 [Quick start](#quick-start) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
@@ -150,15 +150,15 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.6.0 beta 1**
+**Install Verrun 0.7.0 beta 1**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.6.0b1`.
-Run `verrun --version` to confirm you are using **0.6.0b1**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.7.0b1`.
+Run `verrun --version` to confirm you are using **0.7.0b1**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 

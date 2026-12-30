@@ -257,6 +257,43 @@ For an internal extraction, test the current caller with fixed examples at both 
 
 For a transfer larger than 16,000 characters, the writer can use `op = "move_block"`. Both files must be approved. Unique inclusive `start` and `end` anchors select the original span in `source_path`. The engine replaces it with `source_after` and inserts its original bytes at the single `<<MOVED_BLOCK>>` in the destination's `after`. The destination `path` needs a unique `before` anchor, or an empty one for a new file.
 
+### Check a feature built in parts
+
+Before the first task, commit an independent acceptance check outside the configured `[workspace]`.
+Use a repository you trust. Both the project build and the acceptance file run locally with your
+permissions. A fresh clone protects the working tree from ordinary edits and is not an OS sandbox.
+The acceptance file must be a regular file. Give an executable script a shebang, or use a non-executable
+Python file. It receives the absolute path of the clone as its first argument. Test a requirement that
+crosses the parts, including a case where a plausible implementation would be wrong. Return zero for success.
+
+For example, commit `acceptance/group_discount.py` before you start work on a group discount.
+Have it check what a customer pays for nine tickets and ten, then check what happens after a refund.
+After reviewing and integrating the parts yourself, run this in the checkout that holds their task
+records and delivery branches. Give the IDs in the order the changes build on each other.
+
+```sh
+verrun check --together F001 F002 F003 --acceptance acceptance/group_discount.py
+```
+
+Use a clean source workspace. Keep each delivery commit in the history of the checked-out commit
+and retain its task branch. A squash merge alone loses the required ancestry. Where a later task changes
+the same file, it must start from the earlier result. A missing, emptied, reverted or mode-changed file
+can stop the check before a build. Other edits appear under `changed_since`. The acceptance check must
+catch any behaviour those edits removed.
+
+Verrun verifies that the acceptance file has the same Git content and mode in every baseline and in
+the current commit. It runs the configured checks again and requires verified test reports. Only then
+does it run the acceptance file in a fresh clone of this commit. It reports the outcome and discards
+the script's output. Run the script separately in a trusted copy for diagnostics. No model is called
+and the command does not approve tasks, merge branches or push commits.
+
+Add `--json` for the commit, part IDs, coverage status and six answers in `answers`. A check that
+did not run has a null answer. Exit 0 means all six passed. Exit 1 means the delivery was incomplete
+or verification could not finish. Exit 2 indicates incorrect arguments or a checkout that needs
+attention before verification. On errors the command can write a diagnostic to stderr instead of JSON.
+Even a complete result covers only the listed tasks and the one acceptance file. Verrun cannot infer an
+omitted requirement or lock the files the script imports.
+
 ### Repository lessons
 
 A lesson is advice for future tasks in this repository. For example, after fixing a rounding error in checkout, a reviewer might suggest a rule to round the order total once. If you accept it, a developer working on checkout can see the rule in a later task. The model itself is unchanged. Verrun never adds these suggestions to `AGENTS.md`.

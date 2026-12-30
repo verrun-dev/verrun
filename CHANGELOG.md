@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+## 0.7.0b1 (beta 1), 2026-12-30
+
+- Check a feature across several task branches with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. Commit the acceptance file outside the workspace before starting the first task. The command checks the listed deliveries, rebuilds the combined source and runs your acceptance check in a fresh clone.
+
 - Keep tests that failed before a fix under their original names when a reviewer asks the test writer for changes.
 - Return repeated decisions to the owner during plan review and let reviewers flag an unnecessary file without requesting permission to edit it.
 - When only Verrun’s rules change, keep the saved work on an open, ready task until the owner approves a new baseline. Earlier approvals cannot be used under the new rules.
 
-## 0.6.0b1 (beta 1), 2026-12-30
+### Included from the 0.6.0b1 integration build
 
 - After a quick test failure, suggest resuming at a terminal for full checks instead of repeating the same automatic check.
 - If a failed GREEN sends the same code back for new test changes, show the earlier failure at final review and leave final approval to you, even with `--auto`.
