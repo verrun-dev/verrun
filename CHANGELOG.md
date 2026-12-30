@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run `verrun lessons` to see saved rules, when they apply and which completed tasks have suggestions waiting for review.
 - Compare acceptance criteria from the approved specification with the final diff. Verrun lists them separately from the checks that passed.
 - Parallel tasks can add release notes under Unreleased or [Unreleased] without blocking a source dependency. Verrun still checks every approved line.
 - In a reading-only project, setup asks for missing permissions and lets you withdraw saved permissions by name.

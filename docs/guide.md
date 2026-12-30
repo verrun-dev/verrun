@@ -269,6 +269,8 @@ Verrun then looks for nearby lessons. For production and test files it considers
 
 Only the final code review of the approved candidate can propose lessons. If a correction replaces a rejected candidate, its earlier suggestions are discarded. After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
 
+Run `verrun lessons` in any pipeline, with or without a terminal, to see whether lessons are on in this checkout, each active rule, its source task, files and roles. It lists completed tasks with unsaved suggestions, including ones you declined, because Verrun does not record a refusal. While lessons are on, it shows how to review each suggestion. Only the review displays the proposed text. The overview calls no model and changes nothing.
+
 To review later, run `verrun approve ID --lessons` at a terminal. The review groups proposals and usage updates from that task in one diff. You can include retirement of lessons unused for 30 tasks or lessons whose paths were all absent from the task's starting sources. Verrun checks for files added by the task and excludes lessons used by the task or changed since it began. Confirm the final diff to write the file. Commit it separately to share it with others.
 
 A lesson's `uses` count records tasks where a model returned a validated answer to a prompt containing that lesson. A quota refusal or an interrupted call alone does not count. Several roles and retries count once per task. The count changes when you accept the lesson diff. It cannot tell you whether the advice helped.
@@ -314,6 +316,7 @@ brew install glow git-delta bat
 | `diff ID [--side-by-side] [--stat] [--json]` | The candidate's actual changes with files and line counts. Redirected, it prints exactly the patch. |
 | `diff ID --open`, `diff ID --viewer NAME` | The same changes in your preferred diff viewer, or in the named one for this command. See [Reviewing a candidate](#reviewing-a-candidate). |
 | `config`, `config diff-viewer NAME`, `config worktree on\|off`, `config lessons on\|off` | Show your personal settings, choose where you review a candidate, turn the IDE worktree on, or leave [repository lessons](#repository-lessons) out of new tasks. |
+| `lessons` | Read [repository lessons](#repository-lessons) and list tasks with suggestions awaiting review. Exit 1 if the saved lessons cannot be read. |
 | `commit ID [--message "first line"]` | Put the approved candidate on its own branch, `verrun/ID`, as one local commit. Nothing is merged or pushed. See [Committing an approved candidate](#committing-an-approved-candidate). |
 | `worktree ID [--open] [--remove]` | Show or update the task's IDE worktree, open it in your editor, or remove it. See [Following a task in your IDE](#following-a-task-in-your-ide). |
 | `resume ID --from-commit SHA` | Inspect a local proposal and start fresh checks under the task's approved scope and plan. |

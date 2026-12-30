@@ -45,6 +45,7 @@ More:
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings
+  lessons               what earlier tasks taught this project, and how to leave it out
   findings              import scanner results, inspect a finding, or register a remediation task
   report ID             the result, its checks, approvals and measurements (--compare-commit SHA)
   reverify ID           create a new immutable verification attempt (--from-commit SHA)
@@ -157,6 +158,7 @@ def build_parser():
         "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
         help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
              "worktree on|off, lessons on|off, or sandbox [off] for supported offline builds")
+    commands.add_parser("lessons", help="what earlier tasks taught this project, and how to leave it out. Reads only")
     models = commands.add_parser("models")
     models.add_argument("--pipeline")
     models.add_argument("--catalog", action="store_true", help="official non-inference catalog/auth probes")

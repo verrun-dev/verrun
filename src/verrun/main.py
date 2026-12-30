@@ -1404,6 +1404,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return configure(root, cfg, args.words)
     if command == "models":
         return show_models(root, cfg, args)
+    if command == "lessons":
+        from .cli_commands import lesson_overview
+        return lesson_overview.run(root, cfg, local)
     if command == "list":
         return cli_inspect.list_tasks(root, cfg, local, args)
     if command == "report" and args.stats:
