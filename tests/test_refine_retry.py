@@ -50,6 +50,8 @@ class QueuedRefiner(test_intake.FakeStages):
             if changed == item["report"]:
                 raise AssertionError("fixture: the Examples heading was not renamed")
             item["report"] = changed
+        elif kind == "summary":
+            item["report"] = "Ready. Three files, no conflicts."
         elif kind == "outside":
             item["refinement"] = {**item["refinement"], "paths": ["../outside.py"]}
         return AgentResult(ProcessResult(["fake"], 0, 1.0, json.dumps(item), ""), item, model["model"], {}, "fake")
@@ -90,6 +92,24 @@ class RefineRetryTest(unittest.TestCase):
     def saved_reports(self, flow):
         return [json.loads(path.read_text())["result"]["report"]
                 for path in sorted((flow.state.directory / "deliverables").glob("*.json"))]
+
+    def test_the_report_field_requests_the_full_spec_and_a_short_summary_gets_specific_feedback(self):
+        flow = self.flow("summary", "complete")
+        flow.auto = True
+        flow.call_limit = 2
+        fields = flow.schema_for("refine", ())["properties"]
+        instruction = fields["report"]["description"]
+        self.assertIn(flow.task["id"], instruction)
+        self.assertIn("Acceptance criteria", instruction)
+        self.assertNotIn("description", flow.schema_for("implement", ())["properties"]["report"])
+        self.assertIsNone(self.refine(flow))
+        self.assertEqual(flow.data["stage"], "REFINED")
+        first, retry = self.providers.refine_prompts
+        message = f"Refined specification must include {flow.task['id']} in report"
+        self.assertNotIn(message, first)
+        self.assertIn(message, retry)
+        self.assertNotIn("oversized", retry)
+        self.assertNotIn("Three files, no conflicts.", flow.spec_path.read_text())
 
     def test_a_missing_requirements_section_is_asked_for_once_more_in_the_same_run(self):
         flow = self.flow("joined", "complete")

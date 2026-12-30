@@ -323,8 +323,11 @@ def validate_refinement(root, cfg, task, detail, spec):
     require(detail["outcome"] != "ready" or (risk != "security" and task["kind"] != "security")
             or task["kind"] == "docs" or detail["test_files"],
             "Security work requires independent adversarial tests")
-    require(len(spec.encode()) <= 32768 and redact(spec) == spec and task["id"] in spec,
-            "Invalid or oversized refined specification")
+    require(len(spec.encode()) <= 32768, "Refined specification exceeds 32768 UTF-8 bytes")
+    require(redact(spec) == spec, "Refined specification contains credential-shaped text")
+    require(task["id"] in spec,
+            f"Refined specification must include {task['id']} in report. Return the full Markdown "
+            "specification with every required ## heading in report, not a summary.")
     headings = {re.sub(r"\s+\([^()]+\)$", "", line[3:].strip()).casefold()
                 for line in spec.splitlines() if line.startswith("## ")}
     missing = [heading for heading in HEADINGS if heading.casefold() not in headings]

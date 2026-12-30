@@ -29,7 +29,7 @@ from .finding_routing import (edits_route, findings_summary, implementation_find
                               routed_edits, scope_of, test_writer_first)
 from .metrics import AUTONOMY_KINDS, chronological_runs, engine_identity
 from .policy.candidate import deleted_files
-from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
+from .intake import (CHANGELOG, HEADINGS, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
@@ -665,6 +665,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts_with_scope(stage))
         if stage == "refine":
             definition["required"].append("refinement")
+            definition["properties"]["report"]["description"] = (
+                f"Write the complete Markdown specification here. Begin with # {self.task['id']} and the title. "
+                "Include a separate ## heading and body for each of these sections in order: "
+                + ", ".join(HEADINGS) + ". A short summary is invalid.")
             definition["properties"]["refinement"] = REFINEMENT
         if stage == "final-review" and self.test_route():
             definition["required"].append("test_changes_required")
