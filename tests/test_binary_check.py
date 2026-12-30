@@ -90,3 +90,55 @@ class BinaryCheck(unittest.TestCase):
         record = dict(gate=CHECK["name"], command=CHECK["argv"], passed=True, exit_code=0, reports={})
         with self.assertRaises(Blocked):
             gate_line([CHECK], record, [])
+
+    def test_an_empty_stdout_or_invalid_json_fails_even_with_zero_exit(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from verrun.quality import Quality
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        quality = Quality({"quality": {"build_directories": ["target"]}})
+        for stdout in ("", "{}", '{"digest":"ok"}'):
+            with patch.object(quality, "process", return_value=(SimpleNamespace(code=0, stdout=stdout), {})):
+                with self.assertRaisesRegex(Blocked, "missing or changed binary evidence"):
+                    quality.check(CHECK, root, root, (root, "21"))
+
+    def test_review_receipt_status_and_final_approval_agree_on_the_same_artifacts(self):
+        from types import SimpleNamespace
+        from verrun.green_approval import checked_green
+        from verrun.verification import jvm_abi
+        from verrun.views import binary_checks
+        from verrun.workflow_steps.quality_evidence import gate_line
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        folder = "green-evidence-one"
+        directory = root/folder
+        directory.mkdir()
+        value = "a"*64
+        proof = dict(schema=1, artifacts={role: [value] for role in jvm_abi.ROLES},
+                     manifest=value, tools={"java": value, "javap": value}, probes=2, outputs=value,
+                     surface=value, facts=4, verifier=jvm_abi.digest(Path(jvm_abi.__file__)))
+        proof["digest"] = jvm_abi.fingerprint(proof)
+        log = directory/"BINARY-COMPAT.stdout.log"
+        log.write_text(json.dumps(proof))
+        record = dict(command=CHECK["argv"], gate=CHECK["name"], passed=True, candidate=value,
+                      evidence=folder, exit_code=0, binary_evidence=proof, reports={})
+        flow = SimpleNamespace(cfg={"quality": {"checks": [CHECK]}}, state=SimpleNamespace(directory=root),
+                               integration_coverage=lambda *a, **kw: None, migration_gate=lambda *a: None,
+                               task={"production_changed": True},
+                               data={"verified_candidate": value, "edits": {}, "gates": [record]})
+        checked_green(flow, folder, [record], True)
+        self.assertIn(proof["digest"], gate_line([CHECK], record, []))
+        self.assertEqual(binary_checks(flow.data)["binary_checks"][CHECK["name"]]["proof"], proof)
+        self.assertEqual(binary_checks(dict(flow.data, verified_candidate="b"*64)), {})
+        self.assertEqual(binary_checks(dict(flow.data, gates=[record, dict(record, evidence="green-evidence-two",
+                                                                          passed=False)])), {})
+        log.write_text("{}")
+        with self.assertRaises(Blocked):
+            checked_green(flow, folder, [record], True)
+        log.write_text(json.dumps(proof))
+        proof["artifacts"]["candidate"] = ["0"*64]
+        with self.assertRaises(Blocked):
+            checked_green(flow, folder, [record], True)
+        with self.assertRaises(Blocked):
+            gate_line([CHECK], record, [])
+        with self.assertRaises(Blocked):
+            checked_green(flow, folder, [], True)

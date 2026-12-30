@@ -663,6 +663,7 @@ def status(flow, attention=None, *, settled=False):
         "needs_approval": waiting,
         "next": following,
         "tests_before_implementation": tests_first_status(data),
+        **binary_checks(data),
         **({"derived_files": {"writer": [path for path in sorted(data.get("edits") or {}) if path not in data["derived"]],
                               "derived": derived_groups(data)}} if data.get("derived") else {}),
         **({"recheck": note} if (note := flow.recheck_note()) else {}),
@@ -688,6 +689,20 @@ def finished_line(count):
     return f"{count} finished tasks are not shown. See them with: {cli()} list"
 
 
+def binary_checks(data):
+    """Only show evidence for the latest GREEN attempt on the verified candidate."""
+    from .verification import jvm_abi
+    digest = data.get("verified_candidate")
+    if not digest:
+        return {}
+    gates = [g for g in data.get("gates", []) if g.get("candidate") == digest and
+             str(g.get("evidence")).startswith("green-evidence-")]
+    results = {g["gate"]: {"proof": g["binary_evidence"], "candidate": digest, "evidence": g["evidence"]}
+               for g in gates if jvm_abi.valid(g.get("binary_evidence")) and g.get("passed") is True
+               and g.get("evidence") == gates[-1]["evidence"]}
+    return {"binary_checks": results} if results else {}
+
+
 def technical(flow):
     """Identities and paths for --verbose and --json: the detail the normal view leaves out."""
     data, baseline = flow.data, flow.data.get("baseline", {})
@@ -704,6 +719,7 @@ def technical(flow):
         "specification": flow.spec_path.relative_to(flow.root).as_posix(),
         "evidence_directory": flow.state.directory.relative_to(flow.root).as_posix(),
         "seconds_by_stage": durations,
+        **binary_checks(data),
     }
 
 

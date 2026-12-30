@@ -268,6 +268,9 @@ def status_text(info, detail=None, *, full=False, colour=False):
                                              *("  " + printable(path) for path in paths)))]))
     if info.get("recheck"):
         pairs.append(("Recheck", info["recheck"]))
+    for name, check in info.get("binary_checks", {}).items():
+        proof = check["proof"]
+        pairs.append((name, f"{proof['probes']} compiled consumers · recorded proof {proof['digest'][:12]}"))
     if info.get("tests_before_implementation"):
         pairs.append(("Tests first", tests_first_text(info["tests_before_implementation"])))
     if info.get("quota"):
