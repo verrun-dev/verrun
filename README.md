@@ -4,23 +4,23 @@
 [![Release](https://img.shields.io/github/v/release/verrun-dev/verrun?include_prereleases&label=release)](https://github.com/verrun-dev/verrun/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**Describe a change in one sentence. Get back a tested, reviewed commit on its own branch.**
+**Turn a feature request into a Git branch you can inspect.**
 
-Verrun (Verified Run) is a local command-line tool for making changes in a Git repository through checked steps. Coding models propose a scope, tests and edits; Verrun applies the edits in a working copy, runs your build, verifies the test reports and asks an independent reviewer to check the result before committing to a local branch.
+Verrun (Verified Run) runs your coding agents from the terminal. Describe one change or give it a Markdown spec. Verrun works in a copy of your project, runs your build, reads the test reports and asks a separate reviewer to check the diff. You decide when to merge.
 
-- **You keep control.** Approve step by step or run `--auto` within a call limit. Verrun never merges or pushes.
-- **Done means checked.** Verrun verifies your build's own test reports — a bug fix fails first (`RED`) and passes after (`GREEN`).
-- **Runs on your machine, no API keys.** Uses your signed-in `codex`, `claude` or `agy` CLI, or a [local model](docs/local-models.md) on loopback.
+```sh
+verrun feature "Reject negative prices and allow zero" --auto
+```
 
-*Works out of the box with Python (`unittest`, `pytest`), Java & Kotlin (Maven, Gradle, Spring Boot), TypeScript/JavaScript (`Vitest`), Go, Rust (`nextest`) and .NET (`VSTest`).*
-
-[See it in action](#see-it-in-action) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Architecture](#architecture) · [Install](#get-started) · [CLI reference](#how-to) · [Guide](docs/guide.md)
+[See it in action](#see-it-in-action) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
 ## See it in action
 
-Initialise a project once with `verrun init`, then hand Verrun a task in plain words:
+**One Markdown file → two tasks → three commits on one local branch.** In this 0.8 preview, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
 
-```text
+### 1. Let Verrun read the project
+
+```console
 $ verrun init
 __     __        ____
 \ \   / /__ _ __|  _ \ _   _ _ __
@@ -28,42 +28,90 @@ __     __        ____
   \ V /  __/ |  |  _ <| |_| | | | |
    \_/ \___|_|  |_| \_\\__,_|_| |_|
 
-╭──────────────────────────────────────────────────────────────────────────────╮
-│  Verrun init · order-service                                                 │
-╰──────────────────────────────────────────────────────────────────────────────╯
-  Reads the repository without running its commands. No model is called without
-  your yes.
+╭────────────────────────────────────────────────────────────────────────────╮
+│  Verrun init · shop                                                        │
+╰────────────────────────────────────────────────────────────────────────────╯
+Repository  ·  10 files
+  Languages  Java (4), Python (1)
+  Files      3 source  ·  2 test  ·  3 build  ·  0 CI
 
 Proposed checks  ·  run later in a copy of the repository
   File          .verrun/verrun.toml  ·  shared through Git
-  Full check    python3 -B ... --discover tests
-  Single test   python3 -B ... {test_file}
+  Modules       shop-dsl · shop-functions
+  Full check    mvn -B -ntp clean verify
   Diff check    git diff --check
 
-? Save these build checks? [y/N/v]:  (Enter = No)  > y
+? Save these build checks? [y/N/v]:  (Enter = not now)  > y
 ✓ Init complete · .verrun/verrun.toml written
-? Continue to setup now? [Y/n]:  (Enter = Yes)  > y
-✓ Setup complete · provider and consents saved
-
-$ verrun new bug "Reject negative discounts with ValueError; keep 0 valid." --auto
-[MODEL]  F001 · refine        proposes specification and scope (src/discount.py, tests/test_discount.py)
-[MODEL]  F001 · tests         writes the failing regression test
-[CHECK]  TEST-RED · passed    the new test fails without the fix, as it should
-[MODEL]  F001 · implement     writes the fix within the approved scope
-[CHECK]  UNITTEST · passed    42 tests · 0 failed · 0 skipped · git diff --check clean
-[MODEL]  F001 · final-review  APPROVED (independent reviewer session)
-[VERRUN] Automatic run finished: F001 is committed as d860c387b6 on verrun/F001.
-         Nothing was merged or pushed: read it, then merge it yourself.
-
-$ git show verrun/F001
-$ git merge --ff-only verrun/F001
 ```
+
+Press **v** to see the full configuration or **y** to save it. Press **Enter** at this prompt to defer the build settings. Saving starts no build. Continue to setup or run `verrun setup` later to choose providers and review permissions.
+
+### 2. Start a feature from Markdown
+
+For a short request, use the one-line command above. For a written brief, use `verrun feature SPEC.md`. This run also supplies an independent acceptance check, committed outside the configured workspace before the run.
+
+<details>
+<summary>Read the shop’s SPEC.md</summary>
+
+> **Add checked basket pricing**
+>
+> Create one new Maven module shop-pricing. Use the controller's scaffold, not handwritten build files. Two separately deliverable milestones are required. Deliver and verify the price type before implementing the basket, which depends on the first delivery. Each has its own tests. Do not touch other modules, existing tests, build files or docs.
+> - R1. In shop-pricing/src/main/java/example/shop/Price.java create public Java 21 record Price(int cents) in package example.shop. Reject negative cents with IllegalArgumentException, allow zero and every positive int. Add PriceTest in shop-pricing/src/test/java/example/shop/PriceTest.java using JUnit Jupiter, including boundaries.
+> - R2. In shop-pricing/src/main/java/example/shop/Basket.java create public final class Basket in example.shop with public static int total(Price... prices). Sum cents exactly, return zero for no inputs, throw ArithmeticException on overflow. Add BasketTest in shop-pricing/src/test/java/example/shop/BasketTest.java using JUnit Jupiter covering normal totals, empty input, overflow. Keep the Price implementation unchanged.
+
+</details>
+
+```console
+$ verrun feature ../SPEC.md --acceptance acceptance/total.py --auto --subscription-only
+feature-8955fc8350ac · 2 parts · --auto in a private clone
+  F001  Add Price record with validation  [R1]
+  F002  Add Basket total with overflow check  [R2]
+
+On success, create verrun/feature-8955fc8350ac here. No switch, merge or push.
+Start this plan and run the final checks? [y/N] (Enter = No) y
+[VERRUN] Batch · F001
+[CHECK] MAVEN-JAVA-21 · passed · 8 tests
+[VERRUN] F001 · verified c3704d62e8. Checking the private branch before integration.
+[VERRUN] Interrupted.
+```
+
+We interrupted the run after the price commit to test recovery. Reusing the feature key starts the basket task without repeating the price task. The `--subscription-only` flag grants subscription permission for this command only.
+
+```console
+$ verrun feature --resume feature-8955fc8350ac --subscription-only
+Continue the saved feature and run the final checks? [y/N] (Enter = No) y
+[VERRUN] Batch · F002
+[CHECK] MAVEN-JAVA-21 · passed · 13 tests
+```
+
+### 3. Inspect the branch
+
+Verrun checks the combined project, then runs the acceptance program in a fresh clone. Your working branch stays put.
+
+```console
+  Parts     yes 2 of 2 have a valid delivery
+  Build     yes verrun check passed on exactly this tree with verified reports
+  Accepted  yes acceptance/total.py passed in a fresh clone
+
+[VERRUN] Verified branch verrun/feature-8955fc8350ac · your checkout is unchanged
+
+$ git log --oneline HEAD..verrun/feature-8955fc8350ac
+f3673e6 feat(pricing): Add Basket total with overflow check
+c3704d6 feat(pricing): Add Price record with validation
+07d49c3 Add Maven module shop-pricing
+
+$ git diff HEAD...verrun/feature-8955fc8350ac
+```
+
+*Terminal excerpts from a real Maven pilot. We captured init separately on a fresh copy and shortened the output. The pilot used a configured provider, cached dependencies and a local signing key. All three commits passed `git verify-commit`.*
+
+> [!NOTE]
+> The multipart workflow above is in the **0.8.0b1 preview**. The [published Homebrew beta](#get-started) is **0.7.0b1**. To check a local source copy, run `./verrun --version` from the Verrun repository.
 
 ## Quick start
 
-Start at the root of a Git repository you trust. You need macOS or Linux, Git, Python 3.11+ and a signed-in provider CLI or a [local model](docs/local-models.md). See [installation and sign-in](#get-started) for `pipx`, login commands and upgrading.
-
-**1. Set up the project once.** Review the proposed build before saving it.
+Start in a Git repository you trust. You'll need macOS or Linux, Git, Python 3.11+ and a signed-in `codex`, `claude` or `agy` CLI, or a [local model](docs/local-models.md). See [installation and sign-in](#get-started) for pipx and login commands.
 
 ```sh
 brew install verrun-dev/tap/verrun
@@ -72,27 +120,24 @@ verrun init
 git status --short
 ```
 
-Commit the shared setup file (`.verrun/verrun.toml`) and `.verrun/.gitignore`; keep `.verrun/verrun.local.toml` private. One subscription is enough (`verrun setup --provider codex`, `claude` or `gemini`). Starting without code? Choose a [starter project](docs/guide.md#starting-from-an-empty-repository) in `verrun init`.
+Review and commit `.verrun/verrun.toml` and `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
 
-**2. Run a change.** Describe one rule and an edge case — or let `verrun suggest` propose up to three small tasks in one model call.
+**Try one small task.** The published beta supports this single-task workflow. Review the build permissions and model call limit before answering `y`. Omit `--auto` for step-by-step approval.
 
 ```sh
-verrun new bug \
-  "Reject negative discounts with ValueError; keep 0 valid." \
-  --auto
+verrun new feature "Reject negative prices and allow zero" --auto
 ```
 
-Review the build permissions and model call limit before answering `y`. Omit `--auto` for step-by-step approval.
-
-**3. Inspect and merge.** Use the task ID printed by Verrun in place of `F001`.
+**Read the diff.** Use the task ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
 
 ```sh
 verrun diff F001
 git show verrun/F001
-git merge --ff-only verrun/F001
 ```
 
-If a task pauses, run `verrun status F001` to see the exact next command. After an interrupted model call, confirm with `verrun resume F001` at a terminal.
+When you are ready to merge, run `git merge --ff-only verrun/F001` from your original branch.
+
+Verrun supports Python (unittest, pytest), Java and Kotlin (Maven, Gradle, Spring Boot), TypeScript and JavaScript (Vitest), Go, Rust (nextest) and .NET (VSTest). The new-module example above uses Maven.
 
 ## How it works
 
@@ -225,7 +270,7 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.7.0 beta 1**
+**Install the published beta (0.7.0b1)**
 
 ```sh
 brew install verrun-dev/tap/verrun
@@ -267,6 +312,7 @@ Finish important tasks first or stop active runs and back up `.verrun/local/` pr
 | --- | --- |
 | Start a project from nothing | `git init` in an empty folder, then `verrun init` and [choose a starter](docs/guide.md#starting-in-a-repository-init) |
 | Know that the build works before a model is called | `verrun check`, or add `--check` to `verrun new` |
+| Start a feature in the 0.8 preview | `verrun feature "short request"` or `verrun feature SPEC.md` · [terminal example](#see-it-in-action) |
 | Find a first task | `verrun suggest` proposes up to three small ones, with one model call |
 | Automate a task after allowing its build checks | `verrun new bug "..." --auto`, see below |
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
@@ -315,7 +361,8 @@ At a terminal you can fix the files and type `r` to recheck, type `p` for a veri
 ### Larger changes
 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition; approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds.
-- **Multi-part features (0.7.0 beta 1).** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
+- **Managed features (0.8 preview).** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume an interrupted private run with `verrun feature --resume KEY`. See the [terminal example](#see-it-in-action).
+- **Manually linked tasks (also in 0.7.0 beta 1).** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
 - **Changing a rule.** Verrun proposes exact changes to existing assertions. Review the diff once and answer `y`. A `before_red` change proves the old code fails; a `before_green` change updates a related expectation after that proof.
 - **Refactors.** For unchanged behaviour, `preserve` checks the full baseline test inventory without requiring a failing test. Optional characterisation tests must already pass on the original code. `move_block` transfers blocks larger than 16,000 characters verbatim.
 - **Repository lessons.** A reviewer can suggest a short rule after a task. Review it after an interactive automatic run or later with `verrun approve F001 --lessons`. Run `verrun lessons` to inspect saved rules, or `verrun config lessons off` to opt out in one checkout. [How selection and approval work](docs/guide.md#repository-lessons).
