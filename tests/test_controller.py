@@ -27,6 +27,7 @@ class ControllerTest(unittest.TestCase):
         state.directory.mkdir(parents=True)
         state.save()
         self.flow = Mock(task=self.task, data=state.data, state=state)
+        self.flow.rules_changed = Rules.rules_changed
         self.calls = [{'stage': 'implement', 'model': 'writer'}, {'stage': 'final-review', 'model': 'reviewer'}]
         self.flow.scope_warning.return_value = None
         self.flow.planned_calls.return_value = self.calls

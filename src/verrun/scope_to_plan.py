@@ -92,7 +92,6 @@ def start(flow, detail, pending):
     old, data = flow.data, fresh.data
     archive = flow.artifact(f"history/{json_sha(old)}.json", json.dumps(old, indent=2))["path"]
     reset_for_new_baseline(data)
-    del data["pending_scope"]
     if "automatic" in pending:
         data["automatic_changelog"] = True
     data["policy_hash"] = fresh.policy_hash()
