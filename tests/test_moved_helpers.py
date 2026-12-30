@@ -398,6 +398,20 @@ val amount = 1
                 self.assertIn(changed, self.refused(self.moved, base, {**edits, changed: CHECKS.replace(
                     "        assertEquals", "        if (true) return;\n        assertEquals")}, moves))
 
+    def test_a_helper_that_only_one_of_two_merged_test_classes_used(self):
+        price = TEST.replace("RateTest", "PriceTest").replace("void net() { Checks.same", "void gross() { assertEquals")
+        both = TEST.replace("RateTest", "BothTest").replace(
+            "    @Test", "    @Test void gross() { assertEquals(42, new Rate().net()); }\n    @Test")
+        base = {OLD: TEST, DOMAIN + "PriceTest.java": price, HELPER: CHECKS}
+        edits = {OLD: "", DOMAIN + "PriceTest.java": "", WEB + "BothTest.java": both}
+        moves = [move(None, at("web", "shop.BothTest")),
+                 move(at("domain", "shop.PriceTest", "gross"), at("web", "shop.BothTest", "gross"))]
+        self.assertIn(COPY, self.moved(base, {**edits, COPY: CHECKS}, moves))
+        self.assertIn(COPY, self.moved({**base, COPY: CHECKS}, edits, moves))
+        self.assertIn("line 7", self.refused(self.moved, base, {**edits, COPY: emptied(CHECKS)}, moves))
+        stub = {WEB + "Rate.java": "package shop;\nclass Rate { int net() { return 42; } }\n"}
+        self.assertIn("declares Rate", self.refused(self.moved, base, {**edits, COPY: CHECKS, **stub}, moves))
+
     def test_a_helper_from_the_test_code_of_a_third_module(self):
         base, edits = {OLD: TEST, BILLING + "Checks.java": CHECKS}, {OLD: "", NEW: TEST}
         self.assertIn(COPY, self.moved(base, {**edits, COPY: CHECKS}))

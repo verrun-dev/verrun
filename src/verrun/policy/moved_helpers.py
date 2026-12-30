@@ -68,6 +68,8 @@ def check_helpers(root, cfg, moved, edits):
         earlier, visible = used(origin, before(module(origin)), module), after(module(target))
         for name, paths in used(target, visible, module).items():
             plain = name.rpartition(".")[2]
+            if plain not in parse(origin, original(origin)).words:
+                continue  # Another test class that moves into the same file brought this name, and answers for it.
             sources = {path: earlier.get(name) or elsewhere(name, origin, path)
                        for path in paths if path not in destinations}
             same = {path: other for path, others in sources.items() for other in others
