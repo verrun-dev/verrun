@@ -146,7 +146,7 @@ class TaskStops(unittest.TestCase):
     def run_command(self, error, *, command="run", stage="IMPLEMENTATION", events=(), auto=None):
         state = Mock()
         flow = Mock(state=state, data={"delivery_stops": [], "stage": stage, "events": list(events)},
-                    task={"id": "F001"})
+                    task={"id": "F001"}, rules_changed=None)
         state.move.side_effect = lambda moved, reason: flow.data.update(stage=moved)
         args = SimpleNamespace(command=command, automatic_run=auto, lessons=False)
         said, wrote = StringIO(), StringIO()

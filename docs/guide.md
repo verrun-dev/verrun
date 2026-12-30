@@ -695,6 +695,13 @@ them. Verrun follows local imports from the modules listed in `rules.GUARDED`. T
 discovery evidence, migration checks, baseline caching, state resets and the Python test report writer.
 An engine upgrade that changes these checks requires fresh approval for open tasks.
 
+When only these rules changed, `run`, `resume` and `approve` leave an open task with a ready specification as it
+was saved, at a terminal and with `--auto`, and ask for `verrun approve ID --baseline`. No earlier approval counts
+under the new rules. Your yes starts the task again from its specification. No and Ctrl-C change nothing, so the
+task still goes on where it was if you return to the earlier rules. If the new rules exclude part of the approved
+files, that command sends the task back to `refine` without asking. A changed source or specification ends the
+approvals at the next of these commands.
+
 Each model prompt is assembled from plain text templates in the running engine's `src/verrun/prompts/`.
 The project defines where tests and production code live in `[classification]` and how to identify a
 RED assertion in `[quality.red]`. Changes confined to presentation, stage sequencing, timeouts or model

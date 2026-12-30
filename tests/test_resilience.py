@@ -288,7 +288,7 @@ class PolicyScopeTest(Fixture):
             (copy / "quality.py").write_text((copy / "quality.py").read_text() + "# accepts any RED\n")
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()
-            self.assertEqual(flow.data["approvals"], {})
+            self.assertFalse(flow.has_approval("baseline"))
 
     def test_model_and_timeout_settings_keep_approvals_but_policy_and_review_mode_do_not(self):
         for change, drifts in (
@@ -311,7 +311,7 @@ class PolicyScopeTest(Fixture):
                     if drifts:
                         with self.assertRaisesRegex(Blocked, "drifted"):
                             flow.prepare()
-                        self.assertEqual(flow.data["approvals"], {})
+                        self.assertFalse(flow.has_approval("baseline"))
                     else:
                         flow.prepare()
                         self.assertEqual(flow.data["approvals"], approvals)
@@ -688,7 +688,7 @@ class TestCorrectionRouteTest(Fixture):
         with redirect_stdout(StringIO()):
             with self.assertRaisesRegex(Blocked, "drifted"):
                 flow.prepare()
-            self.assertEqual(flow.data["approvals"], {})
+            self.assertFalse(flow.has_approval("baseline"))
             self.assertTrue(flow.approve("baseline", self.base.fixture.confirm))
             self.assertEqual(flow.data["edits"], {}, "the new baseline starts from the source, without a candidate")
             flow.advance()

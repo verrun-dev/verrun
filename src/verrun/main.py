@@ -658,7 +658,10 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             progress.say_panel(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
                          f"A person decides from here: {views.command(flow, 'approve')}", panel="Summary")
         elif asked:
-            progress.say("\nNot approved. Nothing was changed.")
+            progress.say("\nNot approved. " + (
+                "The source, the specification or Verrun's rules changed before you were asked, so the earlier approvals "
+                f"had ended and the task stays blocked. To be asked again: {views.command(flow, 'approve', '--baseline')}"
+                if flow.data.get("stale") else "Nothing was changed."))
             if at_terminal():
                 progress.say("✗ Approval declined\n" + "─" * ui.width(78) + "\n")
         return done
@@ -1584,32 +1587,34 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         except (VerrunError, OSError, subprocess.SubprocessError) as error:
             print(f"{ui.error_tag()} Cannot import this commit. {error}", file=sys.stderr)
             return 1
+    saved = state.file.read_bytes() if state.file.exists() else None
     try:
         return _execute_locked(flow, screen, args, local, show_stage, invocation)
     except KeyboardInterrupt:
         task_stops.record_interrupt(flow)
-        describe(flow)
+        describe(flow, attention=flow.rules_changed)
         return 130
     except (Blocked, ProcessFailure) as error:
         # Whether this stops the task or only the command, and as which stage, is decided in task_stops.
         stopped = task_stops.record_failure(flow, command, error)
-        if stopped:
+        if stopped or flow.rules_changed:
             # Why it stopped and the exact command that continues it. Never let this hide the error.
             try:
                 flow.collect_runs()
-                describe(flow)
+                describe(flow, attention=flow.rules_changed)
                 if signed_out(error):
                     sign_in_required(flow, signed_out(error))
                 if isinstance(error, LimitReached):
                     limit_reached(flow, error)
             except (VerrunError, KeyError, OSError):
                 pass
-        if auto and flow.data["stage"] != "FAILED":
+        if auto and (flow.rules_changed or flow.data["stage"] != "FAILED"):
             progress.say_panel(f"\n[VERRUN] Automatic run stopped for you: {error}", panel="Summary")
             return STOPPED
         return 1
     finally:
-        if state.file.exists():
+        # Changed rules alone end nothing: a command that saved nothing before that stop leaves the file as it was.
+        if state.file.exists() and not (flow.rules_changed and state.file.read_bytes() == saved):
             flow.collect_runs()
             state.save()
 
@@ -1630,9 +1635,10 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
             try:
                 flow.prepare()
             except Blocked:
-                if not flow.data.get("stale"):
+                if not (flow.data.get("stale") or flow.rules_changed):
                     raise
-        stale = bool(flow.data.get("stale"))  # read before the approval clears it
+        rules = flow.rules_changed
+        stale = bool(flow.data.get("stale") or rules)  # read before the approval clears it
         if stale:
             keep_title(flow)  # before the approval can send the task back, so both are saved in one write
         if not approval_boundary(flow, "baseline", verbose=verbose, screen=screen):
@@ -1640,7 +1646,8 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
                 sent_back(flow)
             return 1
         if stale and not auto:
-            flow.note_intervention("person_correction", "A new baseline was approved for a changed source")
+            flow.note_intervention("person_correction", "A new baseline was approved for "
+                                   + ("changed rules" if rules else "a changed source"))
         describe(flow)
         return 0
     if command == "refine" and "baseline" not in flow.data:
@@ -1656,7 +1663,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         try:
             flow.prepare()
         except Blocked:
-            if not flow.data.get("stale"):
+            if not (flow.data.get("stale") or flow.rules_changed):
                 raise
             restart_refinement(flow)
     flow.prepare()

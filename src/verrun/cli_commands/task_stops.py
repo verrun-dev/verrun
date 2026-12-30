@@ -13,6 +13,7 @@ from ..call_budget import Unauthorized
 from ..cli import cli
 from ..core import Blocked
 from ..providers import NAMES, ProcessFailure, SignInRequired
+from ..rules import RulesChanged
 from ..source_requirements import SourceRequired
 
 # A task waiting for the owner, or done, stays where it is whatever a command on it runs into.
@@ -45,9 +46,10 @@ def request_stop(flow, command):
 
 
 def record_interrupt(flow):
-    """Ctrl-C: stop the provider, and pause the task at its saved checkpoint unless it is already approved."""
+    """Ctrl-C: stop the provider, and pause the task at its saved checkpoint unless it is already approved. At the
+    question about changed rules nothing runs, so it is a no."""
     flow.providers.cancel.set()
-    if flow.data["stage"] != "COMPLETED":
+    if flow.data["stage"] != "COMPLETED" and not flow.rules_changed:
         # An approved task stays approved: only the commit or the cleanup after it was interrupted.
         flow.state.move("PAUSED", "Interrupted by owner; saved checkpoint, rerun resume")
         _record_event_code(flow, "owner")
@@ -57,8 +59,8 @@ def stops_task(flow, command, error):
     """Whether the error stops the task, and not only this command.
 
     A refused approval leaves the task where it was; drift found by prepare() is already recorded. A missing
-    prerequisite can be tried again, and a task waiting for the owner keeps waiting."""
-    return (command != "approve" and not isinstance(error, SourceRequired)
+    prerequisite can be tried again, changed rules wait for the owner, and so does a task that already did."""
+    return (command != "approve" and not isinstance(error, (SourceRequired, RulesChanged))
             and flow.data["stage"] not in KEPT_STAGES)
 
 

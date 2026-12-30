@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When only Verrun’s rules change, keep the saved work on an open, ready task until the owner approves a new baseline. Earlier approvals cannot be used under the new rules.
+
 ## 0.6.0b1 (beta 1), 2026-12-30
 
 - After a quick test failure, suggest resuming at a terminal for full checks instead of repeating the same automatic check.

@@ -35,7 +35,7 @@ NEW_BASELINE_DATA_KEYS = (
     "red_corrections", "green_correction", "dropped_tests", "failures_seen", "red_tests",
     "set_aside", "learning_candidates", "correction_history", "before_updates", "updates_made",
     "red_test_text", "derived", *PRIOR_REVIEW_KEYS, "test_failures", "refused_batch",
-    "destructive_migration_approval",
+    "destructive_migration_approval", "pending_scope",
 )
 
 # Keys cleared when reverify builds a fresh GREEN + final-review attempt for a supplied commit.

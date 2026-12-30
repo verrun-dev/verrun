@@ -31,7 +31,7 @@ class FakeState:
 def make_flow(stage="IMPLEMENTATION"):
     state = FakeState(stage)
     return SimpleNamespace(data=state.data, state=state, providers=SimpleNamespace(cancel=SimpleNamespace(set=lambda: None)),
-                           task={"id": "F001"})
+                           task={"id": "F001"}, rules_changed=None)
 
 
 class BlockedCodeTest(unittest.TestCase):

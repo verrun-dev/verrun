@@ -688,7 +688,18 @@ def uses_current_python(name, search):
     return bool(match and Path(os.fsdecode(match[1])).samefile(sys.executable))
 
 
+RULES_CHANGED = ("Verrun policy drifted, and nothing else did. The saved work is unchanged, but no earlier approval "
+                 "counts until you run approve --baseline")
+
+
+class RulesChanged(Blocked):
+    """Only Verrun's rules differ from those the task was saved under. Nothing is written for it: the owner decides, and
+    the earlier rules still find the task as they left it."""
+
+
 class Rules:
+    rules_changed = None  # RULES_CHANGED while prepare() finds that; the earlier approvals are then history
+
     def remember_provider(self, role):
         """Keep accepted contributions, including cached results and earlier correction rounds."""
         if self.cfg["pipelines"][self.pipeline].get("independence", "provider") == "provider":
@@ -757,6 +768,7 @@ class Rules:
         return current
 
     def prepare(self, *, write=True):
+        self.rules_changed = None
         if self.data["stage"] == "COMPLETED":
             if "plan" in self.data:
                 self.read_artifact(self.data["plan"])
@@ -771,6 +783,12 @@ class Rules:
             task_hash = sha(task_path.read_bytes())
             policy = self.policy_hash()
             if "baseline" in self.data:
+                if (current == self.data["baseline"] and task_hash == self.data["task_hash"]
+                        and policy != self.data["policy_hash"] and not self.data.get("stale")
+                        and not self.data.get("pending_refinement")
+                        and (self.data.get("refinement") or {}).get("outcome") == "ready"):
+                    self.rules_changed = RULES_CHANGED
+                    raise RulesChanged(RULES_CHANGED)
                 require(current == self.data["baseline"] and policy == self.data["policy_hash"],
                         "Source, task or Verrun policy drifted")
                 pending = self.data.get("pending_refinement")
@@ -792,8 +810,8 @@ class Rules:
                 if "plan" in self.data:
                     self.read_artifact(self.data["plan"])
                 return
-        except source_requirements.EvidenceUnavailable:
-            raise  # keep approvals until a readable prerequisite lets us check the source again
+        except (source_requirements.EvidenceUnavailable, RulesChanged):
+            raise  # keep approvals until a readable prerequisite or the owner lets us go on
         except (Blocked, FileNotFoundError):
             if write and "baseline" in self.data and not self.data.get("stale"):
                 self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
@@ -1019,6 +1037,8 @@ class Rules:
             return "A person must approve changing an authoritative OpenAPI contract and a registered migration together"
 
     def has_approval(self, kind):
+        if self.rules_changed:
+            return False
         if self.contract_migration_warning(self.data.get("refinement") or {}):
             if self.data["approvals"].get("baseline", {}).get("actor") != OWNER:
                 return False
@@ -1037,12 +1057,15 @@ class Rules:
             require(kind != "baseline" or actor == OWNER or not self.test_updates(),
                     "A person approves a change of existing test lines, never an automatic run")
 
-        if kind == "baseline" and self.data.get("stale"):
+        if kind == "baseline" and (self.data.get("stale") or self.rules_changed):
             given_by_a_person()
             require(actor == OWNER, "A new source baseline after drift requires a fresh human approval")
             replacement = self.checked_source()
             require_sources_outside_build_folders(replacement["manifest"], self.cfg["quality"]["build_directories"])
             task_hash = sha(self.spec_path.read_bytes())
+            # What changed after prepare() looked is drift of its own: prepare() ends the approvals for it, not this.
+            require(not self.rules_changed or replacement == self.data["baseline"]
+                    and task_hash == self.data["task_hash"], "Source, task or Verrun policy drifted")
             if not self.refinement_current(replacement, task_hash):
                 self.require_refinement()
                 return False
@@ -1063,6 +1086,9 @@ class Rules:
                     and policy == self.policy_hash(), "Baseline changed during confirmation")
             # Preserve old artifacts and state before starting a new plan.
             self.artifact(f"history/{json_sha(self.data)}.json", json.dumps(self.data, indent=2))
+            if self.rules_changed:
+                self.data["events"].append({"from": self.data["stage"], "to": "REFINED", "at": now(),
+                                            "note": "Owner approved a new baseline after Verrun's rules changed"})
             state_reset.reset_for_new_baseline(self.data)
             self.data.update(baseline=replacement, task_hash=task_hash, policy_hash=policy,
                              agents=self.read_agents())
@@ -1070,6 +1096,7 @@ class Rules:
             self.data["approvals"]["baseline"] = {"binding": binding, "at": now(), "actor": actor}
             self.write_context()
             self.state.save()
+            self.rules_changed = None
             return True
         stage = self.data["stage"]
         if kind == "baseline":
