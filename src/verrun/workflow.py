@@ -349,8 +349,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         return call_budget.spend(self, calls, because, reserve=reserve, defer_start=defer_start)
 
     def prepare(self, *, write=True):
-        # Other tasks can publish new guidance during this run. Each task keeps its own snapshot.
-        if "baseline" not in self.data and not self.data["approvals"]:
+        # Other tasks can publish new guidance during this run. Each task keeps its own snapshot. A refinement that
+        # stopped in BACKLOG has called no model yet, so the owner can still choose.
+        if not self.data["approvals"] and ("baseline" not in self.data or self.data["stage"] == "BACKLOG"):
             lesson_review.pin(self)
         # Keep a class conflict separate from the identity-drift handler in Rules.prepare.
         if write and (pending := self.data.get("pending_refinement")):
@@ -413,7 +414,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if approved and self.data["stage"] == "COMPLETED":
             from . import task_summary
             task_summary.save(self)
-            if lesson_review.enabled(self.cfg):
+            if lesson_review.still_on(self):
                 lesson_review.announce(self)
         return approved
 

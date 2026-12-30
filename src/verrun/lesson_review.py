@@ -138,6 +138,14 @@ STALE_REASON = f"No use saved in {lessons.LESSONS_PATH} for at least {lessons.ST
 STALE_NOTE = "These lessons may still have appeared in prompts. Usage counts change only when you save an update."
 
 
+def still_on(flow):
+    """The setting as it is now, for a message only. A settings file being edited never stops a finished task."""
+    try:
+        return enabled(load_config(flow.root / ".verrun/verrun.toml"))
+    except (Blocked, TypeError, ValueError, OSError):
+        return enabled(flow.cfg)
+
+
 def announce(flow):
     """Completion leaves the repository unchanged. Point the owner at the optional review."""
     data = flow.data

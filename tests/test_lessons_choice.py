@@ -187,6 +187,51 @@ class NewTaskTest(Checkout):
         self.assertNotIn("essons", output)
 
 
+class BeforeTheFirstCallTest(Checkout):
+    """A refine that stopped before any model was called has given nothing to the task. The owner can still choose."""
+
+    def stopped(self):
+        self.ok("new", "bug", "Add returns the difference")
+        self.agents.subscription = False
+        self.ok("refine", "F001")
+        self.agents.subscription = True
+        self.assertEqual((self.agents.told, self.state()["stage"]), ([], "BACKLOG"))
+
+    def test_off_counts_for_a_task_that_no_model_has_worked_on(self):
+        self.card()
+        self.stopped()
+        self.ok("config", "lessons", "off")
+        self.ok("refine", "F001")
+        self.assertEqual(self.agents.told, [("refine", False, False)])
+        self.assertEqual(self.state()["lesson_context"], [])
+
+    def test_on_counts_for_a_task_that_no_model_has_worked_on(self):
+        self.card()
+        self.ok("config", "lessons", "off")
+        self.stopped()
+        self.ok("config", "lessons", "on")
+        self.ok("refine", "F001")
+        self.assertEqual(self.agents.told, [("refine", True, False)])
+
+    def test_on_counts_also_before_the_first_lesson_is_saved(self):
+        self.ok("config", "lessons", "off")
+        self.stopped()
+        self.ok("config", "lessons", "on")
+        self.ok("refine", "F001")
+        self.assertNotIn("lesson_context", self.state(), "an empty list says that the task started with lessons off")
+
+
+class RunTest(Checkout):
+    def test_lessons_turned_off_during_a_run_are_not_pointed_to_at_its_end(self):
+        self.agents.before["final-review"] = lambda: self.in_another_terminal("config", "lessons", "off")
+        output = self.completed(*NEW)
+        self.assertNotIn("--lessons", output, "that command now only answers that lessons are off")
+
+    def test_a_settings_file_that_is_being_edited_never_stops_a_finished_task(self):
+        self.agents.before["final-review"] = lambda: self.file.write_text("[verrun\n")
+        self.completed(*NEW)
+
+
 class ResumeTest(Checkout):
     """A task reads the choice once, as its refinement starts. A resume goes on with what the task began with."""
 
