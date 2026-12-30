@@ -111,6 +111,14 @@ class DraftTest(unittest.TestCase):
                 self.cli(*self.flags)
             self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_a_code_block_is_text_and_names_neither_parts_nor_files(self):
+        block = "````markdown\n## Not a part\n```sh\n- src/not_a_file.py\n```\n````\n"
+        self.file.write_text(REQUEST.replace("Handle sums over 32 bits.\n", "Handle sums over 32 bits.\n" + block))
+        self.assertEqual(json.loads(self.cli(*self.flags, "--json"))["part_count"], 3)
+        parts = json.loads(self.output.read_text())["parts"]
+        self.assertIn(block.strip(), parts[0]["description"])
+        self.assertEqual(parts[0]["implementation_files"], ["src/calc.py", "src/amount.py"])
+
     def test_output_is_exclusive_and_avoids_protected_paths_and_symlinks(self):
         self.output.write_text("owner's file")
         with self.assertRaises(Blocked):
