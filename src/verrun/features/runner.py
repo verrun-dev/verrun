@@ -1,9 +1,10 @@
 """Run one approved feature in a private clone and return its verified tip to a new local branch."""
+from pathlib import Path
 import shlex
 from uuid import uuid4
 
 from .. import commit, feature_plan, intake, progress
-from ..cli import cli
+from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..cli_commands.request_input import checked
@@ -29,11 +30,12 @@ def _preview(root, cfg, document, start):
 
 def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
-    lines = [f"Feature {key} · {len(parts)} parts · --auto in a private clone"]
+    lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
     if files:
         lines.append("  Create and commit a Maven module first: " + ", ".join(files))
     for part in parts:
-        lines.append(f"  {part['id']}  {part.get('title', '')}  [{', '.join(part['requirements'])}]")
+        title = part.get("title") or cfg["tasks"][part["id"]]["title"]
+        lines.append(f"  {part['id']}  {title}  [{', '.join(part['requirements'])}]")
         lines.append("    Files: " + ", ".join(part["implementation_files"] + part["test_files"]))
         if deletes := part.get("deletes") or part.get("delete_files"):
             lines.append("    Delete: " + ", ".join(deletes))
@@ -106,7 +108,7 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         private.check_source(root, record)
         batch = _integration(target, record["pin"])
         batch.preview()
-        _confirm(ask, cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
+        _confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = "feature-" + uuid4().hex[:12]
@@ -116,7 +118,7 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
     again = f"{cli()} feature --resume {key}"
     flags = [flag for flag, granted in zip(("--subscription-only", "--authorize-claude"),
                                           automatic_run.permissions(cfg, args)) if granted]
-    progress.say(f"[VERRUN] Private feature {key} · resume from this checkout with {again}")
+    progress.say(f"[VERRUN] Private clone ready · resume from this checkout with {again}")
     returned = False
     try:
         private.check_source(root, record)
@@ -132,5 +134,7 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         return 0
     finally:
         if not returned:
-            progress.say(f"Private work saved. Inspect the stopped part: (cd {shlex.quote(str(target))} && {cli()} status)")
+            # A relative launcher in the clone would run the feature's modified copy of Verrun.
+            launcher = shlex.quote(str(Path.cwd() / "verrun")) if cli() == LOCAL else cli()
+            progress.say(f"Private work saved. Inspect the clone: (cd {shlex.quote(str(target))} && {launcher} status)")
             progress.say(f"After resolving the stop, continue from the original checkout: {again}")
