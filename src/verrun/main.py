@@ -1243,7 +1243,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         typed = typed or shlex.join([cli(), *argv])
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
-        resolve(args, new_request)
+        # A chained suggestion is model text, never permission to read a local file.
+        resolve(args, new_request, detect_file=not chained and "--" not in argv)
     wants_auto = getattr(args, "auto", False)
     limit = getattr(args, "max_calls", None)
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
