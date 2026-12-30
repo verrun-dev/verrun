@@ -46,7 +46,7 @@ REFINEMENT = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "outcome": {"type": "string", "enum": ["ready", "duplicate", "already_implemented", "needs_clarification"]},
-        "title": {"type": "string"},
+        "title": {"type": "string", "description": "One line of at most 60 characters. Shorten long task titles."},
         "risk": {"type": "string", "enum": ["low", "normal", "security", "deep"]},
         "pipeline": {"type": "string"},
         "verification": {"type": "string", "enum": ["red", "green", "preserve"]},

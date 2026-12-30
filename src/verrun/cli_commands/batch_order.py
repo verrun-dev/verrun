@@ -8,6 +8,7 @@ from ..core import Blocked, State, load_config, require, safe_path, sha, writer_
 from ..kernel import json_sha
 from ..policy import approval_points
 from ..feature_plan import scope_matches
+from ..policy.candidate import deleted_files
 from ..log_safety import read_regular
 from ..workflow import Workflow
 
@@ -27,6 +28,8 @@ def load_order(root, local, pin):
     together.usage(keys, order["acceptance"])
     covered = set()
     prior = set()
+    require(not any(part.get("delete_files") for part in order["parts"][:-1]),
+            "Only the last part can remove files")
     for part in order["parts"]:
         require(set(part["requires_source"]) <= set(part["dependencies"]) <= prior,
                 "Feature parts must depend only on earlier parts")
@@ -113,7 +116,10 @@ def delivered_files(part, data):
     """A declared scope permits edits. A promised new file must actually be among them."""
     manifest = data["baseline"]["manifest"]
     scope = set(part["test_files"] + part["implementation_files"])
-    changed = set(commit.differing(writer_edits(data), manifest))
+    deleted = deleted_files(data)
+    if deleted != set(part.get("delete_files", ())):
+        return False
+    changed = set(commit.differing(writer_edits(data), manifest, deleted))
     missing = {p for p in scope if manifest.get(p, {}).get("kind", "M") == "M"}
     return missing <= changed <= scope
 

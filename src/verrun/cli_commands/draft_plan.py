@@ -9,6 +9,7 @@ from .. import commit, feature_plan
 from ..cli import cli
 from ..core import Blocked, require, safe_path
 from ..kernel.fs import environment_path
+from ..policy import approval_points
 from .feature import proposal
 from .request_input import LIMIT, checked, read_input
 
@@ -97,7 +98,8 @@ def run(root, cfg, args):
     except OSError as exc:
         raise Blocked("Cannot write the draft. Choose an existing writable directory") from exc
     return {"draft": str(name), "kind": args.kind, "start": start, "part_count": len(plan["parts"]),
-            "owner_review": feature_plan.owner_review(plan), "review_required": True}
+            "owner_review": feature_plan.owner_review(plan, approval_points.limit(cfg, feature_plan.OWNER_FILES)),
+            "review_required": True}
 
 
 def text(result):

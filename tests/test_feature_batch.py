@@ -249,6 +249,21 @@ class FeatureTest(unittest.TestCase):
         edits["src/unplanned.py"] = "x = 1"
         self.assertFalse(delivered_files(detail, data))
 
+    def test_only_the_exact_delivered_deletions_satisfy_the_order(self):
+        from verrun.cli_commands.batch_order import delivered_files
+        from verrun.kernel import sha
+        path = "src/legacy.py"
+        detail = {"implementation_files": [path], "test_files": [], "delete_files": [path]}
+        edits = {path: ""}
+        data = {"baseline": {"manifest": {path: {"kind": "F", "sha256": sha(b"old")}}},
+                "edits": edits, "refinement": detail}
+        self.assertTrue(delivered_files(detail, data))
+        self.assertFalse(delivered_files({**detail, "delete_files": []}, data))
+        edits[path] = "different"
+        self.assertFalse(delivered_files(detail, data))
+        edits.clear()
+        self.assertFalse(delivered_files(detail, data))
+
     def controller(self):
         from verrun.cli_commands.batch_integrate import Integration
         self.prepare()

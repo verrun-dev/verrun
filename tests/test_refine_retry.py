@@ -116,6 +116,19 @@ class RefineRetryTest(unittest.TestCase):
         self.assertIn("pinned file lists", self.providers.refine_prompts[-1])
         self.assertEqual(flow.data["refinement"]["test_files"], [legacy.TEST_PATH])
 
+    def test_pinned_deletions_need_preserve_and_cannot_be_omitted(self):
+        flow = self.pinned_flow("complete", "complete")
+        flow.pinned_part["delete_files"] = [legacy.PROD_PATH]
+        fields = flow.schema_for("refine", ())["properties"]["refinement"]
+        self.assertIn("60 characters", fields["properties"]["title"]["description"])
+        hint = fields["description"]
+        self.assertIn("preserve", hint)
+        self.assertIn("delete_files", hint)
+        original = flow.spec_path.read_bytes()
+        self.assertIn("pinned file lists", str(self.refine(flow)))
+        self.assertEqual(flow.spec_path.read_bytes(), original)
+        self.assertEqual(self.refines(), 2)
+
     def test_two_bad_scopes_leave_the_pinned_request_and_approvals_untouched(self):
         flow = self.pinned_flow("wrong-list", "wrong-list")
         original = flow.spec_path.read_bytes()

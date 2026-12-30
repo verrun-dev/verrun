@@ -19,18 +19,17 @@ from .corrections import failure_signature
 from .call_budget import LimitReached, NO_CALL, PENDING_IMPLEMENTATION, PURPOSE, REFUSED_BATCH, Unauthorized
 from . import progress
 from . import plan_scope, scope_requests
-from . import chosen, feature_plan, scope_advice
+from . import chosen, scope_advice
 from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
-from .discovery import snapshot_index
 from .finding_routing import (edits_route, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
 from .metrics import AUTONOMY_KINDS, chronological_runs, engine_identity
 from .policy import approval_points
 from .policy.candidate import deleted_files
-from .intake import (CHANGELOG, HEADINGS, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS, REFINEMENT,
+from .intake import (CHANGELOG, OversizedScope, RefusedTestUpdate, added_lines, MOVE_KEYS,
                      apply_edit_contract, discovery, plan_reason, planned_instead, production,
                      scope_suggestion, validate_plan_files, validate_refinement)
 from .provider_contract import valid_model
@@ -44,10 +43,10 @@ from .rules import blocking_findings, finding_registry_digest
 from .review_tracking import ReviewRound, approval_digests
 from .timing import TaskTimer
 from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_REVIEWS, PLAN_STAGES, PROMPT_CONTEXT,
-                               HANDOFFS, READ_ONLY_CONTEXT_HEADING, REREVIEW_EARLIER, partition_refine_suggestions)
+                               HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, review_progress,
+from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, refinement, review_progress,
                              suggestion_reuse)
 from .workflow_steps.red_feedback import still_lost
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
@@ -459,37 +458,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         suggestions, evidence = discovery(self.root, self.cfg, self.task, spec)
         if self.data["stage"] != "REFINING":
             self.state.move("REFINING", "Checking targeted repository evidence")
-        # Discovery offers evidence only. The refiner must justify any write access separately.
-        tests, other, read_only = partition_refine_suggestions(self.cfg, suggestions)
-        baseline = self.data["baseline"]
-        context = {}
-        if index := snapshot_index(self.cfg, baseline):
-            context["Source files by directory (untrusted, no write approval)"] = index
-        manifest = baseline.get("manifest")
-        if manifest is not None and (CHANGELOG not in manifest or manifest[CHANGELOG]["kind"] == "M"):
-            context["Absent from this snapshot"] = CHANGELOG
-        context["Targeted discovery"] = evidence
-        if counts := scope_advice.retry_feedback(self.data.get("runs"), fresh=fresh):
-            context["Previous scope refused by the engine"] = counts
-        if kind := self.task.get("kind"):
-            context["Registered task kind"] = kind
-        if self.task.get("kind") == "refactor" and self.cfg["quality"].get("modules"):
-            from .evidence.groups import report_key
-            context["Mandatory test report groups for explicit moves"] = json.dumps({
-                report_key(check["name"], label): path
-                for check in self.cfg["quality"].get("checks", ()) if "when" not in check
-                for label, path in check.get("reports", {}).items()})
-        if tests:
-            context["Existing tests to inspect (unapproved)"] = "\n".join(tests)
-        if other:
-            context["Suggested context paths"] = "\n".join(other)
-        if read_only:
-            context[READ_ONLY_CONTEXT_HEADING] = "\n".join(read_only)
-        if hints := cochange.hints(self.root, self.cfg, self.data["baseline"], suggestions):
-            context["Git co-change hints (untrusted paths to inspect, no write approval)"] = hints
-        if unused and unused.get("item"):
-            context["Checked suggestion this task came from (untrusted leads to inspect, no write approval)"] = (
-                suggest.leads(unused["item"]))
+        context = refinement.context_for(self.root, self.cfg, self.task, self.data, suggestions, evidence,
+                                         fresh, unused, hints_for=cochange.hints, leads=suggest.leads)
         refused = []
         while True:
             item = content = None
@@ -500,12 +470,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 require(item["verdict"] == "DELIVERED", "Refinement did not produce a specification")
                 content = self.read_artifact(item["artifact"])
                 detail = validate_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
-                # Reject drift before persisting a canonical SPEC that the batch cannot resume.
-                if detail["outcome"] == "ready" and (part := getattr(self, "pinned_part", None)):
-                    require(feature_plan.scope_matches(part, detail),
-                            "Refined specification differs from the pinned file lists. For ready, use exactly "
-                            "the requested tests and implementation files with no deletions. If that scope is "
-                            "insufficient use needs_clarification.", code="refinement_scope")
+                refinement.check_pin(getattr(self, "pinned_part", None), detail)
             except Blocked as error:
                 issue = refusal(error, automatic=getattr(self, "auto", False))
                 if issue is None:
@@ -580,6 +545,7 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def finish_refinement(self, pending):
         detail = pending["detail"]
+        refinement.check_pin(getattr(self, "pinned_part", None), detail)
         content = self.read_artifact(pending["artifact"])
         spec = self.spec_path.read_text()
         if self.data["stage"] in INTERRUPTED:
@@ -676,16 +642,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         definition["properties"]["verdict"]["enum"] = sorted(stage_verdicts_with_scope(stage))
         if stage == "refine":
             definition["required"].append("refinement")
-            definition["properties"]["report"]["description"] = (
-                f"Write the complete Markdown specification here. Begin with # {self.task['id']} and the title. "
-                "Include a separate ## heading and body for each of these sections in order: "
-                + ", ".join(HEADINGS) + ". A short summary is invalid.")
-            definition["properties"]["refinement"] = REFINEMENT
-            if getattr(self, "pinned_part", None):
-                definition["properties"]["refinement"] = {
-                    **REFINEMENT, "description": "For ready, match the request's two writer lists exactly. "
-                    "Every requested test file needs coverage, including preserve refactors. Keep read-only "
-                    "evidence in paths. If that scope cannot work, use needs_clarification."}
+            report, fields = refinement.schema_fields(self.task["id"], self.cfg, getattr(self, "pinned_part", None))
+            definition["properties"]["report"]["description"] = report
+            definition["properties"]["refinement"] = fields
         if stage == "final-review" and self.test_route():
             definition["required"].append("test_changes_required")
             definition["properties"]["test_changes_required"] = {"type": "boolean"}

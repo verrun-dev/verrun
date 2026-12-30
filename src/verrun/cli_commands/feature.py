@@ -10,6 +10,7 @@ from ..cli import cli
 from ..core import Blocked, load_config, require, safe_path, sha, write_json
 from ..log_safety import read_regular
 from ..provider_contract import redact
+from ..policy import approval_points
 from .request_input import checked, read_input
 
 
@@ -49,6 +50,12 @@ def proposal(root, cfg, file, start):
         titles.add(title)
         files = part["implementation_files"]
         require(files, "Every part needs an implementation file")
+        if part.get("deletes"):
+            require(all(cfg["file_rules"].writable_production(p) for p in part["deletes"]),
+                    "Only production sources can be removed in the last part")
+            choice = approval_points.gates(cfg)
+            require(not choice or choice.accepts_verification("preserve"),
+                    "Deleting files requires preserve verification, which this profile excludes")
         checked(_request(part))
         intake.validate_scope(root, cfg, {**part, "paths": [], "verification": "green"})
         for path in part["test_files"] + part["implementation_files"]:
@@ -116,7 +123,8 @@ def run(root, cfg, args):
     plan = proposal(root, cfg, args.file, start)
     require(args.kind == "refactor" or not any(part.get("deletes") for part in plan["parts"]),
             "Only a refactoring deletes files. Add --kind refactor, or remove deletes from the plan")
-    result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan)}
+    limit = approval_points.limit(cfg, feature_plan.OWNER_FILES)
+    result = {**plan, "start": start, "owner_review": feature_plan.owner_review(plan, limit)}
     require((args.prepare is None) == (args.acceptance is None), "Use --prepare DIRECTORY and --acceptance FILE together")
     if args.prepare is None:
         return result

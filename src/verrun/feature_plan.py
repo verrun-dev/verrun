@@ -220,10 +220,10 @@ def plan(document, existing):
     return {"version": VERSION, "requirements": requirements, "parts": ordered}
 
 
-def owner_review(planned):
-    """The IDs of the parts of a returned plan with more than OWNER_FILES files: those need the owner."""
+def owner_review(planned, limit=OWNER_FILES):
+    """The IDs of the parts of a returned plan with more than the configured number of files: those need the owner."""
     return [part["id"] for part in planned["parts"]
-            if len(part["implementation_files"]) + len(part["test_files"]) > OWNER_FILES]
+            if len(part["implementation_files"]) + len(part["test_files"]) > limit]
 
 
 def differences(answers, observed):
