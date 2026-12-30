@@ -1,6 +1,16 @@
 """Dispatch a feature or refactoring after input and project settings have been checked."""
 
 
+def terminal_defaults(args):
+    """Only a direct, interactive request for work may default to automatic approvals.
+
+    After request_input.resolve, text and Markdown use new. An offline JSON plan, draft,
+    preparation or resume keeps the feature command and its own explicit execution rules.
+    """
+    if args.command == "new":
+        args.auto = True
+
+
 def start(root, cfg, local, args, typed, *, command, ask, emit):
     """Return None only when the ordinary task registration flow should take over."""
     if args.command == "new":

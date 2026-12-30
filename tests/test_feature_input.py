@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -118,6 +119,82 @@ class FeatureInputTest(unittest.TestCase):
             self.assertNotIn("amount_cents", invocation.typed)
         self.assertEqual(self.run_cli("new", "feature", "--file", str(self.file), "--auto",
                                       "--non-interactive"), app.STOPPED)
+        self.assertFalse(self.tasks.exists())
+
+    def test_terminal_defaults_to_automatic_for_sentences_and_markdown_only(self):
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "register_request", return_value=0) as register:
+            for verb in ("feature", "refactor"):
+                for request in ("Make totals visible", str(self.file)):
+                    self.run_cli(verb, request)
+                    args, invocation = register.call_args.args[-2:]
+                    self.assertTrue(args.auto and args.automatic_run.person)
+                    self.assertFalse(args.subscription_only or args.authorize_claude)
+                    self.assertNotIn("--auto", invocation.typed)
+                    self.assertNotIn("amount_cents", invocation.typed)
+                    self.assertEqual(args.kind, verb)
+
+    def test_implicit_auto_keeps_requested_approvals_and_call_limit(self):
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "register_request", return_value=0) as register:
+            self.run_cli("feature", "Update receipt", "--ask-at", "final", "--max-calls", "5")
+            run = register.call_args.args[-2].automatic_run
+            self.assertEqual((run.ask_at, run.limit), (("final",), 5))
+
+    def test_no_implicit_auto_in_scripts_ci_chains_or_manual_tasks(self):
+        with patch.object(app, "register_request", return_value=0) as register:
+            def manual(*args, chained=False):
+                app.main(list(args), self.root, chained=chained)
+                self.assertIsNone(register.call_args.args[-2].automatic_run)
+
+            manual("feature", "Add a label")
+            with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=True):
+                manual("feature", "Add a label")
+            with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False):
+                manual("feature", "Add a label", "--non-interactive")
+                manual("refactor", "Rename local variable", chained=True)
+                manual("new", "feature", "Add a label")
+                manual("new", "refactor", "Rename local variable")
+                local = self.root / ".verrun/verrun.local.toml"
+                local.write_text("[verrun]\ninteractive = false\n")
+                manual("refactor", "Rename local variable")
+
+    def test_enter_declines_the_real_automatic_build_prompt_before_any_model(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        for args in (["init", "-q"], ["add", "-A"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"]):
+            subprocess.run(["git", *args], cwd=self.root, env=env, check=True, capture_output=True)
+        local = self.root / ".verrun/verrun.local.toml"
+        local.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n"
+                         "[strictness]\nprofile = 'standard'\n")
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", return_value="") as ask, \
+                patch.object(Providers, "ready", side_effect=AssertionError("no provider CLI")):
+            self.assertEqual(self.run_cli("feature", "Make totals visible"), app.STOPPED)
+        ask.assert_called_once()
+        prompt = ask.call_args.args[0]
+        self.assertIn("model budget", prompt)
+        self.assertIn("final", prompt)
+        self.assertTrue((self.tasks / "F001/intake.json").is_file())
+        self.assertFalse((self.root / ".git/refs/heads/verrun/F001").exists())
+
+    def test_missing_consent_keeps_the_request_and_points_to_setup(self):
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", side_effect=AssertionError("no build")), \
+                redirect_stdout(StringIO()) as output:
+            self.assertEqual(app.main(["refactor", "Extract price helper"], self.root), app.STOPPED)
+        self.assertIn("verrun setup", output.getvalue())
+        self.assertTrue((self.tasks / "F001/intake.json").is_file())
+        self.assertFalse((self.root / ".verrun/verrun.local.toml").exists())
+
+    def test_implicit_auto_does_not_execute_an_offline_plan(self):
+        from verrun.cli_commands import feature
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(feature, "run", return_value={}) as preview, patch.object(feature, "text", return_value=""):
+            for args in (("feature", "plan.json"), ("refactor", "--plan", "plan.json")):
+                self.run_cli(*args)
+                self.assertFalse(preview.call_args.args[2].auto)
         self.assertFalse(self.tasks.exists())
 
     def test_bad_file_never_falls_back_to_title_or_a_live_task(self):

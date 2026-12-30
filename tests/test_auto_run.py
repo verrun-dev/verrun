@@ -53,6 +53,16 @@ class FromOneSentenceTest(AutoRun):
         self.assertIn("Automatic run finished: F001 is committed as ", output)
         self.assertIn("Nothing was merged or pushed", output)
 
+    def test_terminal_feature_without_flags_records_automatic_approvals_and_local_commit(self):
+        self.terminal = True
+        head = self.git("rev-parse", "HEAD")
+        with patch.object(app.ui, "in_ci", return_value=False):
+            code, output = self.auto("feature", "Keep path encoding stable")
+        self.assertEqual((code, self.committed()), (0, True), output)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(set(self.actors().values()), {"automatic · ./verrun feature 'Keep path encoding stable'"})
+        self.assertEqual(self.asked, [])
+
     def test_every_approval_is_stored_as_automatic_with_the_command(self):
         self.auto(*NEW)
         self.assertEqual(self.actors(), {"baseline": f"automatic · {TYPED}", "final": f"automatic · {TYPED}"})

@@ -1222,8 +1222,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
-    if getattr(args, "ask_at", None) and (not args.auto or args.interactive is False or getattr(args, "dry_run", False)):
-        parser.error("--ask-at requires --auto without --non-interactive or --dry-run")
     if args.command in {"run", "resume"} and args.auto and args.interactive is True:
         parser.error("argument --auto: not allowed with argument --interactive")
     importing = args.command == "resume" and args.from_commit is not None
@@ -1254,9 +1252,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         from .cli_commands.request_input import resolve
         # A chained suggestion is model text, never permission to read a local file.
         resolve(args, new_request, detect_file=not chained and "--" not in argv)
-    wants_auto = getattr(args, "auto", False)
-    limit = getattr(args, "max_calls", None)
-    require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
     session = [] if session is None else session
     # init and setup prepare the checkout the owner stands in, a linked worktree included. Task commands keep
     # working on Verrun's own checkout for its own repository and its worktrees, as before.
@@ -1330,6 +1325,16 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return profile_command.run(root, args.words[1:])
     cfg = load_config(root / ".verrun/verrun.toml")
     load_tasks(root, cfg)
+    if feature_request:
+        from .cli_commands import feature_entry
+        ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
+        if direct and not chained and ask is not None:
+            feature_entry.terminal_defaults(args)
+    if getattr(args, "ask_at", None) and (not args.auto or args.interactive is False or getattr(args, "dry_run", False)):
+        parser.error("--ask-at requires --auto without --non-interactive or --dry-run")
+    wants_auto = getattr(args, "auto", False)
+    limit = getattr(args, "max_calls", None)
+    require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
     auto = carried
     if wants_auto and auto is None:
         auto = Auto(typed, limit, person=interactive_enabled(cfg, args) and at_terminal())
@@ -1344,8 +1349,6 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         emit(findings.run(root, cfg, local, args))
         return 0
     if feature_request:
-        from .cli_commands import feature_entry
-        ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
         result = feature_entry.start(root, cfg, local, args, typed, command=main, ask=ask, emit=emit)
         if result is not None:
             return result
