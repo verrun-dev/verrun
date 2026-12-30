@@ -2,15 +2,13 @@
 
 ## Unreleased
 
-- Detect conflicting manual changelog edits before starting a private plan. A strict project can still reserve release notes automatically.
+## 0.8.0b2 (beta 2), 2026-12-30
 
+- Detect conflicting manual changelog edits before starting a private plan. A strict project can still reserve release notes automatically.
 - Keep numbered, dependent milestones separate in English and Norwegian requests. Check that the plan preserves their order even when a milestone needs several parts.
 - Track earlier file owners when parts share files. Markdown drafts and generated plans now use the same dependency checks.
-
 - Choose a committed acceptance program once with `verrun config acceptance FILE`. New managed plans show it for confirmation, including plans with one part.
-
 - Continue the only unfinished multi-part run from its original checkout with `verrun feature --resume`. If several match, choose by ID.
-
 - Start a refactoring with `verrun refactor SPEC.md` or a quoted request. Large changes use the same private plan and verification steps as features.
 
 ## 0.8.0b1 (beta 1), 2026-12-30

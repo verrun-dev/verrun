@@ -322,15 +322,15 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.8.0 beta 1**
+**Install Verrun 0.8.0 beta 2**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b1`.
-Run `verrun --version` to confirm you are using **0.8.0b1**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b2`.
+Run `verrun --version` to confirm you are using **0.8.0b2**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -350,9 +350,9 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 </details>
 
 <details>
-<summary>Upgrading to 0.8.0 beta 1 with open tasks</summary>
+<summary>Upgrading to 0.8.0 beta 2 with open tasks</summary>
 
-> **[Verrun 0.8.0 beta 1](https://github.com/verrun-dev/verrun/releases/tag/v0.8.0b1)** changes how the engine binds approvals to the rules and evidence. Prompt wording alone no longer invalidates approvals made with the new engine. See [all changes](CHANGELOG.md#080b1-beta-1-2026-12-30).
+> **Verrun 0.8.0 beta 2** adds a shared entry point for features and refactorings, saves an optional acceptance check and verifies dependencies between parts. The rules governing approvals have changed since beta 1. See [all changes](CHANGELOG.md#080b2-beta-2-2026-12-30).
 
 Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
 
