@@ -7,6 +7,10 @@ reporting, suggestion or workflow modules. `metrics.py` re-exports every name he
 # Both the startup call ceiling and the retry decision must use the same hard cap.
 MAX_AUTO_CONTINUATIONS = 3
 
+# Only older engines used this diagnostic for a new test in the candidate.
+LEGACY_TEST_UPDATE = "scope_request update_existing_test requires an existing file: "
+NEW_TEST_QUESTION = "The developer questioned a new test in the candidate: "
+
 # The controller's own fixed openings of a stop note, as intake.py, workflow.py and workflow_reviews.py word
 # them. Read after every older group, so a note that matched before still gets the same reason.
 STATIC_STOPS = (
@@ -55,6 +59,7 @@ def stop_reason(event):
     for prefix, reason in (
         ("Correction limit reached", "correction_limit"),
         ("RED assertion was not demonstrated after", "red_limit"),
+        ("GREEN test proposal rejected after", "red_limit"),
         ("Plan revision limit reached", "plan_revision_limit"),
         ("Plan revision ", "plan_revision_approval"),
         ("Model call limit reached", "model_call_limit"),

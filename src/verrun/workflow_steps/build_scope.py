@@ -18,7 +18,6 @@ def candidates(cfg, manifest):
             if ((manifest.get(path) or {}).get("kind") in {"F", "X"}
                     and build_descriptor(quality, path) and selected(cfg, path)
                     and not build_output(path, quality.get("build_directories", ()))
-                    and cfg["file_rules"].category(path) != "test"
                     and discovery.writable_impl_candidate(cfg, path)):
                 yield path
 

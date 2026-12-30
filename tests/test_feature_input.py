@@ -1,5 +1,5 @@
 """A typed request and an owner-supplied Markdown file both follow the normal new-task path."""
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -57,6 +57,56 @@ class FeatureInputTest(unittest.TestCase):
         self.assertIn("Fix rounding\n\n" + self.text, (self.tasks / "F002/SPEC.md").read_text())
         self.file.write_text("Updated later")
         self.assertIn(self.text, (self.tasks / "F001/SPEC.md").read_text())
+
+    def test_positional_markdown_uses_the_checked_file_path_for_new_and_feature(self):
+        example = "# Total\n\n```kotlin\nval total = 4_000_000_000L\n```\n\n~~~text\n## Output\n~~~"
+        self.file.write_text(example)
+        with chdir(self.tmp):
+            spec = Path("SPEC.md")
+            spec.write_bytes(example.replace("\n", "\r\n").encode("utf-8-sig"))
+            self.assertEqual(self.run_cli("feature", "SPEC.md", "--priority", "P0"), 0)
+            self.assertEqual(self.run_cli("new", "SPEC.md"), 0)
+            self.assertEqual(self.run_cli("feature", "--file", str(self.file)), 0)
+            self.assertEqual(self.meta("F001")["priority"], "P0")
+            self.assertIn(example, (self.tasks / "F001/SPEC.md").read_text())
+            self.assertFalse((self.tasks / "F002").exists())
+            self.file.write_text("# Make totals accurate\n\n" + example)
+            self.assertEqual(self.run_cli("new", "bug", self.file.name, "--depends-on", "F001"), 0)
+            self.assertEqual(self.meta("F002")["kind"], "bug")
+            self.assertEqual(self.meta("F002")["dependencies"], ["F001"])
+            self.assertEqual(self.meta("F002")["title"], "Make totals accurate")
+
+    def test_missing_or_unsafe_positional_markdown_never_falls_back_to_task_text(self):
+        link = self.tmp / "link.md"
+        link.symlink_to(self.file)
+        secret = self.tmp / "key.MARKDOWN"
+        secret.write_text("Bearer\t" + "z" * 40)
+        for command in (["feature"], ["new"], ["new", "refactor"]):
+            for path in (self.tmp / "missing.md", self.tmp / "missing file.md", link, secret):
+                with self.subTest(command=command, path=path), self.assertRaises(Blocked):
+                    self.run_cli(*command, str(path), "--auto")
+        self.assertFalse(self.tasks.exists())
+
+    def test_explicit_titles_normal_sentences_and_chained_suggestions_are_never_read_as_files(self):
+        with chdir(self.tmp):
+            Path("README.md").write_text("# Contents")
+            self.assertEqual(self.run_cli("new", "Update README.md"), 0)
+            self.assertEqual(self.run_cli("feature", "Original.md", "--file", str(self.file)), 0)
+            self.assertEqual(self.run_cli("new", "--", "README.md"), 0)
+            with redirect_stdout(StringIO()):
+                self.assertEqual(app.main(["new", "bug", "Suggested.md"], self.root, chained=True), 0)
+        for index, title in enumerate(("Update README.md", "Original.md", "README.md", "Suggested.md"), 1):
+            self.assertEqual(self.meta(f"F{index:03}")["title"], title)
+        self.assertIn(self.text, (self.tasks / "F002/SPEC.md").read_text())
+
+    def test_auto_registration_gets_the_markdown_but_the_recorded_command_only_gets_the_filename(self):
+        with patch.object(app, "register_request", return_value=17) as register:
+            self.assertEqual(self.run_cli("feature", str(self.file), "--auto", "--max-calls", "4"), 17)
+            args, invocation = register.call_args.args[-2:]
+            self.assertEqual((args.kind, args.auto, args.max_calls), ("feature", True, 4))
+            self.assertIn("amount_cents", args.description)
+            self.assertIn(str(self.file), invocation.typed)
+            self.assertNotIn("amount_cents", invocation.typed)
 
     def test_auto_respects_existing_limits_and_does_not_expose_file_contents_on_command_line(self):
         with patch.object(app, "register_request", return_value=17) as register:

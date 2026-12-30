@@ -208,6 +208,58 @@ class ScopeRequests(AutoRun):
         self.assertEqual(self.questions, [])
         self.assertNotIn("pending_scope", self.state())
 
+    def request_build_file(self, answer):
+        path = "shop-dsl/pom.xml"
+        (self.root / path).write_text("<project/>\n")
+        self.git("add", "--", path)
+        self.git("commit", "-qm", "Add the module descriptor")
+        self.providers.detail.update(risk="normal", pipeline="standard")
+        entry = {"operation": "modify_file", "path": path, "reason": "Add the encoding dependency"}
+        self.request(stage="plan", entry=entry)
+        self.terminal, self.look = answer is not None, answer
+        code, output = self.auto(*NEW)
+        if self.terminal:
+            self.assertEqual(len(self.questions), 1, output)
+            question, = self.questions
+            self.assertIn(f"A person must approve changes to the build file {path}", question)
+            self.assertIn(f"modify_file  {path}", question)
+            self.assertIn(entry["reason"], question)
+        else:
+            self.assertEqual(self.questions, [])
+            self.assertIn("approve F001", output)
+        return path, code, output
+
+    def test_planner_can_request_a_build_file_with_one_owner_approval(self):
+        path, code, output = self.request_build_file("y")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages(), ["refine", "plan", "plan", "review", "review",
+                                         "tests", "implement", "final-review"])
+        state = self.state()
+        extension, = state["scope_extensions"]
+        self.assertEqual(extension["actor"], "terminal owner")
+        self.assertEqual(state["approvals"]["baseline"]["actor"], "terminal owner")
+        for approval in ("baseline", "plan", "final"):
+            self.assertIn(path, state["approvals"][approval]["binding"]["scope"]["implementation_files"])
+        self.assertNotIn("pending_scope", state)
+        self.assertTrue(self.committed())
+
+    def check_build_file_pending(self, answer):
+        path, code, output = self.request_build_file(answer)
+        state = self.state()
+        self.assertEqual((code, state["stage"]), (main.STOPPED, "PAUSED"), output)
+        self.assertEqual(self.stages(), ["refine", "plan"])
+        self.assertEqual(state["pending_scope"]["request"]["entries"][0]["path"], path)
+        self.assertFalse(state.get("scope_extensions"))
+        self.assertNotIn(path, state["refinement"]["implementation_files"])
+        self.assertNotIn(path, state["approvals"]["baseline"]["binding"]["scope"]["implementation_files"])
+        self.assertFalse(self.committed())
+
+    def test_declined_build_file_request_never_expands_scope(self):
+        self.check_build_file_pending("n")
+
+    def test_unattended_build_file_request_never_expands_scope(self):
+        self.check_build_file_pending(None)
+
 
 if __name__ == "__main__":
     unittest.main()

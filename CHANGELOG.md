@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Give a stopped test writer one observation with `resume ID --retry-agent --test-feedback "…"` and show both sides when a new test remains disputed.
+- Return a confirmed Maven type error in a new GREEN test to its writer with the compiler location, preserving production edits and all required reviews.
+- Return a disputed test created by this task to the test writer once before the first GREEN implementation. Keep the approved scope and plan.
+- Let a planner request an existing JVM build file after refinement. The owner still decides before any write.
 - Answer an open question with `verrun refine ID --answer "…"` on the same task, keeping the original request and previous answers.
 - Show the refiner which existing JVM build files can be proposed alongside source edits for owner approval.
 - Recheck changelog entries against the archived diff after integration. Show the commit command when a queue part was approved without a commit.

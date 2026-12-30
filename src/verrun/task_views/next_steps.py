@@ -9,6 +9,7 @@ from functools import cached_property
 from ..core import INTERRUPTED
 from ..progress import BOLD, BOLD_CYAN, BOLD_RED, BOLD_YELLOW
 from ..status_views import step_commands
+from ..workflow_steps.feedback_eligibility import feedback_status
 from . import stop_decisions
 
 DRIFT = "The source, the specification or the Verrun rules changed after your approval"
@@ -133,6 +134,10 @@ class StopFacts:
     @property
     def pending_scope(self):
         return bool(self._data.get("pending_scope"))
+
+    @cached_property
+    def test_feedback_status(self):
+        return feedback_status(self._data)
 
     @cached_property
     def limit(self):
@@ -321,6 +326,31 @@ def raise_limit_step(stop_hint, *, cmd, flags=("--auto",)):
 
 
 SPECIFIC_ACTIONS = {
+    "test_feedback": (
+        "Replace the quoted text with what the test writer should check in the new test. "
+        "This requests one fresh answer for this candidate within the call limit. The approved scope stays the same.",
+        ("resume", "--retry-agent", "--test-feedback", "'Describe the expected behavior here'"), True,
+    ),
+    "test_feedback_used": (
+        "The test writer already received feedback for this candidate. "
+        "Inspect the test against the specification in a separate worktree.",
+        ("worktree",), False,
+    ),
+    "legacy_test_update": (
+        "The developer asked to edit a test missing from the original source. Leave the source alone. "
+        "Resume checks the saved candidate and can return its new test once to the test writer before implementation.",
+        ("resume",), True,
+    ),
+    "candidate_test_disputed": (
+        "Inspect the candidate test against the specification in a separate worktree. "
+        "Repeating the developer call cannot grant test access.",
+        ("worktree",), False,
+    ),
+    "test_source_missing": (
+        "Compare the requested test path with the saved candidate. Do not create the file in the source. "
+        "A new test belongs to the test writer.",
+        ("diff",), False,
+    ),
     "full_green": (
         "The quick check failed. Run resume without --auto at a terminal to allow the full checks "
         "and any correction within the limit. Extra model calls need your approval.",

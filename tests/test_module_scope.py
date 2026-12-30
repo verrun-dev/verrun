@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from verrun.classification import file_rules
 from verrun.core import Blocked
 from verrun.intake import production, validate_scope
-from verrun.rules import Rules
+from verrun.rules import Rules, validate_scope_request
+from verrun.scope_mentions import writable_as
+from verrun.workflow_steps.build_scope import candidates
 
 MOVED = "package store\n\nclass Old {\n    @Test\n    fun price() { assertEquals(42, Price().net()) }\n}\n"
 
@@ -57,6 +59,42 @@ class ModuleScope(unittest.TestCase):
                     flow.approve("baseline", lambda *args: True, actor="AUTO")
                 self.assertTrue(production(self.cfg, name))
                 validate_scope(self.root, self.cfg, detail)
+
+    def test_new_and_additional_scope_share_the_build_file_rules(self):
+        allowed = {"pom.xml", "app/api/build.gradle.kts", "app/api/settings.gradle", "lib/gradle/libs.versions.toml"}
+        refused = {"app/api/gradle.properties", "lib/other/pom.xml", "app/risk/pom.xml", "lib/build/pom.xml"}
+        missing = "lib/pom.xml"
+        for name in sorted(allowed | refused):
+            self.write(name)
+        manifest = {name: {"kind": "F"} for name in allowed | refused}
+        manifest[missing] = {"kind": "M"}
+        self.assertEqual(set(candidates(self.cfg, manifest)), allowed)
+        for name in sorted(allowed | refused | {missing}):
+            entry = {"path": name, "operation": "modify_file", "reason": "Wire the shared module"}
+            detail = {**self.detail, "implementation_files": [name]}
+            with self.subTest(name=name):
+                if name in allowed:
+                    self.assertEqual(writable_as(self.cfg, name), "build")
+                    validate_scope(self.root, self.cfg, detail)
+                    self.assertEqual(validate_scope_request(self.cfg, [entry], root=self.root), [entry])
+                    with self.assertRaises(Blocked):
+                        validate_scope_request(self.cfg, [entry])
+                else:
+                    with self.assertRaises(Blocked):
+                        validate_scope(self.root, self.cfg, detail)
+                    with self.assertRaises(Blocked):
+                        validate_scope_request(self.cfg, [entry], root=self.root)
+                with self.assertRaises(Blocked):
+                    validate_scope_request(self.cfg, [dict(entry, operation="create_file")], root=self.root)
+
+    def test_linked_build_file_is_never_granted_as_additional_scope(self):
+        name = "lib/pom.xml"
+        self.write("pom.xml")
+        (self.root / "lib").mkdir()
+        (self.root / name).symlink_to("../pom.xml")
+        entry = {"path": name, "operation": "modify_file", "reason": "Update parent"}
+        with self.assertRaises(Blocked):
+            validate_scope_request(self.cfg, [entry], root=self.root)
 
     def test_nested_module_not_a_sibling(self):
         validate_scope(self.root, self.cfg, {**self.detail, "test_files": ["app/api/src/test/T.kt"]})

@@ -48,8 +48,8 @@ from .workflow_context import (PromptContext, AGENTS_LIMIT, CONTEXT_LEVEL, PLAN_
                                HANDOFFS, REREVIEW_EARLIER)
 from .workflow_implementation import Rejected
 from .workflow_reviews import NOTES_GIVEN, ReviewRounds
-from .workflow_steps import (build_recheck, model_roles, quality_evidence, red_in_green, refinement, review_progress,
-                             suggestion_reuse)
+from .workflow_steps import (build_recheck, candidate_test_request, green_test_request, model_roles, quality_evidence,
+                             red_in_green, refinement, review_progress, suggestion_reuse)
 from .workflow_steps.red_feedback import still_lost
 from .workflow_steps.refinement_retry import (EMPTY_IMPLEMENTATION, MISSING_SECTIONS, TITLE_REFUSED, refusal,
                                                 refinement_attempt, refused_specification, refused_title_length)
@@ -808,6 +808,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                       "requested_model": model["model"], "effort": effort_of(model), "started_at": start,
                       "artifact_directory": label, "binding": binding, "prompt_bytes": len(prompt.encode()),
                       "engine": engine_identity()}
+            if stage == "tests" and getattr(self, "test_feedback", None):
+                record["test_feedback_for"] = binding["diff_hash"]
+                self.test_feedback = None
             if stage == "refine" and "Previous scope refused by the engine" in context:
                 record["scope_feedback"] = context["Previous scope refused by the engine"]
             if lessons_used:
@@ -1026,6 +1029,9 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def check_delivery(self, payload, report, binding, stage, allowed, artifact, *, cached=False, role=None):
         payload = dict(payload)
+        if stage == "implement" and role == "developer":
+            candidate_test_request.check(self, payload, binding)
+        green_test_request.check(self, payload, binding, stage, role)
         scope_requests.check(self, payload, binding, stage)
         learning, kept, progress_check = [], [], {}
         if stage == "final-review" and role == "code_reviewer":
@@ -1064,6 +1070,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                          or stage == "correct" and not payload["changes"] and bool(self.data.get(PENDING_IMPLEMENTATION))
                          or stage == "tests" and self.updates_may_suffice())
             if not payload["changes"] and not hand_over:
+                if stage == "tests":
+                    candidate_test_request.check_disagreement(self, report)
                 self.stop_empty_correction(artifact["path"], stage, report)
             allowed = allowed if payload["changes"] else ()
         removals = self.approved_deletions() & set(allowed) if allowed else set()

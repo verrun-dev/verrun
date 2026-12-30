@@ -7,7 +7,7 @@ import json
 import re
 
 from . import integration_failure, progress, verification_coverage as coverage
-from .workflow_steps import build_recheck, red_in_green
+from .workflow_steps import build_recheck, candidate_test_request, green_test_request, red_in_green
 from .call_budget import PENDING_IMPLEMENTATION
 from .class_evidence import MissingTestMethod
 from .cli import cli
@@ -53,6 +53,10 @@ def write_tests(flow):
                 "of an approved criterion to make the build pass. Correct exactly this"] = correcting
     if feedback := flow.data.get("red_feedback"):
         context["Your previous test proposal was rejected. Correct exactly this"] = feedback
+    if observation := getattr(flow, "test_feedback", None):
+        flow.keep_round(2 + flow.final_reviews())
+        context["Owner observation about this new test. Verify independently against the approved specification. "
+                "Correct only demonstrated mistakes. Keep every required case. No change to scope or approvals"] = observation
     if dropped := flow.data.get("dropped_tests"):
         context["Your earlier additions to these existing test files are no longer in the snapshot. Send them "
                 "again, corrected where that is needed"] = "\n".join(dropped.values())
@@ -67,8 +71,8 @@ def write_tests(flow):
         saved = flow.saved_call("tests", "test_writer", flow.model_for("test_writer"), binding,
                                 flow.task["test_files"], context)[3]
         flow.keep_limit((0 if saved else 1) + 1 + (2 if flow.security_review() else 1))
-    elif flow.data.get("round_check") == "red" and flow.call_limit is not None:
-        # The round after a refused RED, resumed where its first call is made: a saved test writer answer is
+    elif flow.data.get("round_check") in ("red", "green_test") and flow.call_limit is not None:
+        # A refused RED or a disputed GREEN compile returns here. A saved test writer answer costs
         # no call. A refusal saves the marker, so a resume with a higher limit checks again.
         binding = {**flow.binding(diff=bool(correcting or flow.data["edits"])), "stage": "tests"}
         saved = flow.saved_call("tests", "test_writer", flow.model_for("test_writer"), binding,
@@ -109,6 +113,8 @@ def write_tests(flow):
         if flow.preserve_route():
             flow.characterisation_edits()  # an explicitly named suite must be among the edited tests
     except Blocked as error:
+        if str(error).startswith("Proposed file has no changes: "):
+            candidate_test_request.check_disagreement(flow, flow.read_artifact(result["artifact"]))
         flow.retry_tests(f"The controller rejected the proposal before the tests ran: {error}",
                          proposal=result["changes"])
         return
@@ -212,6 +218,9 @@ def second_answer(flow, stage, role, context, stop, key, what, used=0):
 def write_implementation(flow):
     correcting = flow.data.get("correction_reason")
     role = flow.implementation_role()
+    if role == "developer" and not correcting and (request := candidate_test_request.prior_request(flow)):
+        candidate_test_request.return_to_writer(flow, request)
+        return
     context = {"Approved test diff and candidate": flow.diff_text(model=True),
                "Gate or review evidence summary": correcting or json.dumps(flow.data["gates"][-1:]),
                **flow.plan_notes()}
@@ -222,13 +231,20 @@ def write_implementation(flow):
             "The diff above holds the corrected tests: change production or documentation files only. "
             "If nothing needs to change, return no changes and say why in the report: the checks and the "
             "final review then decide.")
-    if correcting and role == "developer":
+    if role == "developer" and (correcting or flow.task.get("verification") == "green"):
         created = [p for p in flow.task["test_files"] if p in flow.data["edits"] and flow.new_test(p)]
         if created:
-            context["Tests created by this task"] = (
-                "Only the test writer may edit these files. Do not request update_existing_test for them. "
-                "Check production changes against the specification, including failures in older tests.\n"
-                + json.dumps(created))
+            if correcting:
+                context["Tests created by this task"] = (
+                    "Only the test writer may edit these files. Do not request update_existing_test for them. "
+                    "Check production changes against the specification, including failures in older tests.\n"
+                    + json.dumps(created))
+            else:
+                context["New tests in the candidate before implementation"] = (
+                    "These tests did not exist in the source. Only the test writer may edit them. "
+                    "Do not request update_existing_test. Implement the approved behavior, never adjust it to "
+                    "fit a wrong assertion. Report any suspected test defect for independent verification.\n"
+                    + json.dumps(created))
     failing = flow.data.get("test_failures") if correcting else None
     if failing:
         context["A failing test may itself be wrong"] = (
@@ -251,6 +267,12 @@ def write_implementation(flow):
                 result = flow.invoke(stage_name, role,
                                      flow.task["implementation_files"], context, edited=True, because=because)
             break
+        except candidate_test_request.CandidateTestRequest as request:
+            candidate_test_request.return_to_writer(flow, request)
+            return
+        except green_test_request.GreenTestRequest as request:
+            green_test_request.return_to_writer(flow, request)
+            return
         except Rejected as error:
             because = f"the controller refused the previous proposal: {str(error)[:160]}"
             require(attempt < attempts, f"The controller refused {attempts} implementation proposals. "

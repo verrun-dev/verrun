@@ -31,11 +31,17 @@ def checked(text):
     return text
 
 
-def resolve(args, new_request):
+def _markdown_path(word):
+    """Accept a bare file name or path, while leaving sentences like 'Edit README.md' alone."""
+    return (word.lower().endswith((".md", ".markdown")) and
+            (not any(c.isspace() for c in word) or word.startswith(("/", "./", "../")) or os.path.lexists(word)))
+
+
+def resolve(args, new_request, *, detect_file=True):
     """Single tasks use new, including its consent, duplicate and budget checks. Plans never run new."""
     words = args.words
     if args.command == "feature":
-        if (len(words) == 1 and words[0].lower().endswith(".json") and not args.request_file
+        if (detect_file and len(words) == 1 and words[0].lower().endswith(".json") and not args.request_file
                 and (not any(c.isspace() for c in words[0]) or Path(words[0]).is_file())):
             require(not args.plan, "Supply only one JSON plan")
             args.plan, words = Path(words[0]), []
@@ -57,14 +63,16 @@ def resolve(args, new_request):
         require(len(words) <= 1, "Put the feature description in quotes")
         words = ["feature", *words]
         args.command = "new"
+    kind = words[0] if words and words[0] in KINDS else None
+    titles = words[1:] if kind else words
+    if detect_file and args.request_file is None and len(titles) == 1 and _markdown_path(titles[0]):
+        args.request_file, titles = Path(titles[0]), []
     if args.request_file is None:
         require(words, "Describe the task or use --file REQUEST.md")
         args.kind, args.description = new_request(words)
         return
     require(not args.describe, "Choose --file or --describe")
     require(args.request_file.suffix.lower() in (".md", ".markdown", ".txt"), "Use a Markdown or text file")
-    kind = words[0] if words and words[0] in KINDS else None
-    titles = words[1:] if kind else words
     require(not titles or len(titles) == 1 and titles[0].strip(), "Use at most one quoted title with --file")
     text = read_input(args.request_file, LIMIT).replace("\r\n", "\n").replace("\r", "\n").strip()
     require(text, "The request file is empty")

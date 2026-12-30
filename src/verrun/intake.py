@@ -10,8 +10,9 @@ import re
 
 from . import module_red, openapi, scope_advice, scope_dependencies
 from .classification import build_descriptor
+from .policy.write_access import implementation_kind, test_candidate
 from .cli import cli
-from .core import (Blocked, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
+from .core import (Blocked, State, atomic_write, build_output, enumerate_source, relative_path, require, safe_path, selected,
                    sha, write_json)
 from .discovery import discovery  # noqa: F401  the workflow and the tests import it from here
 from .kernel.config_primitives import module_for
@@ -94,6 +95,20 @@ def title_key(title):
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
+def registration_match(local, tasks, title, digest):
+    """A live or completed duplicate always wins over any number of cancelled matches."""
+    cancelled = None
+    wanted = title_key(title)
+    for key, task in tasks.items():
+        if title_key(task.get("title", "")) != wanted and task.get("intake_hash") != digest:
+            continue
+        if State(safe_path(local, key), task).data["stage"] != "CANCELLED":
+            return key, None
+        if cancelled is None or int(key[1:]) > int(cancelled[1:]):
+            cancelled = key
+    return None, cancelled
+
+
 def register(root, cfg, text, kind, priority, dependencies, *, imported=False, title=None, requires_source=()):
     require(kind in KINDS, "Unknown task kind")
     require(priority in PRIORITIES, "Unknown task priority")
@@ -110,15 +125,15 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
         dependencies = list(dict.fromkeys([*dependencies, *requires_source]))
         require(set(dependencies) <= set(cfg["tasks"]), "Dependency must be a registered task ID")
         digest = sha(text.encode())
-        for key, task in cfg["tasks"].items():
-            if title_key(task.get("title", "")) == title_key(title) or task.get("intake_hash") == digest:
-                if imported and requires_source:
-                    require(task.get("requires_source") == list(dict.fromkeys(requires_source)),
-                            f"Existing task {key} has different source requirements. Use a new first line.")
-                return key, False
-        ids = [int(key[1:]) for key in cfg["tasks"] if re.fullmatch(r"F\d{3,}", key)]
+        existing, cancelled = registration_match(local, cfg["tasks"], title, digest)
+        if existing:
+            if imported and requires_source:
+                require(cfg["tasks"][existing].get("requires_source") == list(dict.fromkeys(requires_source)),
+                        f"Existing task {existing} has different source requirements. Use a new first line.")
+            return existing, False
         parent = safe_path(local, "tasks")
-        ids += [int(p.name[1:]) for p in parent.glob("F*") if re.fullmatch(r"F\d{3,}", p.name)]
+        # Reserve IDs with incomplete intake or surviving state as well as fully registered tasks.
+        ids = [int(p.name[1:]) for area in (parent, local) for p in area.glob("F*") if re.fullmatch(r"F\d{3,}", p.name)]
         key = f"F{max(ids, default=0)+1:03d}"
         directory = parent / key
         directory.mkdir(mode=0o700, parents=True)
@@ -128,6 +143,7 @@ def register(root, cfg, text, kind, priority, dependencies, *, imported=False, t
                                                "dependencies": dependencies,
                                                **({"requires_source": list(dict.fromkeys(requires_source))}
                                                   if requires_source else {}),
+                                               **({"replaces_cancelled": cancelled} if cancelled else {}),
                                                "intake_hash": digest, "imported": imported})
         return key, True
 
@@ -440,12 +456,11 @@ def validate_scope(root, cfg, detail):
         safe_path(root, path)
     updated = [item.get("path") for item in detail.get("test_updates") or [] if isinstance(item, dict)]
     derived_refusal(cfg, [*tests, *prod, *updated])
-    files = cfg["file_rules"]
     # An absent path already excluded by writer rules cannot become a contract edit.
     # Existing reference inputs still get their specific diagnostic before ordinary scope checks.
-    possible_writes = {path for path in tests if files.writable_test(path)}
-    possible_writes.update(path for path in prod if files.writable_production(path)
-                           or files.writable_documentation(path) or openapi.writable(cfg, path))
+    possible_writes = {path for path in tests if test_candidate(cfg, path)}
+    kinds = {path: implementation_kind(cfg, path) for path in prod}
+    possible_writes.update(path for path, kind in kinds.items() if kind is not None)
     if any(Path(path).suffix.lower() in openapi.FORMATS
            and (path in possible_writes or safe_path(root, path).is_file()) for path in tests + prod):
         names = set(enumerate_source(root, cfg)[0])
@@ -457,19 +472,19 @@ def validate_scope(root, cfg, detail):
         names = set()
     for path in tests:
         openapi.allow_edit(cfg, path, tests=True)
-        require(files.writable_test(path) and not build_descriptor(cfg["quality"], path),
+        require(test_candidate(cfg, path),
                 f"Test and production scope must be separate: {path} is not a source file in a test directory")
     for path in prod:
         openapi.allow_edit(cfg, path)
-        if build_descriptor(cfg["quality"], path):
-            require(safe_path(root, path).is_file() and files.category(path) != "test",
+        if kinds[path] == "build":
+            require(safe_path(root, path).is_file(),
                     f"Test and production scope must be separate: {path} must be an existing build file outside tests")
             continue
-        if openapi.writable(cfg, path):
+        if kinds[path] == "contract":
             require(path in names and safe_path(root, path).is_file(),
                     f"OpenAPI edits require an existing contract in the source snapshot: {path}")
             continue
-        require(files.writable_production(path) or files.writable_documentation(path),
+        require(kinds[path] is not None,
                 f"Test and production scope must be separate: {path} is neither a source file in a production "
                 "directory nor writable documentation")
     require(not (set(tests) & set(prod)), "Test and production scope must be separate")

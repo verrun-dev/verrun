@@ -20,7 +20,7 @@ import subprocess
 import time
 
 from . import openapi, source_links
-from .classification import build_descriptor
+from .policy.write_access import implementation_kind, test_candidate
 from .core import Blocked, derived_owner, enumerate_source, git_read, safe_path
 from .kernel.config_primitives import module_for
 from .layer_examples import (MIGRATION_HEADING, SETUP_HEADING, layer_words, migration_leads, setup_notes,
@@ -279,29 +279,18 @@ def snapshot_index(cfg, baseline):
 
 def writable_test_candidate(cfg, path):
     """Whether discovery may present path as a writable test candidate without widening scope."""
-    rules = cfg["file_rules"]
     quality = cfg.get("quality", {})
     modules = quality.get("modules") or ()
-    return (rules.writable_test(path)
-            and not build_descriptor(quality, path)
-            and openapi.authority(cfg, path) is None
+    return (test_candidate(cfg, path)
             and not (quality and derived_owner(cfg, path))
             and (not modules or module_for(quality, path) in set(modules)))
 
 
 def writable_impl_candidate(cfg, path):
     """Whether discovery may present path as a writable implementation or documentation candidate."""
-    rules = cfg["file_rules"]
-    quality = cfg.get("quality", {})
-    if quality and derived_owner(cfg, path) is not None:
+    if cfg.get("quality") and derived_owner(cfg, path) is not None:
         return False
-    auth = openapi.authority(cfg, path)
-    if auth not in (None, "authoritative_editable"):
-        return False
-    return (rules.writable_production(path)
-            or rules.writable_documentation(path)
-            or openapi.writable(cfg, path)
-            or (build_descriptor(quality, path) and rules.category(path) != "test"))
+    return implementation_kind(cfg, path) is not None
 
 
 def relevant_contracts(root, contracts, scores, files, *, search_text):

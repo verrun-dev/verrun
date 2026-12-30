@@ -41,7 +41,7 @@ from .cli_worktree import current, diff, review, review_copies, worktree_command
 from .core import (Blocked, VerrunError, INTERRUPTED, State, identity, load_config, now, profile,
                    require, safe_path, sha, write_json)
 from .display import Display, VIEWERS
-from .intake import KINDS, duplicate_part, load_tasks, register
+from .intake import KINDS, duplicate_part, load_tasks, register, registration_match
 from .onboarding import configure, doctor_text, ready, setup, show_models, survey
 from .providers import NAMES, ProcessFailure, Providers, SignInRequired
 from .quality import Quality
@@ -1043,7 +1043,6 @@ def print_stop_block():
 
 def describe_request(root, cfg, args, auto, typed):
     """The described request, or an exit code. What would refuse the task is checked before the owner answers."""
-    from . import suggest
     require(interactive_enabled(cfg, args) and at_terminal() and not ui.in_ci(),
             f'--describe asks questions and needs an interactive terminal. Without one, use {cli()} new "..." or '
             f"write the whole description in a file and use {cli()} intake FILE.")
@@ -1053,8 +1052,9 @@ def describe_request(root, cfg, args, auto, typed):
     if auto and not permissions(cfg, args)[0]:
         setup_required(SUBSCRIPTION_REASON, typed)
         return STOPPED
-    known = suggest.known_match(cfg, (), start.request, start.request)
-    require(not known, f"{known['id'] if known else ''} already has this first line or this text. "
+    known, _ = registration_match(safe_path(root, ".verrun/local"), cfg["tasks"], first_line(start.request),
+                                  sha(start.request.encode()))
+    require(not known, f"{known} already has this first line or this text. "
                        "Use a different first line for a new task.")
 
     def ask():
@@ -1102,10 +1102,14 @@ def register_request(root, cfg, local, screen, args, invocation):
     priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
     key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake",
                             requires_source=args.requires_source)
-    progress.say(f"[VERRUN] {key} · registered" if created else duplicate_text(cfg, local, key, text))
     cfg["tasks"].clear()
     load_tasks(root, cfg)
     task = cfg["tasks"][key]
+    if created:
+        replaces = task.get("replaces_cancelled")
+        progress.say(f"[VERRUN] {key} · registered" + (f" · replaces cancelled {replaces}" if replaces else ""))
+    else:
+        progress.say(duplicate_text(cfg, local, key, text))
     flow = flow_for(root, cfg, task, State(safe_path(local, task["id"]), task), args)
     differs = (command == "new" and not created and flow.data["stage"] == "BACKLOG"
                and not same_request(task, text, args.kind, args.depends_on, args.requires_source))
@@ -1237,9 +1241,16 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         typed = shlex.join([cli(), "refine", args.task, "--answer", "your answer"])
     else:
         typed = typed or shlex.join([cli(), *argv])
+    if args.command == "resume" and args.test_feedback is not None:
+        require(args.retry_agent and not (importing or args.recheck or args.provider),
+                "Use --test-feedback with resume ID --retry-agent and the current providers.")
+        typed = shlex.join([cli(), "resume", args.task, "--retry-agent", "--test-feedback", "your observation",
+                            *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else []),
+                            *(["--auto"] if args.auto else [])])
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
-        resolve(args, new_request)
+        # A chained suggestion is model text, never permission to read a local file.
+        resolve(args, new_request, detect_file=not chained and "--" not in argv)
     wants_auto = getattr(args, "auto", False)
     limit = getattr(args, "max_calls", None)
     require(limit is None or (wants_auto and limit > 0), "--max-calls N goes with --auto, and N is at least 1")
@@ -1442,6 +1453,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     # task first, so defer the pipeline match until the locked read after refinement.
     automatic_resume = command == "resume" and auto
     state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
+    if getattr(args, "test_feedback", None) is not None:
+        from .workflow_steps.candidate_test_request import checked_feedback
+        checked_feedback(state.data, args.test_feedback)
     if command in {"run", "resume"}:
         _subject[:] = [(root, cfg, task, args)]
     dry = getattr(args, "dry_run", False)
@@ -1517,6 +1531,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
 def _locked_command(flow, screen, args, local, invocation, *, importing):
     """Handle reports and imports before enabling the failure handler that records a task stop."""
     state, command, auto = flow.state, args.command, args.automatic_run
+    if getattr(args, "test_feedback", None) is not None:
+        from .workflow_steps.candidate_test_request import checked_feedback
+        flow.test_feedback = checked_feedback(state.data, args.test_feedback)
     flow.pinned_part = getattr(auto, "batch_part", None)
     flow.integrating = bool(flow.pinned_part)
     if not flow.integrating and (command in {"resume", "refine", "run"} or flow.data.get("pending_refinement")):

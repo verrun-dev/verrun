@@ -8,6 +8,7 @@ import posixpath
 import re
 
 from .intake import HEADINGS
+from .policy.write_access import implementation_kind, test_candidate
 
 REPORTED = ("Scope", "Requirements", "Acceptance criteria")
 assert set(REPORTED) <= set(HEADINGS)
@@ -96,14 +97,14 @@ def shown(path):
 
 def writable_as(cfg, path):
     """The kind of file a task may change it as under [classification], or None."""
-    rules = cfg["file_rules"]
-    return next((label for label, allowed in (("test", rules.writable_test), ("production", rules.writable_production),
-                                              ("documentation", rules.writable_documentation)) if allowed(path)), None)
+    return "test" if test_candidate(cfg, path) else implementation_kind(cfg, path)
 
 
 def writable_answer(cfg, path):
     """Whether a task may change the file under [classification]."""
     label = writable_as(cfg, path)
+    if label in {"contract", "build"}:
+        return f"a task may propose it as an existing {label} file for owner approval"
     return (f"a task may change it under [classification] as a {label} file" if label
             else "no task may change it under [classification]")
 

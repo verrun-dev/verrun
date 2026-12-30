@@ -103,10 +103,21 @@ def automatic_options(sub):
                           "Choosing plan requires a pipeline with a plan stage.")
 
 
+class Version(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        label = f"verrun {__version__}"
+        if option_string == "--version-details" or ui.terminal():
+            from .cli_commands.engine_version import details
+            label += f" ({details()})"
+        print(label)
+        parser.exit()
+
+
 def build_parser():
     parser = CommandParser(prog=cli(), usage=f"{cli()} COMMAND [options]", description=interactive_help(),
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"verrun {__version__}")
+    parser.add_argument("--version", "--version-details", action=Version, nargs=0,
+                        help="show version and exit. Use --version-details to include engine and policy details in pipes")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND", prog=cli(),
                                      help=argparse.SUPPRESS)
     technical = "also show hashes, paths and timings"
@@ -297,6 +308,8 @@ def build_parser():
                                   "remembered for the task, and for claude it also authorizes Claude")
             sub.add_argument("--model", help="model for --provider instead of its default_model")
         if name == "resume":
+            sub.add_argument("--test-feedback", metavar="TEXT",
+                             help="with --retry-agent, give the stopped test writer a concrete observation to verify")
             sub.add_argument("--from-commit", metavar="SHA",
                              help="review a local commit on the approved baseline and verify it as a manual proposal")
             sub.add_argument("--recheck", action="store_true",

@@ -15,7 +15,7 @@ import shlex
 
 from ..kernel import INTERRUPTED
 from ..scope_advice import OVER_LIMIT
-from ..stop_notes import MAX_AUTO_CONTINUATIONS, exhausted, stop_reason
+from ..stop_notes import LEGACY_TEST_UPDATE, MAX_AUTO_CONTINUATIONS, exhausted, stop_reason
 from ..workflow_steps.plan_correction import CORRECTIONS, FRESH_PLAN
 
 REPLAYS = "A resume replays this saved answer: add --retry-agent to ask again"  # the engine's own stop wording
@@ -133,6 +133,9 @@ SPECIFIC_STOP_CODES = frozenset({
     "authentication",
     "permission",
     "test_disputed",
+    "test_source_missing",
+    "candidate_test_disputed",
+    "test_writer_disagrees",
 })
 
 
@@ -162,6 +165,7 @@ class Stop:
     saved_missing_title: bool = False  # the refused refinement is still available for replay
     event_code: str | None = None    # stable code persisted on the stopping event, when present
     plan_step: str | None = None     # plan_correction.decide for the plan this task was stopped for
+    test_feedback_status: str | None = None  # available or used for this exact test candidate
 
 
 def effective_reason_code(stop):
@@ -192,6 +196,9 @@ def after_stop(stop):
     stage = stop.stage
     if stage == "BLOCKED" and (stop.reason or "").endswith(": quota"):
         return "quota"
+    if (stage == "BLOCKED" and stop.resume_stage == "IMPLEMENTATION" and not stop.event_code
+            and (stop.reason or "").startswith(LEGACY_TEST_UPDATE) and not stop.unknown_outcome):
+        return "legacy_test_update"
     if stage == "BLOCKED" and stop.resume_stage == "BACKLOG":
         return "refine"  # stopped before the request was refined: there is no checkpoint to resume from
     if (stage == "BLOCKED" and stop.resume_stage == "REFINING"
@@ -200,6 +207,13 @@ def after_stop(stop):
         return "planned_refinement"
     if stage == "PAUSED" and stop.budget:
         return "raise_limit"
+    if (stage == "BLOCKED" and stop.resume_stage == "TEST_IMPLEMENTATION"
+            and (effective_reason_code(stop) in {"red_limit", "test_writer_disagrees"} or replayed_answer(stop))
+            and not stop.unknown_outcome):
+        if stop.test_feedback_status == "available":
+            return "test_feedback"
+        if stop.test_feedback_status == "used":
+            return "test_feedback_used"
     if stop.limit:
         return "limit"
     if replayed_answer(stop):
@@ -475,7 +489,8 @@ def continuation_decision(
             and stop.event_code in {"unknown_outcome", "cancelled", "owner", "timeout", "process_error",
                                     "environment_failure", "configuration_required", "baseline_failed",
                                     "baseline_changed", "permission", "authentication", "model_unavailable",
-                                    "test_disputed"}):
+                                    "test_disputed", "candidate_test_disputed", "test_source_missing",
+                                    "test_writer_disagrees"}):
         return decide("owner_required", None, f"{stop.event_code}_requires_owner")
     if (stop.reason or "").startswith("Provider returned a different model"):
         return decide("owner_required", None, "model_identity_mismatch")

@@ -36,7 +36,7 @@ class EmptyScopeRetryTest(unittest.TestCase):
             task={"id": "T-1", "kind": "bug"}, root=self.folder, cfg={},
             providers=SimpleNamespace(retry_agent=False),
             spec_path=SimpleNamespace(read_text=lambda: "# T-1 · request\n"),
-            state=SimpleNamespace(save=mock.Mock(), move=mock.Mock()),
+            state=SimpleNamespace(directory=self.folder, save=mock.Mock(), move=mock.Mock()),
             last_deliverable=None, prepare=lambda: None, chosen=lambda detail: detail,
             read_artifact=lambda artifact: "# T-1 · specification\n",
             required_test_classes=mock.Mock(), finish_refinement=mock.Mock(), invoke=self.invoke)
