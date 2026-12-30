@@ -272,11 +272,16 @@ def status_text(info, detail=None, *, full=False, colour=False):
         pairs.append(("Tests first", tests_first_text(info["tests_before_implementation"])))
     if info.get("quota"):
         pairs.append(("Quota", [quota_text(name, item) for name, item in sorted(info["quota"].items())]))
+    changes = info.get("baseline_changes")
     if info["approvals"]:
-        pairs.append(("Approved", ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())))
+        given = ", ".join(f"{kind} {when(at)}" for kind, at in info["approvals"].items())
+        if changes:
+            note = "Could not verify these approvals." if changes["action"] == "inspect" else "No longer valid for this baseline."
+            pairs.append(("Earlier approvals", f"{given}. {note}"))
+        else:
+            pairs.append(("Approved", given))
     if info["stopped"]:
         pairs.append(("Stopped", info["stopped"]))
-    changes = info.get("baseline_changes")
     if changes:
         pairs.append(("Baseline", baseline_text(changes)))
     if info["needs_approval"] and (not changes or changes["action"] == "approve_baseline"):

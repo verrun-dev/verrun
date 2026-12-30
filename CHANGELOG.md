@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Distinguish earlier approvals from current ones in `verrun status` when an open task needs a new baseline.
 - Allow code and documentation tasks in projects with more than 32 OpenAPI contracts. When reference traversal hits a limit, select up to eight contracts by path and proximity.
 - Keep files named by rejected OpenAPI contracts read-only. If a reference is unclear or traversal exceeds a limit, stop YAML and JSON changes and explain why.
 - Require proof that inherited Python tests ran when the same change adds their support module, including tasks that start with a failing test or preserve behaviour.

@@ -157,6 +157,20 @@ class EarlierApprovalTest(RulesChange):
         flow.prepare()
         self.assertTrue(flow.has_approval("baseline"))
 
+    def test_status_tells_an_approval_that_counts_from_one_that_is_history(self):
+        history = "Earlier approvals"
+        self.candidate()
+        self.assertNotIn(history, self.ok("status", "F001"))
+        self.change_rules()
+        self.assertIn(history, self.ok("status", "F001"))
+        self.restore_rules()
+        self.assertNotIn(history, self.ok("status", "F001"))
+        self.answer = True
+        self.ok("approve", "F001")
+        self.change_rules()
+        self.assertEqual(self.state()["stage"], "COMPLETED")
+        self.assertNotIn(history, self.ok("status", "F001"), "a finished task keeps its approvals")
+
     def test_a_yes_records_why_the_task_went_back_and_the_saved_tests_are_reused(self):
         self.candidate()
         self.change_rules()
