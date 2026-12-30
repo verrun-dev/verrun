@@ -1,0 +1,120 @@
+"""The engine files an approval is bound to, found through imports and told apart by what they protect.
+
+Every file sources() finds is bound, whichever facet it is in. The facets say WHAT changed. They do not loosen
+the binding: a file no list below names counts as security.
+"""
+import ast
+from functools import lru_cache
+from pathlib import Path
+import warnings
+
+from ..kernel import json_sha, require, sha
+
+ENGINE = Path(__file__).resolve().parents[1]
+
+# Controller modules whose behavior an approval depends on: configuration and state rules, provider
+# sandboxing, the build gates, scope validation, and this file.
+GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py",
+           "reverify.py", "checkpoints.py", "scope_requests.py", "review_tracking.py",
+           "green_requirements.py", "feature_evidence.py", "migration_evidence.py", "baseline_cache.py",
+           "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
+
+# What reads, runs and compares the build evidence. A name ending in / is a whole package.
+EVIDENCE = ("evidence/", "verification/", "quality.py", "reverify.py", "checkpoints.py", "baseline_cache.py",
+            "build_execution.py", "build_profiles.py", "class_evidence.py", "dependency_cache.py",
+            "feature_evidence.py", "green_approval.py", "green_preflight.py", "green_requirements.py",
+            "migration_evidence.py", "module_red.py", "test_selectors.py", "unittest_junit.py",
+            "verification_coverage.py")
+# The files that decide writes, access, approvals and the call budget. The rest of the security facet are
+# readers and helpers these files import. This list is measured, not a boundary: nothing is unbound by it.
+CORE = ("invariants/", "kernel/", "policy/", "provider_adapters/", "call_budget.py", "classification.py",
+        "core.py", "intake.py", "provider_contract.py", "providers.py", "review_tracking.py", "rules.py",
+        "scope_requests.py")
+
+
+@lru_cache(maxsize=128)
+def internal_imports(source, parts):
+    """Cache syntax analysis only, keyed by the exact source bytes and package."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tree = ast.parse(source)
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                module = item.name.split(".")
+                if module[0] == "verrun":
+                    modules.append(tuple(module[1:]))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level > len(parts) + 1:
+                    continue
+                base = list(parts[:len(parts) - node.level + 1])
+                module = base + (node.module.split(".") if node.module else [])
+            elif node.module == "verrun" or (node.module or "").startswith("verrun."):
+                module = node.module.split(".")[1:]
+            else:
+                continue
+            modules.append(tuple(module))
+            modules.extend(tuple(module + item.name.split(".")) for item in node.names if item.name != "*")
+    return tuple(modules)
+
+
+def sources(directory=None, roots=GUARDED):
+    """Hash enforcement roots and their internal import closure without importing a module."""
+    directory = (directory or ENGINE).resolve()
+    pending = set(roots) | {"__init__.py"}
+    digests = {}
+    # Resolve a shared import prefix once in this walk only. Every new check rereads the files.
+    visited = set()
+
+    def add_module(parts):
+        for end in range(1, len(parts) + 1):
+            prefix = parts[:end]
+            if prefix in visited:
+                continue
+            visited.add(prefix)
+            module = directory.joinpath(*prefix)
+            for path in (module / "__init__.py", module.with_suffix(".py")):
+                if path.is_file():
+                    pending.add(path.relative_to(directory).as_posix())
+
+    while pending:
+        name = pending.pop()
+        if name in digests:
+            continue
+        path = directory / name
+        require(path.is_file() and path.resolve() == path, f"Guarded controller source is missing or linked: {name}")
+        source = path.read_bytes()
+        digests[name] = sha(source)
+        for module in internal_imports(source, Path(name).parts[:-1]):
+            add_module(module)
+    return dict(sorted(digests.items()))
+
+
+def _named(name, entries):
+    return any(name.startswith(entry) if entry.endswith("/") else name == entry for entry in entries)
+
+
+def groups(found):
+    """The bound files in three groups without overlap: core, evidence and support."""
+    result = {"core": [], "evidence": [], "support": []}
+    for name in sorted(found):
+        result["evidence" if _named(name, EVIDENCE) else "core" if _named(name, CORE) else "support"].append(name)
+    return result
+
+
+def facets(directory=None):
+    """One hash per facet: security (core and support), evidence and prompts."""
+    directory = (directory or ENGINE).resolve()
+    found = sources(directory)
+    evidence = set(groups(found)["evidence"])
+    return {"security": json_sha({name: value for name, value in found.items() if name not in evidence}),
+            "evidence": json_sha({name: value for name, value in found.items() if name in evidence}),
+            "prompts": json_sha({path.name: sha(path.read_bytes())
+                                 for path in sorted((directory / "prompts").glob("*.txt"))})}
+
+
+def engine_id(directory=None):
+    """Eight characters that name the security facet of this engine, for people to compare."""
+    return facets(directory)["security"][:8]

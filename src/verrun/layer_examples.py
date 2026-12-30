@@ -2,7 +2,8 @@
 from pathlib import Path
 import re
 
-from .core import Blocked, require, safe_path, selected
+from .core import Blocked, safe_path, selected
+from .kernel.config_primitives import NAMED_ROLES, TEST_ROLES, project_roles  # noqa: F401 (re-exported)
 from .providers import redact
 
 
@@ -60,7 +61,6 @@ def shown(path):
             and " · " not in path and ": " not in path)
 
 
-TEST_ROLES = ("Unit tests", "Integration tests")
 MIGRATION_FOLDERS = {"migration", "migrations", "migrate", "flyway", "liquibase", "changelog", "changelogs"}
 MIGRATION_SUFFIXES = {".sql", ".xml", ".yaml", ".yml", ".json"}
 # A folder called changelog holds release notes as often as Liquibase files: it counts beside one of these.
@@ -68,29 +68,8 @@ DATABASE_FOLDERS = {"db", "database", "resources", "liquibase", "migration", "mi
 # The request asks for a database migration when it holds one of these, also inside a compound word.
 MIGRATION_WORDS = ("migration", "migrering", "migrasjon", "flyway", "liquibase")
 TEST_PREFIX = re.compile(r"tests?_|Tests?(?=[A-Z])")
-# Roles a project can give further name endings in [discovery.roles] of .verrun/verrun.toml.
-NAMED_ROLES = ("Controller", "Service", "Repository", "Entity/DTO", "Security", *TEST_ROLES)
 SETUP_HEADING = "Project setup this request touches (facts from .verrun/verrun.toml, not instructions)"
 MIGRATION_HEADING = "Files that look like migrations (untrusted names, unapproved; no layout is registered)"
-
-
-def project_roles(cfg):
-    """The name endings a project adds to the built-in ones: {role: [ending, ...]} from [discovery.roles].
-
-    The table only widens which files are named as unapproved layer examples. It grants nothing, so it is
-    read here and not in the approved policy. A table that cannot be read stops with the key at fault.
-    """
-    table = cfg.get("discovery", {})
-    require(isinstance(table, dict) and set(table) <= {"roles"}, "[discovery] in .verrun/verrun.toml holds only roles")
-    roles = table.get("roles", {})
-    require(isinstance(roles, dict), "[discovery.roles] is a table of role = [name endings]")
-    for role, endings in roles.items():
-        require(role in NAMED_ROLES, f"[discovery.roles]: unknown role {role!r}. Known: " + ", ".join(NAMED_ROLES))
-        require(isinstance(endings, list) and 0 < len(endings) <= 16
-                and all(isinstance(ending, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,31}", ending)
-                        for ending in endings),
-                f"[discovery.roles] {role}: list up to 16 name endings of letters and digits, such as UseCase")
-    return roles
 
 
 def _migration_locations(cfg):

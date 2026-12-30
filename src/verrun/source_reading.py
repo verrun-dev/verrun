@@ -1,7 +1,7 @@
 """Shared bounds and filters for project discovery and technology proposals."""
 import re
 
-from .core import VerrunError, safe_path
+from .core import Blocked, VerrunError, safe_path
 from .providers import redact
 
 
@@ -14,6 +14,7 @@ BINARY = re.compile(r"\.(png|jpe?g|gif|ico|pdf|zip|gz|tgz|bz2|xz|7z|jar|war|clas
                     r"woff2?|ttf|otf|mp[34]|mov|sqlite|db|lock)$", re.I)
 LIMITS = {"names": 5000, "file": 8192, "document": 16384, "total": 49152,
           "build": 6, "ci": 4, "tests": 4, "sources": 6}
+READ_LIMIT = 65536  # bytes of one file that are read for its references
 
 
 def readable(name):
@@ -47,3 +48,15 @@ def text_of(root, name, limit):
     if redact(text) != text:
         return None  # something that looks like a credential: never shown, never sent
     return text + ("\n[... cut at %d bytes]" % limit if len(data) > limit else "")
+
+
+def source_text(root, path):
+    """At most READ_LIMIT bytes of a regular file as text, or None."""
+    try:
+        listed = root / path
+        if listed.is_symlink() or not listed.is_file():
+            return None
+        with safe_path(root, path).open("rb") as source:
+            return source.read(READ_LIMIT).decode(errors="replace")
+    except (Blocked, OSError):
+        return None

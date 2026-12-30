@@ -270,7 +270,7 @@ def scope_suggestion(root, cfg, detail, spec=None):
         return "Keep deletions, destinations and all transferred tests together for owner approval"
     if not jvm:
         return scope_advice.suggestion(implementation, tests)
-    from .discovery import _text as read_source
+    from .source_reading import source_text as read_source
     from .technologies import _jvm_split
 
     try:

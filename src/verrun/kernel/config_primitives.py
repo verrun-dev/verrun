@@ -146,3 +146,27 @@ def validate_module_layout(options):
                 require(pattern in reports and pattern not in used and module_for(options, pattern) == path,
                         f"{path}: report must name a distinct configured group in this module: {pattern}")
                 used.add(pattern)
+
+
+TEST_ROLES = ("Unit tests", "Integration tests")
+# Roles a project can give further name endings in [discovery.roles] of .verrun/verrun.toml.
+NAMED_ROLES = ("Controller", "Service", "Repository", "Entity/DTO", "Security", *TEST_ROLES)
+
+
+def project_roles(cfg):
+    """The name endings a project adds to the built-in ones: {role: [ending, ...]} from [discovery.roles].
+
+    The table only widens which files are named as unapproved layer examples. It grants nothing, so it is
+    read here and not in the approved policy. A table that cannot be read stops with the key at fault.
+    """
+    table = cfg.get("discovery", {})
+    require(isinstance(table, dict) and set(table) <= {"roles"}, "[discovery] in .verrun/verrun.toml holds only roles")
+    roles = table.get("roles", {})
+    require(isinstance(roles, dict), "[discovery.roles] is a table of role = [name endings]")
+    for role, endings in roles.items():
+        require(role in NAMED_ROLES, f"[discovery.roles]: unknown role {role!r}. Known: " + ", ".join(NAMED_ROLES))
+        require(isinstance(endings, list) and 0 < len(endings) <= 16
+                and all(isinstance(ending, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,31}", ending)
+                        for ending in endings),
+                f"[discovery.roles] {role}: list up to 16 name endings of letters and digits, such as UseCase")
+    return roles

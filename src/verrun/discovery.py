@@ -26,6 +26,7 @@ from .kernel.config_primitives import module_for
 from .layer_examples import (MIGRATION_HEADING, SETUP_HEADING, layer_words, migration_leads, setup_notes,
                              shown as _shown, vertical_examples)
 from .providers import redact
+from .source_reading import source_text as _text
 
 TERMS = 28      # request words that are compared with the names of files and folders
 SEARCHED = 14   # the first of them, which are searched for in the text of the files
@@ -188,18 +189,6 @@ def _search(root, code, pattern, *, ignore_case=True):
             return None
         hits.update(set(batch).intersection(result.stdout.splitlines()))
     return hits
-
-
-def _text(root, path):
-    """At most source_links.READ_LIMIT bytes of a regular file as text, or None."""
-    try:
-        listed = root / path
-        if listed.is_symlink() or not listed.is_file():
-            return None
-        with safe_path(root, path).open("rb") as source:
-            return source.read(source_links.READ_LIMIT).decode(errors="replace")
-    except (Blocked, OSError):
-        return None
 
 
 def _links(root, cfg, code, core, rank, searching):

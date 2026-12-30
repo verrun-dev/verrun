@@ -11,6 +11,8 @@ file on its import lines, as Go does, gets no links, and discovery then ranks by
 import posixpath
 import re
 
+from .source_reading import READ_LIMIT  # noqa: F401 (the bound of the text these functions are given)
+
 IDENTIFIER = re.compile(r"[^\W\d]\w*")  # a name of a file or a class, in any alphabet
 QUALIFIED = re.compile(r"[\w./\\-]+")   # a name with the packages or folders that lead to it
 # A line that states a dependency. A sentence that merely starts with one of the words is not one, and neither
@@ -20,7 +22,6 @@ IMPORTING = re.compile(
     r"(?:(?:const|let|var)\s[^=]{0,200}=\s*)?(?:require|include)\w*\s*\(?\s*[\"'<]|#\s*include\b|"
     r"export\b.*\bfrom\b)")
 FROM = re.compile(r"\s*from\s+([\w./]+)\s+import\b")
-READ_LIMIT = 65536  # bytes of one file that are read for its references
 LINE_LIMIT = 1000   # characters of one line that are read
 REFERRERS = 48      # files naming a followed file that are read to learn which one they name
 RING = 8            # linked files that are followed one step further

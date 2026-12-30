@@ -12,8 +12,8 @@ SRC = Path(__file__).resolve().parents[1] / "src/verrun"
 
 # Files hashed into every approval through rules.guarded_sources(). Lower this number when a file leaves the
 # closure. Raising it needs a reason in the commit: every added file is one more whose edit sends open tasks
-# back to approval.
-CEILING = 105
+# back to approval. 108: write_access.py joined with the shared write rules, and invariants/ holds the walk itself.
+CEILING = 108
 
 # Sequencing, commands, terminal output and project setup. An edit here must never invalidate an approval.
 OUTSIDE_FILES = (
