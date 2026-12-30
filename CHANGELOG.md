@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a preserve task, reject an impossible test move during refinement when Verrun can already prove a conflict, such as a renamed test method.
+- Allow two test classes to move into one when only one of them uses an unchanged test helper.
 - Distinguish earlier approvals from current ones in `verrun status` when an open task needs a new baseline.
 - Allow code and documentation tasks in projects with more than 32 OpenAPI contracts. When reference traversal hits a limit, select up to eight contracts by path and proximity.
 - Keep files named by rejected OpenAPI contracts read-only. If a reference is unclear or traversal exceeds a limit, stop YAML and JSON changes and explain why.
