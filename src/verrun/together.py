@@ -34,15 +34,17 @@ class Usage(VerrunError):
     """Incorrect arguments or checkout: exit code 2, no build or acceptance run."""
 
 
-def usage(keys, path):
+def usage(keys, path, *, managed=False):
     """Wrong use is told apart from an incomplete delivery before anything is read."""
-    if not keys or not path:
+    if not keys or not path and not (managed and path is None):
         raise Usage("check --together needs the task IDs and --acceptance FILE")
     for key in keys:
         if not TASK_ID.fullmatch(key):
             raise Usage(f"{key!r} is not a task ID such as F001")
     if len(set(keys)) != len(keys):
         raise Usage("A task is listed twice. List every part once, in the order they build on each other")
+    if path is None:  # Only a managed order can opt out of a separate acceptance program.
+        return
     pure = PurePosixPath(path)
     if (not path or "\\" in path or pure.is_absolute() or pure.as_posix() != path
             or environment_path(path)
@@ -226,16 +228,16 @@ def deliveries(cfg, make_flow, keys):
     return {key: delivered(make_flow, cfg["tasks"][key]) if key in cfg["tasks"] else None for key in keys}
 
 
-def run(root, cfg, local, cache, keys, path, make_flow):
+def run(root, cfg, local, cache, keys, path, make_flow, *, managed=False):
     """keys: the parts in the order they build on each other. make_flow: a read-only flow for one task."""
     keys = list(keys)
-    usage(keys, path)
+    usage(keys, path, managed=managed)
     ready = delivery.readiness(root, cfg)
     if ready["state"] != delivery.READY:
         details = (ready["blockers"] or {}).get("files", [])[:3] or [ready["reason"] or "no commit"]
         raise Usage("The answer is about a commit. Commit or set aside your changes first: " + ", ".join(details))
     sha = ready["commit"]
-    locked = acceptance_files(root, cfg, path, sha)
+    locked = acceptance_files(root, cfg, path, sha) if path else None
     disputed = [key for key in keys if key in cfg["tasks"] and busy(local, key)]
     require(not disputed, f"{', '.join(disputed)} is held by a running controller. Ask again when it has stopped")
     head = commit.tree(root, sha, local_only=True)
@@ -245,37 +247,42 @@ def run(root, cfg, local, cache, keys, path, make_flow):
     outside = [key for key, _, tip in parts if not ancestor(root, tip, sha)]
     found = content(root, head, parts)
     late = [key for key, data, _ in parts
-            if entry_at(root, data["baseline"]["commit"], locked.anchor) != locked.identity]
+            if locked and entry_at(root, data["baseline"]["commit"], locked.anchor) != locked.identity]
     answers = dict.fromkeys(ANSWERS)
     answers.update(delivered=all(tips.values()), contained=not outside,
-                   present=not any(found[name] for name in ("gone", "deleted", "emptied", "mode", "ambiguous")), locked=not late)
+                   present=not any(found[name] for name in ("gone", "deleted", "emptied", "mode", "ambiguous")),
+                   locked=not late if locked else None)
 
     def ensure_unchanged():
         after = delivery.readiness(root, cfg)
         require(after["state"] == delivery.READY
                 and (after["commit"], after["fingerprint"]) == (sha, ready["fingerprint"])
                 and not any(busy(local, key) for key in keys if key in cfg["tasks"])
-                and deliveries(cfg, make_flow, keys) == tips and locked.matches(root),
+                and deliveries(cfg, make_flow, keys) == tips and (not locked or locked.matches(root)),
                 "The source, the acceptance files, the commit or a task branch changed during the check. Nothing is answered")
 
     coverage, said = None, "not run: an earlier answer is no"
-    if all(answers[name] for name in ANSWERS[:4]):  # never run the owner's file on missing or disputed evidence
+    required = ANSWERS if locked else ("delivered", "contained", "present", "built")
+    if all(answers[name] for name in required if name not in ("built", "accepted")):
         answers["built"], coverage = built(root, cfg, local, cache)
         said = "not run: the checks did not pass with verified reports"
-        if answers["built"]:
+        if locked and answers["built"]:
             ensure_unchanged()
             answers["accepted"], said = accept(root, cfg, cache, sha, path, locked)
     ensure_unchanged()
-    scope = (SCOPE if len(locked.entries) == 1 else
+    scope = (SCOPE if not locked or len(locked.entries) == 1 else
              f"Only the listed tasks and {len(locked.entries)} files under {locked.anchor}/ are checked. "
              "Imports outside that directory are not locked.")
+    if not locked:
+        scope = "Pinned parts and project checks only. No separate acceptance file was requested."
+        said = "not requested"
     labels = {key: label for key, data, _ in parts if (label := commit.strictness_receipt(data))}
     return {"version": VERSION, "engine": __version__, "commit": sha, "scope": scope, "parts": tips,
             **({"strictness": labels} if labels else {}),
             "unregistered": unknown, "not_contained": outside, **found, "coverage": coverage, "acceptance": path,
             "built_by": "verrun check" if answers["built"] is not None else None,
             "changed_after": late, "acceptance_result": said, "answers": answers,
-            "complete": all(answers[name] is True for name in ANSWERS)}
+            "complete": all(answers[name] is True for name in required)}
 
 
 def text(found):
@@ -301,6 +308,8 @@ def text(found):
          else "not run" if answers["built"] is None else f"the checks did not pass with verified reports · {found['coverage']}"),
         ("Accepted", answers["accepted"], f"{found['acceptance']} passed in a fresh clone" if answers["accepted"]
          else found["acceptance_result"])]
+    if found["acceptance"] is None:
+        rows = [row for row in rows if row[0] not in ("Locked", "Accepted")]
     mark = lambda ok: "yes" if ok else "-  " if ok is None else "NO "
     end = (f"COMPLETE · the {len(found['parts'])} listed parts are one delivery on {short}. Nothing was merged, pushed "
            "or approved." if found["complete"] else f"NOT COMPLETE · {short} does not hold the listed delivery. "

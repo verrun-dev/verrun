@@ -106,8 +106,9 @@ class Integration:
                 base = self.advance(state, base, part)
                 fresh, head, stages = self.inspect()
                 require((fresh, head) == (state, base), "Feature progress changed after integration")
-            progress.say("All parts are on the private branch. The full build and owner check still need to run.")
-            progress.say(f"  {cli()} check --integrated {self.pin}")
+            if self.plan["version"] == 1:
+                progress.say("All parts are on the private branch. The full build and owner check still need to run.")
+                progress.say(f"  {cli()} check --integrated {self.pin}")
             return 0
 
     def check(self, cache, make_flow):
@@ -116,7 +117,8 @@ class Integration:
             state, base, _ = self.inspect()
             require(len(state["applied"]) == len(self.parts), "The feature still has parts to integrate")
             keys = [part["id"] for part in self.parts]
-            result = together.run(self.root, self.cfg, self.local, cache, keys, self.plan["acceptance"], make_flow)
+            result = together.run(self.root, self.cfg, self.local, cache, keys, self.plan["acceptance"],
+                                  make_flow, managed=self.plan["version"] == 2)
             require(self.inspect()[:2] == (state, base) and result["commit"] == base
                     and list(result["parts"].items()) == list(zip(keys, state["applied"]))
                     and not result["changed_since"], "The checked delivery differs from the integrated order")
