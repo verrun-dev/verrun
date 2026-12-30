@@ -16,11 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_prompts
 import test_verrun as legacy
 from test_mixed_findings import MixedFixture, mixed
+from test_rereview_context import CART, TESTER, RereviewFixture
 from verrun.intake import apply_edit_contract
 from verrun.workflow_context import CONTEXT_LEVEL, EARLIER_INSTRUCTION, PROMPT_CONTEXT, REREVIEW_EARLIER
 from verrun.workflow_implementation import write_tests
 
-OLD, NEW, PROD = test_prompts.TEST_FILE, test_prompts.TEST_FILE.replace("PathTest", "NewPathTest"), test_prompts.PROD_FILE
+OLD, PROD = test_prompts.TEST_FILE, test_prompts.PROD_FILE
+NEW = OLD.replace("PathTest", "NewPathTest")
 ANCHOR = "    companion object {\n"
 FINDING = "The final review requires test changes.\n\nBlocking findings:\n- PathTest.kt lacks a case for dots"
 DIFF = r"(?:(?:---|\+\+\+|@@|[ +-]).*(?:\n|$))+"
@@ -42,13 +44,22 @@ def names(text):
     return re.findall(r"fun (\w+)\(\)", text or "")
 
 
-def asked_again(prompt, text):
-    """The tests the prompt tells the writer to send again, given the file as the writer sees it."""
+def asked_again(prompt, text, unwanted=None):
+    """The tests the prompt tells the writer to send again, given the file as the writer sees it.
+
+    unwanted: a test the correction asks to replace. It is left out only where the prompt allows that."""
     wanted = []
     for lead, diff in re.findall(rf"^([^\n]*\b[Ss]end\b[^\n]*\bagain\b[^\n]*):\n({DIFF})", prompt, re.M):
         wanted += [name for name in re.findall(r"^\+    fun (\w+)\(\)", diff, re.M)
-                   if "missing from the snapshot" not in lead or name not in names(text)]
+                   if ("missing from the snapshot" not in lead or name not in names(text))
+                   and not (name == unwanted and "left out only where this correction requires it" in lead)]
     return list(dict.fromkeys(wanted))
+
+
+def about_the_report(prompt):
+    """The sentences of the rereview instruction that say what the report holds."""
+    text = prompt.split(f"{EARLIER_INSTRUCTION}:\n", 1)[1].split("\n\n", 1)[0]
+    return [sentence for sentence in re.split(r"(?<=\.)\s", text) if "the report" in sentence]
 
 
 class Asked(Exception):
@@ -92,6 +103,10 @@ class TestsGoBackTest(test_prompts.PromptFixture):
                 self.assertNotIn(OLD, flow.data["edits"], "the additions have left the snapshot")
                 self.assertEqual(asked_again(self.prompt(flow), existing()), ["spaces", "slashes"])
 
+    def test_a_test_the_correction_replaces_is_the_only_one_left_out(self):
+        prompt = self.prompt(self.returned("green", {OLD: existing("spaces", "slashes")}))
+        self.assertEqual(asked_again(prompt, existing(), unwanted="slashes"), ["spaces"])
+
     def test_a_new_test_file_stays_and_is_never_asked_for_again(self):
         flow = self.returned("green", {OLD: existing("spaces"), NEW: created("tabs", "quotes")})
         self.assertEqual(names(flow.data["edits"][NEW]), ["tabs", "quotes"], "the new file is still in the snapshot")
@@ -107,7 +122,7 @@ class TestsGoBackTest(test_prompts.PromptFixture):
         self.assertEqual(names(flow.data["edits"][OLD]), ["spaces"])
         self.assertEqual(asked_again(self.prompt(flow), flow.data["edits"][OLD]), [])
 
-    def test_a_refused_correction_never_asks_for_a_test_twice(self):
+    def test_after_a_refused_correction_only_what_is_missing_is_asked_for(self):
         # On the GREEN route a refused proposal can already be in the snapshot; on the RED route it never is.
         for verification, again in (("green", []), ("red", ["spaces", "slashes", "dots"])):
             with self.subTest(verification=verification):
@@ -130,7 +145,7 @@ class NoTestIsLostTest(MixedFixture):
     """Whole runs with final reviews that ask for one more test each."""
 
     def run_with(self, *findings, green):
-        original, self.asked = self.providers.invoke, []
+        original, red, self.asked = self.providers.invoke, self.gates.red, []
 
         def invoke(role, model, prompt, cwd, schema):
             result = original(role, model, prompt, cwd, schema)
@@ -142,7 +157,13 @@ class NoTestIsLostTest(MixedFixture):
                     case(name, "F001") for name in wanted or ["spaces", "slashes"]) + ANCHOR}]
             return result
 
-        self.providers.invoke = invoke
+        def named(task, workspace, evidence):
+            records = red(task, workspace, evidence)
+            records[-1]["red_tests"] = [{"module": "shop", "suite": "T", "class": "T", "name": name} for name in names(
+                (workspace / legacy.TEST_PATH).read_text()) if name != "spaces"]  # it passes before the fix as well
+            return records
+
+        self.providers.invoke, self.gates.red = invoke, named
         reviews = [mixed(f"T.kt lacks a case for {name}")[0] for name in findings] + [mixed()[1]]
         flow = self.start(reviews, green=green)
         _, error = self.drive(flow)
@@ -154,9 +175,10 @@ class NoTestIsLostTest(MixedFixture):
         self.assertEqual(self.run_with("dots", "tabs", green=True), ["spaces", "slashes", "dots", "tabs"])
         self.assertEqual(self.asked[1:], [["spaces", "slashes", "dots"], ["spaces", "slashes", "dots", "tabs"]])
 
-    def test_the_red_route_keeps_a_test_that_already_passed_before_the_fix(self):
-        # RED names only tests that failed: what guards behavior that stays has no other protection than the prompt.
+    def test_the_red_route_keeps_a_test_that_passed_before_the_fix_and_needs_no_extra_call(self):
+        # RED asks for a lost test that had failed. One that guards behavior that stays has only the prompt.
         self.assertEqual(self.run_with("dots", green=False), ["spaces", "slashes", "dots"])
+        self.assertEqual(len(self.asked), 2)
 
 
 STRATEGY = "".join(f"- AC-{number:02}: {NEW} case{number}, expected {number}; boundary {number - 1}.\n"
@@ -178,26 +200,42 @@ class StrategyFollowsThePlanTest(test_prompts.PromptFixture):
         flow.data["plan"] = flow.artifact("plan-2.md", f"# Plan 2\n\nAdd {NEW}.\n")
         return flow.compact_prompt("rereview", role, {}, (), flow.review_context("rereview", role))
 
-    def about_the_report(self, prompt):
-        """The sentences of the rereview instruction that say what the report holds."""
-        text = prompt.split(f"{EARLIER_INSTRUCTION}:\n", 1)[1].split("\n\n", 1)[0]
-        return [sentence for sentence in re.split(r"(?<=\.)\s", text) if "the report" in sentence]
-
     def test_no_sentence_limits_the_report_to_what_is_still_open(self):
         for findings in (["No planned test shows AC-08."], []):  # its finding is closed, or it never had one
             with self.subTest(findings=findings):
                 prompt = self.rereview("tester", findings)
                 self.assertIn("return a complete strategy for the revised plan", prompt)
-                for sentence in self.about_the_report(prompt):
+                for sentence in about_the_report(prompt):
                     self.assertIn("an earlier finding", sentence, "the limit is about earlier findings, not the report")
 
     def test_every_reviewer_still_explains_an_open_finding_in_the_report(self):
         # The planner gets the report and the text of an open finding, but not the evidence in previous_findings.
         for role in ("architect", "tester"):
             with self.subTest(role=role):
-                said = self.about_the_report(self.rereview(role, ["Name the helper in step 2."]))
+                said = about_the_report(self.rereview(role, ["Name the helper in step 2."]))
                 self.assertEqual(len(said), 1, said)
                 self.assertRegex(said[0], r"explain .*still open")
+
+
+class StrategyReachesTheWriterTest(RereviewFixture):
+    def test_the_test_writer_gets_the_whole_strategy_after_the_finding_is_closed(self):
+        original, sent = self.providers.invoke, []
+
+        def invoke(role, model, prompt, cwd, schema):
+            result, stage = original(role, model, prompt, cwd, schema), prompt.split(" · ")[1]
+            if (stage, role) == ("rereview", "tester"):
+                limited = any("an earlier finding" not in sentence for sentence in about_the_report(prompt))
+                result.data["report"] = "Nothing is still open.\n" if limited else STRATEGY
+            elif stage == "tests":
+                sent.append(prompt)
+            return result
+
+        self.providers.invoke = invoke
+        self.ready(self.run_plan({TESTER: [("CHANGES_REQUIRED", "Plan a case for AC-08.\n", [CART])]}))
+        with redirect_stdout(StringIO()):
+            self.flow.approve("plan", self.confirm)
+            self.flow.advance("RED_VERIFICATION")
+        self.assertIn(f"Independent test strategy:\n{STRATEGY.strip()}", sent[0])
 
 
 if __name__ == "__main__":
