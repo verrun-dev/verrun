@@ -22,11 +22,13 @@ def load_order(root, local, pin):
     require(sha(raw) == pin == json.loads(read_regular(safe_path(local, "batch/pin.json"))),
             "The order differs from the owner's pin")
     order = json.loads(raw)
-    require(order["version"] == 1 and re.fullmatch("verrun/batch/[0-9a-f]{32}", order["branch"])
+    require(order["version"] in (1, 2) and re.fullmatch("verrun/batch/[0-9a-f]{32}", order["branch"])
             and (root / ".git").is_dir() and not (root / ".git").is_symlink(),
             "Expected an independent feature clone")
     keys = [part["id"] for part in order["parts"]]
-    together.usage(keys, order["acceptance"])
+    together.usage(keys, order["acceptance"], managed=order["version"] == 2)
+    if order["acceptance"] is None:
+        require(order["mode"] is order["blob"] is None, "Invalid acceptance lock")
     covered = set()
     prior = set()
     require(not any(part.get("delete_files") for part in order["parts"][:-1]),
@@ -92,14 +94,15 @@ def verify_inputs(root, local, cfg, order, pin):
     check_policy(fresh, order)
     require(setup(fresh) == setup(cfg), "Build or budget settings changed during integration")
     head = checkout(root, order)
-    # Version 1 already pins the start commit. Its tree covers helpers even for previously prepared clones.
-    try:
-        locked = together.acceptance_files(root, cfg, order["acceptance"], head)
-    except together.Usage as exc:
-        raise Blocked(str(exc)) from exc
-    require(locked.entries[order["acceptance"]] == (order["mode"], order["blob"])
-            and locked.identity == together.entry_at(root, order["start"], locked.anchor),
-            "The owner's acceptance check or its support files changed")
+    if order["acceptance"] is not None:
+        # Version 1 already pins the start commit. Its tree covers helpers even for previously prepared clones.
+        try:
+            locked = together.acceptance_files(root, cfg, order["acceptance"], head)
+        except together.Usage as exc:
+            raise Blocked(str(exc)) from exc
+        require(locked.entries[order["acceptance"]] == (order["mode"], order["blob"])
+                and locked.identity == together.entry_at(root, order["start"], locked.anchor),
+                "The owner's acceptance check or its support files changed")
     stages = {}
     for part in order["parts"]:
         key = part["id"]

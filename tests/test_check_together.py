@@ -86,7 +86,7 @@ class TogetherTest(Repository):
         self.tips, self.data = dict(self.template.tips), dict(self.template.data)
         self.builds, self.coverage, self.runs = [], "VERIFIED", []
 
-    def ask(self, keys=("F001", "F002"), path="acceptance/whole.py", cfg=CFG, during=None):
+    def ask(self, keys=("F001", "F002"), path="acceptance/whole.py", cfg=CFG, during=None, *, managed=False):
         def flow(task):
             return Namespace(task=task, data=self.data[task["id"]])
 
@@ -103,7 +103,7 @@ class TogetherTest(Repository):
         with patch.object(together.delivery, "verified_delivery", side_effect=lambda flow: self.tips[flow.task["id"]]), \
                 patch.object(together.check, "run", side_effect=build), \
                 patch.object(together, "Quality", return_value=SimpleNamespace(execution=execution)):
-            return together.run(self.root, cfg, self.root / ".local", None, list(keys), path, flow)
+            return together.run(self.root, cfg, self.root / ".local", None, list(keys), path, flow, managed=managed)
 
     def no(self, found, *wrong):
         self.assertFalse(found["complete"])
@@ -113,6 +113,26 @@ class TogetherTest(Repository):
     def not_run(self, found):
         self.assertEqual((None, None, [], []), (found["answers"]["built"], found["answers"]["accepted"], self.builds,
                                                 self.runs))
+
+    def test_only_a_managed_order_can_omit_acceptance_and_still_requires_verified_build(self):
+        with self.assertRaises(together.Usage):
+            self.ask(path=None)
+        with self.assertRaises(together.Usage):
+            self.ask(path="", managed=True)
+        result = self.ask(path=None, managed=True)
+        self.assertTrue(result["complete"])
+        self.assertIsNone(result["answers"]["accepted"])
+        self.assertIsNone(result["answers"]["locked"])
+        self.assertIn("No separate acceptance", together.text(result))
+        self.assertEqual(self.builds, [self.tips["F002"]])
+        self.coverage = "PARTIAL"
+        self.no(self.ask(path=None, managed=True), "built")
+        self.assertEqual(self.runs, [])
+
+    def test_managed_order_with_explicit_acceptance_still_requires_owner_check(self):
+        self.save({"acceptance/whole.py": "raise SystemExit(1)"})
+        self.no(self.ask(managed=True), "locked")
+        self.assertEqual(self.builds, [])
 
     def test_a_whole_delivery_is_complete_after_its_own_build_and_a_clean_environment(self):
         before = self.git("for-each-ref"), self.git("status", "--porcelain")
