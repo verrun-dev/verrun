@@ -419,6 +419,8 @@ def commit_command(flow, first=None, *, approved=False):
     key = flow.task["id"]
     try:
         planned = commit.plan(flow, first)
+        from .workflow_steps.owner_evidence import commit_note
+        commit_note(flow, planned)
         made = planned["existing"]
         if made:
             print(f"{key} is already committed: {made[:10]} on {planned['branch']}. Nothing was created.")
@@ -1707,6 +1709,13 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         print(f"Additional scope requires {views.command(flow, 'approve')} before resuming.")
         return STOPPED if auto else 1
     if command == "approve":
+        from .workflow_steps import owner_evidence
+        if not args.baseline and owner_evidence.eligible(flow.data):
+            if not owner_evidence.accept(flow, terminal=at_terminal(), ask=terminal_answer):
+                print("Not approved. The candidate and review are unchanged.")
+                return 1
+            print(owner_evidence.NOTE)
+            return commit_command(flow, approved=True)
         if not approval_boundary(flow, "baseline" if args.baseline else None, verbose=verbose,
                                  screen=screen):
             return 1
