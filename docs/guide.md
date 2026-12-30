@@ -383,7 +383,8 @@ Normal file rules apply, including the 16-file limit per list and owner review o
 Verrun counts an automatically reserved changelog in the preview. Each part needs an implementation
 file. The order does not support file moves. With `verrun feature --plan PLAN.json --kind refactor`, the
 last part can list `deletes`: implementation files that it carries and removes. No other part can
-delete, and the refined scope of the last part must delete exactly those files. The deletion itself
+delete, and the refined scope of the last part must delete exactly those files. A person approves
+that scope: `verrun run-all --isolated --integrate PIN` stops there under every profile. The deletion itself
 follows the rules of a single task: a refactoring that preserves behavior, in a pipeline with a plan
 stage. A refactoring can add a replacement API, update one Maven module at a time, then remove the old
 bridge class in its last part.

@@ -292,6 +292,10 @@ class DeletesTest(unittest.TestCase):
         document["parts"][2]["deletes"] = ["tests/test_orders.py"]
         self.refused(document, "parts[2].deletes", "implementation files this part carries")
         document = bridge_refactor()
+        document["parts"][2]["implementation_files"].append("src/new.py")
+        document["parts"][2]["deletes"] = ["src/new.py"]
+        self.refused(document, "parts[2].deletes", "implementation files this part carries")
+        document = bridge_refactor()
         document["parts"][2]["deletes"] = ["src/old_bridge.py", "src/old_bridge.py"]
         self.refused(document, "parts[2].deletes", "each once")
 

@@ -5,12 +5,16 @@ value every later decision reads. Nothing here opens a file, asks at a terminal 
 other module needs an `if strict:` of its own: it asks `Gates` one question and acts on the answer.
 
     [strictness]
-    profile = "flow"          # "flow", "standard" or "strict"; "standard" when the table is absent
+    profile = "flow"          # "flow", "standard" or "strict"; "standard" when the table names none
     review = "cross-provider" # any gate named here replaces the profile's value
 
 A gate changes how much the owner is asked and how much proof a task must show. It never changes what
 keeps a run safe: FLOOR lists what no profile and no gate can switch off, and `resolve` refuses a table
 that names one of them.
+
+A project without the table has made no choice: the engine then behaves as it did before profiles, and
+the caller does not resolve anything. Every profile, "standard" too, is a choice. "standard" keeps the
+final approval for the owner, so a run with --auto and nobody at the terminal stops there.
 """
 from dataclasses import asdict, dataclass, fields
 
@@ -43,7 +47,7 @@ FLOOR = {
 class Gates:
     """The strictness of one project, resolved. `profile` is "custom" once a gate differs from its profile."""
     profile: str
-    approvals: str            # who says yes: the owner at every approval, at the last one, or the run
+    approvals: str            # who says yes: the owner at each point of ask_at, at the last one, or the run
     planning: str             # no plan stage, a plan, or a plan two independent reviewers approved
     verification: str         # the weakest proof a task may show: green only, preserve, or red then green
     review: str               # who reviews the candidate
@@ -55,7 +59,11 @@ class Gates:
     overrides: tuple = ()     # gates the table set to another value than that profile has
 
     def ask_at(self):
-        """The approvals the owner gives, in the names `[verrun] ask_at` and `--ask-at` use."""
+        """The approvals the owner gives, in the names `[verrun] ask_at` and `--ask-at` use.
+
+        "plan" is a point only when a plan is required, because asking there also requires a pipeline with
+        a plan. With planning "off", a plan the refiner chose on its own is therefore not asked about.
+        """
         if self.approvals == "autonomous":
             return ()
         if self.approvals == "guided":
@@ -93,8 +101,8 @@ PROFILES = {
     "flow": _profile("flow", approvals="autonomous", planning="off", verification="green",
                      review="same-provider", max_files=FILE_CEILING, max_test_updates=TEST_UPDATE_CEILING,
                      allow_skipped_tests=False, require_changelog=False),
-    # What Verrun did before profiles: the owner sees the candidate, large scopes and changed tests. The
-    # refiner still routes a task of low risk past the plan stage, so no plan and no failing test is the floor.
+    # The owner sees the candidate, large scopes and changed tests, and another provider reviews. The refiner
+    # still routes a task of low risk past the plan stage, so no plan and no failing test is required here.
     "standard": _profile("standard", approvals="guided", planning="off", verification="green",
                          review="cross-provider", max_files=15, max_test_updates=0,
                          allow_skipped_tests=False, require_changelog=False),
@@ -108,7 +116,7 @@ GATES = tuple(f.name for f in fields(Gates) if f.name not in {"profile", "base",
 
 
 def resolve(table=None):
-    """Gates for a `[strictness]` table. None or an empty table gives the standard profile."""
+    """Gates for a `[strictness]` table. An empty table gives the standard profile."""
     table = {} if table is None else table
     require(isinstance(table, dict), "[strictness] is a table")
     for key in table:
