@@ -130,6 +130,9 @@ def context(flow, role, evidence=None, *, max_items=MAX_TIPS, max_bytes=MAX_BYTE
         cutoff = _clean_timestamp(baseline_app.get("at")) if isinstance(baseline_app, dict) else ""
         task = getattr(flow, "task", None)
         task_id = task.get("id") if isinstance(task, dict) else None
+        # An older approval never grants permission to inject new guidance on resume.
+        if "experience_context" not in data and ("baseline" in data or approvals):
+            return ""
         if "experience_context" in data:
             records = _merge_records([], data["experience_context"][:MAX_RECORDS])
         else:
