@@ -438,7 +438,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         self.owner_pipeline = pipeline
         self.reuse_refused = None
         fresh = getattr(self.providers, "retry_agent", False)
-        reused = self.suggested_refinement(spec) if suggestion_reuse.allowed(self.data["stage"], provider, fresh) else None
+        can_reuse = suggestion_reuse.allowed(self.data["stage"], provider, fresh)
+        if can_reuse and refinement.use_pinned(self, spec, refinement_checkpoint):
+            return
+        reused = self.suggested_refinement(spec) if can_reuse else None
         if reused:
             self.prepare()
             content, detail, record, requested = reused
