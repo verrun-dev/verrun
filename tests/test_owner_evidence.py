@@ -24,6 +24,58 @@ def checkpoint():
 
 
 class OwnerEvidence(unittest.TestCase):
+    def test_only_a_stated_external_gap_can_be_accepted(self):
+        gap = "No external probe result was recorded."
+        legacy = ("AC3 (and the javap part of AC1): GREEN lists only diff checks, Maven on JDK 17 and 11, "
+                  "and CONSUMERS. No legacy or expiry probe, javap comparison or replay probe result exists, "
+                  "and OrderClientTest calls no billing API, so linkage of 2.1.0-compiled billing callers is unproven.")
+        for text in (gap, legacy, "Missing external evidence.", "External verification results are unavailable."):
+            d = checkpoint()
+            findings = [{"text": text, "severity": "blocking"}, {"text": "Optional cleanup", "severity": "note"}]
+            d["final_review"]["findings"] = d["runs"][0]["findings"] = findings
+            self.assertTrue(owner.eligible(d), text)
+        for text in ("Evidence proves data loss", "The probe failed", "A linkage error occurs at runtime",
+                     "Missing evidence of a null check", "javap shows removal of the required public API",
+                     "Unverified code crashes on empty input", gap + " The new code fails on empty input.",
+                     legacy + " This is also a production bug.", legacy.replace("unproven", "broken")):
+            d = checkpoint()
+            d["final_review"]["findings"][0]["text"] = d["runs"][0]["findings"][0]["text"] = text
+            self.assertFalse(owner.eligible(d), text)
+        for findings in ([], [{"text": gap, "severity": "note"}], [{"text": gap, "severity": "blocking",
+                                                                    "edits": ["src/Api.java"]}],
+                         [{"text": gap, "severity": "blocking"}, {"text": "Fix overflow", "severity": "blocking"}]):
+            d = checkpoint()
+            d["final_review"]["findings"] = d["runs"][0]["findings"] = findings
+            self.assertFalse(owner.eligible(d), findings)
+
+    def test_security_approval_matches_its_own_original_run_on_the_same_candidate(self):
+        d = checkpoint()
+        security = dict(binding=dict(d["runs"][0]["binding"]), verdict="APPROVED",
+                        artifact={"path": "security/report.md", "sha256": "def"}, findings=[])
+        d["security_final_review"] = security
+        self.assertFalse(owner.eligible(d))
+        d["runs"].insert(0, dict(deepcopy(security), stage="final-review", role="security_reviewer"))
+        self.assertTrue(owner.eligible(d))
+        for change in ({"binding": {"diff_hash": "other"}}, {"artifact": d["final_review"]["artifact"]},
+                       {"verdict": "CHANGES_REQUIRED"}, {"findings": [{"severity": "blocking", "text": "Fix"}]}):
+            with patch.dict(d["runs"][0], change):
+                self.assertFalse(owner.eligible(d))
+        d.pop("security_final_review")
+        self.assertFalse(owner.eligible(d))
+
+    def test_inconsistent_state_or_later_failure_never_reuses_a_passing_build(self):
+        for change in ({"engine_commit": {"sha": "committed"}}, {"approvals": {"final": {"actor": "auto"}}},
+                       {"finding_registry": {"final": {"code_reviewer": {"entries": [{"status": "open"}]}}}}):
+            self.assertFalse(owner.eligible(dict(checkpoint(), **change)))
+        for change in ({"tests": -1}, {"tests": "2"}, {"tests": True}, {"reason": "missing runtime"},
+                       {"failure_details": [{"type": "AssertionError"}]}, {"exit_code": 1}):
+            d = checkpoint()
+            d["gates"][0].update(change)
+            self.assertFalse(owner.eligible(d), change)
+        d = checkpoint()
+        d["gates"].append(dict(d["gates"][0], passed=False, evidence="green-evidence-new"))
+        self.assertFalse(owner.eligible(d))
+
     def test_matching_green_and_original_code_review_required(self):
         self.assertTrue(owner.eligible(checkpoint()))
         for k, v in [("stage", "PAUSED"), ("pending_scope", {"path": "x"}), ("stale", True),
