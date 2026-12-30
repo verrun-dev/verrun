@@ -23,6 +23,7 @@ from .providers import (ADAPTERS, CATALOG, INVALID_MODE, NAMES, SIGN_IN_REQUIRED
 from .core import build_folder_problem, check_programs, enumerate_source, git_read
 from .build_profiles import INSTALL, java_runtimes
 from .intake import intake_lock
+from .log_safety import diagnostic_line
 from . import lesson_review, progress, setup_consent, ui
 from .setup_consent import CONSENTS
 
@@ -688,6 +689,7 @@ def configure(root, cfg, words, out=print):
              f"  {cli()} config diff-viewer custom <command> [{{before}} {{after}}]"]
     follow = f"  {cli()} config worktree on|off"
     advice = f"  {cli()} config lessons on|off"
+    acceptance = f"  {cli()} config acceptance FILE|off"
     # Save against the exact version being edited, including any existing consents.
     before = local.read_text() if local.is_file() else None
     current = before if before is not None else "\n".join(LOCAL_HEADER) + "\n"
@@ -703,6 +705,8 @@ def configure(root, cfg, words, out=print):
         out("  lessons      " + ("on · new tasks get matching lessons from .verrun/lessons.toml and can suggest new ones"
                                  if lesson_review.enabled(cfg) else
                                  "off · new tasks get no lessons and suggest none"))
+        out("  acceptance   " + diagnostic_line(str(cfg.get("verrun", {}).get("feature_acceptance", "off")))[:200]
+            + " · independent check for new private plans")
         from .verification.isolated_java import can_configure
         if can_configure(cfg.get("quality", {})):
             out(f"  sandbox      optional offline tools for this checkout · {cli()} config sandbox [off]")
@@ -713,10 +717,23 @@ def configure(root, cfg, words, out=print):
                        "Without {before} and {after}, a custom command gets the two folders as its last arguments.",
                        "", "Follow a task as local changes in your IDE while Verrun works:", follow,
                        "", "Use repository lessons in new tasks, or leave them out:", advice,
+                       "", "Choose a committed acceptance program for future plans:", acceptance,
                        "", "Change who runs a role: edit [roles.NAME] (provider, model, effort) in " + LOCAL_FILE + ".",
                        f"Choose a pipeline for a task: {cli()} refine ID --pipeline " + "|".join(pipelines)]))
         return 0
     setting, choice, command = words[0], (words[1] if len(words) > 1 else None), list(words[2:])
+    if setting == "acceptance":
+        require(choice and not command, acceptance.strip())
+        path = None if choice == "off" else choice
+        if path is not None:
+            from . import commit
+            from .features.acceptance import lock
+            lock(root, cfg, path, commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True))
+        text = with_setting(current, "verrun", "feature_acceptance", path)
+        if text != current:
+            save_local(root, before, text)
+        out(f"Acceptance for new private plans: {choice}. Saved plans keep their own checks.")
+        return 0
     if setting == "worktree" and choice in {"on", "off"} and not command:
         save_local(root, before, with_setting(current, "display", "worktree", choice))
         out(f"IDE worktree: {choice}. Saved in {LOCAL_FILE}; no task or approval is affected."
@@ -738,7 +755,7 @@ def configure(root, cfg, words, out=print):
             + "\nA task that has started goes on as it began, also when you resume it.")
         return 0
     if setting != "diff-viewer" or choice not in VIEWERS or bool(command) != (choice == "custom"):
-        out("\n".join(["Nothing was changed. Use one of:", *usage, follow, advice]))
+        out("\n".join(["Nothing was changed. Use one of:", *usage, follow, advice, acceptance]))
         return 1
     text = with_setting(current, "display", "diff_viewer", choice)
     if command:

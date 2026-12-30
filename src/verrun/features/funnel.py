@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import time
 
-from .. import commit, intake, model_call, openapi, progress, together
+from .. import commit, intake, model_call, openapi, progress
 from ..cli import cli
 from ..cli_commands import automatic_run
 from ..cli_commands.request_input import checked
@@ -17,6 +17,7 @@ from ..metrics import engine_identity
 from ..policy import approval_points
 from ..providers import Providers, effort_of, redact
 from ..technologies._feature_requests import module_change
+from . import acceptance
 
 MAX_CALLS = 3  # the initial composition plus at most two corrections, regardless of composer behaviour
 
@@ -146,9 +147,9 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     require(subscription or model["provider"] == "local", automatic_run.SUBSCRIPTION_REASON + f" Run {cli()} setup")
     require(claude or model["provider"] != "claude", automatic_run.claude_reason([role]) + f" Run {cli()} setup")
     base, settings = _source(root, cfg), _configuration(root)
+    path = acceptance.selected(cfg, args)
     if path is not None:
-        together.usage(["F001"], checked(path))
-        together.acceptance_files(root, cfg, path, base["commit"])
+        acceptance.lock(root, cfg, path, base["commit"])
     provider = Providers(cfg, subscription=subscription, claude=claude)
     model_call.require_quota(local, model)
     prompt = (f"Plan this feature with {model['provider']}/{model['model']} on a read-only copy of the committed "
@@ -195,8 +196,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     # corrected split essential even when the combined explicit paths fit its single-task threshold.
     parts = result.document["parts"]
     keep_split = len(parts) > 1 and _size(root, cfg, parts) > limit
-    if result.kind == "single" and not keep_split:
-        require(path is None, "The acceptance program requires a multi-part order. No task was started")
+    if result.kind == "single" and not keep_split and path is None:
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
         return None
     from . import runner

@@ -188,7 +188,7 @@ def build_parser():
     commands.add_parser("config", help="show or change your personal settings").add_argument(
         "words", nargs=argparse.REMAINDER, metavar="SETTING VALUE",
         help="nothing to show them, or: diff-viewer terminal|intellij|vscode|manual|custom [command ...], "
-             "worktree on|off, lessons on|off, or sandbox [off] for supported offline builds")
+             "worktree on|off, lessons on|off, acceptance FILE|off, or sandbox [off] for supported offline builds")
     commands.add_parser("lessons", help="what earlier tasks taught this project, and how to leave it out. Reads only")
     models = commands.add_parser("models")
     models.add_argument("--pipeline")

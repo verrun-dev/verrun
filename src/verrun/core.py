@@ -430,7 +430,7 @@ def local_overrides(cfg, root):
     cfg["init"] = init_choice(cfg, overrides.get("init", {}))
     # Presentation only, and checked leniently where it is used: a wrong value never stops the verrun.
     cfg["display"] = {**cfg.get("display", {}), **overrides.get("display", {})}
-    options = {"verrun": {*CONSENTS, "interactive", "lessons", "context_budget_bytes", "context_budgets"},
+    options = {"verrun": {*CONSENTS, "feature_acceptance", "interactive", "lessons", "context_budget_bytes", "context_budgets"},
                "quality": {"jdk_homes"}}
     for section, keys in options.items():
         changes = overrides.get(section, {})
@@ -503,6 +503,8 @@ def load_config(path, *, include_local=True):
     require(project.get("schema_version") == 2, "Unsupported verrun.toml schema")
     require("tasks" not in project,
             "Remove [tasks] from verrun.toml: tasks are registered in .verrun/local/tasks.")
+    require("feature_acceptance" not in project.get("verrun", {}),
+            "Only verrun.local.toml can set feature_acceptance. Use verrun config acceptance FILE")
     shared = sorted(set(CONSENTS) & set(project.get("verrun", {})))
     require(not shared, f"Remove {', '.join(shared)} from {path.name}: consent to use a subscription is personal "
                         f"and is given with {cli()} setup in verrun.local.toml.")

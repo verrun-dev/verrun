@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose a committed acceptance program once with `verrun config acceptance FILE`. New managed plans show it for confirmation, including plans with one part.
+
 - Continue the only unfinished multi-part run from its original checkout with `verrun feature --resume`. If several match, choose by ID.
 
 - Start a refactoring with `verrun refactor SPEC.md` or a quoted request. Large changes use the same private plan and verification steps as features.

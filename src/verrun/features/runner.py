@@ -8,7 +8,7 @@ from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
-from . import private
+from . import acceptance, private
 
 
 def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
@@ -38,7 +38,7 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     kind = getattr(args, "kind", None) or "feature"
     require(kind in ("feature", "refactor") and (kind == "refactor" or not any(p.get("deletes") for p in plan["parts"])),
             "Use --kind refactor for a plan that deletes files")
-    path = getattr(args, "acceptance", None)
+    path = acceptance.selected(cfg, args)
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
     _confirm(ask, cfg, key, plan["parts"], path, files=files)
     private.check_source(root, {"start": start, "settings": private.settings(cfg)})

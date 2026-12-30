@@ -5,11 +5,11 @@ from pathlib import Path
 import shlex
 from uuid import uuid4
 
-from .. import commit, feature_plan, intake, progress, together
+from .. import commit, feature_plan, intake, progress
 from ..cli import cli
 from ..core import Blocked, load_config, require, safe_path, sha, write_json
 from ..log_safety import read_regular
-from ..provider_contract import redact
+from ..features import acceptance
 from ..policy import approval_points
 from .request_input import checked, read_input
 
@@ -215,12 +215,7 @@ def run(root, cfg, args):
 
 
 def lock_acceptance(root, cfg, plan, path, start):
-    require(path and path.isprintable() and redact(path) == path, "Invalid acceptance path")
-    try:
-        together.usage([p["id"] for p in plan["parts"]], path)
-        return together.acceptance_files(root, cfg, path, start)
-    except together.Usage as exc:
-        raise Blocked(str(exc)) from exc
+    return acceptance.lock(root, cfg, path, start, keys=[p["id"] for p in plan["parts"]])
 
 
 def private_clone(root, cfg, target, start):
