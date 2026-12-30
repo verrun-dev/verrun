@@ -152,7 +152,7 @@ class FinalGreen(unittest.TestCase):
     def test_optional_jdk_is_allowed_only_in_the_live_review(self):
         options = self.flow.cfg["quality"]
         options["require_all_java_versions"] = False
-        options["checks"].append(dict(name="JAVA-11", java=11))
+        options["checks"].append(dict(name="JAVA-11", java=11, argv=["java", "-version"]))
         record = dict(self.checkpoint["records"][0], gate="JAVA-11", missing=True, reason="Java 11 unavailable")
         self.checkpoint["records"].append(record)
         self.flow.data["gates"] = []
