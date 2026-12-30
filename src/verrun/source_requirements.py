@@ -118,22 +118,27 @@ def notes_in_list(approved, text):
     takes over the rest of an approved note. A release, or any other text under the heading, ends the list.
     """
     left, lines = approved.splitlines(keepends=True), text.splitlines(keepends=True)
-    start = left.index(UNRELEASED) + 1 if UNRELEASED in left else 0
+    start = next((i + 1 for i, line in enumerate(left) if line in (UNRELEASED, "## [Unreleased]\n")), 0)
     if not start or lines[:start] != left[:start]:
         return False
-    left, in_list, added = left[start:], True, False
+    # Both cursors only move forward, even for long histories and repeated blank lines.
+    index = following = start
+    in_list, added = True, False
     for line in lines[start:]:
-        if left and line == left[0]:
-            del left[0]
+        if index < len(left) and line == left[index]:
+            index += 1
             group = line.startswith("###") and not any(map(str.isdigit, line))  # with a number it can be a release
             in_list = in_list and (group or line.startswith(("- ", " ", "\t", "\n")))
             continue
-        after = next((other for other in left if other.strip()), "#")
+        following = max(index, following)
+        while following < len(left) and not left[following].strip():
+            following += 1
+        after = left[following] if following < len(left) else "#"
         note = line.endswith("\n") and whole_note(line[:-1])
         if not (in_list and after.startswith(("- ", "#")) and (note or line == "\n")):
             return False
         added = added or note
-    return added and not left
+    return added and index == len(left)
 
 
 def check(flow, manifest):

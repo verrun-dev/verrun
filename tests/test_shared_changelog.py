@@ -147,6 +147,17 @@ class SharedChangelog(unittest.TestCase):
             with self.subTest(log=log):
                 self.assertEqual(sum(self.joins(text, notes) for text in placements(log, notes)), places)
 
+    def test_parallel_notes_under_a_linked_unreleased_heading_preserve_earlier_releases(self):
+        heading = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
+        release = "\n## [1.0.0]\n\n- Historical.\n"
+        notes = ["- Matching.\n", "- Storage.\n"]
+        for first, second in (notes, notes[::-1]):
+            self.assertTrue(self.joins(heading + first + second + release, notes))
+        self.approve(heading + notes[0] + release)
+        self.assert_blocks(heading + notes[0] + release.replace("- Historical", notes[1] + "- Historical"))
+        self.assert_blocks(heading.replace("[Unreleased]", "Unreleased") + "".join(notes) + release)
+        self.assert_blocks(heading + notes[1] + release)
+
     def test_more_tasks_and_groups_of_notes_fit_together_as_well(self):
         notes = ["- Matching.\n", "- Storage.\n", "- Receipts.\n"]
         for log, tasks, places in [(HEAD + "\n- Earlier.\n" + RELEASED, 3, 120), (HEAD + "\n- Earlier.\n", 3, 60),

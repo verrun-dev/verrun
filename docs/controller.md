@@ -190,11 +190,12 @@ still apply. A revert, partial integration or replacement of approved content wi
 stop the task. Inspect the listed paths and retry after integration. Use
 ordering alone when the files are expected to evolve between tasks.
 
-One narrow exception allows later release notes. When Verrun added
-`CHANGELOG.md` to the approved scope automatically, a single new block of
-complete `- ` bullet lines and blank lines may follow the `## Unreleased`
-heading or the final newline. All previous bytes and the file mode must
-remain intact. A changelog named explicitly in the scope and older approvals
+When a task uses `--requires-source` and Verrun automatically added
+`CHANGELOG.md` to the earlier task's scope, parallel tasks can each add
+complete, single-line `- ` notes to the list under `## Unreleased` or
+`## [Unreleased]`. Keep every approved line in order, including blank lines,
+and keep the file mode. A single block of new notes can also follow the
+final newline. A changelog named explicitly in the scope and older approvals
 without this provenance still require identical content. A new task binds
 its own baseline to the full current file, including the added lines.
 
