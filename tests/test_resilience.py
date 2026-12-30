@@ -540,7 +540,8 @@ class TestCorrectionRouteTest(Fixture):
         self.assertIn("alias2()", flow.data["edits"][legacy.TEST_PATH])
         self.assertNotIn("redaction()", flow.data["edits"][legacy.TEST_PATH], "the rejected test is replaced")
         self.assertEqual(flow.data["edits"][legacy.PROD_PATH], "implemented\n", "production changes are kept")
-        self.assertEqual(self.production_seen_by_test_writer, ["dirty original\n", "implemented\n"])
+        self.assertEqual(self.production_seen_by_test_writer, ["dirty original\n"] * 2,
+                         "a rejected test is revised against the same source, without seeing the solution")
         self.assertEqual(flow.data["corrections"], 1)
         self.assertNotIn("correction_reason", flow.data)
         correction = [prompt for prompt in self.providers.inputs if "final review requires test changes" in prompt]
