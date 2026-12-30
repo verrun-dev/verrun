@@ -6,6 +6,7 @@ or the appropriate test selector. In their absence the ordinary refiner still ha
 import re
 
 from ..cli_commands.request_input import checked
+from ..contract.acceptance import check_refinement
 from ..intake import HEADINGS, REFINEMENT, validate_refinement
 from ..kernel import Blocked, sha
 from ..workflow_steps.suggestion_reuse import registered_request
@@ -53,6 +54,7 @@ def examine(flow, part, request, check_pin):
             return None
         checked("\n".join(_strings(detail)))
         canonical = validate_refinement(flow.root, flow.cfg, task, flow.chosen(detail), report)
+        check_refinement(flow.cfg, canonical, report)
         if not set(canonical["paths"]) <= flow.data["baseline"]["manifest"].keys():
             return None
         check_pin(part, canonical)

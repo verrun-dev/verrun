@@ -119,6 +119,11 @@ class PinnedSpecificationTest(unittest.TestCase):
         self.part["specification"]["refinement"]["test_files"] = ["tests/test_extra.py"]
         self.fallback()
 
+    def test_unavailable_evidence_goes_to_ordinary_refinement(self):
+        self.part["specification"]["report"] = self.report.replace(
+            "## Acceptance criteria", "## Acceptance criteria\n\nAC1 requires [check: NONEXISTENT]")
+        self.fallback()
+
     def test_explicit_retry_agent_requests_a_new_refinement(self):
         self.agent.retry_agent = True
         self.fallback()
