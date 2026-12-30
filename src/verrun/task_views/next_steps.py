@@ -445,7 +445,7 @@ CODED_ACTIONS = {
         ("resume",), True,
     ),
     "process_error": (
-        "The provider's command ended with an error. Read the report for its message, then resume.",
+        "The provider command failed. Read its error in the report, then continue from the saved checkpoint.",
         ("resume",), True,
     ),
     "unknown_outcome": (
