@@ -12,71 +12,90 @@ it. A light local run can therefore never be read as a strict one.
     review: str                 "none", "same-provider" or "cross-provider"
     approvals: {kind: actor}    who gave each approval; OWNER for a person
     files: int, test_updates: int, skipped_tests: int, changelog: bool
-A missing key is reported as unknown, never as passed.
+A missing or malformed fact is reported as unknown, never as passed. Nothing else is taken from `ran`: no
+free text from a task reaches the label, so its lines hold only the words of this module.
+
+The caller vouches for the facts. This module cannot see whether two plan reviewers were independent.
 """
 from .candidate import OWNER
 from .strictness import PLANNING, PROFILES, REVIEW, VERIFICATION
 
 UNKNOWN = "unknown"
-LIGHT = "custom"
+CUSTOM = "custom"
+KINDS = ("baseline", "scope", "plan", "final")
 
 
-def _rank(order, value):
-    return order.index(value) if value in order else -1
+def _choice(order, value):
+    return value if isinstance(value, str) and value in order else UNKNOWN
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else UNKNOWN
+
+
+def _flag(value):
+    return value if isinstance(value, bool) else UNKNOWN
 
 
 def _planning(ran):
-    if "plan" not in ran:
+    plan, reviews = _flag(ran.get("plan")), _count(ran.get("plan_reviews"))
+    if plan == UNKNOWN:
         return UNKNOWN
-    if not ran["plan"]:
+    if not plan:
         return "off"
-    return "reviewed-plan" if ran.get("plan_reviews", 0) >= 2 else "plan"
+    return "reviewed-plan" if reviews != UNKNOWN and reviews >= 2 else "plan"
+
+
+def _approvals(ran):
+    """The recorded approvals by known kind, or None when the task recorded none at all."""
+    given = ran.get("approvals") if isinstance(ran, dict) else None
+    return {kind: given[kind] for kind in KINDS if kind in given} if isinstance(given, dict) else None
 
 
 def observed(ran):
-    """What the task did, in the vocabulary of the gates."""
-    approvals = ran.get("approvals")
-    by_owner = sorted(kind for kind, actor in (approvals or {}).items() if actor == OWNER)
+    """What the task did, in the vocabulary of the gates. Plain JSON values only."""
+    ran = ran if isinstance(ran, dict) else {}
+    approvals = _approvals(ran)
     return {
         "planning": _planning(ran),
-        "verification": ran.get("verification", UNKNOWN),
-        "review": ran.get("review", UNKNOWN),
-        "owner_approvals": UNKNOWN if approvals is None else by_owner,
-        "files": ran.get("files", UNKNOWN),
-        "test_updates": ran.get("test_updates", UNKNOWN),
-        "skipped_tests": ran.get("skipped_tests", UNKNOWN),
-        "changelog": ran.get("changelog", UNKNOWN),
+        "verification": _choice(VERIFICATION, ran.get("verification")),
+        "review": _choice(REVIEW, ran.get("review")),
+        "owner_approvals": UNKNOWN if approvals is None else sorted(k for k, actor in approvals.items() if actor == OWNER),
+        "files": _count(ran.get("files")),
+        "test_updates": _count(ran.get("test_updates")),
+        "skipped_tests": _count(ran.get("skipped_tests")),
+        "changelog": _flag(ran.get("changelog")),
     }
+
+
+def _has(kinds, kind):
+    """An approval of the scope is stored as "baseline"."""
+    return kind in kinds or kind == "scope" and "baseline" in kinds
 
 
 def shortfalls(gates, ran, *, required=()):
     """Sentences, one for each gate the run did not meet or could not show. Empty when it met them all."""
     seen = observed(ran)
     found = []
-
-    def below(gate, order):
+    for gate, order in (("planning", PLANNING), ("verification", VERIFICATION), ("review", REVIEW)):
         wanted, got = getattr(gates, gate), seen[gate]
         if got == UNKNOWN:
             found.append(f"{gate}: asked for {wanted}, and the task recorded none")
-        elif _rank(order, got) < _rank(order, wanted):
+        elif order.index(got) < order.index(wanted):
             found.append(f"{gate}: asked for {wanted}, ran {got}")
-
-    below("planning", PLANNING)
-    below("verification", VERIFICATION)
-    below("review", REVIEW)
-    owners = seen["owner_approvals"]
+    recorded = _approvals(ran)
+    owners = () if recorded is None else seen["owner_approvals"]
     for kind in dict.fromkeys((*gates.ask_at(), *required)):
-        if owners == UNKNOWN:
+        if recorded is None:
             found.append(f"approvals: the owner approves {kind}, and the task recorded no approvals")
-        elif kind not in ran["approvals"] and not (kind == "scope" and "baseline" in ran["approvals"]):
+        elif not _has(recorded, kind):
             found.append(f"approvals: the owner approves {kind}, and the task recorded no such approval")
-        elif kind not in owners and not (kind == "scope" and "baseline" in owners):
+        elif not _has(owners, kind):
             found.append(f"approvals: the owner approves {kind}, and the run approved it")
     for key, limit in (("files", gates.max_files), ("test_updates", gates.max_test_updates)):
-        owner_saw_scope = owners != UNKNOWN and ("scope" in owners or "baseline" in owners)
         if seen[key] == UNKNOWN:
             found.append(f"max_{key}: the task recorded no count")
-        elif seen[key] > limit and not owner_saw_scope:
+        elif seen[key] > limit and not _has(owners, "scope"):
             found.append(f"max_{key}: {seen[key]} is over the limit of {limit}, and no owner approved the scope")
     if not gates.allow_skipped_tests:
         if seen["skipped_tests"] == UNKNOWN:
@@ -89,25 +108,25 @@ def shortfalls(gates, ran, *, required=()):
 
 
 def stamp(gates, ran, *, required=()):
-    """The label of one delivery. `claim` is what a reader may call the run."""
+    """The label of one delivery. `claim` is what a reader may call the run.
+
+    A profile is named only when the gates are exactly that profile's, whatever name they carry.
+    """
     required = [kind for kind in ("scope", "plan", "final") if kind in (required or ())]
     missing = shortfalls(gates, ran, required=required)
-    if missing:
-        claim = "unverified"
-    else:
-        claim = gates.profile if gates.profile in PROFILES else LIGHT
-    return {"version": 1, "profile": gates.profile, "base": gates.base, "overrides": list(gates.overrides),
+    profile = gates.profile if PROFILES.get(gates.profile) == gates else CUSTOM
+    return {"version": 1, "profile": profile, "base": gates.base, "overrides": list(gates.overrides),
             "gates": {key: value for key, value in gates.as_dict().items()
                       if key not in {"profile", "base", "overrides"}},
             **({"required_approvals": required} if required else {}),
-            "ran": observed(ran), "shortfalls": missing, "claim": claim}
+            "ran": observed(ran), "shortfalls": missing, "claim": "unverified" if missing else profile}
 
 
 def lines(label):
     """The label as Markdown lines for SUMMARY.md."""
     name = label["profile"]
     if label["overrides"]:
-        name = f"{label['base']} with its own {', '.join(label['overrides'])}"
+        name = f"{CUSTOM}, from {label['base']} with its own {', '.join(label['overrides'])}"
     gates, ran = label["gates"], label["ran"]
     out = ["## Strictness", "", f"- Chosen: {name}"]
     for key in ("planning", "verification", "review"):
@@ -117,6 +136,11 @@ def lines(label):
     out.append(f"- Approvals: {gates['approvals']}; given by the owner: {given}")
     if label.get("required_approvals"):
         out.append("- Required owner checkpoints: " + ", ".join(label["required_approvals"]))
+    out.append(f"- Size: {ran['files']} files (limit {gates['max_files']}), {ran['test_updates']} changed test "
+               f"places (limit {gates['max_test_updates']}), {ran['skipped_tests']} skipped tests")
+    over = any(ran[key] != UNKNOWN and ran[key] > gates[f"max_{key}"] for key in ("files", "test_updates"))
+    if over and owners != UNKNOWN and _has(owners, "scope"):
+        out.append("- The owner approved a scope over the limit.")
     if label["shortfalls"]:
         out += ["- Not met:"] + [f"  - {item}" for item in label["shortfalls"]]
         out.append("- This delivery did not meet the strictness it was configured for.")

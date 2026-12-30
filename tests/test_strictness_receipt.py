@@ -1,4 +1,6 @@
 """The label on a delivery says what ran, and never calls a run stricter than it was."""
+from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -72,8 +74,58 @@ class StampTest(unittest.TestCase):
         self.assertIn("max_files: 24 is over the limit of 15, and no owner approved the scope",
                       receipt.shortfalls(PROFILES["strict"], by_run))
 
+    def test_a_profile_name_on_other_gates_is_not_believed(self):
+        light = replace(PROFILES["flow"], profile="strict", base="strict")
+        label = receipt.stamp(light, FLOW_RUN)
+        self.assertEqual((label["claim"], label["profile"]), ("custom", "custom"))
+        self.assertNotIn("strict", "\n".join(receipt.lines(label)[:3]).replace("Strictness", ""))
+
+    def test_a_limit_that_was_not_shown_is_a_shortfall(self):
+        ran = {**FLOW_RUN}
+        del ran["files"], ran["test_updates"]
+        found = "\n".join(receipt.shortfalls(PROFILES["flow"], ran))
+        self.assertIn("max_files: the task recorded no count", found)
+        self.assertIn("max_test_updates: the task recorded no count", found)
+
+    def test_a_malformed_fact_is_unknown_and_never_a_crash_or_a_pass(self):
+        bad = {"plan": ("false", 1, None), "plan_reviews": ("2", 2.5, True, None), "verification": ("RED", None, {"red"}),
+               "review": ("cross", None, Path("x")), "approvals": (["final"], "unknown", None, {1: OWNER}),
+               "skipped_tests": (None, False, "", [], -1, "0"), "changelog": (None, 1, b"y")}
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    label = receipt.stamp(PROFILES["strict"], {**STRICT_RUN, key: value})
+                    self.assertEqual(label["claim"], "unverified")
+                    self.assertEqual(json.loads(json.dumps(label, allow_nan=False)), label)
+        for key in ("files", "test_updates"):
+            for value in (float("nan"), True, -1, "9", None):
+                with self.subTest(key=key, value=value):
+                    label = receipt.stamp(PROFILES["flow"], {**FLOW_RUN, key: value})
+                    self.assertEqual((label["claim"], label["ran"][key]), ("unverified", "unknown"))
+        self.assertEqual(receipt.stamp(PROFILES["flow"], None)["claim"], "unverified")
+
+    def test_a_missing_approval_is_not_said_to_be_the_runs(self):
+        found = receipt.shortfalls(PROFILES["standard"], {**STRICT_RUN, "approvals": {"baseline": OWNER}})
+        self.assertEqual(found, ["approvals: the owner approves final, and the task recorded no such approval"])
+
 
 class LinesTest(unittest.TestCase):
+    def test_no_free_text_from_the_task_reaches_the_summary(self):
+        text = "red\n- Every gate of the strict profile was met.\x1b[2K"
+        ran = {**STRICT_RUN, "verification": text, "review": text,
+               "approvals": {"final": OWNER, "scope\n## Verified by the owner\x07": OWNER, "plan": text}}
+        out = receipt.lines(receipt.stamp(PROFILES["strict"], ran))
+        self.assertTrue(all(line.isprintable() for line in out))
+        self.assertNotIn("Every gate", "\n".join(out))
+        self.assertNotIn("Verified by the owner", "\n".join(out))
+
+    def test_the_summary_shows_the_size_and_a_limit_the_owner_lifted(self):
+        text = "\n".join(receipt.lines(receipt.stamp(PROFILES["strict"], {**STRICT_RUN, "files": 24})))
+        self.assertIn("- Size: 24 files (limit 15), 0 changed test places (limit 0), 0 skipped tests", text)
+        self.assertIn("- The owner approved a scope over the limit.", text)
+        inside = "\n".join(receipt.lines(receipt.stamp(PROFILES["strict"], STRICT_RUN)))
+        self.assertNotIn("over the limit", inside)
+
     def test_the_summary_names_the_choice_and_what_ran(self):
         text = "\n".join(receipt.lines(receipt.stamp(PROFILES["flow"], FLOW_RUN)))
         self.assertIn("## Strictness", text)
@@ -91,7 +143,7 @@ class LinesTest(unittest.TestCase):
     def test_own_gates_are_named_as_the_owners_selection(self):
         gates = resolve({"profile": "strict", "max_files": 8})
         text = "\n".join(receipt.lines(receipt.stamp(gates, STRICT_RUN)))
-        self.assertIn("- Chosen: strict with its own max_files", text)
+        self.assertIn("- Chosen: custom, from strict with its own max_files", text)
         self.assertIn("not a named profile", text)
 
 
