@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use a fresh copy of the explicitly supplied offline Maven repository for a managed feature’s combined checks.
+
 - Compose Markdown features into checked parts in a private clone, including an approved new module and its requested milestones. Resume with `feature --resume KEY`.
 - Check requested acceptance evidence against the proposed tests and configured build checks before approval.
 - Give planned GREEN writers independent source copies. Combine their changes for the first build and route confirmed test-local compiler errors to the test writer.

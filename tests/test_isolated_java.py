@@ -52,6 +52,22 @@ class OfflineJavaTest(unittest.TestCase):
         return Quality(self.cfg, executor.cache, root=self.root, task_id="F001", execution=executor,
                        require_permit=True, permit=permit)
 
+    def test_explicit_dependency_cache_is_copied_for_the_combined_feature_build(self):
+        from verrun.verification.isolated_java import integration_cache
+        existing = self.root / "existing"
+        with integration_cache(self.root, self.options, existing, managed=True) as private:
+            self.assertEqual((private / "org/example.pom").read_text(), "v1")
+            (private / "org/example.pom").write_text("changed")
+        self.assertFalse(private.exists())
+        self.assertEqual(self.package.read_text(), "v1")
+        self.assertFalse(existing.exists())
+        with integration_cache(self.root, self.options, existing, managed=False) as cache:
+            self.assertEqual(cache, existing)
+        self.package.unlink()
+        self.package.symlink_to(self.release)
+        with self.assertRaises(Blocked), integration_cache(self.root, self.options, existing, managed=True):
+            self.fail("a link reached the build")
+
     def test_preview_refuses_host_paths_and_wrong_version_without_processes(self):
         for value in ("", "relative", str(self.root), str(self.base)):
             with self.subTest(value=value), patch.dict(os.environ, {VARIABLE: value}), self.assertRaises(Blocked):

@@ -1,4 +1,5 @@
 """Operator-approved JVM inputs. Discover files only during setup and never run host launchers."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 
 from . import offline_profile
 from ..kernel import Blocked, check_programs, json_sha, require
@@ -218,6 +220,25 @@ def _snapshot(tools, private=None, cache=None):
     if tools.approved is not None:
         require(digest == tools.approved, offline_profile.CHANGED)
     return digest
+
+
+@contextmanager
+def integration_cache(project, options, cache, *, managed):
+    """Give the combined check a fresh copy of the explicitly supplied offline repository."""
+    if not managed or VARIABLE not in os.environ or not options.get("java_versions"):
+        yield cache
+        return
+    tools = plan(project, options)
+    if not tools or not tools.builder or tools.build.copies:
+        yield cache
+        return
+    with tempfile.TemporaryDirectory(prefix="verrun-combined-") as folder:
+        target = Path(folder).resolve() / "repository"
+        try:
+            _tree(tools.source("repository"), Path("repository"), target, [])
+        except (OSError, RecursionError) as error:
+            raise Blocked("Cannot stage the combined check's offline repository. " + HELP) from error
+        yield target
 
 
 def stage(tools, private, cache):

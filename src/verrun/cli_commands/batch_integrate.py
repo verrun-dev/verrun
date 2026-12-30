@@ -117,8 +117,11 @@ class Integration:
             state, base, _ = self.inspect()
             require(len(state["applied"]) == len(self.parts), "The feature still has parts to integrate")
             keys = [part["id"] for part in self.parts]
-            result = together.run(self.root, self.cfg, self.local, cache, keys, self.plan["acceptance"],
-                                  make_flow, managed=self.plan["version"] == 2)
+            from ..verification.isolated_java import integration_cache
+            managed = self.plan["version"] == 2
+            with integration_cache(self.root, self.cfg["quality"], cache, managed=managed) as dependencies:
+                result = together.run(self.root, self.cfg, self.local, dependencies, keys, self.plan["acceptance"],
+                                      make_flow, managed=managed)
             require(self.inspect()[:2] == (state, base) and result["commit"] == base
                     and list(result["parts"].items()) == list(zip(keys, state["applied"]))
                     and not result["changed_since"], "The checked delivery differs from the integrated order")
