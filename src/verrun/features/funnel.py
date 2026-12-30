@@ -15,23 +15,18 @@ from ..feature_plan import OWNER_FILES
 from ..log_safety import read_regular, redact_history
 from ..metrics import engine_identity
 from ..providers import Providers, effort_of, redact
+from ..technologies._feature_requests import module_change
 
 MAX_CALLS = 3  # the initial composition plus at most two corrections, regardless of composer behaviour
 
 
 _FILE = re.compile(r"(?<![\w.-])(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z0-9]{1,12}(?![\w.-])")
 _COUNT = re.compile(r"\b(\d{1,6})[ -]*(?:files?|filer(?:s)?)\b", re.I)
-_MODULES = re.compile(
-    r"\b(?:multi[- ]module|cross[- ]module|(?:multiple|several|all|across|flere|alle|tvers av)"
-    r"(?:[ -]+(?:the|de|\d+|two|three|four|five|six|to|tre|fire|fem|seks|maven|gradle|jvm)){0,3}"
-    r"[ -]+(?:modules|moduler|modulene)|"
-    r"(?:add|create|introduce|opprett|lag|legg til)\s+(?:(?:a|en)\s+)?(?:new|ny)"
-    r"(?:[ -]+(?:maven|gradle|jvm))?[ -]+(?:module|modul))\b", re.I)
 
 
 def needs_plan(request):
     """Stay on the ordinary path unless the request explicitly spans modules or a large file set."""
-    return (bool(_MODULES.search(request)) or any(int(n) > OWNER_FILES for n in _COUNT.findall(request))
+    return (module_change(request) or any(int(n) > OWNER_FILES for n in _COUNT.findall(request))
             or len(set(_FILE.findall(request))) > OWNER_FILES)
 
 

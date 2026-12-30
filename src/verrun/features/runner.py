@@ -15,7 +15,7 @@ def _confirm(ask, cfg, key, parts, path, *, files=(), resume=False):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
     lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
     if files:
-        lines.append("  Create and commit a Maven module first: " + ", ".join(files))
+        lines.append("  Create and commit the new module first: " + ", ".join(files))
     for part in parts:
         title = part.get("title") or cfg["tasks"][part["id"]]["title"]
         lines.append(f"  {part['id']}  {title}  [{', '.join(part['requirements'])}]")

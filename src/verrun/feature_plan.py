@@ -156,7 +156,8 @@ def _order(parts):
 
 
 def valid_scaffold(shell):
-    return (isinstance(shell, dict) and set(shell) == {"system", "module"} and shell["system"] == "maven"
+    return (isinstance(shell, dict) and set(shell) == {"system", "module"} and isinstance(shell["system"], str)
+            and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", shell["system"]) is not None
             and isinstance(shell["module"], str) and len(shell["module"]) <= 64
             and re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", shell["module"]) is not None)
 
@@ -175,7 +176,7 @@ def normalized(document):
             shell = shell["scaffold"]
         document = {**document, "scaffold": shell, "parts": parts[1:]}
     if "scaffold" in document and not valid_scaffold(document["scaffold"]):
-        _refuse("scaffold", "use system maven and one simple lowercase module name")
+        _refuse("scaffold", "name the build system and one simple lowercase module name")
     return document
 
 
