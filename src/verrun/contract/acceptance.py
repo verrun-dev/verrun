@@ -15,18 +15,21 @@ _EXTERNAL = re.compile(
     r"\b(?:scratch|ad[ -]?hoc|standalone|out[- ]of[- ]tree|temporary)\s+"
     r"(?:(?:Java|Kotlin|JVM|ABI|consumer|CLI)\s+)?(?:probes?|callers?|scripts?|harness(?:es)?)\b"
     r"|\b(?:temporary|scratch) (?:artifacts?|files?|space) outside (?:the )?(?:tracked diff|workspace|repo\w*|scope)\b"
-    r"|\bmanual(?:ly)? (?:CLI|command[- ]line|terminal|shell|smoke test)\b"
+    r"|\b(?:scratch|temporary)\s+`?[-.\w/]+\.(?:kt|java|py|sh)\b"
+    r"|\bmanual(?:ly)? (?:run of (?:the )?)?(?:CLI|command[- ]line|terminal|shell|smoke test)\b"
     r"|\b(?:run|execute|invoke|launch|test|verify) (?:the )?CLI manually\b"
     r"|\bmanually (?:run|execute|invoke|launch)\b", re.I)
 _PROBE = re.compile(r"\b[A-Z][A-Za-z0-9_]*Probe\b")
 _JAVAP = re.compile(r"\bjavap\b", re.I)
 _MENTION = re.compile(
     r"\b(?:do not|never|no|without|does not|must not|document(?:s|ed|ing)?|"
-    r"describe(?:s|d)?|explain(?:s|ed)?|source inspection|inspect (?:the )?source)\b", re.I)
+    r"describe(?:s|d)?|explain(?:s|ed)?|source inspection|inspect (?:the )?(?:source|src)|"
+    r"docs|README|documentation)\b", re.I)
+_RESUMED = re.compile(r"\b(?:then|also|must|require[sd]?|and|plus)\b|\+", re.I)
 
 
 def _checks(cfg, task):
-    return {item["name"]: item for item in cfg["quality"].get("checks", ())
+    return {item["name"]: item for item in cfg.get("quality", {}).get("checks", ())
             if task is None or required(item, task)}
 
 
@@ -63,7 +66,7 @@ def _issue(line, checks, tests):
         for match in pattern.finditer(line):
             prefix = line[:match.start()]
             if mention := _MENTION.search(prefix):
-                if not re.search(r"\b(?:then|also|must|require[sd]?|and run)\b", prefix[mention.end():], re.I):
+                if not _RESUMED.search(prefix, mention.end()):
                     continue
             if pattern == _EXTERNAL:
                 return "a manual or scratch execution"
@@ -84,13 +87,14 @@ def problem(cfg, task, lines):
     tests = set(task.get("test_files") or ()) - set(task.get("delete_files") or ())
     # Join wrapped lines, keeping separate list items and sentences independent.
     body = "\n".join(lines)
-    for item in re.split(r"\n(?=\s*(?:[-*+|#]|AC-?\d|\d+[.)]))", body):
-        ac = _CRITERION.search(item)
+    for item in re.split(r"\n(?=[ \t]*(?:[-*+|#]|AC-?\d|\d+[.)]))", body):
+        ids = list(dict.fromkeys(ac.upper() for ac in _CRITERION.findall(item)))[:3]
         for line in re.split(r"(?<=[.;!?])\s+|\bbut\s+", item, flags=re.I):
             if not (issue := _issue(line.strip(), checks, tests)):
                 continue
-            where = ac.group().upper() if ac else "The proposed verification"
-            return (f"{where} requires {issue}. Keep the required behavior. Cite an automated test in "
+            where = ", ".join(ids) if ids else "The proposed verification"
+            verb = "require" if len(ids) > 1 else "requires"
+            return (f"{where} {verb} {issue}. Keep the required behavior. Cite an automated test in "
                     f"test_files or an applicable [check: NAME] from quality.checks ({check_names(cfg, task)}). "
                     "Use source inspection only for directly observable facts. If execution is essential "
                     "and no route exists, ask the owner for the missing scope or check.")
@@ -99,6 +103,8 @@ def problem(cfg, task, lines):
 
 def check_refinement(cfg, detail, spec):
     if detail["outcome"] == "ready":
-        task = dict(detail, production_changed=any(production(cfg, p) for p in detail["implementation_files"]))
+        task = detail
+        if any("when" in item for item in cfg.get("quality", {}).get("checks", ())):
+            task = dict(detail, production_changed=any(production(cfg, p) for p in detail["implementation_files"]))
         if reason := problem(cfg, task, _criteria(spec)):
             raise Blocked(reason, code="refinement_scope")
