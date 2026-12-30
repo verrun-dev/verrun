@@ -235,6 +235,9 @@ def update_finding_registry(registry, *, role, round_number, candidate, findings
             "status": "open",
             "text": entry["text"],
         }
+        for field in ("kind", "criterion_id", "evidence_requirement_id"):
+            if field in entry:
+                record[field] = entry[field]
         if "origin" in entry:
             record["origin"] = entry["origin"]
         if "edits" in entry:
@@ -324,6 +327,19 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
     return kept
 
 
+GAP_TEXT = "Required external evidence is unavailable."
+GAP_KIND = "external_evidence_gap"
+
+
+def external_gap(criterion, requirement):
+    """Canonical, closed claim. A reviewer cannot put a defect report inside an exception."""
+    require(isinstance(criterion, str) and re.fullmatch(r"AC[1-9][0-9]{0,4}", criterion)
+            and isinstance(requirement, str) and re.fullmatch(r"[A-Z][A-Z0-9_-]{0,63}", requirement),
+            "Invalid external evidence reference")
+    return dict(kind=GAP_KIND, criterion_id=criterion, evidence_requirement_id=requirement,
+                text=GAP_TEXT, severity="blocking")
+
+
 def findings_schema(security, *, round_number=1):
     """The findings list of a plan or final review. Only the security reviewer may flag a finding as a security defect."""
     properties = {"text": {"type": "string"}, "severity": {"type": "string", "enum": sorted(SEVERITIES)}}
@@ -397,7 +413,7 @@ def validate_findings(value, security=False):
         return []
     require(isinstance(value, list) and len(value) <= FINDINGS_ACCEPTED,
             f"Review findings must be a list of at most {FINDINGS_ACCEPTED}")
-    allowed = {"text", "severity", "edits", "origin"} | ({"security"} if security else set())
+    allowed = {"text", "severity", "edits", "origin", "kind", "criterion_id", "evidence_requirement_id"} | ({"security"} if security else set())
     kept = []
     for item in value:
         require(isinstance(item, dict) and {"text", "severity"} <= set(item) <= allowed, "Invalid review finding")
@@ -423,6 +439,20 @@ def validate_findings(value, security=False):
         require(origin is None or (isinstance(origin, str) and origin in ORIGINS),
                 f"Invalid review finding: origin must be {', '.join(ORIGINS)} or null")
         entry = {"text": text, "severity": "blocking" if flag else severity}
+        kind = item.get("kind")
+        if kind == GAP_KIND:
+            expected = external_gap(item.get("criterion_id"), item.get("evidence_requirement_id"))
+            require(not security and not edits and not origin and severity == "blocking"
+                    and item["text"] == GAP_TEXT, "Contradictory external evidence finding")
+            entry = expected
+        else:
+            require(item.get("criterion_id") is None and item.get("evidence_requirement_id") is None
+                    and kind in (None, "defect", "security_defect", "advisory", "unknown"),
+                    "Invalid review finding kind or evidence reference")
+            if kind:
+                require((kind == "advisory") == (entry["severity"] == "note") and not (flag and kind != "security_defect"),
+                        "Inconsistent finding severity")
+                entry["kind"] = kind
         if edits:
             entry["edits"] = edits
         if origin is not None:
@@ -713,7 +743,8 @@ class Rules:
         It follows the risk the refinement settled, which the scope approval binds, so security work needs no
         pipeline of its own.
         """
-        return (self.data.get("refinement") or {}).get("risk") in {"security", "deep"}
+        return bool(self.data.get("external_evidence")) or (self.data.get("refinement") or {}).get("risk") in {
+            "security", "deep"}
 
     def checked_source(self):
         current = identity(self.root, self.cfg)
@@ -853,6 +884,7 @@ class Rules:
         return {**{k: detail[k] for k in ("test_files", "implementation_files", "verification")},
                 **{key: deepcopy(detail[key]) for key in ("delete_files", "test_moves") if detail.get(key)},
                 **({"automatic_changelog": True} if self.data.get("automatic_changelog") is True else {}),
+                **({"external_evidence": dict(self.data["external_evidence"])} if self.data.get("external_evidence") else {}),
                 **({"red_selector": {"kind": kind, "value": detail["red_suite"]}}
                    if kind != "legacy" and (detail["verification"] == "red" or characterisation) else {}),
                 **({"characterisation_suite": detail["red_suite"]} if characterisation else {}),

@@ -685,6 +685,16 @@ It refuses, and creates nothing, when:
 - the baseline commit is gone from the repository;
 - the candidate is already committed somewhere, found by its `Verrun-Candidate` trailer, or `verrun/F001` exists and is anything but the baseline commit plus exactly the candidate. A commit added on top of it counts: that was never verified. Running the command again after a successful commit says so and changes nothing, and `verrun status` then names the commit instead of the command.
 
+If an acceptance criterion needs optional evidence from outside this repository, put a line such as
+`AC9 [external: PARTNER_COMPATIBILITY]` in the original request. Use a unique criterion and an uppercase
+identifier distinct from every configured check. Refinement must keep the line in the acceptance section.
+An external declaration cannot waive a required test or a failing build.
+
+On a first final code review that reports only the declared gaps, after passing GREEN and an approved
+security review, read `verrun report ID` and the diff. Only a terminal owner can run `verrun approve ID`
+and type the exact confirmation. The local commit records the exception. The review stays UNVERIFIED.
+Legacy free-text findings are readable but do not qualify for a new exception.
+
 Verrun uses your Git identity and adds `Co-Authored-By: Verified Run <noreply@verrun.dev>` before the
 task and candidate trailers. To turn off this credit for this repository, run
 `git config verrun.coAuthor false`. The evidence trailers remain. GitHub associates the credit

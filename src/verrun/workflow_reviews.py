@@ -8,7 +8,7 @@ from .providers import ProcessFailure, redact
 from .policy.owner_review import owner_review_only
 from .green_approval import require_owner_tests
 from .rules import LEARNING_MAX, any_cut, blocking_findings, effective_verdict, findings_record, shown_finding
-from .review_tracking import finding_detail
+from .review_tracking import approved_gaps, finding_detail
 from .task_views.stop_decisions import Stop
 from .workflow_context import HANDOFFS
 
@@ -314,6 +314,13 @@ class ReviewRounds:
         learning = {} if lesson_review.declined(self.data) else {
             "Learning candidates": self.wording("final-review-learning")}
         code_context = {**notes, **learning, **context}
+        if gaps := approved_gaps(self.data):
+            import json
+            code_context["External evidence declared by the owner"] = (
+                "These checks are not available. Never approve without them. If and only if the sole issue is "
+                "missing evidence, return UNVERIFIED with exactly these findings in order (edits and origin null). "
+                "For any defect return CHANGES_REQUIRED and describe the defect instead. Never label a defect as "
+                "an evidence gap. Use null for irrelevant identifiers. " + json.dumps(gaps))
 
         def current():
             require(self.data.get("verified_candidate") == binding["diff_hash"]
@@ -413,6 +420,8 @@ class ReviewRounds:
             require(result.get("regressions_verified") is True,
                     "Final review did not verify regression tests for the extra round")
         self.data["final_review"] = result
+        if self.data.get("external_evidence") and result["verdict"] == "APPROVED":
+            raise Blocked("External requirements cannot be approved without evidence", code="review_evidence")
         if result["verdict"] == "APPROVED":
             # Only advice on the approved diff is eligible for the owner's lesson review.
             self.data.pop("learning_candidates", None)

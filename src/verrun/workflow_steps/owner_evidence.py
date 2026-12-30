@@ -1,48 +1,21 @@
 """Terminal-only acceptance of missing external evidence. Never a model approval."""
-import re
-
 from .. import commit
 from ..core import json_sha, now, require
 from ..green_approval import require_approved_green
 from ..log_safety import printable, redact_history
 from ..policy.candidate import OWNER
 from ..providers import redact
+from ..review_tracking import registered_gaps
 
 NOTE = commit.EXCEPTION_NOTE
 
 
-# A legacy review has no structured "external proof only" verdict. Recognise
-# complete missing-result statements, never keywords embedded in a defect report.
-_PROBE = r"(?:(?:external|legacy(?: or expiry)?|expiry|replay|ABI|linkage) probe|javap comparison)"
-_EVIDENCE = rf"(?:external (?:evidence|verification results?)|{_PROBE} results?)"
-_ONLY_GAP = re.compile(
-    rf"(?:AC\d+: )?(?:Missing {_EVIDENCE}|{_EVIDENCE} (?:is |are )?(?:missing|unavailable)|"
-    rf"No {_EVIDENCE} (?:(?:was|were|is|are) )?(?:recorded|provided|available|exists?))\.?", re.I | re.ASCII)
-# Older JVM reports enumerate the completed checks and the uncovered linkage
-# separately. The consumer observation must say only that the API was not called.
-_LINKAGE_GAP = re.compile(
-    r"(?:AC\d+(?: \(and the javap part of AC\d+\))?: )?"
-    r"(?:GREEN lists only diff checks, \w+ on \w+ \d+(?: and \d+)?, and CONSUMERS\. )?"
-    rf"No {_PROBE}(?:, {_PROBE})?(?: or {_PROBE})? result exists"
-    r"(?:, and \w+Test calls no \w+ API, so linkage of \d+(?:\.\d+)*-compiled \w+ callers is unproven)?\.?",
-    re.I | re.ASCII)
-
-
-def _findings(review, *, security=False):
-    """Every blocker must be an explicit gap, and the security review must have none."""
+def _security_clear(review):
     findings = review.get("findings", [])
-    if not isinstance(findings, list):
-        return False
-    gap = False
-    for item in findings:
-        if (not isinstance(item, dict) or item.get("security") or item.get("edits")
-                or item.get("severity") not in ("note", "blocking") or not isinstance(item.get("text"), str)):
-            return False
-        if item["severity"] == "blocking":
-            if security or not (_ONLY_GAP.fullmatch(item["text"]) or _LINKAGE_GAP.fullmatch(item["text"])):
-                return False
-            gap = True
-    return security or gap
+    return isinstance(findings, list) and all(
+        isinstance(item, dict) and item.get("severity") == "note" and not item.get("security")
+        and item.get("kind") in (None, "advisory") and not item.get("edits")
+        for item in findings)
 
 
 def _matches(review, run, binding, role, verdict):
@@ -73,7 +46,7 @@ def _green(data, digest):
         if str(gate.get("gate")).startswith("DIFF-"):
             continue  # git diff returns 1 on differences and supplies no test evidence
         tests = gate.get("tests", 0)
-        if gate.get("exit_code", 0) != 0 or type(tests) is not int or tests < 0:
+        if type(gate.get("exit_code")) is not int or gate["exit_code"] != 0 or type(tests) is not int or tests < 0:
             return False
         counted |= tests > 0
     return counted
@@ -92,7 +65,7 @@ def eligible(data):
             and not data.get("stale") and not data.get("pending_scope") and not data.get("blocking_review")
             and digest and not review.get("previous_findings")
             and not any(r.get("progress_tests") for r in data.get("correction_history", ()))
-            and (review.get("binding") or {}).get("diff_hash") == digest and _findings(review)):
+            and (review.get("binding") or {}).get("diff_hash") == digest and registered_gaps(data, review)):
         return False
     if any(entry.get("status") == "open" for phase in ("plan", "final")
            for slot in data.get("finding_registry", {}).get(phase, {}).values()
@@ -102,13 +75,15 @@ def eligible(data):
     runs = [run for run in data.get("runs", ()) if run.get("stage") == "final-review"]
     if not runs or not _matches(review, runs[-1], binding, "code_reviewer", "UNVERIFIED"):
         return False
-    prior = next((r for r in reversed(runs) if r.get("role") == "security_reviewer"
-                  and r.get("binding") == binding), None)
-    if security is not None or prior:
-        if (not security or not prior or security.get("binding") != binding
-                or security.get("artifact") == review["artifact"] or not _findings(security, security=True)
-                or not _matches(security, prior, binding, "security_reviewer", "APPROVED")):
-            return False
+    # A later label cannot cancel an earlier adverse review of this candidate.
+    same = [r for r in runs if r.get("binding") == binding and r.get("verdict")]
+    if any(r.get("verdict") != "APPROVED" for r in same[:-1]):
+        return False
+    prior = next((r for r in reversed(same) if r.get("role") == "security_reviewer"), None)
+    if (not security or not prior or security.get("binding") != binding
+            or security.get("artifact") == review["artifact"] or not _security_clear(security)
+            or not _matches(security, prior, binding, "security_reviewer", "APPROVED")):
+        return False
     return _green(data, digest)
 
 
@@ -145,7 +120,7 @@ def accept(flow, *, terminal, ask):
     key = flow.task["id"]
     branch = commit.branch(key)
     summary = redact(" ".join(redact_history(printable(report, keep="\n\t")).splitlines()))[:1800]
-    findings = [redact(" ".join(redact_history(printable(i["text"], keep="\n\t")).splitlines()))[:800]
+    findings = [f"{i['criterion_id']} ({i['evidence_requirement_id']}) {i['text']}"
                 for i in flow.data["final_review"].get("findings", []) if i.get("severity") == "blocking"]
     question = "\n".join([
         f"{key} · GREEN passed · candidate {binding['diff_hash'][:12]}",

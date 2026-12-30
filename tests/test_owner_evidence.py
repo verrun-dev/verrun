@@ -11,16 +11,29 @@ from verrun.core import Blocked
 from verrun.workflow_steps import owner_evidence as owner
 
 
+from verrun.review_tracking import ReviewRound
+
+
+GAP = dict(kind="external_evidence_gap", severity="blocking", criterion_id="AC9",
+           evidence_requirement_id="BINARY_COMPAT", text="Required external evidence is unavailable.")
+EXPECT = {"AC9": "BINARY_COMPAT"}
+DIRECTIVE = "AC9 [external: BINARY_COMPAT]"
+
+
 def checkpoint():
-    review = dict(binding={"diff_hash": "candidate"}, verdict="UNVERIFIED", changes=[],
-                  artifact={"path": "review/report.md", "sha256": "abc"},
-                  findings=[{"text": "No external probe result was recorded", "severity": "blocking"}])
-    run = dict(deepcopy(review), stage="final-review", role="code_reviewer",
-               binding={"diff_hash": "candidate", "stage": "final-review"})
-    return dict(stage="BLOCKED", resume_stage="FINAL_REVIEW", verified_candidate="candidate",
-                events=[{"from": "FINAL_REVIEW", "code": "review_evidence"}], approvals={},
-                gates=[dict(gate="UNIT", passed=True, candidate="candidate", evidence="green-evidence-a", tests=2)],
-                final_review=review, runs=[run])
+    binding = dict(diff_hash="new", task_id="F004")
+    review = dict(binding=binding, verdict="UNVERIFIED", findings=[dict(GAP)],
+                  artifact={"path": "review/report.md", "sha256": "one"})
+    run = dict(deepcopy(review), role="code_reviewer", stage="final-review", binding=dict(binding, stage="final-review"))
+    security = dict(deepcopy(run), role="security_reviewer", verdict="APPROVED", findings=[],
+                    artifact={"path": "security/report.md", "sha256": "two"})
+    data = dict(stage="BLOCKED", resume_stage="FINAL_REVIEW", verified_candidate="new", external_evidence=dict(EXPECT),
+                events=[dict(code="review_evidence", **{"from": "FINAL_REVIEW"})],
+                approvals={"baseline": {"binding": {"scope": {"external_evidence": dict(EXPECT)}}}},
+                gates=[dict(gate="BUILD", passed=True, exit_code=0, candidate="new", tests=9, evidence="green-evidence-a")],
+                final_review=review, security_final_review=deepcopy(security), runs=[security, run])
+    ReviewRound(data, "final", "code_reviewer", 1, "new").accept(review)
+    return data
 
 
 class OwnerEvidence(unittest.TestCase):
@@ -32,30 +45,29 @@ class OwnerEvidence(unittest.TestCase):
         for text in (gap, legacy, "Missing external evidence.", "External verification results are unavailable."):
             d = checkpoint()
             findings = [{"text": text, "severity": "blocking"}, {"text": "Optional cleanup", "severity": "note"}]
-            d["final_review"]["findings"] = d["runs"][0]["findings"] = findings
-            self.assertTrue(owner.eligible(d), text)
+            d["final_review"]["findings"] = d["runs"][-1]["findings"] = findings
+            self.assertFalse(owner.eligible(d), text)
         for text in ("Evidence proves data loss", "The probe failed", "A linkage error occurs at runtime",
                      "Missing evidence of a null check", "javap shows removal of the required public API",
                      "Unverified code crashes on empty input", gap + " The new code fails on empty input.",
                      legacy + " This is also a production bug.", legacy.replace("unproven", "broken")):
             d = checkpoint()
-            d["final_review"]["findings"][0]["text"] = d["runs"][0]["findings"][0]["text"] = text
+            d["final_review"]["findings"][0]["text"] = d["runs"][-1]["findings"][0]["text"] = text
             self.assertFalse(owner.eligible(d), text)
         for findings in ([], [{"text": gap, "severity": "note"}], [{"text": gap, "severity": "blocking",
                                                                     "edits": ["src/Api.java"]}],
                          [{"text": gap, "severity": "blocking"}, {"text": "Fix overflow", "severity": "blocking"}]):
             d = checkpoint()
-            d["final_review"]["findings"] = d["runs"][0]["findings"] = findings
+            d["final_review"]["findings"] = d["runs"][-1]["findings"] = findings
             self.assertFalse(owner.eligible(d), findings)
 
     def test_security_approval_matches_its_own_original_run_on_the_same_candidate(self):
         d = checkpoint()
-        security = dict(binding=dict(d["runs"][0]["binding"]), verdict="APPROVED",
-                        artifact={"path": "security/report.md", "sha256": "def"}, findings=[])
-        d["security_final_review"] = security
-        self.assertFalse(owner.eligible(d))
-        d["runs"].insert(0, dict(deepcopy(security), stage="final-review", role="security_reviewer"))
+        security = d["security_final_review"]
         self.assertTrue(owner.eligible(d))
+        previous = d["runs"].pop(0)
+        self.assertFalse(owner.eligible(d))
+        d["runs"].insert(0, previous)
         for change in ({"binding": {"diff_hash": "other"}}, {"artifact": d["final_review"]["artifact"]},
                        {"verdict": "CHANGES_REQUIRED"}, {"findings": [{"severity": "blocking", "text": "Fix"}]}):
             with patch.dict(d["runs"][0], change):
@@ -101,7 +113,7 @@ class OwnerEvidence(unittest.TestCase):
             d["gates"][0][field] = value
             self.assertFalse(owner.eligible(d), field)
         d = checkpoint()
-        d["runs"][0]["role"] = "security_reviewer"
+        d["runs"][-1]["role"] = "security_reviewer"
         self.assertFalse(owner.eligible(d))
 
     def test_never_automatic(self):

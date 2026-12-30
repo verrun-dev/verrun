@@ -401,6 +401,15 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
 
     def approval_value(self, kind):
         value = {**super().approval_value(kind), **approval_digests(self.data, kind)}
+        if self.data.get("external_evidence"):
+            spec = self.spec_path.read_text()
+            require(self.data["external_evidence"] == self.external_requirements(spec, spec),
+                    "External requirements no longer match the registered request", code="review_evidence")
+            if kind == "final":
+                from .review_tracking import registered_gaps
+                review = self.data.get("final_review") or {}
+                require(review.get("verdict") == "UNVERIFIED" and registered_gaps(self.data, review),
+                        "Required external evidence is missing", code="review_evidence")
         if self.carries(HANDOFFS):
             value[PROMPT_CONTEXT] = self.data[PROMPT_CONTEXT]
             if kind != "baseline" and self.planned() and (files := self.declared_files()) is not None:
@@ -477,6 +486,10 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         context = refinement.context_for(self.root, self.cfg, self.task, self.data, suggestions, evidence,
                                          fresh, unused, hints_for=cochange.hints, leads=suggest.leads)
         context.update(extra)
+        if "[external:" in spec or "[external:" in str(extra):
+            context["Owner declarations"] = (
+                "Preserve each owner line ACn [external: NAME] exactly once on its own under Acceptance criteria. "
+                "Never invent one. It is outside the automated checks and needs a terminal decision.")
         refused = []
         while True:
             item = content = None
@@ -488,6 +501,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                 content = self.read_artifact(item["artifact"])
                 detail = checked_refinement(self.root, self.cfg, self.task, self.chosen(item["refinement"]), content)
                 refinement.check_pin(getattr(self, "pinned_part", None), detail)
+                if detail["outcome"] == "ready":
+                    self.external_requirements(spec, content)
             except Blocked as error:
                 issue = refusal(error, automatic=getattr(self, "auto", False))
                 if issue is None:
@@ -575,6 +590,16 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
                             "low risk without such changes only."))
         return {**detail, "pipeline": needed} if needed else detail
 
+    def external_requirements(self, spec, content):
+        from .workflow_steps.clarification import original_request
+
+        source = suggestion_reuse.registered_request(self.task, spec)
+        if source is None and self.task.get("imported") and sha(spec.strip().encode()) == self.task.get("intake_hash"):
+            source = spec.strip()
+        if source is None:
+            source = original_request(self.task, self.state.directory)
+        return acceptance.external_requirements(self.cfg, source or "", content)
+
     def finish_refinement(self, pending):
         detail = pending["detail"]
         refinement.check_pin(getattr(self, "pinned_part", None), detail)
@@ -585,12 +610,16 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
             require(self.data["resume_stage"] == "REFINING", "Unexpected pending-refinement checkpoint")
             self.state.move("REFINING", "Continuing saved refinement")
         require(self.data["stage"] == "REFINING", "Unexpected refinement checkpoint")
+        external = self.external_requirements(spec, content) if detail["outcome"] == "ready" else {}
         if content != spec:
             self.artifact(f"history/spec-{sha(spec.encode())}.md", spec)
             atomic_write(self.spec_path, content.encode())
         self.pipeline = detail["pipeline"]
         self.data["pipeline"] = self.pipeline
         self.data["refinement"] = detail
+        self.data.pop("external_evidence", None)
+        if external:
+            self.data["external_evidence"] = external
         self.data[PROMPT_CONTEXT] = CONTEXT_LEVEL
         self.data.pop("automatic_changelog", None)
         if pending.get("automatic_changelog") is True:

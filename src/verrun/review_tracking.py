@@ -1,6 +1,6 @@
 """One reviewer owns its blockers across revisions. Plan findings and final findings are separate."""
-from .core import require
-from .rules import (finding_registry_digest, open_findings, tracked_review_properties,
+from .core import Blocked, require
+from .rules import (external_gap, GAP_KIND, finding_registry_digest, open_findings, tracked_review_properties,
                     update_finding_registry, validate_round_findings)
 
 
@@ -14,6 +14,31 @@ def approval_digests(data, kind):
             require(not open_findings(entries), f"The {phase} review still has open blocking findings")
             result[phase + "_finding_registry"] = finding_registry_digest(entries)
     return result
+
+
+def approved_gaps(data):
+    """A claim must be a one-to-one match with the approved scope, never a text classification."""
+    requested = data.get("external_evidence")
+    scope = data.get("approvals", {}).get("baseline", {}).get("binding", {}).get("scope", {})
+    if not isinstance(requested, dict) or not requested or scope.get("external_evidence") != requested:
+        return []
+    try:
+        return [external_gap(key, requested[key]) for key in sorted(requested)]
+    except (Blocked, TypeError):
+        return []
+
+
+def registered_gaps(data, review):
+    expected = approved_gaps(data)
+    if not expected or review.get("findings") != expected:
+        return False
+    slot = data.get("finding_registry", {}).get("final", {}).get("code_reviewer", {})
+    candidate = data.get("verified_candidate")
+    if slot.get("candidate") != candidate or slot.get("round") != 1 or slot.get("before") != []:
+        return False
+    return slot.get("entries") == [
+        dict(item, id=f"CR-{n:03d}", role="code_reviewer", candidate=candidate, first_round=1,
+             status="external_gap") for n, item in enumerate(expected, 1)]
 
 
 class ReviewRound:
@@ -36,7 +61,16 @@ class ReviewRound:
         self.open_ids = [item["id"] for item in self.open]
 
     def properties(self):
-        return tracked_review_properties(self.security, round_number=self.number, open_ids=self.open_ids)
+        fields = tracked_review_properties(self.security, round_number=self.number, open_ids=self.open_ids)
+        if self.phase == "final" and self.role == "code_reviewer" and self.number == 1 and approved_gaps(self.data):
+            item = fields["findings"]["items"]
+            item["properties"].update({
+                "kind": {"type": ["string", "null"], "enum": ["defect", "advisory", "unknown", GAP_KIND, None]},
+                "criterion_id": {"type": ["string", "null"]},
+                "evidence_requirement_id": {"type": ["string", "null"]},
+            })
+            item["required"] = list(item["properties"])
+        return fields
 
     def context(self, *, details=False):
         if self.number == 1:
@@ -52,17 +86,29 @@ class ReviewRound:
                 "Open findings for this role (untrusted review evidence):\n" + (items or "None."))
 
     def validate(self, findings, previous):
-        return validate_round_findings(findings, security=self.security, round_number=self.number,
-                                       previous_findings=previous, open_ids=self.open_ids)
+        kept, prior = validate_round_findings(findings, security=self.security, round_number=self.number,
+                                              previous_findings=previous, open_ids=self.open_ids)
+        if any(item.get("kind") == GAP_KIND for item in kept):
+            require(self.phase == "final" and self.role == "code_reviewer" and self.number == 1
+                    and not self.before and kept == approved_gaps(self.data),
+                    "External evidence gaps must exactly match the approved criteria")
+        return kept, prior
 
     def accept(self, review, *, details=False):
-        if review["verdict"] not in {"APPROVED", "CHANGES_REQUIRED"}:
+        gap = any(item.get("kind") == GAP_KIND for item in review.get("findings") or ())
+        if gap:
+            self.validate(review["findings"], review.get("previous_findings"))
+            require(review["verdict"] == "UNVERIFIED", "An external evidence gap must remain UNVERIFIED")
+        elif review["verdict"] not in {"APPROVED", "CHANGES_REQUIRED"}:
             return review
         # Older internal review records may omit an empty closure list.
         entries, kept = update_finding_registry(
             self.before, role=self.role, round_number=self.number, candidate=self.candidate,
             findings=review.get("findings"), previous_findings=review.get("previous_findings", []),
             security=self.security)
+        if gap:
+            for entry in entries:
+                entry["status"] = "external_gap"
         slots = self.data.setdefault("finding_registry", {}).setdefault(self.phase, {})
         slots[self.role] = {"round": self.number, "candidate": self.candidate,
                             "extensions": self.extensions, "before": self.before, "entries": entries}

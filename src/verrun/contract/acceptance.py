@@ -108,3 +108,47 @@ def check_refinement(cfg, detail, spec):
             task = dict(detail, production_changed=any(production(cfg, p) for p in detail["implementation_files"]))
         if reason := problem(cfg, task, _criteria(spec)):
             raise Blocked(reason, code="refinement_scope")
+
+
+# A separate owner-supplied directive. The model cannot declare a mandatory check optional.
+_MARKER = re.compile(r"\[\s*external\s*:", re.I)
+_EXTERNAL_LINE = re.compile(r"(?:[-*] +)?(AC[1-9][0-9]{0,4}) \[external: ([A-Z][A-Z0-9_-]{0,63})\]")
+
+
+def _external_lines(cfg, lines):
+    result = {}
+    configured = {name.upper() for name in _checks(cfg, None)}
+    for line in lines:
+        if not _MARKER.search(line):
+            continue
+        match = _EXTERNAL_LINE.fullmatch(line.strip())
+        if not match or match[1] in result or match[2] in result.values() or match[2] in configured:
+            raise Blocked("Use one unique AC number and external requirement per line. "
+                          "Configured checks cannot be external.", code="refinement_scope")
+        result[match[1]] = match[2]
+    return result
+
+
+def external_requirements(cfg, request, spec):
+    """Compare the authenticated original request with the refined acceptance section."""
+    expected = _external_lines(cfg, request.splitlines())
+    lines = list(_criteria(spec))
+    proposed = _external_lines(cfg, lines)
+    identifiers = [match.upper().replace("-", "") for line in lines for match in _CRITERION.findall(line)]
+    if expected != proposed or any(identifiers.count(key) != 1 for key in proposed):
+        raise Blocked("Keep each owner-declared external criterion exactly once on its own acceptance line.",
+                      code="refinement_scope")
+    return proposed
+
+
+def plan_problem(cfg, task, plan, approved):
+    issue = problem(cfg, task, plan.splitlines())
+    if issue or not _MARKER.search(plan):
+        return issue
+    try:
+        declared = _external_lines(cfg, plan.splitlines())
+    except Blocked as error:
+        return str(error)
+    if not declared.items() <= (approved or {}).items():
+        return "A plan cannot introduce an external evidence exception outside the approved scope."
+    return None

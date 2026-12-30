@@ -62,7 +62,7 @@ class PlanRound:
         """The same stop for any plan text and declaration. way: a way on that is named before the others."""
         tests, implementation = self.task.get("test_files") or [], self.task.get("implementation_files") or []
         approved = [*tests, *implementation]
-        if issue := acceptance.problem(self.cfg, self.task, plan.splitlines()):
+        if issue := acceptance.plan_problem(self.cfg, self.task, plan, self.data.get("external_evidence")):
             raise EvidenceConflict(issue, way)
         if declared is not None:
             self.stop_on_declared_files(declared, tests, implementation, approved, way)

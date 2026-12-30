@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from test_auto_run import AutoRun
 from verrun.contract import acceptance
 from verrun.core import Blocked
 from verrun.review_tracking import ReviewRound, approval_digests
@@ -56,6 +57,8 @@ class ExternalEvidence(unittest.TestCase):
         self.assertFalse(owner.eligible(dict(data, external_evidence={})))
         self.assertFalse(owner.eligible(dict(data, approvals={})))
         self.assertFalse(owner.eligible(dict(data, verified_candidate="other")))
+        earlier = dict(data["runs"][-1], verdict="CHANGES_REQUIRED")
+        self.assertFalse(owner.eligible(dict(data, runs=[earlier] + data["runs"])))
         data["finding_registry"]["final"]["code_reviewer"]["entries"][0]["candidate"] = "old"
         self.assertFalse(owner.eligible(data))
 
@@ -88,3 +91,41 @@ class ExternalEvidence(unittest.TestCase):
         data = review_state()
         data["gates"][0].pop("exit_code")
         self.assertFalse(owner.eligible(data))
+
+
+class ExternalApproval(AutoRun):
+    def test_reopen_terminal_decision_preserves_unverified_without_another_call(self):
+        self.providers.detail.update(risk="security", pipeline="standard")
+        original = self.providers.invoke
+        build = self.gates.green
+
+        def invoke(role, model, prompt, cwd, schema):
+            result = original(role, model, prompt, cwd, schema)
+            item = result.data
+            if item["stage"] == "refine":
+                item["report"] = item["report"].replace("## Acceptance criteria\n",
+                                                       "## Acceptance criteria\n- " + DIRECTIVE + "\n")
+            if item["stage"] == "final-review" and role == "code_reviewer":
+                self.assertIn("BINARY_COMPAT", prompt)
+                item.update(verdict="UNVERIFIED", findings=[GAP])
+            return result
+
+        self.gates.green = lambda *args: [dict(row, exit_code=0, tests=2, skipped=0) for row in build(*args)]
+        self.providers.invoke = invoke
+        code, output = self.auto("new", "bug", "Keep path encoding stable\n" + DIRECTIVE, "--auto")
+        state = self.state()
+        self.assertEqual(state["stage"], "BLOCKED", output)
+        self.assertTrue(owner.eligible(state), output)
+        self.assertIn("approve F001", output)
+        calls = self.stages()
+        self.terminal = True
+        self.look = "\n"
+        self.auto("approve", "F001")
+        self.assertFalse(self.committed())
+        self.look = "approve F001\n"
+        code, output = self.auto("approve", "F001")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.stages(), calls)
+        self.assertEqual(self.state()["approvals"]["final"]["review_verdict"], "UNVERIFIED")
+        self.assertIn("UNVERIFIED", self.git("show", "--format=%B", "-s", "verrun/F001"))
+        self.assertIn("UNVERIFIED", self.ok("report", "F001"))
