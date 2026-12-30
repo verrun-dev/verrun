@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import features
 from verrun.core import Blocked, load_config
-from verrun.features import funnel
+from verrun.features import composer, funnel
 from verrun.providers import AgentResult, ProcessFailure, ProcessResult, Providers
 
 
@@ -73,7 +73,7 @@ class ComposeTest(unittest.TestCase):
         proc = ProcessResult(["fake"], 0, 0.01, "", "")
         return AgentResult(proc, {"report": "proposed", "composition": {"parts": []}}, model["model"], {}, "fake")
 
-    def compose(self, root, cfg, request, *, ask):
+    def compose(self, root, cfg, request, *, ask, check):
         self.assertEqual(request, self.args.description)
         first = ask("propose", {"type": "object"})
         self.assertEqual(first, {"parts": []})
@@ -130,10 +130,51 @@ class ComposeTest(unittest.TestCase):
         self.assertFalse((files[0].parent / "snapshot").exists())
 
     def test_composer_can_return_to_the_original_request(self):
-        self.composer.compose.side_effect = lambda *a, **k: SimpleNamespace(kind="single", calls=0)
+        self.composer.compose.return_value = SimpleNamespace(kind="single", calls=0, document={"parts": [{}]})
+        self.composer.compose.side_effect = None
         self.assertIsNone(self.run_feature())
         self.runner.run.assert_not_called()
         self.invoke.assert_not_called()
+
+    def test_repair_an_implicit_sixteenth_file_before_creating_the_clone(self):
+        config = self.root / ".verrun/verrun.toml"
+        config.write_text(config.read_text().replace('["README.md"', '["CHANGELOG.md", "README.md"'))
+        (self.root / "CHANGELOG.md").write_text("## Unreleased\n")
+        for cmd in (["add", "-A"],
+                    ["-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "note"]):
+            subprocess.check_call(["git", *cmd], cwd=self.root)
+        self.cfg = load_config(config)
+        self.args.description = "Add the 15 files across all modules"
+
+        def part(title, start, stop):
+            return {"title": title, "requirements": ["R1"], "depends_on": [],
+                    "implementation_files": [f"src/item{i}.py" for i in range(start, stop)],
+                    "test_files": ["tests/test_items.py"], "deletes": [], "risk": "normal",
+                    "problem": "Missing items", "current": "None", "desired": "Add all items",
+                    "constraints": "Keep the API", "out_of_scope": "None",
+                    "criteria": [{"result": "Items exist", "evidence": "tests/test_items.py"}]}
+
+        def respond(role, model, prompt, work, schema):
+            if self.invoke.call_count == 1:
+                parts = [part("Add items", 0, 14)]
+            else:
+                self.assertIn("16 files", prompt)
+                self.assertIn("automatic CHANGELOG.md", prompt)
+                parts = [part("Add items", 0, 7), part("Add more items", 7, 14)]
+            result = self.answer(role, model, prompt, work, schema)
+            result.data["composition"] = {"requirements": [{"id": "R1", "text": "Add the items"}],
+                                          "assumptions": [], "scaffold": None, "parts": parts}
+            return result
+
+        self.invoke.side_effect = respond
+        with patch.object(features, "composer", composer):
+            self.assertEqual(self.run_feature(), 2)
+        self.assertEqual(self.invoke.call_count, 2)
+        self.runner.run.assert_called_once()
+        parts = self.runner.run.call_args.args[4]["parts"]
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(funnel._size(self.root, self.cfg, parts), 16)
+        self.assertTrue(all(funnel._size(self.root, self.cfg, [p]) <= 15 for p in parts))
 
     def test_reject_unrepresentable_options_before_approval_or_billing(self):
         for name in ("max_calls", "no_check", "priority", "depends_on", "requires_source", "ask_at", "describe"):
@@ -161,7 +202,7 @@ class ComposeTest(unittest.TestCase):
         self.invoke.assert_not_called()
 
     def test_budget_is_enforced_by_the_caller_even_if_composer_requests_more(self):
-        def repeat(*args, ask):
+        def repeat(*args, ask, check):
             for _ in range(4):
                 ask("retry", {"type": "object"})
 

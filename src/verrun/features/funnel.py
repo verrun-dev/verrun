@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import time
 
-from .. import commit, model_call, openapi, progress, together
+from .. import commit, intake, model_call, openapi, progress, together
 from ..cli import cli
 from ..cli_commands import automatic_run
 from ..cli_commands.request_input import checked
@@ -14,6 +14,7 @@ from ..core import (Blocked, assigned_role, now, profile, read_manifest, require
 from ..feature_plan import OWNER_FILES
 from ..log_safety import read_regular, redact_history
 from ..metrics import engine_identity
+from ..policy import approval_points
 from ..providers import Providers, effort_of, redact
 from ..technologies._feature_requests import module_change
 
@@ -101,6 +102,13 @@ def _call(root, cfg, local, provider, role, model, base, number, prompt, schema)
         return payload["composition"]
 
 
+def _size(root, cfg, parts):
+    """Count the effective writer set, including the same automatic note as the plan preview."""
+    files = sorted({path for part in parts for path in part["implementation_files"]})
+    tests = {path for part in parts for path in part["test_files"]}
+    return len(intake.with_changelog(root, cfg, files)) + len(tests)
+
+
 def _specifications(cfg, result):
     """Only pair complete composer output with its own files. Refinement rechecks it against each actual base."""
     specs = {}
@@ -161,16 +169,36 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         return _call(root, cfg, local, provider, role, model, base, calls, prompt_text, schema)
 
     from . import composer
-    result = composer.compose(root, cfg, request, ask=propose)
+    limit = approval_points.limit(cfg, OWNER_FILES)
+
+    def check(root, cfg, document, tree):
+        planned = composer._standard_check(root, cfg, document, tree)
+        # Use the composer's bounded correction loop before creating the clone. A final valid but
+        # indivisible part still goes to the ordinary owner gate. Never weaken a manual policy.
+        # A production file, test and automatic note must be able to fit together.
+        if calls < MAX_CALLS and limit >= 3 and not approval_points.required(cfg, "baseline"):
+            for part in planned["parts"]:
+                count = _size(root, cfg, [part])
+                require(count <= limit,
+                        f"{part['id']} would need owner review for {count} files. Split into buildable parts of "
+                        f"at most {limit} files including tests and any automatic {intake.CHANGELOG}. "
+                        "Keep every requested change and its evidence.")
+        return planned
+
+    result = composer.compose(root, cfg, request, ask=propose, check=check)
     unchanged()
     require(result.calls == calls, "Feature planning call count differs from the recorded calls")
+    require(result.kind in ("plan", "single"), "Feature planning did not return a valid plan")
     for assumption in getattr(result, "assumptions", ()):
         progress.say("  Proposed assumption: " + " ".join(checked(assumption).split()))
-    if result.kind == "single":
+    # The composer counts explicit files. An implicit note or a smaller project limit can make a
+    # corrected split essential even when the combined explicit paths fit its single-task threshold.
+    parts = result.document["parts"]
+    keep_split = len(parts) > 1 and _size(root, cfg, parts) > limit
+    if result.kind == "single" and not keep_split:
         require(path is None, "The acceptance program requires a multi-part order. No task was started")
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
         return None
-    require(result.kind == "plan", "Feature planning did not return a valid plan")
     from . import runner
     return runner.run(root, cfg, args, typed, result.document, command=command, ask=ask,
                       specs=_specifications(cfg, result))
