@@ -178,6 +178,31 @@ def _fixtures(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(map(is_fixture, fn.decorator_list))}
 
 
+def _heirs(tree):
+    """{(class, method): the classes that inherit the method from it}, for the module-level classes of one file."""
+    attributes = {}  # class: {name: the class whose method it is, or None for any other value}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        found = {}
+        for base in reversed(node.bases):  # the leftmost base decides
+            if isinstance(base, ast.Name):
+                found.update(attributes.get(base.id, {}))
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found[item.name] = node.name
+            else:  # test_tax = None takes an inherited test away
+                found.update((part.id, None) for part in ast.walk(item)
+                             if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store))
+        attributes[node.name] = found
+    heirs = {}
+    for heir, found in attributes.items():
+        for name, owner in found.items():
+            if owner not in (None, heir):
+                heirs.setdefault((owner, name), []).append(heir)
+    return heirs
+
+
 def collected_methods(path, text, declarations, read_source, known, native, new_file):
     """Use actual test owners first, then the discovery conventions of unittest and pytest."""
     cases = _testcase_classes(path, text, read_source)
@@ -187,25 +212,40 @@ def collected_methods(path, text, declarations, read_source, known, native, new_
                for target in node.targets if isinstance(target, ast.Name)}
     filename = PurePosixPath(path).name
     test_file = filename.startswith("test") or filename.endswith("_test.py")
+    new_module = new_file and test_file
+    # In an existing file an inherited test may be an old one that moved to the mixin, and not a new test.
+    heirs = _heirs(tree) if new_module else {}
+    reported = any(known(item) for owner, name in declarations for item in (owner, *heirs.get((owner, name), ())))
     # A new test module with only unrecognised classes may be missing its TestCase base.
     # Do not let a different file supply the only proof that anything was collected.
-    unreported = native and new_file and test_file and not cases and not any(known(owner) for owner, _ in declarations)
+    unreported = native and new_module and not cases and not reported
+    required, inherited = [], []
     for owner, name in declarations:
         if owner in cases and owner in removed:
             # A deleted TestCase base is discovered through its surviving concrete subclasses.
             children = [node.name for node in tree.body
                         if isinstance(node, ast.ClassDef) and node.name in cases and node.name not in removed
                         and any(isinstance(base, ast.Name) and base.id == owner for base in node.bases)]
-            for child in children or [owner]:
-                yield child, name
+            required += [(child, name) for child in children or [owner]]
         elif owner in cases:
-            yield owner, name
+            required.append((owner, name))
         elif (owner, name) in fixtures or filename == "conftest.py":
             continue
         elif known(owner):
-            yield owner, name
+            required.append((owner, name))
         elif owner:
             if unreported or (owner.startswith("Test") and not (native and cases)):
-                yield owner, name
+                required.append((owner, name))
+            else:
+                # A runner reports an inherited test under each class that inherits it. A class in the reports has run,
+                # and may have dropped a test when it was made, so only a class that is missing there must show one.
+                inherited += [(heir, name) for heir in heirs.get((owner, name), ())
+                              if heir not in removed and not known(heir)
+                              and (heir in cases or (not native and heir.startswith("Test")))]
         elif not native or (not cases and test_file):
-            yield owner, name
+            required.append((owner, name))
+    if native:
+        return required + inherited
+    # Other reports may leave out the class, and then equal names cannot be told apart. One result is enough to show
+    # that the file ran. The last heir is not an abstract base of the others.
+    return required or inherited[-1:]
