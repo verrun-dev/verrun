@@ -56,7 +56,7 @@ class RequestTest(unittest.TestCase):
         self.calls.side_effect = [proposal(1), proposal(2, linked=False), proposal(2)]
         self.assertEqual(app.main(["feature", "SPEC.md"], self.root), 0)
         self.assertEqual(self.calls.call_count, 3)
-        self.assertIn("milestone", self.calls.call_args_list[1].args[-2])
+        self.assertIn("milestone", self.calls.call_args_list[1].kwargs["prompt"])
         parts = self.run.call_args.args[4]["parts"]
         self.assertEqual(len(parts), 2)
         self.assertEqual(parts[1]["requires_source"], ["F001"])
@@ -87,7 +87,7 @@ class RequestTest(unittest.TestCase):
         Path("SPEC.md").write_text("Remove duplication across six modules and 60 files. Keep behavior.")
         self.calls.return_value = proposal(6, width=9)
         self.assertEqual(app.main(["refactor", "SPEC.md"], self.root), 0)
-        self.assertIn("refactor", self.calls.call_args.args[-2].lower())
+        self.assertIn("refactor", self.calls.call_args.kwargs["prompt"].lower())
         self.assertEqual(self.run.call_args.args[2].kind, "refactor")
         self.assertEqual(len(self.run.call_args.kwargs["specs"]), 6)
         parts = self.run.call_args.args[4]["parts"]

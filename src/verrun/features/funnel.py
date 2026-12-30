@@ -64,7 +64,7 @@ def _envelope(schema):
     return envelope
 
 
-def _call(root, cfg, local, provider, role, model, base, number, prompt, schema, args):
+def _call(root, cfg, local, provider, role, model, base, number, *, prompt, schema, args):
     model_call.require_quota(local, model)
     provider.ready(model, root)
     text = "".join(c for c in prompt if c.isprintable() or c in "\n\t\u00a0\u202f")
@@ -188,7 +188,8 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         if milestones:
             prompt_text = (f"Keep all {milestones} numbered milestones separate, even in a small request. "
                            "Include their dependencies in depends_on.\n" + prompt_text)
-        return _call(root, cfg, local, provider, role, model, base, calls, prompt_text, schema, args)
+        return _call(root, cfg, local, provider, role, model, base, calls,
+                     prompt=prompt_text, schema=schema, args=args)
 
     from . import composer
     limit = approval_points.limit(cfg, OWNER_FILES)
