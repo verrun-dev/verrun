@@ -131,6 +131,7 @@ def entry(record, check, evidence, suite_names=None):
     return {"name": record["gate"], "ran": True, "passed": bool(record["passed"]), "exit_code": record["exit_code"],
             "seconds": record["seconds"], "command": record["command"], "jdk": record.get("jdk"),
             "printed_expected_output": record.get("expected_output"),
+            **({"binary_evidence": record["binary_evidence"]} if "binary_evidence" in record else {}),
             "could_not_fetch": bool(record.get("environment_failure")), "groups": groups,
             "failures": record["failure_details"],
             **({"integration_status": record["integration_status"]} if "integration_status" in record else {})}

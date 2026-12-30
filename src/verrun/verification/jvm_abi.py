@@ -88,6 +88,8 @@ def inputs(root, manifest):
             value = digest(path)
             if role != "candidate":
                 require(value == names[name], "Frozen artifact changed")
+            elif len(names) > 1:
+                require(value not in hashes["baseline"], "Old library may shadow a candidate")
             entries = classes(path)
             require(not symbols.intersection(entries), "Class shadowed inside artifact group")
             symbols.update(entries)
@@ -216,12 +218,16 @@ def recorded(directory, gate, proof):
         return False
 
 
-def confirmed_output(root, manifest, stdout, runtime):
+def confirmed_output(root, manifest, stdout, runtime, *, is_output):
     """Return the proof only after re-reading the exact artifacts left by the build."""
     try:
         proof = json.loads(stdout, object_pairs_hook=distinct)
         if runtime and matches(root, manifest, proof, runtime[0]):
-            return proof
+            spec = json.loads((root / manifest).read_bytes(), object_pairs_hook=distinct)
+            if (all(is_output(path) for path in spec["candidate"])
+                    and not any(is_output(path) for path in [manifest, *spec["baseline"],
+                                                            *spec["consumers"], *spec["runtime"]])):
+                return proof
     except (OSError, KeyError, ValueError, TypeError, RecursionError, zipfile.BadZipFile):
         pass
     return None

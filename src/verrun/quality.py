@@ -558,8 +558,16 @@ class Quality:
     def local_runtime_identity(self, cwd):
         """The runtime identity of checks that run as processes of this machine."""
         options = self.cfg["quality"]
-        runtimes = java_runtimes(cwd, options["java_versions"], options.get("jdk_homes"))
+        runtimes = dict(java_runtimes(cwd, options["java_versions"], options.get("jdk_homes")))
         programs = {name: shutil.which(name) for name in check_programs(options)}
+        for check in options["checks"]:
+            if jvm_abi.TOKEN in check["argv"] and check["java"] in runtimes:
+                home, version = runtimes[check["java"]]
+                try:
+                    identity = jvm_abi.fingerprint(jvm_abi.tools_hash(jvm_abi.toolchain(home)))
+                except OSError as error:
+                    raise Blocked(f"{check['name']}: supply a complete JDK", code="missing_evidence") from error
+                runtimes[check["java"]] = (home, version + " " + identity)
         return [{name: [path, Path(path).stat().st_mtime_ns if path else None] for name, path in programs.items()},
                 {year: [str(home), version, (home / "bin/java").stat().st_mtime_ns]
                  for year, (home, version) in runtimes.items()}]
@@ -803,7 +811,9 @@ class Quality:
                 totals[key] += count
         printed = all(text in result.stdout for text in check.get("output", []))
         if jvm_abi.TOKEN in check["argv"] and result.code == 0:
-            proof = jvm_abi.confirmed_output(directory.resolve(), check["argv"][-1], result.stdout, runtime)
+            proof = jvm_abi.confirmed_output(
+                directory.resolve(), check["argv"][-1], result.stdout, runtime,
+                is_output=lambda path: build_output(path, self.cfg["quality"]["build_directories"]))
             require(proof, f"{name}: missing or changed binary evidence. Rebuild and check the artifacts.",
                     code="missing_evidence")
             record["binary_evidence"] = proof
@@ -861,7 +871,12 @@ class Quality:
 
     def after(self, checks, directory, evidence, runtime):
         """The checks that use what another check has just built, one after the other in its folder."""
-        return [self.check(check, directory, evidence, runtime) for check in checks]
+        records = [self.check(check, directory, evidence, runtime) for check in checks]
+        for check, record in zip(checks[:-1], records[:-1]):
+            if jvm_abi.TOKEN in check["argv"] and record.get("passed"):
+                require(jvm_abi.matches(directory.resolve(), check["argv"][-1], record["binary_evidence"], runtime[0]),
+                        "Built artifacts changed during a later check. Rebuild and verify.", code="missing_evidence")
+        return records
 
     def red_in_green(self, task, records):
         """Every test accepted in RED must have passed in a check of this GREEN, never in a baseline run.

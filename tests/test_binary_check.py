@@ -142,3 +142,31 @@ class BinaryCheck(unittest.TestCase):
             gate_line([CHECK], record, [])
         with self.assertRaises(Blocked):
             checked_green(flow, folder, [], True)
+
+    def test_the_selected_tool_identity_changes_with_the_disassembler(self):
+        from unittest.mock import patch
+        from verrun.quality import Quality
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (folder/"bin").mkdir()
+        (folder/"bin/java").write_bytes(b"unchanged")
+        (folder/"bin/javap").write_bytes(b"first")
+        cfg = {"quality": {"java_versions": [21], "checks": [CHECK], "red": {"argv": ["python3"]}}}
+        with patch("verrun.quality.java_runtimes", return_value={21: (folder, "21")}):
+            quality = Quality(cfg)
+            before = quality.local_runtime_identity(folder)
+            self.assertEqual(before, quality.local_runtime_identity(folder))
+            (folder/"bin/javap").write_bytes(b"second")
+            self.assertNotEqual(before, quality.local_runtime_identity(folder))
+            (folder/"bin/javap").unlink()
+            with self.assertRaises(Blocked):
+                quality.local_runtime_identity(folder)
+            cfg["quality"]["checks"] = [{"name": "BUILD", "argv": ["python3"]}]
+            self.assertEqual(quality.local_runtime_identity(folder)[1][21][1], "21")
+
+    def test_later_check_cannot_change_jar_after_the_binary_check(self):
+        from unittest.mock import patch
+        from verrun.quality import Quality
+        quality = Quality({"quality": {}})
+        records = [{"passed": True, "binary_evidence": {}}, {"passed": True}]
+        with patch.object(quality, "check", side_effect=records), self.assertRaises(Blocked):
+            quality.after([CHECK, {"argv": ["other"]}], Path.cwd(), Path.cwd(), (Path.cwd(), "21"))
