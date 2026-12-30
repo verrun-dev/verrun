@@ -86,5 +86,28 @@ class AutomaticPlanRevisionTest(AutoRun):
         self.assertNotIn("consolidate", self.stages())
 
 
+class RepeatedDecisionTest(unittest.TestCase):
+    def test_unresolved_owner_question_is_still_an_owner_decision_only_for_that_open_finding(self):
+        from verrun.core import Blocked
+        from verrun.workflow_plan import PlanRound
+
+        flow = PlanRound()
+        flow.auto = True
+        flow.review_roles = lambda: ["architect", "tester"]
+        flow.owner_next = lambda: "Check the request"
+        question = "Should a trailing slash be preserved?"
+        item = {"severity": "blocking", "text": question, "origin": "unresolved"}
+        entry = {"text": question, "status": "open", "origin": "decision"}
+        flow.data = {"finding_registry": {"plan": {"architect": {"entries": [entry]}}}}
+        flow.stop_for_decisions({"tester": {"findings": [item]}})
+        flow.stop_for_decisions({"architect": {"findings": [dict(item, text="Check encoding.")]}})
+        review = {"architect": {"findings": [item]}}
+        with self.assertRaisesRegex(Blocked, "only the owner can settle.*trailing slash"):
+            flow.stop_for_decisions(review)
+        self.assertEqual(item["origin"], "unresolved")
+        entry["status"] = "closed"
+        flow.stop_for_decisions(review)
+
+
 if __name__ == "__main__":
     unittest.main()

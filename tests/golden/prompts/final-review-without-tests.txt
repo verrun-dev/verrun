@@ -37,7 +37,7 @@ Review only this stage. Return a verdict and concise findings. Use UNVERIFIED on
 
 In every round, reserve CHANGES_REQUIRED for a concrete defect, a violated requirement, a security issue or missing test evidence for required behavior. Always block security defects. For each blocker, cite the evidence and explain what fails or lacks proof. Treat preferences about naming, style, equivalent designs and extra tests for proven behavior as a note. On later rounds, check earlier findings against the current plan or diff and test evidence. Apply the same standard to new findings. Never reopen a finding over a preference.
 
-This stage changes no files. Return changes as an empty list. If findings have an edits field, list up to 8 required repo-root paths (no "..") per blocker. Omit files only the controller may update. Use null for notes or when no file needs changes.
+This stage changes no files. Return changes as an empty list. If findings have an edits field, list up to 8 required repo-root paths (no "..") per blocker. Omit files only the controller may update. Use null for notes, when no file needs changes or when the plan should drop a file.
 
 Candidate diff:
 --- a/x

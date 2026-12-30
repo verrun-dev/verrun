@@ -189,6 +189,15 @@ class IncrementalTestCorrectionTest(Fixture):
         self.assertEqual(flow.data["edits"].get(NEW_PATH), REPLACE["after"], f"{MARK} the insertion replaces the file")
         self.assertEqual(self.gates.seen[-1], (DIRTY, REPLACE["after"]), f"{MARK} RED runs the replacement")
 
+    def test_return_to_red_keeps_the_failed_test_under_its_name(self):
+        flow = self.approved([RED_FAILURE], [[INSERT, ADD_TO_BASELINE]],
+                             test_files=(legacy.TEST_PATH, NEW_PATH))
+        self.assertIsNone(self.drive(flow, "RED_VERIFICATION"))
+        flow.tests_back("Correct the boundary case", "Review returned the tests")
+        reason = flow.data["correction_reason"]
+        self.assertIn("A test that failed before the fix stays under its name", reason)
+        self.assertNotIn("left out", reason)
+
     def test_a_baseline_test_file_drops_its_proposal_and_keeps_its_baseline_lines(self):
         """Passes on the baseline by design: a test file in the approved baseline works as today."""
         flow = self.approved([RED_FAILURE], [[INSERT, ADD_TO_BASELINE], [CHANGE_BASELINE]],

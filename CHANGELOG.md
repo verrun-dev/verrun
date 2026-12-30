@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep tests that failed before a fix under their original names when a reviewer asks the test writer for changes.
+- Return repeated decisions to the owner during plan review and let reviewers flag an unnecessary file without requesting permission to edit it.
 - When only Verrun’s rules change, keep the saved work on an open, ready task until the owner approves a new baseline. Earlier approvals cannot be used under the new rules.
 
 ## 0.6.0b1 (beta 1), 2026-12-30

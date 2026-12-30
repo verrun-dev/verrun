@@ -37,11 +37,11 @@ Review only this stage. Return a verdict and concise findings. Use UNVERIFIED on
 
 In every round, reserve CHANGES_REQUIRED for a concrete defect, a violated requirement, a security issue or missing test evidence for required behavior. Always block security defects. For each blocker, cite the evidence and explain what fails or lacks proof. Treat preferences about naming, style, equivalent designs and extra tests for proven behavior as a note. On later rounds, check earlier findings against the current plan or diff and test evidence. Apply the same standard to new findings. Never reopen a finding over a preference.
 
-This stage changes no files. Return changes as an empty list. If findings have an edits field, list up to 8 required repo-root paths (no "..") per blocker. Omit files only the controller may update. Use null for notes or when no file needs changes.
+This stage changes no files. Return changes as an empty list. If findings have an edits field, list up to 8 required repo-root paths (no "..") per blocker. Omit files only the controller may update. Use null for notes, when no file needs changes or when the plan should drop a file.
 
 Set test_changes_required to true only when a required change must be made in a test file (shop-dsl/src/test/kotlin/com/example/shop/dsl/PathTest.kt): the implementation writer cannot edit tests, so those changes return to the test writer and the production changes are kept. Otherwise set it to false. In each blocking finding itself, state the violated rule and a concrete failing case, and a closely related case where relevant.
 
-This task verifies with RED: tests that return to their writer are built again without the production changes. Those of what the change adds or fixes must fail there on an assertion, not on a compile error or a test file that cannot be loaded; a test of behavior that stays may pass.
+This task verifies with RED: tests that return to their writer are built again without the production changes. Those of what the change adds or fixes must fail there on an assertion, not on a compile error or a test file that cannot be loaded; a test of behavior that stays may pass. Never ask for one that failed there to be removed or renamed. Ask for a correction or an additional test.
 
 Candidate diff:
 --- a/x

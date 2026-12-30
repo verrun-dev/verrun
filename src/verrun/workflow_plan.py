@@ -17,7 +17,7 @@ class PlanRound:
         """An automatic run can address technical findings only. Manual runs may revise a mixed report."""
         found = [(role, item) for role in self.review_roles() if role in reviews
                  for item in blocking_findings(reviews[role])]
-        decisions = [(role, item) for role, item in found if item.get("origin") == "decision"]
+        decisions = [(role, {**item, "origin": "decision"}) for role, item in found if self.needs_owner(role, item)]
         if not decisions:
             return
         if not self.auto and (len(decisions) < len(found) or any(
@@ -26,6 +26,15 @@ class PlanRound:
         listing = "; ".join(f"[{role}: {shown_finding(item)}]" for role, item in decisions)
         raise Blocked(f"The {what} has blocking finding(s) that only the owner can settle: {listing}. No plan "
                       f"revision was started or counted and no model call was made.\n{self.owner_next()}")
+
+    def needs_owner(self, role, item):
+        """A repeated finding comes back as unresolved. The registry still knows that only the owner can settle it."""
+        if item.get("origin") != "unresolved":
+            return item.get("origin") == "decision"
+        entries = self.data.get("finding_registry", {}).get("plan", {}).get(role, {}).get("entries", [])
+        return any(
+            entry["text"] == item["text"] and entry["status"] == "open" and entry.get("origin") == "decision"
+            for entry in entries)
 
     def stop_on_contradiction(self, reviews):
         """Stops the task for the owner when the plan is byte for byte the plan of the round before and a reviewer
