@@ -19,7 +19,7 @@ verrun feature "Add a date filter"
 
 Use `init` once to review the build settings and continue to provider setup. Review and commit the shared settings before your first task. Keep `.verrun/verrun.local.toml` private. If you skipped the initial checks, you can run `verrun check` separately.
 
-On main after 0.8.0 beta 2, a direct `feature` or `refactor` request in an interactive terminal uses automatic approvals within project rules. Homebrew beta 2 needs `--auto` for a single automatic task.
+In 0.8.0 beta 3, a direct `feature` or `refactor` request in an interactive terminal uses automatic approvals within project rules.
 
 **When should I type yes?** On a first interactive `verrun init` with detected build checks, review each step.
 
@@ -196,7 +196,7 @@ verrun refactor SPEC.md
 verrun new feature "Group discount" --file requirements.md --auto
 ```
 
-On main after beta 2, direct terminal requests use the automatic workflow for a single task too.
+In beta 3, direct terminal requests use the automatic workflow for a single task too.
 For step-by-step approvals, use `verrun new feature "Add a filter"` or `verrun new refactor SPEC.md`.
 These commands register one task. Use `feature` or `refactor` to let Verrun split a large request.
 All task kinds accept
@@ -315,7 +315,7 @@ Replace the placeholder N in a budget command with your chosen total before runn
 
 ### Choose which approvals to give yourself
 
-At an interactive terminal, add `--ask-at` to an automatic run. On main after beta 2 a single-task
+At an interactive terminal, add `--ask-at` to an automatic run. In beta 3 a single-task
 `feature` or `refactor` needs no other flag. With `new`, `run` and `resume`, include `--auto`.
 Repeat `--ask-at` to choose several approvals.
 
@@ -338,7 +338,7 @@ still apply. The option is unavailable with `--non-interactive`, `--dry-run`, JS
 
 ### Pick a workflow and a personal profile
 
-On main after 0.8.0 beta 2, run `verrun config profile` in a configured checkout. It lists the
+In 0.8.0 beta 3, run `verrun config profile` in a configured checkout. It lists the
 current approvals for `--auto`, the compatible pipelines and any unavailable profiles. It makes
 no model call and changes no settings. For example, to approve each routine candidate yourself,
 choose `standard` once and start a feature in your terminal.

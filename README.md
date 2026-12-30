@@ -13,7 +13,7 @@ verrun init
 verrun feature "Reject negative prices and allow zero"
 ```
 
-Run `init` once in a trusted repository. **On main after beta 2**, confirm the checks and call budget in your terminal. Verrun handles routine approvals within your team's rules. **On Homebrew beta 2**, add `--auto` for the same single-task workflow.
+Run `init` once in a trusted repository. Confirm the checks and call budget in your terminal. Verrun handles routine approvals within your team's rules.
 
 [See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
@@ -62,7 +62,7 @@ verrun feature SPEC.md
 
 Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first, then review the proposed parts before Verrun runs them. The project’s approval rules apply to each part.
 
-**The shop example** keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
+**The shop example** below comes from an earlier beta. It keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
 
 <details>
 <summary>Read the shop’s SPEC.md</summary>
@@ -166,7 +166,7 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 
 ### Follow one request from start to delivery
 
-**On main** a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
+In **0.8.0 beta 3**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
 The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
 
 ```sh
@@ -175,8 +175,16 @@ verrun status feature-66a131f889e6
 verrun report feature-66a131f889e6
 ```
 
-For the saved six-module pilot, the [delivery receipt](docs/guide.md#one-receipt-for-the-whole-request)
-reconstructs **one delivery with 19 calls**. That includes one planning call and 18 calls across six parts.
+We replayed the saved six-module pilot through the [beta 3 report](docs/guide.md#one-receipt-for-the-whole-request).
+The totals include planning and all six parts.
+
+```text
+Delivered on verrun/feature-66a131f889e6 · 6/6 parts
+19 model calls including 1 for planning · 0 resumes
+60 files changed · 0 recorded part stops
+Integrated checks passed on d22a8f852dd9 · acceptance passed
+```
+
 New runs save the receipt automatically. Earlier runs are not imported.
 
 **Carry fixes forward.** If a new test missed a check, the next test writer working on related files
@@ -197,10 +205,10 @@ git status --short
 
 Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
 
-**Try one small task.** The Homebrew beta 2 command below works on main too. Review the build permissions and model call limit before answering `y`. On main you can omit `--auto` in a terminal. For step-by-step approval on either version, use `verrun new feature "Reject negative prices and allow zero"`.
+**Try one small task.** Review the build permissions and model call limit before answering `y`. A direct request in a terminal uses automatic approvals within the team rules. For step-by-step approval, use `verrun new feature "Reject negative prices and allow zero"`.
 
 ```sh
-verrun feature "Reject negative prices and allow zero" --auto
+verrun feature "Reject negative prices and allow zero"
 ```
 
 **Read the diff.** Use the task ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
@@ -345,15 +353,15 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.8.0 beta 2**
+**Install Verrun 0.8.0 beta 3**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b2`.
-Run `verrun --version` to confirm you are using **0.8.0b2**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b3`.
+Run `verrun --version` to confirm you are using **0.8.0b3**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -373,9 +381,9 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 </details>
 
 <details>
-<summary>Upgrading to 0.8.0 beta 2 with open tasks</summary>
+<summary>Upgrading to 0.8.0 beta 3 with open tasks</summary>
 
-> **Verrun 0.8.0 beta 2** adds a shared entry point for features and refactorings, saves an optional acceptance check and verifies dependencies between parts. The rules governing approvals have changed since beta 1. See [all changes](CHANGELOG.md#080b2-beta-2-2026-12-30).
+> **Beta 3** adds a single receipt for each new managed request, early policy checks and local guidance from past corrections. See [all changes](CHANGELOG.md#080b3-beta-3-2026-12-30).
 
 Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
 
@@ -409,7 +417,7 @@ Every command takes `--help`, and the [guide](docs/guide.md) has all of them.
 
 ## Choose when Verrun asks you
 
-**On main, after 0.8.0 beta 2.** See the approvals and compatible pipelines for this checkout, then pick a profile once.
+See the approvals and compatible pipelines for this checkout, then pick a profile once.
 
 ```sh
 verrun config profile
@@ -427,12 +435,12 @@ For one feature, keep just the final decision with `verrun feature "Add a date f
 For one task, let Verrun choose a pipeline by risk or select a compatible one with `verrun refine F001 --pipeline standard`.
 A pipeline defines the steps. A profile sets the minimum checks and who approves them.
 
-**On main** Verrun checks whether the requested work can meet your team's policy before planning.
+Verrun checks whether the requested work can meet your team's policy before planning.
 For example, a behavior-preserving refactor conflicts with mandatory RED. Verrun explains the conflict before
 spending a model call. A team that requires `preserve` can compare before-and-after test reports for refactors
 and still require RED for features. The planner cannot lower the team's minimum.
 
-Using **Homebrew beta 2**? [Set the same profiles in TOML](docs/guide.md#set-team-approval-requirements). Changing requirements can invalidate approvals on open tasks.
+Setting a minimum for your team? [Set the same profiles in TOML](docs/guide.md#set-team-approval-requirements). Changing requirements can invalidate approvals on open tasks.
 
 ## Let it run by itself
 
