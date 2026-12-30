@@ -1,14 +1,26 @@
 """Terminal-only acceptance of missing external evidence. Never a model approval."""
 from .. import commit
-from ..core import json_sha, require
+from ..core import Blocked, json_sha, require, sha
 from ..green_approval import require_approved_green
-from ..log_safety import printable, redact_history
+from ..log_safety import printable, read_regular, redact_history
 from ..policy.candidate import OWNER
 from ..providers import redact
 from ..review_tracking import registered_gaps
 from ..rules import approval_entry
 
 NOTE = commit.EXCEPTION_NOTE
+CHANGED = "Candidate or evidence changed during confirmation"
+
+
+class CheckpointChanged(Blocked):
+    """Do not save an in-memory copy over a replaced or unreadable checkpoint."""
+
+
+def _checkpoint(state):
+    try:
+        return sha(read_regular(state.file))
+    except (Blocked, OSError) as error:
+        raise CheckpointChanged(CHANGED, code="review_evidence") from error
 
 
 def _security_clear(review):
@@ -117,6 +129,7 @@ def checked(flow):
 
 def accept(flow, *, terminal, ask):
     require(terminal, "Only the owner at a terminal can accept missing external evidence", code="review_evidence")
+    saved = _checkpoint(flow.state)
     binding, report = checked(flow)
     key = flow.task["id"]
     branch = commit.branch(key)
@@ -132,10 +145,15 @@ def accept(flow, *, terminal, ask):
         f"Accept that gap and create one local commit on {branch}? No model call, merge or push.",
         f"Type approve {key} to record your exception. Enter declines: "])
     before = json_sha(binding)
-    if ask(question).strip() != f"approve {key}":
-        return False
-    current, _ = checked(flow)
-    require(before == json_sha(current), "Candidate or evidence changed during confirmation", code="review_evidence")
+    try:
+        if ask(question).strip() != f"approve {key}":
+            return False
+        current, _ = checked(flow)
+        require(before == json_sha(current), CHANGED, code="review_evidence")
+    finally:
+        # The cooperative task lock cannot prevent a separate editor replacing state.json.
+        if _checkpoint(flow.state) != saved:
+            raise CheckpointChanged(CHANGED, code="review_evidence")
     # Preserve both original verdicts. Save the decision and its transitions together.
     data = flow.data
     approval = approval_entry(current, OWNER)

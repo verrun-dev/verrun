@@ -541,6 +541,8 @@ def plan(flow, first=None):
         require(exception and actor == OWNER and approval.get("exception") == "external_evidence"
                 and approval.get("review_verdict") == "UNVERIFIED" and not binding.get("final_review_skipped"),
                 "A missing external check requires an explicit owner decision", code="review_evidence")
+        # Rebuild the binding, including the registered findings, even for a retried local commit.
+        require(flow.has_approval("final"), "Owner decision is stale", code="review_evidence")
     message = "\n".join([
         first.strip() if first else header(flow.task.get("kind"), files, title, project=flow.cfg.get("project") or "",
                                            rules=flow.cfg["file_rules"]), "",

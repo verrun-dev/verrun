@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop a terminal evidence exception if its saved task changes while you answer. Check the registered findings again before creating the commit.
+
 - Record engine and prompt details for terminal evidence exceptions. Keep prompt wording out of the policy hash shown by `--version-details`.
 
 - Add an opt-in binary check for compiled Java and Kotlin consumers and public JVM descriptors on the classpath.

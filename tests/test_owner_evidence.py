@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -142,7 +143,9 @@ class OwnerEvidence(unittest.TestCase):
             owner.commit_note(flow, planned)
 
     def flow(self):
-        return SimpleNamespace(task={"id": "F004"}, data=checkpoint(), state=Mock())
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state.json"
+        path.write_text("{}")
+        return SimpleNamespace(task={"id": "F004"}, data=checkpoint(), state=Mock(file=path))
 
     @patch.object(owner, "checked", return_value=({"diff_hash": "candidate"}, "review"))
     def test_only_explicit_matching_task(self, checked):

@@ -1626,9 +1626,16 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         except (VerrunError, OSError, subprocess.SubprocessError) as error:
             print(f"{ui.error_tag()} Cannot import this commit. {error}", file=sys.stderr)
             return 1
+    from .workflow_steps.owner_evidence import CheckpointChanged
     saved = state.file.read_bytes() if state.file.exists() else None
+    preserve_checkpoint = False
     try:
         return _execute_locked(flow, screen, args, local, show_stage, invocation)
+    except CheckpointChanged as error:
+        preserve_checkpoint = True
+        print(f"{ui.error_tag()} {error}. No approval saved. Inspect {cli()} report {flow.task['id']}.",
+              file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         task_stops.record_interrupt(flow)
         describe(flow, attention=flow.rules_changed)
@@ -1653,7 +1660,7 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         return 1
     finally:
         # Changed rules alone end nothing: a command that saved nothing before that stop leaves the file as it was.
-        if state.file.exists() and not (flow.rules_changed and state.file.read_bytes() == saved):
+        if not preserve_checkpoint and state.file.exists() and not (flow.rules_changed and state.file.read_bytes() == saved):
             flow.collect_runs()
             state.save()
 
