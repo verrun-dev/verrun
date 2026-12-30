@@ -51,7 +51,15 @@ Press **v** to see the full configuration or **y** to save it. Press **Enter** a
 
 ### 2. Start a feature from Markdown
 
-For a short request, use the one-line command above. For a written brief, use `verrun feature SPEC.md`. This run also supplies an independent acceptance check, committed outside the configured workspace before the run.
+If your brief is in the current directory, start here.
+
+```sh
+verrun feature SPEC.md
+```
+
+Verrun can handle the brief as one task or propose a plan for larger changes. Add `--auto` to run a single task automatically. For a multi-part plan, the parts run automatically after you confirm the plan, subject to your project's approval rules.
+
+**The shop example** keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
 
 <details>
 <summary>Read the shop’s SPEC.md</summary>
@@ -65,7 +73,7 @@ For a short request, use the one-line command above. For a written brief, use `v
 </details>
 
 ```console
-$ verrun feature ../SPEC.md --acceptance acceptance/total.py --auto --subscription-only
+$ verrun feature ../SPEC.md --acceptance acceptance/total.py
 feature-8955fc8350ac · 2 parts · --auto in a private clone
   F001  Add Price record with validation  [R1]
   F002  Add Basket total with overflow check  [R2]
@@ -78,14 +86,26 @@ Start this plan and run the final checks? [y/N] (Enter = No) y
 [VERRUN] Interrupted.
 ```
 
-We interrupted the run after the price commit to test recovery. Reusing the feature key starts the basket task without repeating the price task. The `--subscription-only` flag grants subscription permission for this command only.
+We interrupted the run after the price commit to test recovery. The feature key remembers the plan and the acceptance check. Resume from the original checkout to start the basket task without repeating the price task.
 
 ```console
-$ verrun feature --resume feature-8955fc8350ac --subscription-only
+$ verrun feature --resume feature-8955fc8350ac
 Continue the saved feature and run the final checks? [y/N] (Enter = No) y
 [VERRUN] Batch · F002
 [CHECK] MAVEN-JAVA-21 · passed · 13 tests
 ```
+
+<details>
+<summary>Exact commands used in the pilot</summary>
+
+The pilot granted subscription permission for each command with `--subscription-only`. It also included `--auto`, which is redundant for a confirmed multi-part plan. Claude requires separate permission if you use it.
+
+```sh
+verrun feature ../SPEC.md --acceptance acceptance/total.py --auto --subscription-only
+verrun feature --resume feature-8955fc8350ac --subscription-only
+```
+
+</details>
 
 ### 3. Inspect the branch
 
@@ -127,7 +147,7 @@ Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.ve
 **Try one small task.** The published beta supports this single-task workflow. Review the build permissions and model call limit before answering `y`. Omit `--auto` for step-by-step approval.
 
 ```sh
-verrun new feature "Reject negative prices and allow zero" --auto
+verrun feature "Reject negative prices and allow zero" --auto
 ```
 
 **Read the diff.** Use the task ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
