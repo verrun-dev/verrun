@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .core import Blocked, VerrunError, git_environment, identity, now, require, selected, writer_edits
 from .progress import cut_command
+from .policy import task_receipt
 from .policy.candidate import OWNER, candidate_digest, deleted_files
 
 
@@ -59,6 +60,8 @@ def exists(root, sha):
 def record(flow, made):
     """Note in the task state that the engine made this commit."""
     flow.data["engine_commit"] = {"sha": made, "at": now()}
+    if label := strictness_receipt(flow.data):
+        flow.data["engine_commit"]["strictness"] = label
     flow.state.save()
 
 
@@ -173,6 +176,11 @@ def green_records(data, candidate):
     return []
 
 
+def strictness_receipt(data, cfg=None):
+    """Read only a passing GREEN batch for the exact candidate when describing the approved profile."""
+    return task_receipt.label(data, green_records, cfg)
+
+
 def candidate_evidence(data, candidate):
     """Summarize saved GREEN and decisions for the candidate being compared."""
     green = green_records(data, candidate)
@@ -187,6 +195,8 @@ def candidate_evidence(data, candidate):
     verdict = review.get("verdict") if all(review_binding.get(k) == v for k, v in binding.items()) else None
     approved = (data.get("stage") == "COMPLETED" and final.get("tested") == candidate
                 and all(final.get(k) == v for k, v in binding.items()))
+    if approved and not review and task_receipt.skipped_review(data["approvals"]["final"]):
+        verdict = "SKIPPED"
     return {"green": "recorded" if green else "not_recorded", "tests": tests,
             "final_review": verdict, "final_approval": "recorded" if approved else "not_recorded"}
 
@@ -219,6 +229,8 @@ def compare(root, data, prefix):
             differences.append({"path": None, "reason": "commit does not have the saved baseline as its only parent"})
         differences.extend(tree_differences(root, original, checked, edits, deleted_files(data)))
         result["content"] = "different" if differences else "match"
+        if not differences and (label := strictness_receipt(data)):
+            result["strictness"] = label
     except Blocked as error:
         result["reason"] = str(error)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -454,18 +466,24 @@ def plan(flow, first=None):
     if title:
         summary += f": {title}"
     approval = data["approvals"]["final"]
+    proof = "The exact candidate that passed the build checks and the independent final review. "
+    if binding.get("final_review_skipped"):
+        require(task_receipt.skipped_review(approval) and not data.get("final_review"),
+                "A candidate without final review needs the owner's personal final approval")
+        proof = "The exact candidate that passed the build checks. Model final review was skipped. "
+    label = strictness_receipt(data)
     actor = approval.get("actor", OWNER)  # an approval stored before actors were recorded was a person's
     by = "the owner" if actor == OWNER else f"an automatic run ({cut_command(actor.removeprefix('automatic · '))})"
     message = "\n".join([
         first.strip() if first else header(flow.task.get("kind"), files, title, project=flow.cfg.get("project") or "",
                                            rules=flow.cfg["file_rules"]), "",
         textwrap.fill(summary, 72), "",
-        textwrap.fill("The exact candidate that passed the build checks and the independent final review. "
-                      f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
+        textwrap.fill(proof + f"Final approval by {by}: {approval['at']}.", 72, break_long_words=False,
                       break_on_hyphens=False), "",
         *(f"Derived by {entry}: " + ", ".join(repr(path) for path, name in sorted(data.get("derived", {}).items())
                                                if name == entry) + "\n"
           for entry in dict.fromkeys(data.get("derived", {}).values())),
+        *([f"Verrun-Strictness: {label['claim']} (chosen {label['profile']})"] if label else []),
         f"Verrun-Task: {key}", trailer(candidate), ""])
     return {"task": key, "branch": name, "base": base["commit"], "edits": data["edits"], "files": files,
             "deleted": deleted, "message": message, "existing": existing,

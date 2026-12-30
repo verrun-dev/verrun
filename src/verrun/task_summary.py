@@ -5,6 +5,7 @@ from textwrap import wrap
 from . import changed_tests, commit, criteria
 from .kernel.errors import VerrunError
 from .log_safety import printable, redact_saved
+from .policy import receipt
 from .policy.candidate import candidate_digest, deleted_files
 
 
@@ -68,6 +69,10 @@ def render(data, read_artifact, changed=()):
     if evidence["final_review"] == "APPROVED":
         lines.append("- Final review approved")
         lines.extend(excerpt(data, read_artifact))
+    elif evidence["final_review"] == "SKIPPED":
+        lines.append("- Model final review skipped. The owner approved the candidate.")
+    if label := commit.strictness_receipt(data):
+        lines.extend(["", *receipt.lines(label)])
     return "\n".join(lines) + "\n"
 
 

@@ -49,7 +49,7 @@ def observed(ran):
     }
 
 
-def shortfalls(gates, ran):
+def shortfalls(gates, ran, *, required=()):
     """Sentences, one for each gate the run did not meet or could not show. Empty when it met them all."""
     seen = observed(ran)
     found = []
@@ -65,14 +65,18 @@ def shortfalls(gates, ran):
     below("verification", VERIFICATION)
     below("review", REVIEW)
     owners = seen["owner_approvals"]
-    for kind in gates.ask_at():
+    for kind in dict.fromkeys((*gates.ask_at(), *required)):
         if owners == UNKNOWN:
             found.append(f"approvals: the owner approves {kind}, and the task recorded no approvals")
+        elif kind not in ran["approvals"] and not (kind == "scope" and "baseline" in ran["approvals"]):
+            found.append(f"approvals: the owner approves {kind}, and the task recorded no such approval")
         elif kind not in owners and not (kind == "scope" and "baseline" in owners):
             found.append(f"approvals: the owner approves {kind}, and the run approved it")
     for key, limit in (("files", gates.max_files), ("test_updates", gates.max_test_updates)):
         owner_saw_scope = owners != UNKNOWN and ("scope" in owners or "baseline" in owners)
-        if seen[key] != UNKNOWN and seen[key] > limit and not owner_saw_scope:
+        if seen[key] == UNKNOWN:
+            found.append(f"max_{key}: the task recorded no count")
+        elif seen[key] > limit and not owner_saw_scope:
             found.append(f"max_{key}: {seen[key]} is over the limit of {limit}, and no owner approved the scope")
     if not gates.allow_skipped_tests:
         if seen["skipped_tests"] == UNKNOWN:
@@ -84,9 +88,10 @@ def shortfalls(gates, ran):
     return found
 
 
-def stamp(gates, ran):
+def stamp(gates, ran, *, required=()):
     """The label of one delivery. `claim` is what a reader may call the run."""
-    missing = shortfalls(gates, ran)
+    required = [kind for kind in ("scope", "plan", "final") if kind in (required or ())]
+    missing = shortfalls(gates, ran, required=required)
     if missing:
         claim = "unverified"
     else:
@@ -94,6 +99,7 @@ def stamp(gates, ran):
     return {"version": 1, "profile": gates.profile, "base": gates.base, "overrides": list(gates.overrides),
             "gates": {key: value for key, value in gates.as_dict().items()
                       if key not in {"profile", "base", "overrides"}},
+            **({"required_approvals": required} if required else {}),
             "ran": observed(ran), "shortfalls": missing, "claim": claim}
 
 
@@ -109,6 +115,8 @@ def lines(label):
     owners = ran["owner_approvals"]
     given = owners if owners == UNKNOWN else (", ".join(owners) or "none")
     out.append(f"- Approvals: {gates['approvals']}; given by the owner: {given}")
+    if label.get("required_approvals"):
+        out.append("- Required owner checkpoints: " + ", ".join(label["required_approvals"]))
     if label["shortfalls"]:
         out += ["- Not met:"] + [f"  - {item}" for item in label["shortfalls"]]
         out.append("- This delivery did not meet the strictness it was configured for.")

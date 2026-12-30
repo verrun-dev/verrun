@@ -129,6 +129,15 @@ class TogetherTest(Repository):
         self.assertIn("COMPLETE · the 2 listed parts are one delivery", shown)
         self.assertIn("Only the listed tasks and the one acceptance file are checked", shown)
 
+    def test_a_profile_belongs_to_one_part_and_never_grades_the_whole_delivery(self):
+        self.data["F002"] = dict(self.data["F002"], strictness={"profile": "strict"})
+        found = self.ask()
+        self.assertTrue(found["complete"])
+        self.assertEqual(found["parts"], self.tips)
+        self.assertEqual(list(found["strictness"]), ["F002"])
+        self.assertEqual(found["strictness"]["F002"]["claim"], "unverified")
+        self.assertIn("F002 strictness: unverified (chosen strict)", together.text(found))
+
     def test_a_build_without_full_coverage_is_not_built_and_the_acceptance_never_runs(self):
         self.coverage = "UNVERIFIED"
         found = self.ask()

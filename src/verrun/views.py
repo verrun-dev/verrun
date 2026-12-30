@@ -618,6 +618,7 @@ def status(flow, attention=None, *, settled=False):
     )
     return {
         "status_version": 1,
+        **({"strictness": stamp} if (stamp := commit.strictness_receipt(data, flow.cfg)) else {}),
         "operator_status": op_status,
         **({"baseline_changes": changes} if changes else {}),
         "stop_code": resolved["stop_code"],

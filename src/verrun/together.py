@@ -269,7 +269,9 @@ def run(root, cfg, local, cache, keys, path, make_flow):
     scope = (SCOPE if len(locked.entries) == 1 else
              f"Only the listed tasks and {len(locked.entries)} files under {locked.anchor}/ are checked. "
              "Imports outside that directory are not locked.")
+    labels = {key: label for key, data, _ in parts if (label := commit.strictness_receipt(data))}
     return {"version": VERSION, "engine": __version__, "commit": sha, "scope": scope, "parts": tips,
+            **({"strictness": labels} if labels else {}),
             "unregistered": unknown, "not_contained": outside, **found, "coverage": coverage, "acceptance": path,
             "built_by": "verrun check" if answers["built"] is not None else None,
             "changed_after": late, "acceptance_result": said, "answers": answers,
@@ -303,5 +305,7 @@ def text(found):
     end = (f"COMPLETE · the {len(found['parts'])} listed parts are one delivery on {short}. Nothing was merged, pushed "
            "or approved." if found["complete"] else f"NOT COMPLETE · {short} does not hold the listed delivery. "
            "Nothing was changed.")
-    lines = [*(f"  {name:<10}{mark(ok):<4}{line}" for name, ok, line in rows), "", found["scope"], end]
+    lines = [*(f"  {name:<10}{mark(ok):<4}{line}" for name, ok, line in rows),
+             *(f"  {key} strictness: {label['claim']} (chosen {label['profile']})"
+               for key, label in found.get("strictness", {}).items()), "", found["scope"], end]
     return "\n".join(progress.printable(line) for line in lines)  # a path can hold control characters
