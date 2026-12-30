@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow code and documentation tasks in projects with more than 32 OpenAPI contracts. When reference traversal hits a limit, select up to eight contracts by path and proximity.
+- Keep files named by rejected OpenAPI contracts read-only. If a reference is unclear or traversal exceeds a limit, stop YAML and JSON changes and explain why.
 - Require proof that inherited Python tests ran when the same change adds their support module, including tasks that start with a failing test or preserve behaviour.
 - Prefer repository lessons that cover more of the task’s files when equally relevant lessons compete for space.
 - Keep a matching lesson current when it falls outside the prompt budget. Saving the match adds no use unless a model saw the lesson and returned a validated answer.

@@ -7,8 +7,9 @@ A file is a candidate when its name holds a request word or when it is linked to
 (source_links: what such a file imports or names, and what imports or names it). Candidates are ordered by
 the request words in the folders above them (a module the request names), then by the request words in the
 name, then by the links. The work after the first search is bounded by constants, whatever the size of the
-project.
+project. Contract ranking searches text only when the reference graphs fit within the OpenAPI limits.
 """
+from collections import Counter
 import json
 import math
 import os
@@ -30,6 +31,7 @@ TERMS = 28      # request words that are compared with the names of files and fo
 SEARCHED = 14   # the first of them, which are searched for in the text of the files
 CORE = 12       # files matching by name whose links are followed
 LINKED = 10     # linked files named beyond the eight places
+CONTRACTS = 8   # OpenAPI outlines that are shown
 EXCERPT = 600   # characters of one file that are shown as an excerpt
 EXCERPT_LINE = 180  # characters of one line of it: three lines with their numbers fit in EXCERPT
 LINKED_HEADING = "Linked files to inspect (unapproved; imports are stated in the source, names are a name match only)"
@@ -302,10 +304,43 @@ def writable_impl_candidate(cfg, path):
             or (build_descriptor(quality, path) and rules.category(path) != "test"))
 
 
+def relevant_contracts(root, contracts, scores, files, *, search_text):
+    """At most CONTRACTS of the contracts, those with the rarest matches first, in path order among equals.
+
+    A match is a request word in the path, one in the text, or being the nearest contract to one of files. It is as
+    rare as the contracts that share it are few, and the rarest are compared first: a word that stands in every
+    contract decides nothing, and a long text does not win by holding many common words. Nearness says less than a
+    word and counts as if one more contract shared it."""
+    if len(contracts) <= CONTRACTS:
+        return contracts
+    held = {}
+    for path in contracts:
+        parts = [*path.split("/")[:-1], source_links.stem(path)]
+        held[path] = {("path", term) for part in parts for term in scores._held(part)}
+        if search_text and scores.terms:
+            try:
+                text = openapi.read(root, path).decode(errors="replace").lower()
+            except Blocked:
+                continue  # The path still counts.
+            held[path].update(("text", term) for term in scores.terms if term in text)
+    for file in files:
+        shared = {path: len(posixpath.commonpath([posixpath.dirname(path) or ".", posixpath.dirname(file) or "."]))
+                  for path in contracts}
+        nearest = max(shared.values())
+        for path in contracts:
+            if nearest and shared[path] == nearest:
+                held[path].add(("near", file))
+    count = Counter(match for found in held.values() for match in found)
+    rarest = {path: [*sorted(count[match] + (match[0] == "near") for match in found), len(contracts) + 1]
+              for path, found in held.items()}
+    return sorted(contracts, key=lambda path: (rarest[path], path))[:CONTRACTS]
+
+
 def discovery(root, cfg, task, spec):
     names, _ = enumerate_source(root, cfg)
     contracts = openapi.roots(cfg, names)
-    hidden = set(contracts) | openapi.inputs(root, cfg, set(names), contracts)
+    linked_inputs, limit = openapi.concealed(root, cfg, set(names), contracts)
+    hidden = set(contracts) | linked_inputs
     code = []
     for path in names:
         # A name that cannot be printed takes no part: a line break in a file name would write a line of its
@@ -424,11 +459,18 @@ def discovery(root, cfg, task, spec):
     delta = git_read(root, "diff", "--no-ext-diff", "--no-textconv", "--unified=1", "HEAD",
                      "--", *paths).decode(errors="replace").split("\n") if paths else []
     delta_excerpt = "\n".join(_plain_line(line[:200]) for line in delta[:18] if line)
-    contract_paths = contracts[:8]
+    present = [path for path in contracts if (root / path).is_file() and not (root / path).is_symlink()]
+    contract_paths = relevant_contracts(root, present, scores, core, search_text=limit is None)
     for path in contract_paths:
         try:
             excerpts.append(openapi.summary(root, cfg, path))
         except (Blocked, OSError):
             excerpts.append(f"OpenAPI outline unavailable for {path}")
+    if left := len(present) - len(contract_paths):
+        excerpts.append(f"{left} more OpenAPI contracts are not outlined here. "
+                        "Check their paths in the snapshot for available outlines.")
+    if limit:
+        excerpts.append(f"{limit}. Any other YAML or JSON file may be a reference input of a contract. "
+                        "The snapshot has a placeholder at each of them, and a task that changes one stops.")
     return paths + contract_paths, redact("\n\n".join([f"Relevant status:\n{status}", f"Recent relevant commits:\n{history}",
                                       f"Working-tree excerpt:\n{delta_excerpt}", *excerpts]))

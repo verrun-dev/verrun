@@ -23,15 +23,24 @@ METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 MAX_BYTES = 2 * 1024 * 1024
 MAX_GRAPH_BYTES = 8 * 1024 * 1024
 MAX_DOCUMENTS = 32
+MAX_CONTRACTS = 1_024  # of one project, declared in the settings, and with an outline kept between model calls
+MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024  # read for the graphs of all contracts together
 MAX_NODES = 200_000
 MAX_ANCHOR = 2_048
 MAX_OUTLINE = 4_096
+# These read $ref in the text of a refused document, where the syntax around it cannot be relied on.
+REF_KEY = re.compile(r"""\$ref["']?\s*:""")
+# The value may follow a comment, an anchor, a tag or a block indicator. #/ without quotes was meant as a value.
+REF_VALUE = re.compile(r"""(?:\s|#(?!/).*|[&!|>]\S*)*("[^"\n]*|'[^'\n]*|.*)""")
+# An alias, an absolute path, an escape or another encoding: no certain file name stands there.
+REF_UNCLEAR = re.compile(r"""\*|["']?(?:/|file:)|[^#]*[\\\ufffd]""")
+REF_FILE = re.compile(r"\.(?:json|ya?ml)", re.I)
 OUTLINES = OrderedDict()
 CACHE_LOCK = Lock()
 
 
 class LimitExceeded(Blocked):
-    """A graph limit can leave reference inputs unidentified."""
+    """A graph limit or an unclear reference can leave reference inputs unidentified."""
 
 
 def eligible(cfg, path):
@@ -50,7 +59,7 @@ def check_config(cfg):
     section = cfg.get("contracts", {})
     require(isinstance(section, dict) and set(section) <= {"openapi"}, "Invalid [contracts] settings")
     entries = section.get("openapi", {})
-    require(isinstance(entries, dict) and len(entries) <= MAX_DOCUMENTS, "Invalid [contracts.openapi] settings")
+    require(isinstance(entries, dict) and len(entries) <= MAX_CONTRACTS, "Invalid [contracts.openapi] settings")
     require(len({path_key(path) for path in entries}) == len(entries), "Ambiguous OpenAPI contract paths")
     for path, kind in entries.items():
         require(eligible(cfg, path) and isinstance(kind, str) and kind in AUTHORITIES,
@@ -227,13 +236,14 @@ def pointer(doc, tokens, path):
 
 
 def graph(root, cfg, names, path, visited):
-    """Resolve each reference, scanning each document once even when it participates in a cycle."""
+    """Resolve each reference, scanning each document once even when it participates in a cycle.
+    visited gets the bytes read of every document the references reach, also when the graph is refused."""
     docs, failed, pending, size, nodes = {}, {}, [], 0, 0
 
     def load(name):
         nonlocal size
         require(name in names, f"OpenAPI reference target is outside the source snapshot: {name}")
-        visited.add(name)
+        visited.setdefault(name, 0)
         if name in failed:
             raise Blocked(failed[name])
         if name not in docs:
@@ -241,6 +251,7 @@ def graph(root, cfg, names, path, visited):
                 raise LimitExceeded("OpenAPI reference document limit exceeded")
             try:
                 raw = read(root, name)
+                visited[name] = len(raw)
                 size += len(raw)
                 if size > MAX_GRAPH_BYTES:
                     raise LimitExceeded("OpenAPI reference byte limit exceeded")
@@ -285,32 +296,98 @@ def graph(root, cfg, names, path, visited):
     structure(doc, path)
 
 
-def inputs(root, cfg, names, contracts):
-    require(len(contracts) <= MAX_DOCUMENTS, "Too many OpenAPI contracts in the source snapshot")
-    linked = set()
-    for path in contracts:
+def named(source, raw):
+    """The paths that $ref may name in the text of a document, rather one too many than one too few.
+
+    Where a value ends is uncertain, so a path may end at each suffix in it. The caller keeps those that exist.
+    A value without a certain name can stand for any file, and stops the search like a limit."""
+    # UTF-16 without its zeros is close enough, and JSON may escape a slash.
+    text = raw.replace(b"\0", b"").decode(errors="replace").replace("\\/", "/")
+    for key in REF_KEY.finditer(text):
+        value = REF_VALUE.match(text, key.end(), key.end() + 4_096)[1]
+        if REF_UNCLEAR.match(value):
+            line = text.count("\n", 0, key.start()) + 1
+            raise LimitExceeded(f"Cannot tell which file a $ref names in {source} line {line}. Write a relative path")
+        value = value.lstrip("\"'")
+        for suffix in REF_FILE.finditer(value):
+            yield posixpath.normpath(posixpath.join(posixpath.dirname(source), unquote(value[:suffix.end()])))
+
+
+def follow_text(root, cfg, names, visited):
+    """Add the files that a refused graph names in the text of its documents, and those that they name in turn."""
+    spellings = {path_key(path): path for path in names if REF_FILE.search(path)}
+    pending = list(visited)
+    while pending:
+        source = pending.pop()
         try:
-            graph(root, cfg, names, path, linked)
+            raw = read(root, source)
         except LimitExceeded:
             raise
         except Blocked:
-            # Discovery may describe incomplete input. Changed candidates are validated separately.
-            pass
+            continue
+        visited[source] = len(raw)
+        if sum(visited.values()) > MAX_GRAPH_BYTES:
+            raise LimitExceeded("OpenAPI reference byte limit exceeded")
+        for path in named(source, raw):
+            path = path if path in names else spellings.get(path_key(path))
+            if path and path not in visited and eligible(cfg, path):
+                if len(visited) >= MAX_DOCUMENTS:
+                    raise LimitExceeded("OpenAPI reference document limit exceeded")
+                visited[path] = 0
+                pending.append(path)
+
+
+def graphs(root, cfg, names, contracts):
+    """Each contract with the documents its references reach and the error that refused it, or None.
+
+    A refused contract is also searched as text: the references that could not be followed still name files.
+    A limit always stops: what lies beyond it is unknown, so the documents reached are not the whole answer."""
+    if len(contracts) > MAX_CONTRACTS:
+        raise LimitExceeded("Too many OpenAPI contracts in the project")
+    total = 0
+    for path in contracts:
+        visited, refused = {}, None
+        try:
+            try:
+                graph(root, cfg, names, path, visited)
+            except LimitExceeded:
+                raise
+            except Blocked as error:
+                refused = error
+                follow_text(root, cfg, names, visited)
+        except LimitExceeded as error:
+            raise LimitExceeded(f"{error} (contract {path})") from None
+        total += sum(visited.values())
+        if total > MAX_SNAPSHOT_BYTES:
+            raise LimitExceeded(f"OpenAPI contracts exceed the byte limit of one snapshot (contract {path})")
+        yield path, visited.keys(), refused
+
+
+def inputs(root, cfg, names, contracts):
+    linked = set()
+    for _, visited, _ in graphs(root, cfg, names, contracts):
+        # Discovery may describe incomplete input. Changed candidates are validated separately.
+        linked.update(visited)
     return linked - set(contracts)
+
+
+def concealed(root, cfg, names, contracts):
+    """(files models get as a placeholder, the limit or unclear reference that stopped the search or None).
+
+    A reference can only lead to an eligible file (ref_target). When the search stops, hiding every eligible file
+    therefore hides each input. It grants nothing: writers and the candidate check still stop."""
+    try:
+        return inputs(root, cfg, names, contracts), None
+    except LimitExceeded as error:
+        return {path for path in names if eligible(cfg, path)} - set(contracts), str(error)
 
 
 def verify(root, cfg, names, changed):
     if not any(PurePosixPath(path).suffix.lower() in FORMATS for path in changed):
         return
-    contracts = roots(cfg, names)
-    require(len(contracts) <= MAX_DOCUMENTS, "Too many OpenAPI contracts in the candidate")
-    for path in contracts:
-        visited = set()
-        try:
-            graph(root, cfg, names, path, visited)
-        except Blocked:
-            if path in changed or visited.intersection(changed):
-                raise
+    for path, visited, refused in graphs(root, cfg, names, roots(cfg, names)):
+        if refused and (path in changed or not visited.isdisjoint(changed)):
+            raise refused
 
 
 def quote(text):
@@ -388,7 +465,7 @@ def outline(raw, path):
     result = "".join(lines)
     with CACHE_LOCK:
         OUTLINES[key] = result
-        if len(OUTLINES) > 64:
+        if len(OUTLINES) > MAX_CONTRACTS:
             OUTLINES.popitem(last=False)
     return result
 
@@ -402,12 +479,17 @@ def summary(root, cfg, path):
 
 def mask_snapshot(root, cfg, names):
     contracts = [path for path in roots(cfg, names) if safe_path(root, path).is_file()]
-    for path in inputs(root, cfg, names, contracts):
+    hidden, limit = concealed(root, cfg, names, contracts)
+    note = f"This file may be a local OpenAPI reference input. {limit}." if limit else "Local OpenAPI reference input."
+    for path in hidden:
         source = safe_path(root, path)
         if source.is_file():
-            source.write_text("Local OpenAPI reference input. The full document is available to project checks.\n")
+            source.write_text(f"{note} The full document is available to project checks.\n", encoding="utf-8")
+    room = MAX_SNAPSHOT_BYTES
     for path in contracts:
+        room -= safe_path(root, path).stat().st_size
         try:
+            require(room >= 0, "OpenAPI outlines exceed the byte limit of one snapshot")
             text = summary(root, cfg, path)
         except Blocked:
             text = f"OpenAPI outline unavailable for {path}\n"
