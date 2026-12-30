@@ -18,11 +18,12 @@ LIMITS = {
     "classification.py": 1,
     "core.py": 2,
     "initialize.py": 14,
+    "invariants/facets.py": 1,  # the file name of the bundled report writer, moved from rules.py
     "kernel/config_primitives.py": 2,
     "onboarding.py": 0,
     "proposal_common.py": 0,
     "quality.py": 4,  # legacy XML compatibility only
-    "rules.py": 1,
+    "rules.py": 0,
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
     "verification/__init__.py": 3,

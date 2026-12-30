@@ -1,10 +1,12 @@
 """Regression tests for stable stop codes, cause + single action advice, and views/workflow decoupling."""
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
@@ -123,7 +125,7 @@ class ClientStopCodeAndSingleActionTest(unittest.TestCase):
             ("invalid_model_answer", "Missing agent report", "--retry-agent"),
             ("baseline_failed", "UNITTEST also fails without this task's changes: the approved source does not build here", "resume"),
             ("outside_scope", "src/x.py is outside the approved scope", "--baseline"),
-            ("review_evidence", "Independent review requires more evidence", "resume"),
+            ("review_evidence", "Independent review requires more evidence", "report"),
             ("model_unavailable", "codex: model_unavailable", "resume"),
             ("authentication", "codex: authentication", "resume"),
             ("permission", "codex: permission", "resume"),
@@ -137,6 +139,38 @@ class ClientStopCodeAndSingleActionTest(unittest.TestCase):
                 self.assertIn(expected_fragment, step["commands"][0])
                 self.assertTrue(step["text"].strip())
                 self.assertNotEqual(step["text"], "Fix what stopped it, then continue from the saved checkpoint.")
+
+    def test_no_code_the_engine_stops_with_ends_in_general_advice(self):
+        source = Path(next_steps.__file__).resolve().parents[1]
+        found = {code for path in source.rglob("*.py") for code in re.findall(r'\bcode="([a-z_]+)"', path.read_text())}
+        self.assertIn("review_evidence", found)
+        # These stop at a limit or a question of their own, or before a task exists.
+        found -= {"correction_limit", "model_call_limit", "extra_calls", "owner", "composition_refused"}
+        for code in sorted(found | {"timeout", "process_error"}):
+            with self.subTest(code=code):
+                step = self._step(stop_decisions.Stop("BLOCKED", "GREEN_VERIFICATION", "Stopped", "F001", event_code=code))
+                self.assertNotIn("Fix what stopped it", step["text"])
+                self.assertNotEqual(step["text"], "stage")
+
+    def test_a_coded_stop_before_refinement_names_its_cause(self):
+        stop = stop_decisions.Stop("BLOCKED", "BACKLOG", "Stopped", "F001", event_code="environment_failure")
+        step = self._step(stop)
+        self.assertEqual(step["text"], "Restore the required build runtime, Docker or JDK, then refine the request "
+                                       "against the repository (one model call).")
+        self.assertEqual(step["commands"], ["./verrun refine F001"])
+
+    def test_missing_review_evidence_offers_the_owner_a_decision_only_where_approve_takes_it(self):
+        stop = Mock(stage="BLOCKED", resume_stage="FINAL_REVIEW", event_code="review_evidence",
+                    reason="Final review requires more evidence", task_id="F001", hand_delivered=False, drift=False,
+                    pending_scope=False, attention=None, limit=None, budget=None, plan_step=None,
+                    unknown_outcome=False, test_feedback_status=None, saved_missing_title=False)
+        for eligible, expected in ((True, ["./verrun report F001", "./verrun approve F001"]),
+                                   (False, ["./verrun report F001"])):
+            with self.subTest(eligible=eligible):
+                stop.owner_evidence = eligible
+                step = self._step(stop)
+                self.assertEqual(step["commands"], expected)
+                self.assertEqual("without a model call" in step["text"], eligible)
 
     def test_legacy_note_without_event_code_still_produces_specific_stop_code(self):
         stop = stop_decisions.Stop("BLOCKED", "GREEN_VERIFICATION", "CONFIGURATION_REQUIRED: missing check", "F001")

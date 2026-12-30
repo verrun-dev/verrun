@@ -13,18 +13,20 @@ from ..kernel import json_sha, require, sha
 
 ENGINE = Path(__file__).resolve().parents[1]
 
+REPORTER = "unittest_junit.py"  # writes the test reports of a project that asks for it
+
 # Controller modules whose behavior an approval depends on: configuration and state rules, provider
 # sandboxing, the build gates, scope validation, and this file.
 GUARDED = ("core.py", "providers.py", "quality.py", "intake.py", "rules.py", "classification.py",
            "reverify.py", "checkpoints.py", "scope_requests.py", "review_tracking.py",
            "green_requirements.py", "feature_evidence.py", "migration_evidence.py", "baseline_cache.py",
-           "unittest_junit.py")  # the last one writes the test reports of a project that asks for it
+           REPORTER)
 
 # What reads, runs and compares the build evidence. A name ending in / is a whole package.
 EVIDENCE = ("evidence/", "verification/", "quality.py", "reverify.py", "checkpoints.py", "baseline_cache.py",
             "build_execution.py", "build_profiles.py", "class_evidence.py", "dependency_cache.py",
             "feature_evidence.py", "green_approval.py", "green_preflight.py", "green_requirements.py",
-            "migration_evidence.py", "module_red.py", "test_selectors.py", "unittest_junit.py",
+            "migration_evidence.py", "module_red.py", "test_selectors.py", REPORTER,
             "verification_coverage.py")
 # The files that decide writes, access, approvals and the call budget. The rest of the security facet are
 # readers and helpers these files import. This list is measured, not a boundary: nothing is unbound by it.

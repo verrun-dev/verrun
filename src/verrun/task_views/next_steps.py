@@ -140,6 +140,12 @@ class StopFacts:
         return feedback_status(self._data)
 
     @cached_property
+    def owner_evidence(self):
+        """Whether a terminal owner may accept the evidence a final review missed. The rule is the approval's own."""
+        from ..workflow_steps.owner_evidence import eligible
+        return eligible(self._data)
+
+    @cached_property
     def limit(self):
         if not limit_stop(self._data):
             return None
@@ -377,8 +383,15 @@ SPECIFIC_ACTIONS = {
         ("approve", "--baseline"), False,
     ),
     "review_evidence": (
-        "Inspect the local review report and evidence, then resume the review.",
-        ("resume",), True,
+        "The review could not confirm the change from the evidence it had. Read its report for what is missing. "
+        "Resuming repeats the review without new evidence. A check added under [[quality.checks]] in "
+        ".verrun/verrun.toml can supply it, and needs your approval of a new baseline.",
+        ("report",), False,
+    ),
+    "test_writer_disagrees": (
+        "The test writer and the developer disagree about a new test. Inspect it against the specification in a "
+        "separate worktree. Another resume would only repeat the question.",
+        ("worktree",), False,
     ),
     "invalid_model_answer": (
         "The completed model answer did not match the deliverable contract. Request a fresh answer.",
@@ -401,6 +414,44 @@ SPECIFIC_ACTIONS = {
         "test or the code there, commit it and hand in the commit as shown. RED, GREEN and the final review run again.",
         ("worktree",), False,
     ),
+}
+
+OWNER_EVIDENCE = (
+    "The build checks passed and the review found no code defect, but it asked for evidence no configured check "
+    "produces. Read the report. If you accept that the evidence is missing, approve at a terminal: that makes one "
+    "local commit without a model call, and the commit and the receipt say that the review is UNVERIFIED."
+)
+# Stops that carry a code but go on from the checkpoint. Without a code the note is all there is to go by.
+CODED_ACTIONS = {
+    "timeout": (
+        "The call or the build passed its time limit. Raise timeout_seconds in .verrun/verrun.toml if the work needs "
+        "longer, then resume.",
+        ("resume",), True,
+    ),
+    "process_error": (
+        "The provider's command ended with an error. Read the report for its message, then resume.",
+        ("resume",), True,
+    ),
+    "unknown_outcome": (
+        "An earlier model call was interrupted, and it may have been charged. Resume without --auto at a terminal "
+        "to confirm another call.",
+        ("resume",), False,
+    ),
+    "refinement_format": (
+        "The refiner's specification was refused twice. Make the request more precise if the reason points to it. "
+        "Resume asks the refiner again with a new model call.",
+        ("resume",), True,
+    ),
+    "refinement_scope": (
+        "The proposed scope was refused for the reason above. Request a fresh refinement with a new model call.",
+        ("resume", "--retry-agent"), True,
+    ),
+    "red_limit": (
+        "The new tests used their corrections. Compare them with the specification before you decide how to go on. "
+        "Resuming gives no further correction.",
+        ("diff",), False,
+    ),
+    "writer_no_changes": (FRESH_ANSWER["writer"], ("resume", "--retry-agent"), True),
 }
 
 
@@ -433,7 +484,9 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
     if step == "quota":
         return quota_fn()
     if step == "refine":
-        return {"text": "Fix what stopped it, then refine the request against the repository (one model call).",
+        cause = SPECIFIC_ACTIONS.get(stop.event_code, ("",))[0].partition(", then resume")
+        return {"text": f"{cause[0] if cause[1] else 'Fix what stopped it'}, then refine the request against the "
+                        "repository (one model call).",
                 "commands": [cmd("refine", live=True)]}
     if step == "planned_refinement":
         planned = planned_fn()
@@ -447,7 +500,10 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return limit_fn()
     if step == "fresh_answer":
         return retry_fn(stop)
-    if action := SPECIFIC_ACTIONS.get(step) or PLAN_ACTIONS.get(step):
+    if step == "review_evidence" and getattr(stop, "owner_evidence", False):
+        return {"text": OWNER_EVIDENCE, "commands": [cmd("report"), cmd("approve")]}
+    if action := (SPECIFIC_ACTIONS.get(step) or (step == "fix_and_resume" and CODED_ACTIONS.get(stop.event_code)) or
+                  PLAN_ACTIONS.get(step)):
         text, args, live = action
         return {"text": text, "commands": [cmd(args[0], *args[1:], live=live)]}
     if (step == "fix_and_resume" and stop.resume_stage == "REFINED"
