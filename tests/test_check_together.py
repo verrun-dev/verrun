@@ -244,6 +244,71 @@ class TogetherTest(Repository):
         self.no(found, "locked")
         self.not_run(found)
 
+    def test_nested_entry_locks_all_helpers_from_every_baseline(self):
+        helper, script = "acceptance/shared/OwnerCheck.java", "acceptance/checks/verify.py"
+        self.save({helper: "client", script: "from pathlib import Path\nassert Path('" + helper + "').read_text() == 'client'\n"})
+        self.part("F001", {"src/a.py": "a = 'a'\n"})
+        self.part("F002", {"src/b.py": "b = 'b'\n"})
+        found = self.ask(path=script)
+        self.assertTrue(found["complete"], found)
+        self.assertIn("3 files under acceptance/", found["scope"])
+        self.builds, self.runs = [], []
+        self.save({helper: "changed"})
+        self.no(self.ask(path=script), "locked")
+        self.save({helper: "client"})
+        (self.root / helper).chmod(0o755)
+        self.save({})
+        self.no(self.ask(path=script), "locked")
+        self.save({}, remove=[helper])
+        self.no(self.ask(path=script), "locked")
+        self.save({"acceptance/extra.py": "added"})
+        self.no(self.ask(path=script), "locked")
+        self.assertEqual((self.builds, self.runs), ([], []))
+
+    def test_checkout_conversion_of_a_helper_stops_before_the_script(self):
+        self.save({"acceptance/helper.py": "ok = True\n"})
+        self.part("F001", {"src/a.py": "a = 'new'\n"})
+        self.save({".gitattributes": "acceptance/helper.py text eol=crlf\n"})
+        self.no(self.ask(("F001",)), "accepted")
+        self.assertEqual([], self.runs)
+
+    def test_changed_helper_while_building_prevents_owner_execution(self):
+        def change():
+            (self.root / "acceptance/helper.py").write_text("ok = False\n")
+        self.save({"acceptance/helper.py": "ok = True\n"})
+        self.part("F001", {"src/a.py": "a = 'new'\n"})
+        with self.assertRaisesRegex(VerrunError, "changed during the check"):
+            self.ask(("F001",), during=change)
+        self.assertEqual([], self.runs)
+
+    def test_even_a_successful_check_cannot_change_or_add_helpers_in_the_clone(self):
+        for name in ("helper.py", "extra.py"):
+            with self.subTest(name=name):
+                self.save({"acceptance/helper.py": "ok = True\n",
+                           "acceptance/whole.py": f"from pathlib import Path\nPath('acceptance/{name}').write_text('edit')\n"})
+                self.part("F001", {"src/a.py": f"a = '{name}'\n"})
+                found = self.ask(("F001",))
+                self.no(found, "accepted")
+                self.assertIn("changed during execution", found["acceptance_result"])
+                self.assertEqual("ok = True\n", (self.root / "acceptance/helper.py").read_text())
+                self.assertFalse((self.root / "acceptance/extra.py").exists())
+
+    def test_no_helper_may_be_a_link_or_visible_to_the_writer(self):
+        self.save({"acceptance/shared/helper.py": "ok = True\n"})
+        cfg = {**CFG, "workspace": {"files": ["acceptance/shared/helper.py"], "prefixes": ["src/"]}}
+        with self.assertRaisesRegex(together.Usage, "in the workspace"):
+            self.ask(cfg=cfg)
+        (self.root / "acceptance/link").symlink_to("shared", target_is_directory=True)
+        self.save({})
+        with self.assertRaisesRegex(together.Usage, "not an ordinary file"):
+            self.ask()
+        self.assertEqual([], self.builds)
+
+    def test_root_level_entry_still_locks_just_its_own_file(self):
+        self.save({"verify.py": ACCEPT})
+        self.part("F001", {"src/a.py": "a = 'new'\n"})
+        self.assertTrue(self.ask(("F001",), path="verify.py")["complete"])
+
     def test_wrong_use_is_told_apart_before_anything_is_read(self):
         for keys, path, said in ((("F001", "F001"), "acceptance/whole.py", "twice"),
                                  (("F1",), "acceptance/whole.py", "not a task ID"),

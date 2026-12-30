@@ -3,8 +3,8 @@
 Every task can have a valid delivery while the whole has none: a part was reverted, two branches were never built
 together, or a shared file changed afterwards. This reads the evidence Verrun already keeps, runs the project's checks
 on exactly this tree as verrun check does, and runs the owner's own acceptance file in a fresh clone. It calls no model
-and changes no branch, task or approval. A yes from it approves nothing, and it knows only the listed tasks and one
-acceptance file: a part that was never listed, or a file the acceptance file imports, is not checked.
+and changes no branch, task or approval. The acceptance directory is locked with the entry point.
+A part that was never listed, or an input outside that directory, is not covered by this lock.
 """
 import fcntl
 import hashlib
@@ -14,7 +14,7 @@ import re
 import sys
 import tempfile
 
-from . import __version__, check, commit, delivery, progress
+from . import __version__, check, commit, delivery, owner_files, progress
 from .core import VerrunError, enumerate_source, require, safe_path
 from .kernel.config_primitives import selected
 from .kernel.fs import environment_path
@@ -154,16 +154,25 @@ def entry_at(root, revision, path):
     return (mode, blob) if os.fsdecode(name) == path else None
 
 
-def acceptance_file(root, cfg, path, sha):
-    """Usage when the file cannot be an owner's acceptance file at all: in the workspace, absent or not ordinary."""
-    if path in enumerate_source(root, cfg)[0] or _in_workspace(cfg, path):
-        raise Usage(f"{path} is in the workspace, so the models could read it. Move it outside [workspace]")
-    found = entry_at(root, sha, path)
-    if found is None or found[0] not in ORDINARY:
-        raise Usage(f"{path} is not an ordinary file in the last commit (absent, a link, a folder or a submodule)")
-    if commit.git(root, "diff", "--quiet", sha, "--", path, check=False, local_only=True).returncode:
-        raise Usage(f"{path} differs from the last commit. Commit or restore it first")
-    return found
+def acceptance_files(root, cfg, path, sha):
+    """A directory tree ID locks every relative name, file mode and blob in the owner's check."""
+    name = owner_files.anchor(path)
+    identity = entry_at(root, sha, name)
+    if identity and identity[0] == "040000" and name != path:
+        entries = {name + "/" + rel: obj for rel, obj in commit.tree(root, identity[1], local_only=True).items()}
+    else:
+        entries = {name: identity} if identity else {}
+    if path not in entries or not all(owner_files.ordinary(p, mode) for p, (mode, _) in entries.items()):
+        raise Usage(f"{path} or a support file is not an ordinary file in the last commit "
+                    "(absent, a link, a folder, a private path or a submodule)")
+    sources = enumerate_source(root, cfg)[0]
+    if any(p in sources or _in_workspace(cfg, p) for p in entries):
+        raise Usage(f"{path} or a support file is in the workspace. Move the check outside [workspace]")
+    locked = owner_files.snapshot(root, name, identity, entries)
+    if not locked.matches(root):
+        raise Usage(f"The acceptance check at {name} differs from the last commit. "
+                    "Check file modes, untracked and ignored files too")
+    return locked
 
 
 def _in_workspace(cfg, path):
@@ -180,7 +189,7 @@ def built(root, cfg, local, cache):
     return bool(found.get("passed")) and status == "VERIFIED", status or "not run"
 
 
-def accept(root, cfg, cache, sha, path, mode, blob):
+def accept(root, cfg, cache, sha, path, locked):
     """The owner's file on a fresh clone of the commit, as verrun check runs a check: same execution, the model-call
     allowlist of variables, a private home and temporary folder, the configured timeout. Its output is not kept."""
     quality = Quality(cfg, cache)
@@ -190,14 +199,16 @@ def accept(root, cfg, cache, sha, path, mode, blob):
         commit.git(clone, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", sha)
         file = safe_path(clone, path)
         # Checkout filters and line ending conversion can change even an identical Git blob.
-        if not file.is_file() or file.read_bytes() != commit.contents(root, [blob], local_only=True)[blob]:
-            return False, "not run: the checked-out acceptance file differs from the locked bytes"
+        if not locked.matches(clone):
+            return False, "not run: the checked-out acceptance files differ from the locked bytes"
+        mode, _ = locked.entries[path]
         argv = [str(file)] if mode == "100755" else [sys.executable, "-B", str(file)]
         env = environment()
         with quality.execution.scratch("verrun-together-") as scratch:
             (scratch / "home").mkdir(mode=0o700)
             (scratch / "tmp").mkdir(mode=0o700)
-            env.update(HOME=str(scratch / "home"), TMPDIR=str(scratch / "tmp"), PYTHONNOUSERSITE="1")
+            env.update(HOME=str(scratch / "home"), TMPDIR=str(scratch / "tmp"), PYTHONNOUSERSITE="1",
+                       PYTHONDONTWRITEBYTECODE="1")
             settings = cfg["verrun"]
             try:
                 done = quality.execution.run([*argv, str(clone)], clone, runner=run_process, env=env,
@@ -206,6 +217,8 @@ def accept(root, cfg, cache, sha, path, mode, blob):
                                              quiescent=True)
             except (VerrunError, OSError) as error:
                 return False, f"did not finish ({type(error).__name__})"
+        if not locked.matches(clone):
+            return False, "the acceptance check or its support files changed during execution"
     return done.code == 0, f"exit code {done.code}"
 
 
@@ -222,7 +235,7 @@ def run(root, cfg, local, cache, keys, path, make_flow):
         details = (ready["blockers"] or {}).get("files", [])[:3] or [ready["reason"] or "no commit"]
         raise Usage("The answer is about a commit. Commit or set aside your changes first: " + ", ".join(details))
     sha = ready["commit"]
-    mode, blob = acceptance_file(root, cfg, path, sha)
+    locked = acceptance_files(root, cfg, path, sha)
     disputed = [key for key in keys if key in cfg["tasks"] and busy(local, key)]
     require(not disputed, f"{', '.join(disputed)} is held by a running controller. Ask again when it has stopped")
     head = commit.tree(root, sha, local_only=True)
@@ -231,7 +244,8 @@ def run(root, cfg, local, cache, keys, path, make_flow):
     parts = [(key, make_flow(cfg["tasks"][key]).data, tips[key]) for key in keys if tips[key]]
     outside = [key for key, _, tip in parts if not ancestor(root, tip, sha)]
     found = content(root, head, parts)
-    late = [key for key, data, _ in parts if entry_at(root, data["baseline"]["commit"], path) != (mode, blob)]
+    late = [key for key, data, _ in parts
+            if entry_at(root, data["baseline"]["commit"], locked.anchor) != locked.identity]
     answers = dict.fromkeys(ANSWERS)
     answers.update(delivered=all(tips.values()), contained=not outside,
                    present=not any(found[name] for name in ("gone", "deleted", "emptied", "mode", "ambiguous")), locked=not late)
@@ -241,8 +255,8 @@ def run(root, cfg, local, cache, keys, path, make_flow):
         require(after["state"] == delivery.READY
                 and (after["commit"], after["fingerprint"]) == (sha, ready["fingerprint"])
                 and not any(busy(local, key) for key in keys if key in cfg["tasks"])
-                and deliveries(cfg, make_flow, keys) == tips,
-                "The source, the commit or a task branch changed during the check. Nothing is answered")
+                and deliveries(cfg, make_flow, keys) == tips and locked.matches(root),
+                "The source, the acceptance files, the commit or a task branch changed during the check. Nothing is answered")
 
     coverage, said = None, "not run: an earlier answer is no"
     if all(answers[name] for name in ANSWERS[:4]):  # never run the owner's file on missing or disputed evidence
@@ -250,9 +264,12 @@ def run(root, cfg, local, cache, keys, path, make_flow):
         said = "not run: the checks did not pass with verified reports"
         if answers["built"]:
             ensure_unchanged()
-            answers["accepted"], said = accept(root, cfg, cache, sha, path, mode, blob)
+            answers["accepted"], said = accept(root, cfg, cache, sha, path, locked)
     ensure_unchanged()
-    return {"version": VERSION, "engine": __version__, "commit": sha, "scope": SCOPE, "parts": tips,
+    scope = (SCOPE if len(locked.entries) == 1 else
+             f"Only the listed tasks and {len(locked.entries)} files under {locked.anchor}/ are checked. "
+             "Imports outside that directory are not locked.")
+    return {"version": VERSION, "engine": __version__, "commit": sha, "scope": scope, "parts": tips,
             "unregistered": unknown, "not_contained": outside, **found, "coverage": coverage, "acceptance": path,
             "built_by": "verrun check" if answers["built"] is not None else None,
             "changed_after": late, "acceptance_result": said, "answers": answers,
@@ -276,8 +293,8 @@ def text(found):
          f"not in this commit's history: {', '.join(found['not_contained'])}"),
         ("Content", answers["present"], "; ".join(problems) if problems else "no missing or reverted files detected"
          + (f" · changed since: {listed(found['changed_since'])}" if found["changed_since"] else "")),
-        ("Locked", answers["locked"], f"{found['acceptance']} is the same file in every part's baseline"
-         if answers["locked"] else f"{found['acceptance']} differs in the baseline of {', '.join(found['changed_after'])}"),
+        ("Locked", answers["locked"], f"{found['acceptance']} and its support files match every part's baseline"
+         if answers["locked"] else f"{found['acceptance']} or its support files differ in the baseline of {', '.join(found['changed_after'])}"),
         ("Build", answers["built"], "verrun check passed on exactly this tree with verified reports" if answers["built"]
          else "not run" if answers["built"] is None else f"the checks did not pass with verified reports · {found['coverage']}"),
         ("Accepted", answers["accepted"], f"{found['acceptance']} passed in a fresh clone" if answers["accepted"]

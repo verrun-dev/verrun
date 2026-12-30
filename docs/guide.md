@@ -399,7 +399,8 @@ acceptance file outside the configured workspace before preparing the order. Use
 and a new destination outside the source repository. Only the committed tree enters the private clone.
 The clone has no remote, personal settings or inherited consent. The command prints its path and a pin.
 Keep the full pin from preparation. It identifies the order, starting commit, input requests, file lists
-and the Git content and mode of the acceptance file.
+and the committed acceptance directory, including support files. Version 1 orders already pin the
+starting commit, so you can use their original pin with the directory checks.
 
 ```sh
 cd ../tickets-batch
@@ -446,8 +447,15 @@ the same file, it must start from the earlier result. A missing, emptied, revert
 can stop the check before a build. Other edits appear under `changed_since`. The acceptance check must
 catch any behaviour those edits removed.
 
-Verrun verifies that the acceptance file has the same Git content and mode in every baseline and in
-the current commit. It runs the configured checks again and requires verified test reports. Only then
+For `feature --prepare`, `run-all --integrate`, `check --integrated` and `check --together`, put the
+script and its helpers in a dedicated `acceptance/` directory outside the workspace. Even a script
+under `acceptance/checks/` locks all of `acceptance/`. For a script elsewhere Verrun locks its
+containing directory, or just the script if it is at the repository root. Commit every file, keep
+symlinks and ignored or untracked files out, and write temporary output elsewhere.
+
+Both forms of the final check compare names, bytes and Git modes across every part's baseline and
+the current commit. Verrun also checks the directory in the fresh clone before and after execution.
+It runs the configured checks again and requires verified test reports. Only then
 does it run the acceptance file in a fresh clone of this commit. It reports the outcome and discards
 the script's output. Run the script separately in a trusted copy for diagnostics. No model is called
 and the command does not approve tasks, merge branches or push commits.
@@ -456,8 +464,8 @@ Add `--json` for the commit, part IDs, coverage status and six answers in `answe
 did not run has a null answer. Exit 0 means all six passed. Exit 1 means the delivery was incomplete
 or verification could not finish. Exit 2 indicates incorrect arguments or a checkout that needs
 attention before verification. On errors the command can write a diagnostic to stderr instead of JSON.
-Even a complete result covers only the listed tasks and the one acceptance file. Verrun cannot infer an
-omitted requirement or lock the files the script imports.
+A complete result covers the listed tasks. Verrun cannot infer an omitted requirement. Imports and
+other inputs outside the acceptance directory are outside the lock.
 
 ### Repository lessons
 

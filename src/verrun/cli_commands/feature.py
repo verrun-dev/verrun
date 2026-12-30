@@ -125,7 +125,8 @@ def run(root, cfg, args):
     require(path and path.isprintable() and redact(path) == path, "Invalid acceptance path")
     try:
         together.usage([p["id"] for p in plan["parts"]], path)
-        mode, blob = together.acceptance_file(root, cfg, path, start)
+        locked = together.acceptance_files(root, cfg, path, start)
+        mode, blob = locked.entries[path]
     except together.Usage as exc:
         raise Blocked(str(exc)) from exc
     require(not commit.text(root, "status", "--porcelain", "--untracked-files=no", local_only=True),
@@ -144,6 +145,7 @@ def run(root, cfg, args):
             "The prepared scope differs from the preview. Check the committed workspace settings")
     require(not commit.text(target, "status", "--porcelain", "--untracked-files=all", local_only=True),
             "The private clone was changed before registration")
+    require(locked.matches(target) and locked.matches(root), "The acceptance files changed during preparation")
     ids = {}
     parts = [_register(target, shared, local, part, args.kind, ids) for part in plan["parts"]]
     order = {"version": 1, "branch": branch, "start": start, "requirements": plan["requirements"],

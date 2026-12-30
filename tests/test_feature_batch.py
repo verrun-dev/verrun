@@ -140,6 +140,47 @@ class FeatureTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             app.main(self.flags, self.dest)
 
+    def test_prepare_refuses_untracked_ignored_and_linked_support_files(self):
+        helper = self.source / "acceptance/extra.py"
+        helper.write_text("ok = 1\n")
+        with self.assertRaisesRegex(Blocked, "differs from the last commit"):
+            self.prepare()
+        (self.source / ".git/info").mkdir(exist_ok=True)
+        (self.source / ".git/info/exclude").write_text("acceptance/extra.py\n")
+        with self.assertRaisesRegex(Blocked, "differs from the last commit"):
+            self.prepare()
+        helper.unlink()
+        link = self.source / "acceptance/link.py"
+        link.symlink_to("whole.py")
+        git(self.source, "add", str(link))
+        git(self.source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "link")
+        with self.assertRaisesRegex(Blocked, "not an ordinary file"):
+            self.prepare()
+        self.assertFalse(self.dest.exists())
+
+    def test_pinned_start_protects_a_version_one_order_against_committed_and_ignored_helpers(self):
+        helper = "acceptance/OwnerCheck.java"
+        (self.source / helper).write_text("class OwnerCheck {}\n")
+        git(self.source, "add", helper)
+        git(self.source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "helper")
+        self.prepare()
+        order = json.loads((self.local / "batch/order.json").read_text())
+        self.assertEqual(1, order["version"])
+        self.cli(self.dest, *self.flags, "--dry-run", "--json")
+        extra = self.dest / "acceptance/ignored.java"
+        (self.dest / ".git/info").mkdir(exist_ok=True)
+        (self.dest / ".git/info/exclude").write_text("acceptance/ignored.java\n")
+        extra.write_text("class Other {}\n")
+        with self.assertRaisesRegex(Blocked, "differs from the last commit"):
+            app.main([*self.flags, "--dry-run"], self.dest)
+        extra.unlink()
+        path = self.dest / helper
+        path.write_text("class Replaced {}\n")
+        git(self.dest, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "replace")
+        with self.assertRaisesRegex(Blocked, "support files changed"):
+            app.main(["check", "--integrated", self.pin], self.dest)
+        self.assertFalse((self.local / "batch/progress.json").exists())
+
     def test_unauthorized_checkout_and_interrupted_work_never_start(self):
         self.prepare()
         cfg = load_config(self.dest / ".verrun/verrun.toml")

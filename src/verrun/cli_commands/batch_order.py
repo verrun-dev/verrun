@@ -74,8 +74,14 @@ def verify_inputs(root, local, cfg, order, pin):
     fresh = load_config(root / ".verrun/verrun.toml")
     require(setup(fresh) == setup(cfg), "Build or budget settings changed during integration")
     head = checkout(root, order)
-    require(together.acceptance_file(root, cfg, order["acceptance"], head) == (order["mode"], order["blob"]),
-            "The owner's acceptance file changed")
+    # Version 1 already pins the start commit. Its tree covers helpers even for previously prepared clones.
+    try:
+        locked = together.acceptance_files(root, cfg, order["acceptance"], head)
+    except together.Usage as exc:
+        raise Blocked(str(exc)) from exc
+    require(locked.entries[order["acceptance"]] == (order["mode"], order["blob"])
+            and locked.identity == together.entry_at(root, order["start"], locked.anchor),
+            "The owner's acceptance check or its support files changed")
     stages = {}
     for part in order["parts"]:
         key = part["id"]
