@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an opt-in binary check for compiled Java and Kotlin consumers and public JVM descriptors on the classpath.
+
 - Use a fresh copy of the explicitly supplied offline Maven repository for a managed feature’s combined checks.
 
 - Compose Markdown features into checked parts in a private clone, including an approved new module and its requested milestones. Resume with `feature --resume KEY`.

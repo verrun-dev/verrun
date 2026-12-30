@@ -17,6 +17,7 @@ from .classification import file_rules
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
 from .evidence.groups import group_conflict
 from .policy import approval_points
+from .verification import jvm_abi
 from .kernel.config_primitives import validate_module_layout
 from .kernel import (BUILD_TOOLS, ENGINE, ENGINE_FILES, GIT_SYSTEM_OFF, INTERRUPTED, Blocked, VerrunError, atomic_write,
                      build_entry, build_output, check_programs, derived_owner, git_environment, git_read, json_sha,
@@ -183,6 +184,13 @@ def quality_checks(quality):
                 and name != "INTEGRATION-EVIDENCE",
                 f"Invalid or repeated check name: {name!r}")
         check_command(name, check)
+        argv = check["argv"]
+        if jvm_abi.TOKEN in argv:
+            require(len(argv) == 5 and argv[:4] == ["python3", "-I", "-B", jvm_abi.TOKEN]
+                    and check.get("needs") and check.get("java") and quality.get("require_all_java_versions") is True
+                    and "reports" not in check and argv[-1].endswith(".json"),
+                    f"{name}: use python3 -I -B {jvm_abi.TOKEN} FILE.json, needs, java and require_all_java_versions")
+            relative_path(argv[-1])
         # Without reports the exit code decides. An empty table is refused: leaving the setting out is how to say it.
         if "reports" in check:
             reports = check["reports"]

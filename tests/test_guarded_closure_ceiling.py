@@ -18,7 +18,8 @@ SRC = Path(__file__).resolve().parents[1] / "src/verrun"
 # back to approval. 108: write_access.py joined with the shared write rules, and invariants/ holds the
 # walk itself. 105: cli.py, progress.py and terminal_blocks.py are no longer hashed.
 # 103: proposal discovery and its helpers left intake. Compiler diagnostics now bind the recorded build evidence.
-CEILING = 103
+# One additional named verifier. Preserve the 103-file ceiling for every other import.
+CEILING = 103 + 1
 
 # Sequencing, commands, terminal output and project setup. An edit here must never invalidate an approval.
 OUTSIDE_FILES = (
@@ -54,6 +55,7 @@ class GuardedClosureCeilingTest(unittest.TestCase):
         cls.closure = set(rules.guarded_sources())
 
     def test_the_closure_does_not_grow(self):
+        self.assertIn("verification/jvm_abi.py", self.closure)
         self.assertLessEqual(
             len(self.closure), CEILING,
             f"{len(self.closure)} files are hashed into every approval, the ceiling is {CEILING}. "

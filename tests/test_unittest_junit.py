@@ -416,7 +416,8 @@ class EnginePathTest(unittest.TestCase):
         started = engine_argv(["python3", "{engine_unittest_junit}", "--output", "build/t.xml"])
         self.assertEqual(Path(started[1]), SCRIPTS / "src/verrun/unittest_junit.py")
         self.assertTrue(Path(started[1]).is_file())
-        self.assertEqual(set(ENGINE_FILES.values()), {"unittest_junit.py"}, "a fixed list, never a path a project wrote")
+        self.assertEqual(set(ENGINE_FILES.values()), {"unittest_junit.py", "verification/jvm_abi.py"},
+                         "a fixed list, never a path a project wrote")
 
     def test_a_project_cannot_point_the_placeholder_anywhere_else(self):
         for argv in (["{engine_unittest_junit}"], ["python3", "{engine_unittest_junit}/../core.py"],

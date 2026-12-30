@@ -17,7 +17,7 @@ from .. import changed_tests, checkpoints
 from ..core import json_sha, require
 from ..green_approval import checked_green
 from ..quality import Quality
-from ..verification import skips
+from ..verification import jvm_abi, skips
 
 
 class RecordedRuns:
@@ -165,6 +165,11 @@ def gate_line(checks, record, labels):
         return f"{gate} · not run: {record['reason']} · allowed by policy"
     facts = list(labels)
     check = next((check for check in checks if check["name"] == gate), None)
+    if check and jvm_abi.TOKEN in check.get("argv", ()):
+        proof = record.get("binary_evidence")
+        require(jvm_abi.valid(proof) and record.get("command") == check["argv"] and record.get("passed") is True,
+                f"{gate}: missing or inconsistent binary evidence", code="missing_evidence")
+        facts.append(f"{proof['probes']} unchanged consumers, {proof['facts']} binary facts, proof {proof['digest']}")
     groups = record.get("reports")
     if groups == {} and "tests" not in record:
         # A check that asks for no test report: its exit code decided, and the text it had to print.

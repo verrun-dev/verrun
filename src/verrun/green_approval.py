@@ -4,6 +4,7 @@ from . import checkpoints, commit
 from . import verification_coverage as coverage
 from .core import Blocked, require, safe_path
 from .quality import Quality, required
+from .verification import jvm_abi
 
 
 def require_owner_tests(data, candidate):
@@ -68,6 +69,15 @@ def checked_green(flow, folder, records, real):
         options = flow.cfg["quality"]
         expected = {check["name"] for check in options["checks"] if required(check, flow.task)}
         expected.update(entry["name"] for entry in options.get("derived", []))
+        for check in options["checks"]:
+            if check["name"] in expected and jvm_abi.TOKEN in check["argv"]:
+                gate = next((r for r in records if r["gate"] == check["name"]), {})
+                proof = gate.get("binary_evidence")
+                require(jvm_abi.valid(proof) and gate.get("command") == check["argv"] and gate.get("passed") is True
+                        and gate.get("exit_code") == 0 and not gate.get("reason")
+                        and jvm_abi.recorded(directory, check["name"], proof),
+                        f"{check['name']}: missing or changed binary evidence. Run the build again.",
+                        code="missing_evidence")
         complete = complete and expected <= set(names) and diffs == len(flow.data["edits"]) and all(
             (directory / f"{record['gate']}.stdout.log").is_file() for record in records if record.get("command"))
     require(complete, f"GREEN evidence {folder} is missing or inconsistent with the verified candidate; "

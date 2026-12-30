@@ -10,7 +10,8 @@ from .fs import environment_path, relative_path
 # Files of the running engine a command may be given as one whole argument. The path is filled in when the
 # command starts and always leads into the engine that runs the task, never into the repository under test.
 ENGINE = Path(__file__).resolve().parents[1]
-ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py"}
+ENGINE_FILES = {"{engine_unittest_junit}": "unittest_junit.py",
+                "{engine_jvm_abi}": "verification/jvm_abi.py"}
 BUILD_TOOLS = {"maven": "mvn"}
 INTERRUPTED = {"BLOCKED", "FAILED", "PAUSED", "CANCELLED"}
 

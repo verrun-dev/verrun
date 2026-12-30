@@ -26,7 +26,7 @@ from .evidence import DEFAULT_FORMAT, InvalidEvidence, parser_for
 from .evidence.groups import report_key
 from .evidence.junit import JUnitParser as ReportParser
 from .evidence.inventory import compare as compare_inventory, inventory
-from .verification import single_red, skips
+from .verification import jvm_abi, single_red, skips
 from .verification_coverage import DOCKER_UNAVAILABLE
 
 
@@ -802,6 +802,11 @@ class Quality:
             for key, count in counts.items():
                 totals[key] += count
         printed = all(text in result.stdout for text in check.get("output", []))
+        if jvm_abi.TOKEN in check["argv"] and result.code == 0:
+            proof = jvm_abi.confirmed_output(directory.resolve(), check["argv"][-1], result.stdout, runtime)
+            require(proof, f"{name}: missing or changed binary evidence. Rebuild and check the artifacts.",
+                    code="missing_evidence")
+            record["binary_evidence"] = proof
         allow_skipped = skips.allowed(self.cfg)
         success = (all(passed(result, counts, allow_skipped=allow_skipped) for counts in groups.values())
                    if reports else result.code == 0)
