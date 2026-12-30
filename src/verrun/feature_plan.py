@@ -155,6 +155,12 @@ def _order(parts):
     return ordered
 
 
+def valid_scaffold(shell):
+    return (isinstance(shell, dict) and set(shell) == {"system", "module"} and shell["system"] == "maven"
+            and isinstance(shell["module"], str) and len(shell["module"]) <= 64
+            and re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", shell["module"]) is not None)
+
+
 def normalized(document):
     """A scaffold is a separate base commit before the first task. No writer scope may hide inside it."""
     if not isinstance(document, dict):
@@ -168,12 +174,8 @@ def normalized(document):
         if set(shell) == {"scaffold"}:
             shell = shell["scaffold"]
         document = {**document, "scaffold": shell, "parts": parts[1:]}
-    if "scaffold" in document:
-        shell = document["scaffold"]
-        if not (isinstance(shell, dict) and set(shell) == {"system", "module"} and shell["system"] == "maven"
-                and isinstance(shell["module"], str) and len(shell["module"]) <= 64
-                and re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", shell["module"])):
-            _refuse("scaffold", "use system maven and one simple lowercase module name")
+    if "scaffold" in document and not valid_scaffold(document["scaffold"]):
+        _refuse("scaffold", "use system maven and one simple lowercase module name")
     return document
 
 

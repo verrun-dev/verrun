@@ -61,6 +61,8 @@ class ScaffoldTest(unittest.TestCase):
         from verrun import main as app
 
         launch = app.main
+        (self.root / "CHANGELOG.md").write_text("# Changelog\n")
+        self.save()
         before = self.snapshot()
         part = {"id": "F001", "title": "Log requests", "dependencies": [], "requires_source": [],
                 "requirements": ["R1"], "implementation_files": [MODULE + "/src/main/java/shop/Log.java"],
@@ -84,6 +86,7 @@ class ScaffoldTest(unittest.TestCase):
                 patch.object(app, "main", return_value=2) as command, redirect_stdout(StringIO()):
             self.assertEqual(launch(["feature", "--plan", str(file), "--auto"], self.root), 2)
         ask.assert_called_once()
+        self.assertIn("CHANGELOG.md", ask.call_args.args[0])
         for path in result["scaffold_files"]:
             self.assertIn(path, ask.call_args.args[0])
         clone = command.call_args.args[1]
@@ -92,6 +95,7 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(order["start"], base)
         self.assertNotEqual(base, before[0])
         self.assertEqual(order["parts"][0]["test_files"], part["test_files"])
+        self.assertEqual(order["parts"][0]["implementation_files"], result["parts"][0]["implementation_files"])
         self.assertEqual(self.snapshot(), before)
         self.assertFalse((self.root / MODULE).exists())
 

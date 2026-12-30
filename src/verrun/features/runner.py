@@ -51,7 +51,8 @@ def _prepare(root, cfg, args, document, specs, ask, key):
         base = scaffold.prepare(target, plan["scaffold"])
         active = load_config(target / ".verrun/verrun.toml")
     validated = feature.validate(target, active, doc, base)
-    require(files or validated == plan, "The committed project does not match the proposed scope")
+    require(validated == {k: v for k, v in plan.items() if k != "scaffold"},
+            "The committed project does not match the proposed scope")
     result = feature.register(root, target, active, validated, base, branch, kind, path, locked,
                               managed=True, specs=specs)
     return target, private.save(root, target, start, result["pin"], cfg)

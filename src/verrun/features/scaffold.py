@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from .. import commit
+from .. import commit, feature_plan
 from ..core import Blocked, load_config, require, safe_path, selected
 from ..log_safety import read_regular
 from ..proposal_common import array
@@ -15,7 +15,6 @@ SETTINGS = ".verrun/verrun.toml"
 POM = "pom.xml"
 JUNIT = ("org.junit.jupiter", "junit-jupiter")
 STDLIB = ("org.jetbrains.kotlin", "kotlin-stdlib")
-NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 INVALID = "Use a flat Maven reactor with literal coordinates and inherited JUnit Jupiter"
 
 
@@ -153,9 +152,7 @@ def _settings(text, modules, module):
 
 
 def _edits(root, scaffold):
-    require(isinstance(scaffold, dict) and set(scaffold) == {"system", "module"} and scaffold["system"] == "maven"
-            and isinstance(scaffold["module"], str) and 1 <= len(scaffold["module"]) <= 64
-            and NAME.fullmatch(scaffold["module"]), "Use one simple lowercase Maven module name")
+    require(feature_plan.valid_scaffold(scaffold), "Use one simple lowercase Maven module name")
     module = scaffold["module"]
     require(not root.is_symlink() and all(p.name.casefold() != module for p in root.iterdir()),
             "Module path already exists or is unsafe")
@@ -202,14 +199,20 @@ def _edits(root, scaffold):
         require(all(selected(cfg, name) for name in changed if name != SETTINGS)
                 and any(cfg["file_rules"].writable_test(name) for name in changed),
                 "The module is outside the Maven workspace or test rules")
-        return changed
+        return changed, cfg
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
         raise Blocked(INVALID) from error
 
 
+def preview(root, scaffold):
+    """Return the prospective paths and resulting writer rules, without creating the module."""
+    edits, cfg = _edits(root, scaffold)
+    return tuple(edits), cfg
+
+
 def validate(root, scaffold):
     """Preview every affected path for the owner without writing to the project."""
-    return tuple(_edits(root, scaffold))
+    return preview(root, scaffold)[0]
 
 
 def prepare(clone, scaffold):
@@ -226,7 +229,7 @@ def prepare(clone, scaffold):
             and not git("remote") and not git("status", "--porcelain", "--untracked-files=all"),
             "Scaffolding needs a clean local feature clone")
     base = git("rev-parse", "HEAD")
-    edits = _edits(clone, scaffold)
+    edits, _ = _edits(clone, scaffold)
     attrs = git("check-attr", "-z", "filter", "working-tree-encoding", "ident", "--", *edits)
     require(all(value in {"unspecified", "unset"} for value in attrs.split("\0")[2::3]),
             "The scaffold paths use Git content transformations")

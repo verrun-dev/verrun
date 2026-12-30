@@ -49,13 +49,25 @@ def preview(root, cfg, document, start):
         if "scaffold" not in document:
             return document, validate(root, cfg, document, start), ()
         from ..features import scaffold
-        files = scaffold.validate(root, document["scaffold"])
-        plan = feature_plan.plan(document, set(commit.tree(root, start, local_only=True)) | set(files))
+        files, settings = scaffold.preview(root, document["scaffold"])
+        tree = set(commit.tree(root, start, local_only=True)) | set(files)
+        plan = feature_plan.plan(document, tree)
     except ValueError as exc:
         raise Blocked(str(exc)) from exc
     for part in plan["parts"]:
         checked(_request(part))
+        _reserve_note(root, settings, part, tree)
     return {key: value for key, value in document.items() if key != "scaffold"}, plan, files
+
+
+def _reserve_note(root, cfg, part, tree):
+    """Include an automatically reserved changelog in the preview, approval and final pin."""
+    files = part["implementation_files"]
+    reserved = intake.with_changelog(root, cfg, files)
+    if reserved != files:
+        require(intake.CHANGELOG in tree, "Commit the changelog before including it in a feature")
+        part["implicit_note"] = True
+        part["implementation_files"] = reserved
 
 
 def validate(root, cfg, doc, start):
@@ -100,12 +112,7 @@ def validate(root, cfg, doc, start):
             require((path in tree and target.is_file()) or (path not in tree and not target.exists()),
                     "A proposed file is untracked, missing or already a directory")
             seen[path] = key
-        # The refinement step also reserves a writable changelog. Include it in the pin and size warning.
-        reserved = intake.with_changelog(root, cfg, files)
-        if reserved != files:
-            require(note in tree, "Commit the changelog before including it in a feature")
-            part["implicit_note"] = True
-            part["implementation_files"] = reserved
+        _reserve_note(root, cfg, part, tree)
     require(not any(parent.as_posix() in seen for name in seen for parent in Path(name).parents),
             "A feature file cannot contain another file")
     # A prerequisite needs all its delivered files. A later writer may already have replaced one.
