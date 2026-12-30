@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import tempfile
 
@@ -15,11 +16,18 @@ from .request_input import LIMIT, checked, read_input
 
 
 def _outline(text):
-    intro, sections = [], []
+    intro, sections, fence = [], [], ""
     for line in text.split("\n"):
         item = line.strip()
-        require(not item.startswith(("```", "~~~")), "Use plain Markdown without fenced examples in a draft")
-        if item.startswith("## "):
+        # An example is kept as text: a heading or a list inside it is neither a part nor a file.
+        mark = re.match(r"`{3,}|~{3,}", item)
+        if fence or mark:
+            if not fence:
+                fence = mark[0]
+            elif mark and mark[0].startswith(fence) and mark[0] == item:
+                fence = ""
+            (sections[-1][2] if sections else intro).append(line)
+        elif item.startswith("## "):
             sections.append((item[3:].strip(), [], []))
         elif item.startswith("- "):
             require(sections, "Start a part with ## Title before listing files with - path")
@@ -30,6 +38,7 @@ def _outline(text):
             sections[-1][1].append(path)
         else:
             (sections[-1][2] if sections else intro).append(line)
+    require(not fence, "Close the code block in the request")
     require(0 < len(sections) <= feature_plan.MAX_PARTS,
             f"Use one ## Title per part, up to {feature_plan.MAX_PARTS} parts")
     return "\n".join(intro).strip(), sections

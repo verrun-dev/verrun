@@ -7,7 +7,7 @@ import tomllib
 
 from .core import Blocked, load_config, relative_path, require
 from .evidence import DEFAULT_FORMAT, REPORT_SUFFIXES
-from .layer_examples import project_roles
+from .kernel.config_primitives import project_roles
 
 
 def temporary_directory(prefix):
