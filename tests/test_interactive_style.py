@@ -83,8 +83,7 @@ class InteractiveStyleTest(unittest.TestCase):
                 args = [str(VERRUN), "init"] + (["--verbose"] if mode == "verbose" else [])
                 question = "Save these build checks?"
                 read = [(question, "v")] if mode == "compact" else []  # verbose shows the whole file at once
-                code, raw = converse(args, repo, env, [*read, (question, "y"), ("Continue to setup now?", "n")],
-                                     timeout=20)
+                code, raw = converse(args, repo, env, [*read, (question, "y"), ("Continue to setup now?", "n")])
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
                 self.assertIn("(Enter = not now)", plain)
                 self.assertIn("(Enter = go to setup)", plain)
