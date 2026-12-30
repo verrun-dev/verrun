@@ -69,13 +69,28 @@ def _uses_unittest(tree):
     return False
 
 
-def recognise(root, names, read, project, tracked):
+def _test_names(names):
     named = [name for name in names if re.search(r"(^|/)test_[^/]*\.py$", name)]
-    tests = named + [name for name in names if OTHER_TEST_NAME.fullmatch(name)]  # Keep the existing sample first.
+    return named + [name for name in names if OTHER_TEST_NAME.fullmatch(name)]  # Keep the existing sample first.
+
+
+def missing_tests_hint(names):
+    """Offer a next step only after every build recogniser has declined the project."""
+    metadata = any(name in PYTHON_BUILD_FILES for name in names)
+    other_tree = any(name.startswith(("src/", "test/", "tests/")) and not name.endswith(".py") for name in names)
+    if other_tree and not metadata:
+        return None
+    if _test_names(names):
+        return None
+    if any(name.endswith(".py") and (name.startswith("src/") or "/" not in name) for name in names):
+        return ("Python files found, but no test files with recognised names. "
+                "Add a unittest case in a file such as tests/test_example.py and run init again")
+    return None
+
+
+def recognise(root, names, read, project, tracked):
+    tests = _test_names(names)
     if not tests:
-        if any(name.endswith(".py") and (name.startswith("src/") or "/" not in name) for name in names):
-            return ("Python files found, but no test files with recognised names. "
-                    "Add a unittest case in a file such as tests/test_example.py and run init again")
         return None
     tests, source_notes = test_layout(tests, read, tracked)
     if not tests:

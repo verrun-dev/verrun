@@ -80,6 +80,16 @@ class ShapeTest(Folder):
                 self.assertIn("tests/test_example.py", message)
                 self.assertIn("unittest", message)
 
+    def test_python_build_helper_does_not_suggest_unittest_for_other_sources(self):
+        for folder in ("src", "test", "tests"):
+            files = {"generate.py": "", "CMakeLists.txt": "", f"{folder}/math.cpp": ""}
+            with self.subTest(folder=folder):
+                self.assertEqual(proposal(tree(self.folder / folder, files)),
+                                 "no installed technology recognises this project's build and tests")
+
+    def test_python_metadata_supports_the_hint_with_non_python_assets(self):
+        files = {"calc.py": "", "pyproject.toml": "[project]", "tests/input.txt": "two"}
+        self.assertIn("tests/test_example.py", proposal(tree(self.folder / "assets", files)))
 
     def test_the_python_fixture_gets_the_settings_its_whole_task_runs_on(self):
         root = self.folder / "calc"

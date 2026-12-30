@@ -40,4 +40,8 @@ def _proposals(root, names, read, tracked, *, first, external=()):
             raise ValueError("Expected a proposal, a reason or None")
     if matches:
         return matches
-    return "; ".join(reasons) or "no installed technology recognises this project's build and tests"
+    if reasons:
+        return "; ".join(reasons)
+    # Discovery validates every installed technology before its first import.
+    from .technologies.python import missing_tests_hint
+    return missing_tests_hint(names) or "no installed technology recognises this project's build and tests"
