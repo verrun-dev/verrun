@@ -57,6 +57,8 @@ def resolved_findings(prompt):
 
 
 class FakeProviders:
+    isolated_implementation = False
+
     def __init__(self):
         self.cancel = Event()
         self.calls = []
@@ -94,7 +96,8 @@ class FakeProviders:
             changes = [{"path": TEST_PATH, "before": "    companion object {\n",
                         "after": assertion + "    companion object {\n"}]
         elif stage in {"implement", "correct"}:
-            assert (cwd / TEST_PATH).read_text() == expected_test(task_id)
+            isolated = stage == "implement" and self.isolated_implementation
+            assert (cwd / TEST_PATH).read_text() == (OLD_TEST if isolated else expected_test(task_id))
             changes = [{"path": PROD_PATH, "before": (cwd / PROD_PATH).read_text(), "after": stage + "\n"}]
         tag = (stage, role)
         status = self.outcomes.get(tag)

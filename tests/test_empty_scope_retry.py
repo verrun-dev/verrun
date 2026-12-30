@@ -39,6 +39,7 @@ class EmptyScopeRetryTest(unittest.TestCase):
             state=SimpleNamespace(directory=self.folder, save=mock.Mock(), move=mock.Mock()),
             last_deliverable=None, prepare=lambda: None, chosen=lambda detail: detail,
             read_artifact=lambda artifact: "# T-1 · specification\n",
+            external_requirements=mock.Mock(return_value={}),
             required_test_classes=mock.Mock(), finish_refinement=mock.Mock(), invoke=self.invoke)
 
     def invoke(self, stage, role, context=None, provider=None):
@@ -90,6 +91,7 @@ class EmptyScopeRetryTest(unittest.TestCase):
         self.assertTrue(self.deliverables[1].exists(), "the accepted answer is kept")
         self.assertEqual(self.flow.data["pending_refinement"]["detail"], DETAIL)
         self.assertNotIn("refine_refusals", self.flow.data, f"{MARK} a recovered task records no stop")
+        self.flow.external_requirements.assert_called_once_with("# T-1 · request\n", "# T-1 · specification\n")
         self.flow.finish_refinement.assert_called_once()
 
     def test_two_empty_scopes_stop_after_two_calls_and_record_both(self):

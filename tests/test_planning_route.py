@@ -25,6 +25,7 @@ class RouteProviders(test_review_findings.ScriptedProviders):
     def __init__(self, verification):
         super().__init__()
         self.verification, self.prompts = verification, []
+        self.isolated_implementation = verification == "green"
 
     def invoke(self, role, model, prompt, cwd, schema):
         result = super().invoke(role, model, prompt, cwd, schema)
