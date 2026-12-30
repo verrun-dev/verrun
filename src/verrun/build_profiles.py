@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import warnings
 
 
 from .kernel import BUILD_TOOLS
@@ -155,6 +156,39 @@ def has_test_syntax_error(record, tests):
     return matches_test_source(record.get("build_said") or (), tests, envelope=MAVEN_ENVELOPE, location=MAVEN_LOCATION)
 
 
+def _python(path, text, row, why):
+    """Independent local syntax check without execution or import resolution."""
+    from .technologies._compiler_diagnostics import Diagnostic
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            compile(text, path, "exec", dont_inherit=True)
+    except SyntaxError as error:
+        if row == error.lineno and type(error).__name__ == why and (error.offset or 0) > 0:
+            return Diagnostic(path, row, error.offset, why)
+    except (ValueError, OverflowError, MemoryError, RecursionError):
+        pass
+    return None
+
+
+def local_compiler_error(record, tests):
+    """A technology parses the diagnostic. A compiler check stays in the trusted profile."""
+    from .technologies._compiler_diagnostics import local_error
+    profile = build_profile(record["command"]).summary_kind
+    error = local_error(record, tests, profile=profile, maven_location=MAVEN_LOCATION)
+    if error and error.path.endswith(".py"):
+        return _python(error.path, tests[error.path], error.row, error.message)
+    return error
+
+
+def type_errors(record, path, text):
+    """A developer objection also needs complete compiler evidence for the test file."""
+    from .technologies import _compiler_diagnostics
+    command = record.get("command")
+    return bool(command) and _compiler_diagnostics.type_errors(
+        record, path, text, profile=build_profile(command).summary_kind, maven_location=MAVEN_LOCATION)
+
+
 def _file_identity(path):
     try:
         resolved = Path(path).resolve(strict=True)
@@ -267,7 +301,7 @@ class BuildProfile:
             from .technologies._jvm_diagnostics import gradle_test_diagnostics
             return gradle_test_diagnostics(streams)
         if self.summary_kind != "maven":
-            from .workflow_steps.compiler_diagnostics import other_diagnostics
+            from .technologies._compiler_diagnostics import other_diagnostics
             return other_diagnostics(streams)
         from .technologies._jvm_diagnostics import syntax_diagnostics
         return syntax_diagnostics(streams, envelope=MAVEN_ENVELOPE, location=MAVEN_LOCATION)

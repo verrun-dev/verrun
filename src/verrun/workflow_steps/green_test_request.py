@@ -1,8 +1,6 @@
 """Hand a test-local compiler error or a corroborated developer objection back to the test writer."""
-import re
-
-from . import build_recheck, candidate_test_request, compiler_diagnostics
-from ..build_profiles import MAVEN_LOCATION, build_profile
+from . import build_recheck, candidate_test_request
+from ..build_profiles import local_compiler_error, type_errors
 from ..call_budget import PENDING_IMPLEMENTATION
 from ..core import Blocked, require
 from ..green_failures import syntax_failure
@@ -12,31 +10,6 @@ class GreenTestRequest(Blocked):
     def __init__(self, path, reason):
         super().__init__(f"The developer questioned a type error in a new test: {path}")
         self.path, self.reason = path, reason
-
-
-def type_errors(record, path, text):
-    """Require complete compiler locations, all in this file and within its actual source."""
-    command = record.get("command")
-    if not command or build_profile(command).summary_kind != "maven":
-        return False
-    messages = (("incompatible types:",) if path.endswith(".java") else
-                ("Type mismatch:", "Argument type mismatch:", "Return type mismatch:"))
-    lines = text.splitlines()
-    diagnostics = record["build_said"]
-    if not 1 <= len(diagnostics) <= 8:
-        return False
-    for line in diagnostics:
-        if not isinstance(line, str) or len(line) > 600:
-            return False
-        match = MAVEN_LOCATION.fullmatch(line)
-        if not match or match["path"] != path:
-            return False
-        row, column = map(int, re.findall(r"\d+", match["place"]))
-        if not 1 <= row <= len(lines) or not 1 <= column <= len(lines[row - 1]) + 1:
-            return False
-        if not match["why"].startswith(messages):
-            return False
-    return True
 
 
 def _can_return(flow):
@@ -69,8 +42,7 @@ def direct(flow, records):
         return None
     edits = flow.data["edits"]
     tests = {path: edits[path] for path in flow.task["test_files"] if path in edits and flow.new_test(path)}
-    profile = build_profile(record["command"]).summary_kind
-    return compiler_diagnostics.local_error(record, tests, profile=profile, maven_location=MAVEN_LOCATION)
+    return local_compiler_error(record, tests)
 
 
 def eligible(flow, path):
