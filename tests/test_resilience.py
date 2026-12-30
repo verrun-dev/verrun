@@ -261,7 +261,11 @@ class PolicyScopeTest(Fixture):
         before = rules.guarded_sources(copy)
         (copy / "workflow.py").write_text("# resequenced stages\n")
         self.assertEqual(rules.guarded_sources(copy), before)
-        self.assertTrue({"cli.py", "progress.py", "prompts.py", "evidence/__init__.py", "evidence/junit.py", "commit.py", "reverify.py"} <= before.keys())
+        for name in ("cli.py", "progress.py", "terminal_blocks.py"):  # see tests/test_guarded_closure_ceiling.py
+            with self.subTest(presentation=name):
+                (copy / name).write_text((copy / name).read_text() + "# other wording\n")
+                self.assertEqual(rules.guarded_sources(copy), before)
+        self.assertTrue({"prompts.py", "evidence/__init__.py", "evidence/junit.py", "commit.py", "reverify.py"} <= before.keys())
         for name in before:
             with self.subTest(module=name):
                 original = (copy / name).read_text()
@@ -275,6 +279,21 @@ class PolicyScopeTest(Fixture):
         (copy / "evidence" / "inactive.py").write_text("# unused reader\n")
         (copy / "technologies" / "unused.py").write_text("# unused proposal\n")
         self.assertEqual(rules.guarded_sources(copy), before)
+
+    def test_new_prompt_wording_keeps_approvals_and_each_approval_names_the_wording_it_was_given_under(self):
+        flow = self.base.approved_flow()
+        approvals = dict(flow.data["approvals"])
+        copy = self.controller_copy()
+        with patch.object(rules, "CONTROLLER", copy), redirect_stdout(StringIO()):
+            first = rules.approval_entry({}, "owner")["engine"]
+            (copy / "prompts" / "plan.txt").write_text("Another wording.\n")
+            (copy / "prompts" / "new.txt").write_text("A new prompt.\n")
+            (copy / "progress.py").write_text((copy / "progress.py").read_text() + "# another colour\n")
+            flow.prepare()
+            self.assertEqual(flow.data["approvals"], approvals)
+            second = rules.approval_entry({}, "owner")["engine"]
+        self.assertEqual({key for key in first if first[key] != second[key]}, {"prompts"})
+        self.assertEqual(approvals["baseline"]["engine"], first)
 
     def test_controller_fix_keeps_approvals_and_a_gate_change_invalidates_them(self):
         # Live regression: every controller fix restarted F001, which is where five refinements came from.

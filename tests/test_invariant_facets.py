@@ -43,7 +43,7 @@ class FacetTest(unittest.TestCase):
         self.assertEqual(self.changed("prompts/refine.txt"), {"prompts"})
 
     def test_orchestration_and_presentation_change_nothing(self):
-        for name in ("workflow.py", "main.py", "views.py", "initialize.py"):
+        for name in ("workflow.py", "main.py", "views.py", "initialize.py", "progress.py"):
             with self.subTest(file=name):
                 self.assertEqual(self.changed(name), set())
 

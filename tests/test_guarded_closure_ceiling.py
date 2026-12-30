@@ -1,19 +1,23 @@
 """The files an approval is bound to may shrink but not grow, and no orchestration or terminal code joins them."""
 import ast
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from verrun import rules
+from verrun.invariants import facets
 
 SRC = Path(__file__).resolve().parents[1] / "src/verrun"
 
 # Files hashed into every approval through rules.guarded_sources(). Lower this number when a file leaves the
 # closure. Raising it needs a reason in the commit: every added file is one more whose edit sends open tasks
-# back to approval. 108: write_access.py joined with the shared write rules, and invariants/ holds the walk itself.
-CEILING = 108
+# back to approval. 108: write_access.py joined with the shared write rules, and invariants/ holds the
+# walk itself. 105: cli.py, progress.py and terminal_blocks.py are no longer hashed.
+CEILING = 105
 
 # Sequencing, commands, terminal output and project setup. An edit here must never invalidate an approval.
 OUTSIDE_FILES = (
@@ -25,9 +29,9 @@ OUTSIDE_FILES = (
 )
 OUTSIDE_PACKAGES = ("workflow_steps/", "task_views/", "cli_commands/", "engine/", "features/")
 
-# Terminal helpers that are still inside because guarded modules import them to print a line. They decide
-# nothing: the tests below hold them to that until the import is gone and the name can leave this list.
-PRESENTATION_INSIDE = ("cli.py", "progress.py", "terminal_blocks.py")
+# Guarded modules import these to print a line, and their text is not hashed. That holds only while they decide
+# nothing, which the tests below check. A file joins this list by name in facets.PRESENTATION, never by itself.
+PRESENTATION = facets.PRESENTATION
 
 
 def internal_modules(name):
@@ -67,13 +71,21 @@ class GuardedClosureCeilingTest(unittest.TestCase):
         missing = [name for name in OUTSIDE_FILES if not (SRC / name).is_file()]
         self.assertEqual(missing, [])
 
-    def test_presentation_helpers_inside_are_known(self):
-        self.assertEqual(sorted(name for name in PRESENTATION_INSIDE if name in self.closure),
-                         sorted(PRESENTATION_INSIDE),
-                         "A presentation helper left the closure: remove it from PRESENTATION_INSIDE")
+    def test_presentation_helpers_are_the_known_three_and_not_hashed(self):
+        self.assertEqual(PRESENTATION, ("cli.py", "progress.py", "terminal_blocks.py"))
+        self.assertEqual(self.closure & set(PRESENTATION), set())
+
+    def test_engine_code_a_presentation_helper_imports_is_bound(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder).resolve() / "verrun"
+            shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
+            (copy / "newcomer.py").write_text("VALUE = 1\n")
+            with (copy / "progress.py").open("a") as stream:
+                stream.write("\nfrom . import newcomer\n")
+            self.assertEqual(set(rules.guarded_sources(copy)) - self.closure, {"newcomer.py"})
 
     def test_presentation_helpers_decide_nothing(self):
-        for name in PRESENTATION_INSIDE:
+        for name in PRESENTATION:
             with self.subTest(module=name):
                 tree = ast.parse((SRC / name).read_text())
                 stops = [node.lineno for node in ast.walk(tree)
@@ -81,7 +93,7 @@ class GuardedClosureCeilingTest(unittest.TestCase):
                          or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                              and node.func.id.startswith("require"))]
                 self.assertEqual(stops, [], f"{name} raises or requires: it is no longer presentation only")
-                self.assertLessEqual(internal_modules(name), set(PRESENTATION_INSIDE),
+                self.assertLessEqual(internal_modules(name), set(PRESENTATION),
                                      f"{name} imports engine code beyond the presentation helpers")
                 imported = {alias.name.split(".")[0] for node in ast.walk(tree)
                             if isinstance(node, ast.Import) for alias in node.names}

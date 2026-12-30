@@ -5,7 +5,7 @@ from . import scope_to_plan
 from .call_budget import PENDING_IMPLEMENTATION
 from .core import Blocked, json_sha, now, require, safe_path
 from .intake import CHANGELOG, REFINEMENT, planned_instead, validate_refinement
-from .rules import OWNER, SCOPE_REQUEST_SCHEMA, validate_result, validate_scope_request
+from .rules import OWNER, SCOPE_REQUEST_SCHEMA, approval_entry, validate_result, validate_scope_request
 
 
 class Requested(Blocked):
@@ -216,7 +216,7 @@ def approve(flow, confirm):
     flow.configure_scope(detail)
     data["policy_hash"] = flow.policy_hash()  # includes the files and approved changes in flow.task
     data.setdefault("scope_extensions", []).append({**pending, "actor": OWNER, "at": now(), "previous": old})
-    data["approvals"] = {kind: {"binding": flow.approval_value(kind), "at": now(), "actor": OWNER}
+    data["approvals"] = {kind: approval_entry(flow.approval_value(kind), OWNER)
                          for kind in ("baseline", "plan") if kind in old}
     data["resume_stage"] = resume_at(flow, request)
     del data["pending_scope"]

@@ -1,7 +1,8 @@
 """The engine files an approval is bound to, found through imports and told apart by what they protect.
 
-Every file sources() finds is bound, whichever facet it is in. The facets say WHAT changed. They do not loosen
-the binding: a file no list below names counts as security.
+Every file sources() finds is bound: the facets security and evidence together are exactly those files, and a
+file no list below names counts as security. The facet prompts is the wording of the model prompts. It binds
+no approval: which prompts were in force is recorded with each approval and shown in the receipt.
 """
 import ast
 from functools import lru_cache
@@ -30,6 +31,10 @@ EVIDENCE = ("evidence/", "verification/", "quality.py", "reverify.py", "checkpoi
 CORE = ("invariants/", "kernel/", "policy/", "provider_adapters/", "call_budget.py", "classification.py",
         "core.py", "intake.py", "provider_contract.py", "providers.py", "review_tracking.py", "rules.py",
         "scope_requests.py")
+
+# How a line looks on the terminal. The walk follows their imports, so engine code they start to use is bound,
+# but their own text is not hashed. tests/test_guarded_closure_ceiling.py holds them to deciding nothing.
+PRESENTATION = ("cli.py", "progress.py", "terminal_blocks.py")
 
 
 @lru_cache(maxsize=128)
@@ -64,7 +69,7 @@ def sources(directory=None, roots=GUARDED):
     """Hash enforcement roots and their internal import closure without importing a module."""
     directory = (directory or ENGINE).resolve()
     pending = set(roots) | {"__init__.py"}
-    digests = {}
+    digests, walked = {}, set()
     # Resolve a shared import prefix once in this walk only. Every new check rereads the files.
     visited = set()
 
@@ -81,12 +86,14 @@ def sources(directory=None, roots=GUARDED):
 
     while pending:
         name = pending.pop()
-        if name in digests:
+        if name in walked:
             continue
+        walked.add(name)
         path = directory / name
         require(path.is_file() and path.resolve() == path, f"Guarded controller source is missing or linked: {name}")
         source = path.read_bytes()
-        digests[name] = sha(source)
+        if name not in PRESENTATION:
+            digests[name] = sha(source)
         for module in internal_imports(source, Path(name).parts[:-1]):
             add_module(module)
     return dict(sorted(digests.items()))
@@ -113,6 +120,11 @@ def facets(directory=None):
             "evidence": json_sha({name: value for name, value in found.items() if name in evidence}),
             "prompts": json_sha({path.name: sha(path.read_bytes())
                                  for path in sorted((directory / "prompts").glob("*.txt"))})}
+
+
+def in_force(directory=None):
+    """What an approval records about the engine besides its binding: eight characters for each facet."""
+    return {name: value[:8] for name, value in facets(directory).items()}
 
 
 def engine_id(directory=None):

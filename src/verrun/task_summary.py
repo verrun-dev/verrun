@@ -75,6 +75,8 @@ def render(data, read_artifact, changed=()):
         lines.append("- Model final review skipped. The owner approved the candidate.")
     if label := commit.strictness_receipt(data, read_artifact=read_artifact):
         lines.extend(["", *receipt.lines(label)])
+    if engine := receipt.engine_lines(data["approvals"]):
+        lines.extend(["", *engine])
     return "\n".join(lines) + "\n"
 
 
