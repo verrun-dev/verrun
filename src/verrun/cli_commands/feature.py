@@ -143,16 +143,17 @@ def _delivery_settings(root, target):
     sign = commit.preference(root, "commit.gpgSign", False)
     set_local("commit.gpgSign", str(sign).lower())
     set_local("verrun.coAuthor", str(commit.preference(root, "verrun.coAuthor", True)).lower())
-    if not sign:
-        return
     # A private repository can have different includeIf rules. Never copy a config file or key material.
-    for key in ("user.name", "user.email", "user.signingKey", "gpg.format", "gpg.program",
-                "gpg.openpgp.program", "gpg.ssh.program", "gpg.x509.program"):
+    keys = ("user.name", "user.email")
+    if sign:
+        keys += ("user.signingKey", "gpg.format", "gpg.program", "gpg.openpgp.program",
+                 "gpg.ssh.program", "gpg.x509.program")
+    for key in keys:
         value = read(root, key)
         if value == read(target, key):
             continue
         require(value and value.isprintable() and "PRIVATE KEY" not in value,
-                f"Check Git setting {key} for the private batch before signing", code="git_config")
+                f"Check Git setting {key} before preparing the private batch", code="git_config")
         if key.endswith(".program"):
             require(os.path.isabs(value) or "/" not in value,
                     f"Use an absolute path or a program on PATH for {key}", code="git_config")

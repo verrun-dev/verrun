@@ -844,6 +844,20 @@ class ReviewFindingsTest(Committing):
                 commit.commit_tree(self.root, tree, base, "Test", retry="retry the commit")
         self.assertNotIn(BRANCH, self.branches())
 
+    def test_unsigned_batch_keeps_repo_identity_without_copying_signing_settings(self):
+        from verrun.cli_commands.feature import _clone
+
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "user.name", "Local owner")
+        self.git("config", "user.email", "local@example.invalid")
+        self.git("config", "user.signingkey", "/example/unused.pub")
+        clone = Path(self.enterContext(tempfile.TemporaryDirectory())) / "batch"
+        _clone(self.root, clone, self.git("rev-parse", "HEAD"), "verrun/batch/" + "b" * 32)
+        self.assertEqual(commit.text(clone, "config", "user.name"), "Local owner")
+        self.assertEqual(commit.text(clone, "config", "user.email"), "local@example.invalid")
+        self.assertNotIn("signingkey", commit.text(clone, "config", "--local", "--list"))
+        self.assertEqual(commit.credit(clone), [commit.ATTRIBUTION])
+
     def test_batch_inherits_signing_identity_and_credit_without_unrelated_settings(self):
         from verrun.cli_commands.feature import _clone
 

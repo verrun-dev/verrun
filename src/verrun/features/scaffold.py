@@ -85,7 +85,7 @@ def prepare(clone, scaffold):
         tree = git("write-tree", index=index)
     subject = f"Add {scaffold['system'].capitalize()} module {scaffold['module']}"
     message = "\n".join([subject, "", *commit.credit(clone), ""])
-    made = commit.commit_tree(clone, tree, base, message, retry="retry feature preparation", scaffold=True)
+    made = commit.commit_tree(clone, tree, base, message, retry="retry feature preparation")
     require(commit.holds(clone, made, base, edits), "Unexpected scaffold commit contents")
     git("read-tree", "-m", "-u", base, made)
     try:

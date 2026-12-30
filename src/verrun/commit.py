@@ -85,13 +85,11 @@ def credit(root):
     return [ATTRIBUTION] if preference(root, "verrun.coAuthor", True) else []
 
 
-def commit_tree(root, tree, base, message, *, retry, scaffold=False):
+def commit_tree(root, tree, base, message, *, retry):
     """Only a successful commit-tree may be published. Never retry a signature failure unsigned."""
     sign = preference(root, "commit.gpgSign", False)
     args = ["commit-tree", tree, "-p", base]
     if not sign:
-        if scaffold:
-            args[:0] = ["-c", "user.name=Verrun", "-c", "user.email=verrun@localhost"]
         return text(root, *args, data=message.encode(), local_only=True)
     hint = ("Git signing is enabled (commit.gpgSign). No branch was updated. "
             "Check git config --get user.signingKey and your signing program, unlock the key in your agent, "
