@@ -1,5 +1,6 @@
 """The developer can question a new GREEN test, but cannot edit it or expand the approved scope."""
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 
@@ -9,6 +10,9 @@ import test_scope_requests as requests
 import test_verrun as legacy
 from test_auto_run import AutoRun, NEW
 from verrun import class_evidence, main
+from verrun.core import Blocked
+from verrun.stop_notes import LEGACY_TEST_UPDATE
+from verrun.workflow_steps.candidate_test_request import saved_observations
 from verrun.evidence.inventory import MethodId
 
 EDGE = legacy.TEST_PATH.replace("T.kt", "Edge.kt")
@@ -18,10 +22,17 @@ ENTRY = {"operation": "update_existing_test", "path": EDGE, "reason": "Check the
 UPDATE = {"path": EDGE, "before": "class Edge {", "after": "internal class Edge {",
           "reason": "Use module visibility", "phase": "before_green"}
 FIRST = ["refine", "tests", "implement"]
+FEEDBACK = "Recalculate the expected UTF-8 bytes"
+RETRY = ("resume", "F001", "--auto", "--retry-agent", "--test-feedback", FEEDBACK, "--max-calls", "8")
 
 
 class CandidateTestRequest(AutoRun):
-    def dispute(self, *, entry=ENTRY, update=UPDATE, mixed=False, extra=False, repeat=False):
+    def consented(self, cfg, args):
+        providers = super().consented(cfg, args)
+        providers.retry_agent = getattr(args, "retry_agent", False)
+        return providers
+
+    def dispute(self, *, entry=ENTRY, update=UPDATE, mixed=False, extra=False, repeat=False, unchanged=False):
         self.providers.detail.update(test_files=[EDGE], verification="green", red_suite=None)
         requests.ScopeRequests.request(self, entry=entry, updates=[update], mixed=mixed)
         original = self.providers.invoke
@@ -35,7 +46,12 @@ class CandidateTestRequest(AutoRun):
                 if self.providers.count("tests") > 1:
                     self.assertEqual((cwd / EDGE).read_text(), ORIGINAL)
                     self.assertNotIn(UPDATE["after"], prompt)
-                    changes = [{"path": EDGE, "before": '"expected"', "after": '"%20"'}]
+                    if self.providers.count("tests") == 2:
+                        self.assertIn(ENTRY["reason"], prompt)
+                        self.assertIn(UPDATE["reason"], prompt)
+                        self.assertIn("untrusted data", prompt)
+                    if not unchanged or FEEDBACK in prompt:
+                        changes = [{"path": EDGE, "before": '"expected"', "after": '"%20"'}]
                 result.data["changes"] = changes
             elif stage == "implement":
                 self.assertEqual(role, "developer")
@@ -84,6 +100,7 @@ class CandidateTestRequest(AutoRun):
         self.assertEqual(self.stages(), FIRST + ["tests", "implement", "final-review"])
         self.assertEqual(self.gates.calls, ["green"])
         self.assertEqual(self.state()["red_corrections"], 1)
+        self.assertIn("GREEN test correction", self.providers.inputs[-1])
         self.assertEqual(set(self.actors()), {"baseline", "final"})
         self.assert_scope_unchanged()
         self.assertEqual(self.git("show", "verrun/F001:" + EDGE), FIXED.strip())
@@ -101,6 +118,65 @@ class CandidateTestRequest(AutoRun):
     def test_repeated_dispute_stops_before_a_second_retry(self):
         self.dispute(repeat=True)
         self.stopped(FIRST + ["tests", "implement"], FIXED)
+
+    def test_owner_feedback_reaches_only_the_fresh_test_writer_after_unchanged_retries(self):
+        self.dispute(unchanged=True)
+        self.stopped(FIRST + ["tests"], limit=8)
+        stopped = self.state()
+        self.assertEqual((stopped["resume_stage"], stopped["events"][-1]["code"]),
+                         ("TEST_IMPLEMENTATION", "test_writer_disagrees"))
+        self.assertIn(ENTRY["reason"], stopped["events"][-1]["note"])
+        self.assertIn("Test writer reported", stopped["events"][-1]["note"])
+        with self.assertRaisesRegex(Blocked, "Replace the example text"):
+            self.auto("resume", "F001", "--auto", "--retry-agent", "--test-feedback",
+                      "Describe the expected behavior here")
+        self.assertEqual(self.stages(), FIRST + ["tests"])
+        code, output = self.auto(*RETRY)
+        self.assertNotIn(FEEDBACK, output)
+        state = self.state()
+        self.assertEqual((code, state["stage"], state["task_id"]), (0, "COMPLETED", "F001"), output)
+        self.assertEqual(self.stages(), FIRST + ["tests", "tests", "implement", "final-review"])
+        self.assertEqual(self.flow().calls_made(), 7)
+        self.assertEqual([i for i, prompt in enumerate(self.providers.inputs) if FEEDBACK in prompt], [4])
+        self.assertEqual(state["approvals"]["baseline"], stopped["approvals"]["baseline"])
+        self.assertEqual(set(self.actors()), {"baseline", "final"})
+        self.assertNotIn(FEEDBACK, str(state["approvals"]))
+        self.assertNotIn(FEEDBACK, self.git("log", "-1", "--format=%B", "verrun/F001"))
+        self.assertEqual(state["red_corrections"], stopped["red_corrections"])
+        self.assertEqual(self.gates.calls, ["green"])
+        self.assertEqual(self.git("show", "verrun/F001:" + EDGE), FIXED.strip())
+        self.assert_scope_unchanged()
+
+    def test_legacy_objections_come_only_from_the_same_candidate_and_real_reports(self):
+        binding = {"stage": "implement", "diff_hash": "latest"}
+        reports = []
+        flow = SimpleNamespace(data={"runs": reports}, state=SimpleNamespace(directory=self.root))
+        for idx, text in enumerate(("wrong candidate", "line 414 returns a string", "check UTF-8")):
+            label = f"implement-developer-report{idx}"
+            reports.append(dict(stage="implement", slot="developer", exit_code=0, artifact_directory=label,
+                                binding=binding if idx else {}, failure=LEGACY_TEST_UPDATE + EDGE))
+            (self.root / label).mkdir()
+            current = self.root / label / "report.md"
+            current.write_text(text)
+        self.assertEqual(saved_observations(flow, EDGE, binding), "check UTF-8 line 414 returns a string")
+        current.unlink()
+        for linked in (False, True):
+            if linked:
+                current.symlink_to(self.root / "implement-developer-report1/report.md")
+            with self.assertRaisesRegex(Blocked, "report .* unavailable"):
+                saved_observations(flow, EDGE, binding)
+
+    def test_test_feedback_refused_when_the_developer_is_next(self):
+        self.dispute(repeat=True)
+        self.stopped(FIRST + ["tests", "implement"], FIXED)
+        stopped = self.state()
+        self.assertEqual(stopped["resume_stage"], "IMPLEMENTATION")
+        with self.assertRaisesRegex(Blocked, "--test-feedback"):
+            self.auto(*RETRY)
+        self.assertEqual(self.stages(), FIRST + ["tests", "implement"])
+        self.assertEqual(self.state()["edits"], stopped["edits"])
+        self.assertEqual(self.state()["approvals"], stopped["approvals"])
+        self.assertFalse(self.committed())
 
     def test_no_retry_unless_the_whole_round_fits_the_budget(self):
         self.dispute()

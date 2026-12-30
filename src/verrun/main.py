@@ -1237,6 +1237,12 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         typed = shlex.join([cli(), "refine", args.task, "--answer", "your answer"])
     else:
         typed = typed or shlex.join([cli(), *argv])
+    if args.command == "resume" and args.test_feedback is not None:
+        require(args.retry_agent and not (importing or args.recheck or args.provider),
+                "Use --test-feedback with resume ID --retry-agent and the current providers.")
+        typed = shlex.join([cli(), "resume", args.task, "--retry-agent", "--test-feedback", "your observation",
+                            *(["--max-calls", str(args.max_calls)] if args.max_calls is not None else []),
+                            *(["--auto"] if args.auto else [])])
     if args.command in {"new", "feature"}:
         from .cli_commands.request_input import resolve
         resolve(args, new_request)
@@ -1442,6 +1448,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     # task first, so defer the pipeline match until the locked read after refinement.
     automatic_resume = command == "resume" and auto
     state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
+    if getattr(args, "test_feedback", None) is not None:
+        from .workflow_steps.candidate_test_request import checked_feedback
+        checked_feedback(state.data, args.test_feedback)
     if command in {"run", "resume"}:
         _subject[:] = [(root, cfg, task, args)]
     dry = getattr(args, "dry_run", False)
@@ -1517,6 +1526,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
 def _locked_command(flow, screen, args, local, invocation, *, importing):
     """Handle reports and imports before enabling the failure handler that records a task stop."""
     state, command, auto = flow.state, args.command, args.automatic_run
+    if getattr(args, "test_feedback", None) is not None:
+        from .workflow_steps.candidate_test_request import checked_feedback
+        flow.test_feedback = checked_feedback(state.data, args.test_feedback)
     flow.pinned_part = getattr(auto, "batch_part", None)
     flow.integrating = bool(flow.pinned_part)
     if not flow.integrating and (command in {"resume", "refine", "run"} or flow.data.get("pending_refinement")):

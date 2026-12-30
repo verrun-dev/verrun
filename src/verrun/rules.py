@@ -296,7 +296,8 @@ def validate_scope_request(cfg, value, *, verdict="SCOPE_REQUIRED", changes=(), 
         elif operation == "update_existing_test":
             require(test_candidate(cfg, path), f"scope_request update_existing_test requires a test file: {path}")
             require(resolved is None or resolved.is_file(),
-                    f"scope_request update_existing_test requires an existing file: {path}")
+                    f"{path} is absent from the original source. Only a test already in the project can "
+                    "use update_existing_test. No test changes were applied.", code="test_source_missing")
         elif operation == "read_context":
             require(resolved is None or resolved.is_file(),
                     f"scope_request read_context requires an existing file: {path}")

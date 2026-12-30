@@ -1,5 +1,6 @@
 """Regression tests for stable stop codes, cause + single action advice, and views/workflow decoupling."""
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import unittest
@@ -8,9 +9,10 @@ from types import SimpleNamespace
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from verrun import stop_notes
+from verrun import stop_notes, views
 from verrun.cli_commands import task_stops
 from verrun.kernel.errors import Blocked, require
+from verrun.policy.candidate import candidate_digest
 from verrun.providers import ProcessFailure, SignInRequired
 from verrun.task_views import next_steps, stop_decisions
 
@@ -139,6 +141,57 @@ class ClientStopCodeAndSingleActionTest(unittest.TestCase):
     def test_legacy_note_without_event_code_still_produces_specific_stop_code(self):
         stop = stop_decisions.Stop("BLOCKED", "GREEN_VERIFICATION", "CONFIGURATION_REQUIRED: missing check", "F001")
         self.assertEqual(stop_decisions.stop_code(stop), "configuration_required")
+
+
+class NewTestFeedbackAdviceTest(unittest.TestCase):
+    path = "shop-dsl/src/test/kotlin/Edge.kt"
+
+    def setUp(self):
+        self.flow = make_flow("BLOCKED")
+        self.flow.auto_flags = lambda: ["--auto", "--max-calls", "8", "--ask-at", "final"]
+        self.data = self.flow.data
+        self.data.update(
+            resume_stage="TEST_IMPLEMENTATION", red_feedback="Earlier private correction",
+            baseline={"fingerprint": "approved", "manifest": {}},
+            refinement={"verification": "green", "test_files": [self.path]},
+            edits={self.path: "class Edge"}, gates=[{"gate": "TESTS-BEFORE-IMPLEMENTATION"}],
+            events=[{"from": "TEST_IMPLEMENTATION", "to": "BLOCKED", "note": "Stopped", "code": "red_limit"}],
+        )
+
+    def command(self):
+        step = views.following(self.flow, None)
+        self.assertNotIn(self.data["red_feedback"], str(step))
+        command, = step["commands"]
+        return shlex.split(command)[1:]
+
+    def test_one_quoted_observation_template_keeps_the_budget_and_pending_checkpoint(self):
+        expected = ["resume", "F001", "--retry-agent", "--test-feedback",
+                    "Describe the expected behavior here", "--auto", "--max-calls", "8", "--ask-at", "final"]
+        self.assertEqual(self.command(), expected)
+        self.data["events"][0].pop("code")
+        self.data["events"][0]["note"] = "GREEN test proposal rejected after 2 test correction(s)."
+        self.assertEqual(self.command(), expected)
+
+    def test_feedback_for_this_candidate_only_is_replaced_by_inspection(self):
+        self.data["runs"] = [{"test_feedback_for": candidate_digest(self.data)}]
+        self.assertEqual(self.command(), ["worktree", "F001"])
+        self.data["edits"][self.path] = "class Revised"
+        self.assertIn("--test-feedback", self.command())
+
+    def test_no_feedback_for_an_ineligible_checkpoint_or_unknown_call(self):
+        for overrides in (
+            {"refinement": {"verification": "red", "test_files": [self.path]}},
+            {"baseline": {"fingerprint": "approved"}},
+            {"baseline": {"fingerprint": "approved", "manifest": {self.path: {"kind": "F"}}}},
+            {"edits": {"other.kt": "class Other"}},
+            {"gates": [{"gate": "GREEN"}]},
+            {"corrections": 1},
+            {"runs": [{"unfinished": True}]},
+            {"events": [dict(self.data["events"][0], code="authentication")]},
+        ):
+            with self.subTest(overrides=overrides):
+                self.flow.data = {**self.data, **overrides}
+                self.assertNotIn("--test-feedback", self.command())
 
 
 class ViewsImportDecouplingTest(unittest.TestCase):

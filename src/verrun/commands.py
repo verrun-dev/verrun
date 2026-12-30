@@ -297,6 +297,8 @@ def build_parser():
                                   "remembered for the task, and for claude it also authorizes Claude")
             sub.add_argument("--model", help="model for --provider instead of its default_model")
         if name == "resume":
+            sub.add_argument("--test-feedback", metavar="TEXT",
+                             help="with --retry-agent, give the stopped test writer a concrete observation to verify")
             sub.add_argument("--from-commit", metavar="SHA",
                              help="review a local commit on the approved baseline and verify it as a manual proposal")
             sub.add_argument("--recheck", action="store_true",
