@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Catch incompatible proof requirements before planning and apply the team minimum to every managed part, including small milestones.
+
 - Avoid a repeat model call when the refiner also lists a proposed new file as an existing input. Automatic runs still validate the full write scope.
 
 - Start a feature or refactoring at an interactive terminal without `--auto`. Build permission, team approvals and limits still apply. Use `new` for step-by-step work.

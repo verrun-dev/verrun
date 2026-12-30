@@ -139,12 +139,12 @@ def _proof(cfg, kind):
 def try_run(root, cfg, local, args, typed, *, command, ask):
     """Return None for the existing single-task CLI, otherwise the managed runner's exit code."""
     path = getattr(args, "acceptance", None)
+    proof = _proof(cfg, args.kind)
     if not (getattr(args, "compose", False) or path is not None or needs_plan(args.description)):
         return None
     _options(args)
     request = checked(args.description)
     require(ask is not None, "Use an interactive terminal to confirm feature planning and project checks")
-    proof = _proof(cfg, args.kind)
     role = assigned_role(cfg, cfg["default_pipeline"], "refiner")
     model = profile(cfg, role)
     subscription, claude = automatic_run.permissions(cfg, args)
@@ -203,7 +203,10 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
                         "Keep every requested change and its evidence.")
         return planned
 
-    result = composer.compose(root, cfg, request, ask=propose, check=check, kind=args.kind)
+    def managed(parts):
+        return path is not None or (len(parts) > 1 and (milestones > 0 or _size(root, cfg, parts) > limit))
+
+    result = composer.compose(root, cfg, request, ask=propose, check=check, kind=args.kind, managed=managed)
     unchanged()
     require(result.calls == calls, "Feature planning call count differs from the recorded calls")
     require(result.kind in ("plan", "single"), "Feature planning did not return a valid plan")
@@ -212,8 +215,7 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     # The composer counts explicit files. An implicit note or a smaller project limit can make a
     # corrected split essential even when the combined explicit paths fit its single-task threshold.
     parts = result.document["parts"]
-    keep_split = len(parts) > 1 and (milestones > 0 or _size(root, cfg, parts) > limit)
-    if result.kind == "single" and not keep_split and path is None:
+    if result.kind == "single" and not managed(parts):
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
         return None
     from . import runner

@@ -205,12 +205,12 @@ def _standard_check(root, cfg, document, tree):
     return planned
 
 
-def _composed(root, cfg, answer, tree, check, kind):
+def _composed(root, cfg, answer, tree, check, kind, managed):
     _shape(answer, SCHEMA)
     scaffold = _scaffold(answer["scaffold"], tree)
     document = _document(answer, tree)
     files = {path for part in document["parts"] for path in part["implementation_files"] + part["test_files"]}
-    single = not scaffold and len(files) <= feature_plan.OWNER_FILES
+    single = not scaffold and len(files) <= feature_plan.OWNER_FILES and not (managed and managed(document["parts"]))
     modes = _verifications(cfg, kind, document["parts"], single)
     planned = check(root, _with_module(cfg, scaffold), document, tree)
     specs, details = {}, {}
@@ -248,7 +248,7 @@ def _repair(prompt, answer, refusal):
             f"List positions count from 0 and F001 is the first part. Correct this and return the whole answer again.{shown}")
 
 
-def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature"):
+def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature", managed=None):
     """Ask for the parts of a request until they pass the check, at most 1 + REPAIRS times.
 
     ask(prompt, schema) returns the model's answer as a dict in the shape of `schema`. What it raises goes
@@ -264,7 +264,7 @@ def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature"):
     for call in range(1, REPAIRS + 2):
         answer = ask(prompt, SCHEMA)
         try:
-            return Composition(calls=call, refusals=tuple(refusals), **_composed(root, cfg, answer, tree, check, kind))
+            return Composition(calls=call, refusals=tuple(refusals), **_composed(root, cfg, answer, tree, check, kind, managed))
         except VerificationConflict as error:
             raise VerificationConflict(f"{error} No task was started.") from error
         except (Blocked, ValueError) as error:

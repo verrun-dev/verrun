@@ -407,6 +407,11 @@ For one feature, keep just the final decision with `verrun feature "Add a date f
 For one task, let Verrun choose a pipeline by risk or select a compatible one with `verrun refine F001 --pipeline standard`.
 A pipeline defines the steps. A profile sets the minimum checks and who approves them.
 
+**On main** Verrun checks whether the requested work can meet your team's policy before planning.
+For example, a behavior-preserving refactor conflicts with mandatory RED. Verrun explains the conflict before
+spending a model call. A team that requires `preserve` can compare before-and-after test reports for refactors
+and still require RED for features. The planner cannot lower the team's minimum.
+
 Using **Homebrew beta 2**? [Set the same profiles in TOML](docs/guide.md#set-team-approval-requirements). Changing requirements can invalidate approvals on open tasks.
 
 ## Let it run by itself

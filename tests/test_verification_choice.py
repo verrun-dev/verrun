@@ -116,6 +116,20 @@ class ProjectTest(unittest.TestCase):
         self.runner.run.assert_not_called()
         self.assertFalse((self.root / ".verrun/local/tasks").exists())
 
+    def test_small_and_explicit_milestones_respect_the_same_floor(self):
+        self.policy('profile = "strict"')
+        args = SimpleNamespace(kind="refactor", description="Extract the parser", subscription_only=True)
+        with self.assertRaisesRegex(VerificationConflict, "RED"):
+            funnel.try_run(self.root, self.cfg, self.root / ".verrun/local", args, "request",
+                           command=None, ask=self.ask)
+        self.invoke.assert_not_called()
+        self.policy('profile = "standard"\nverification = "preserve"')
+        self.parts = self.parts[:2]
+        with patch.object(funnel, "milestone_order", return_value=(2, set())):
+            self.run_plan("refactor")
+        specs = self.runner.run.call_args.kwargs["specs"]
+        self.assertEqual([row["refinement"]["verification"] for row in specs.values()], ["preserve"] * 2)
+
     def test_team_preserve_pins_a_refactoring_that_passes_the_refinement_rules(self):
         self.policy('profile = "standard"\nverification = "preserve"')
         self.assertEqual(self.run_plan("refactor"), 2)
