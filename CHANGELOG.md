@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- See compatible pipelines and required approvals with `verrun config profile`. Choose `flow`, `standard` or `strict` locally, or restore team settings with `team`.
+
 ## 0.8.0b2 (beta 2), 2026-12-30
 
 - Explain how to fix milestone order and changelog dependencies before retrying a plan.

@@ -1325,6 +1325,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         raise Blocked(f"Verrun cannot run {args.command} in this repository yet: .verrun/verrun.toml does not "
                       f"say how to build and test it. What works here now: {cmd} init, {cmd} setup, {cmd} doctor and "
                       f"{cmd} models. " + initialize.NO_CHECKS)
+    if args.command == "config" and args.words[:1] == ["profile"]:
+        from .cli_commands import profile as profile_command
+        return profile_command.run(root, args.words[1:])
     cfg = load_config(root / ".verrun/verrun.toml")
     load_tasks(root, cfg)
     auto = carried
