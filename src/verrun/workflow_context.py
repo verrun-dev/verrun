@@ -176,6 +176,8 @@ class PromptContext:
     def scope_wording(self):
         """Where tests, production code and documentation live, as [classification] and [quality] say it."""
         rules, modules = self.cfg["file_rules"], self.cfg["quality"].get("modules", [])
+        # A configuration preview has no task snapshot yet.
+        baseline = getattr(self, "data", {}).get("baseline") or {}
         listed = lambda names: " or ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
         folders = lambda directories: listed(["/".join(directory) for directory in directories])
         source = listed(list(rules.source_extensions))
@@ -208,7 +210,7 @@ class PromptContext:
                                     + (f", or the documentation {listed(documents)}" if documents else "")
                                     + (", or a named authoritative_editable OpenAPI contract"
                                        if editable_contracts else "")
-                                    + build_scope.wording(self.cfg, self.data.get("baseline", {}).get("manifest")),
+                                    + build_scope.wording(self.cfg, baseline.get("manifest")),
         }
 
     def operation_scope(self, detail):
