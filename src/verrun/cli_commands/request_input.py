@@ -45,8 +45,19 @@ def resolve(args, new_request, *, detect_file=True):
                 and (not any(c.isspace() for c in words[0]) or Path(words[0]).is_file())):
             require(not args.plan, "Supply only one JSON plan")
             args.plan, words = Path(words[0]), []
+        if args.resume is not None or (args.plan and args.auto):
+            require(not any((words, args.request_file, args.draft_plan, args.prepare, args.json, args.compose,
+                             args.describe, args.depends_on, args.requires_source, args.priority, args.check,
+                             args.no_check, args.max_calls, args.ask_at, args.interactive is not None)),
+                    "Use --resume FEATURE_ID or --plan PLAN.json --auto without single-task options")
+            if args.resume is not None:
+                require(not (args.plan or args.kind or args.acceptance is not None),
+                        "The saved feature already identifies the plan, kind and acceptance check")
+            else:
+                args.kind, args.file = args.kind or "feature", args.plan
+            return
         if args.plan or args.draft_plan:
-            require(not any((words, args.auto, args.describe, args.depends_on,
+            require(not any((words, args.auto, args.compose, args.describe, args.depends_on,
                              args.requires_source, args.priority, args.check, args.no_check, args.max_calls,
                              args.subscription_only, args.authorize_claude, args.interactive is not None)),
                     "Task options cannot be combined with a JSON plan. Preview it before running the queue")
@@ -58,10 +69,10 @@ def resolve(args, new_request, *, detect_file=True):
                 require(not args.request_file, "Choose --plan or --file")
             args.kind, args.file = args.kind or "feature", args.plan or args.request_file
             return
-        require(not any((args.kind, args.prepare, args.acceptance, args.json)),
+        require(not any((args.prepare, args.json)),
                 "Use --plan PLAN.json for a multi-part feature")
         require(len(words) <= 1, "Put the feature description in quotes")
-        words = ["feature", *words]
+        words = [args.kind or "feature", *words]
         args.command = "new"
     kind = words[0] if words and words[0] in KINDS else None
     titles = words[1:] if kind else words
