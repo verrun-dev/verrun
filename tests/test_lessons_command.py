@@ -55,7 +55,9 @@ def seed():
     shutil.copytree(Path(__file__).parent / "fixtures/python-project", root,
                     ignore=shutil.ignore_patterns("build", "__pycache__", "local"))
     for args in (("init", "-q", "-b", "main", "--template="), ("config", "user.name", "Owner"), ("add", "-A"),
-                 ("config", "user.email", "owner@example.invalid"), ("commit", "-qm", "as the owner wrote it")):
+                 ("config", "user.email", "owner@example.invalid"),
+                 # Each test copies .git immediately. Background maintenance can remove a lock mid-copy.
+                 ("-c", "maintenance.auto=false", "commit", "-qm", "as the owner wrote it")):
         subprocess.run(["git", *args], cwd=root, check=True)
     task = root / ".verrun/local/tasks/F001"
     task.mkdir(parents=True)
@@ -81,7 +83,8 @@ def seed():
     if flow.data["stage"] != "COMPLETED":
         raise AssertionError(flow.data["stage"])
     (root / "README.md").write_text("An example\n")
-    subprocess.run(["git", "commit", "-qam", "the result, committed by its owner"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "maintenance.auto=false", "commit", "-qam", "the result, committed by its owner"],
+                   cwd=root, check=True)
     return folder, root
 
 

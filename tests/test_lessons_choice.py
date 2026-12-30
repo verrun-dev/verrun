@@ -92,7 +92,9 @@ def seed():
     shutil.copytree(Path(__file__).parent / "fixtures/python-project", root,
                     ignore=shutil.ignore_patterns("build", "__pycache__", "local"))
     for args in (("init", "-q", "-b", "main"), ("config", "user.name", "Owner"), ("add", "-A"),
-                 ("config", "user.email", "owner@example.invalid"), ("commit", "-qm", "as the owner wrote it")):
+                 ("config", "user.email", "owner@example.invalid"),
+                 # Each test copies .git immediately. Background maintenance can remove a lock mid-copy.
+                 ("-c", "maintenance.auto=false", "commit", "-qm", "as the owner wrote it")):
         subprocess.run(["git", *args], cwd=root, check=True)
     return folder, root
 
