@@ -369,6 +369,8 @@ You answer with `y`, `yes` or `approve`, in any letter case. Enter, `n` and anyt
 
 For a task with a reviewed plan, the final approval summary lists any declared files missing from the verified diff under **Planned but unchanged**. This includes the summary shown during `--auto`. A file allowed by the scope alone does not count. An unchanged file can be intentional, so this notice adds no extra approval. Inspect the diff against the original request, particularly changes that span modules. For example, a passing calculation test does not establish that the result was stored.
 
+At final approval in either pipeline, including `--auto`, **Criteria** shows up to ten entries from the approved specification. Verrun counts any remaining entries. It reports when it cannot read the approved text or find any criteria. Compare the requirements with the diff and the checks that ran. A passing build does not tell you which test covers each requirement.
+
 A new test file explicitly promised by that plan is different. If it is missing, Verrun asks the test writer to supply it within the existing correction limit. A sibling test file cannot replace it.
 
 At the final approval, `c` or `commit` approves and makes the local commit described below in one answer. It is offered only when that commit can be made, and the reason is printed when it cannot. If the commit then fails, the approval stands.

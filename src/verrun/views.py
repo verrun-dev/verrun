@@ -14,7 +14,7 @@ import time
 
 from pathlib import Path
 
-from . import budget_hint, call_budget, chosen, commit, delivery, status_views
+from . import budget_hint, call_budget, chosen, commit, criteria, delivery, status_views
 from .cli import cli
 from .core import Blocked, VerrunError, INTERRUPTED, State, engine_argv, identity, json_sha, sha
 from .display import effort_text
@@ -938,6 +938,7 @@ def approval_summary(flow, kind, binding, *, verbose=False, calls=None, auto_lin
         picked = chosen_for_you(flow)
         if picked:
             pairs.insert(2, ("Chosen for you", picked))
+        pairs.insert(-2, ("Criteria", criteria.shown(flow, binding, show)))
     if calls is not None and kind in {"baseline", "new source baseline"}:
         pairs.insert(-1, approvals.model_calls(calls, calls_text(calls), automatic=flow.auto,
                                                bounds=budget_hint.task_call_bounds(flow)))

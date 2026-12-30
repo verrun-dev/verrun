@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compare acceptance criteria from the approved specification with the final diff. Verrun lists them separately from the checks that passed.
 - Parallel tasks can add release notes under Unreleased or [Unreleased] without blocking a source dependency. Verrun still checks every approved line.
 - In a reading-only project, setup asks for missing permissions and lets you withdraw saved permissions by name.
 - Only report that tests failed before the fix when Verrun accepted the test evidence. A check named CREDIT no longer counts as RED.
