@@ -1,11 +1,12 @@
 """Terminal-only acceptance of missing external evidence. Never a model approval."""
 from .. import commit
-from ..core import json_sha, now, require
+from ..core import json_sha, require
 from ..green_approval import require_approved_green
 from ..log_safety import printable, redact_history
 from ..policy.candidate import OWNER
 from ..providers import redact
 from ..review_tracking import registered_gaps
+from ..rules import approval_entry
 
 NOTE = commit.EXCEPTION_NOTE
 
@@ -137,9 +138,9 @@ def accept(flow, *, terminal, ask):
     require(before == json_sha(current), "Candidate or evidence changed during confirmation", code="review_evidence")
     # Preserve both original verdicts. Save the decision and its transitions together.
     data = flow.data
-    at = now()
-    data["approvals"]["final"] = {"binding": current, "actor": OWNER, "at": at,
-                                 "exception": "external_evidence", "review_verdict": "UNVERIFIED"}
+    approval = approval_entry(current, OWNER)
+    at = approval["at"]
+    data["approvals"]["final"] = {**approval, "exception": "external_evidence", "review_verdict": "UNVERIFIED"}
     for target, note in [("FINAL_REVIEW", "Owner inspected the existing review without a model call"),
                          ("FINAL_APPROVAL_REQUIRED", NOTE), ("COMPLETED", "Owner approved the verified candidate")]:
         data["events"].append({"from": data["stage"], "to": target, "at": at, "note": note})

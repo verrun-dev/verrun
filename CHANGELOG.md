@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record engine and prompt details for terminal evidence exceptions. Keep prompt wording out of the policy hash shown by `--version-details`.
+
 - Add an opt-in binary check for compiled Java and Kotlin consumers and public JVM descriptors on the classpath.
 
 - Use a fresh copy of the explicitly supplied offline Maven repository for a managed feature’s combined checks.

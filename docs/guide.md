@@ -969,10 +969,15 @@ cannot accept a proposal.
 ### What invalidates an approval
 
 An approval binds the source in scope, the specification, project policies and instructions,
-engine prompts, gate and scope configuration (including `[classification]`), and the code that enforces
+gate and scope configuration (including `[classification]`), and the code that enforces
 them. Verrun follows local imports from the modules listed in `rules.GUARDED`. This includes test
 discovery evidence, migration checks, baseline caching, state resets and the Python test report writer.
 An engine upgrade that changes these checks requires fresh approval for open tasks.
+New approvals record the engine version and fingerprints of the security rules, evidence
+checks and prompts in the receipt. An edit to an engine prompt alone leaves approvals valid.
+At a terminal, `verrun --version` shows a short policy hash for the engine's enforcement
+code and default instructions. Use `verrun --version-details` for the same information in a pipe.
+A task also binds its own project configuration and documents.
 
 When only these rules changed, `run`, `resume` and `approve` leave an open task with a ready specification as it
 was saved, at a terminal and with `--auto`, and ask for `verrun approve ID --baseline`. No earlier approval counts
@@ -1476,7 +1481,7 @@ Provider scope and availability are verified with their official CLI capabilitie
 
 `report ID --json` has a `benchmark` object, and `report ID` has a matching "Measurements" section. They show:
 
-- **Code:** the task's base commit, the policy hash its approvals bind, prompt files included, and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
+- **Code:** the task's base commit, the policy hash its approvals bind, and the engine, a digest of the controller code recorded with each model call. Calls made before the engine was recorded have none.
 - **Time:** active time, summed model time, the current approval wait and the total time spent at extra-call questions. Time between terminal sessions, including the wait for scope, plan and final approvals, is not measured.
 - **Model calls:** actual calls per stage and role, failed attempts included. Reused results and build checks are listed separately and never count as calls. Corrections are counted on their own.
 - **Before the first call:** how often a run stopped because no verified local commit was possible, by what the check found (`benchmark.delivery_stops`: blocked or unknown), and whether the refinement reused a recorded suggestion or why not (`benchmark.suggest_reuse`). A task that recorded neither has `null` and no line. These are not counted as interventions in `report --stats`.

@@ -7,7 +7,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_auto_run import AutoRun
+from verrun import __version__
 from verrun.contract import acceptance
+from verrun.invariants import facets
 from verrun.core import Blocked
 from verrun.review_tracking import ReviewRound, approval_digests
 from verrun.rules import validate_findings
@@ -126,6 +128,9 @@ class ExternalApproval(AutoRun):
         code, output = self.auto("approve", "F001")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.stages(), calls)
-        self.assertEqual(self.state()["approvals"]["final"]["review_verdict"], "UNVERIFIED")
+        approval = self.state()["approvals"]["final"]
+        self.assertEqual(approval["review_verdict"], "UNVERIFIED")
+        self.assertEqual(approval["engine"], {"version": __version__, **facets.in_force()})
+        self.assertNotIn("engine", approval["binding"])
         self.assertIn("UNVERIFIED", self.git("show", "--format=%B", "-s", "verrun/F001"))
         self.assertIn("UNVERIFIED", self.ok("report", "F001"))

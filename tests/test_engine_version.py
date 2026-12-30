@@ -66,7 +66,7 @@ class VersionTest(unittest.TestCase):
             with patch.object(engine_version.rules, "guarded_sources", return_value={"guard": "different"}):
                 self.assertNotEqual(self.version("--version-details"), shown)
             with patch.object(engine_version.rules, "prompt_hashes", return_value={"prompt": "different"}):
-                self.assertNotEqual(self.version("--version-details"), shown)
+                self.assertEqual(self.version("--version-details"), shown)
 
     def test_missing_git_and_unreadable_policy_are_not_misreported_as_a_specific_version_of_the_rules(self):
         package = self.tmp / "src/verrun"

@@ -29,7 +29,7 @@ def _engine_policy():
         roles = tomllib.load(stream)["roles"]
     names = set(core.POLICY_DOCUMENTS) | {role["instructions"] for role in roles.values()}
     defaults = {name: core.sha(core.safe_path(core.DOCUMENTS, name).read_bytes()) for name in names}
-    return core.json_sha([rules.guarded_sources(), rules.prompt_hashes(), defaults])[:8]
+    return core.json_sha([rules.guarded_sources(), defaults])[:8]
 
 
 def details():
