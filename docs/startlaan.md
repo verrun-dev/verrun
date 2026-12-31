@@ -58,3 +58,20 @@ git --no-pager diff fac33c37eb5c..96e8a12ed213
 ```
 
 For a new run, use the branch and commit IDs from its own report. The report stays local.
+
+## Rechecking PRESERVE with beta 6
+
+We repeated the checks with the wheel built from `a175f1d`, Java 21 and Docker. For each part we
+put just its new test files on its parent commit in a fresh checkout. In another checkout we used
+the complete part commit. We compared the test files against their Git blobs and ran
+`verrun check --json` in all four copies. These checks made no model calls.
+
+| Part | Parent with the new tests | Complete commit | JVM tests in each build | Vitest tests in each build |
+| --- | --- | --- | --- | --- |
+| F001 | `fac33c37eb5c` | `cab5d5dd5759` | 47 | 4 |
+| F002 | `cab5d5dd5759` | `96e8a12ed213` | 50 | 4 |
+
+All four Maven builds passed with zero failures, errors or skips. Each pair had matching report
+filenames and test counts per group. F001 added `CaseStoreSelectionIT`. F002 added
+`CaseOverviewReaderIT` and `CaseListApiIT`. This confirms that the same tests passed before and
+after each change for the cases they exercise. It does not establish coverage of every code path.
