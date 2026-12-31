@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+## 0.8.0b6 (beta 6), 2026-12-31
+
 - Show the title and planned branch for multi-part features and refactorings. Use an unambiguous branch name in resume and report hints and label the stable request ID separately.
+
+- Keep existing shared settings and permissions. Frontend classification changes the approval rules. Finish previously approved parts with the original engine or [review upgrade steps](README.md#upgrading-with-open-tasks) before continuing.
 
 - Identify each private part by title and ID, explain when its saved specification can avoid a call and omit the single-task skip hint during managed checks.
 
