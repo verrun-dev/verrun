@@ -22,9 +22,11 @@ def _requirements(cfg, kind, parts):
             yield f"Minimum proof: {mode} for {', '.join(keys)}"
 
 
-def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False):
+def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, checkpoint=None):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
     lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
+    if checkpoint:
+        lines.append(checkpoint)
     lines.extend(_requirements(cfg, kind, parts))
     if files:
         lines.append("  Create and commit the new module first: " + ", ".join(files))

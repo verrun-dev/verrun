@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the next part and starting release when resuming after an upgrade. Stop before spending calls on incompatible approvals and recheck the saved order and permissions after confirmation.
+
 - Resume compatible private orders across releases, including recognised beta 1–4 settings. Keep readiness tied to the exact engine and recheck each delivery.
 
 - Keep approvals across future version-only updates. Beta 5 changes the approval rules once, so earlier approvals still need review.

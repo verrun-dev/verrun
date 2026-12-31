@@ -8,7 +8,7 @@ from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
-from . import acceptance, journal, private, receipts
+from . import acceptance, journal, private, receipts, resume as recovery
 from .confirmation import confirm
 
 
@@ -85,14 +85,24 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         batch = _integration(target, record["pin"])
         require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
                                 check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
-        batch.preview()
-        confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"], resume=True)
+        started = private.starting_release(record, cfg)
+        snapshot = recovery.preview(batch, key, started)
+        confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"],
+                resume=True, checkpoint=recovery.summary(snapshot, started))
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]
         target, record = _prepare(root, cfg, args, document, specs, ask, key)
 
     with private.delivery_lock(target):
+        # Consent belongs to this invocation. A change while the prompt was open
+        # must not resurrect a revoked permission or dispatch a different order.
+        cfg = load_config(root / ".verrun/verrun.toml")
+        require(private.restore(root, target, cfg) == record, "The saved feature changed during confirmation")
+        if resume:
+            current = _integration(target, record["pin"])
+            require(recovery.preview(current, key, started) == snapshot,
+                    "Feature progress changed during confirmation. Review it again before continuing.")
         require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
                                 check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         return _deliver(root, cfg, args, target, record, key, resume, command)

@@ -13,7 +13,7 @@ import test_managed_feature as managed
 from verrun import readiness
 from verrun.cli_commands import batch_order
 from verrun.core import Blocked, load_config
-from verrun.features import private, runner
+from verrun.features import private
 from verrun.kernel import json_sha
 from verrun.policy import approval_points
 
@@ -89,8 +89,38 @@ class UpgradeTest(unittest.TestCase):
             self.job.launch()
         self.assertEqual(len(self.job.commands), 1)
 
+    def test_approval_does_not_reuse_subscription_consent_revoked_at_the_prompt(self):
+        job = self.job
+        ask = job.answer
+
+        def revoke(prompt):
+            personal = job.root / job.local
+            personal.write_text(personal.read_text().replace(" = true", " = false"))
+            return ask(prompt)
+
+        job.answer = revoke
+        self.assertEqual(job.launch(), 2)
+        self.assertEqual(job.commands[-1][0], job.commands[0][0][:4])
+
+    def test_a_different_owner_pin_during_confirmation_stops_before_dispatch(self):
+        def replace(prompt):
+            self.owner.write_text(json.dumps(dict(json.loads(self.owner.read_text()), pin="3" * 64)))
+            return "yes"
+
+        self.job.answer = replace
+        with self.assertRaisesRegex(Blocked, "changed during confirmation"):
+            self.job.launch()
+        self.assertEqual(len(self.job.commands), 1)
+
+    def test_missing_task_stops_before_consent(self):
+        intake = self.target / ".verrun/local/tasks/F001/intake.json"
+        intake.unlink()
+        with self.assertRaises(Blocked):
+            self.job.launch()
+        self.assertEqual(len(self.job.commands), 1)
+        self.assertEqual(len(self.job.prompts), 1)
+
     def test_bad_progress_does_not_get_rewritten_or_dispatched(self):
-        self.legacy("0.8.0b4")
         for key in ("pin", "setup"):
             self.legacy("0.8.0b4")
             state = json.loads(self.progress.read_text())
