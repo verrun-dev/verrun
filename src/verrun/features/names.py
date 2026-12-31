@@ -1,4 +1,5 @@
 """Human labels and lookup for feature receipts. Git destinations are pinned separately."""
+from collections import Counter
 from contextlib import nullcontext
 import re
 import unicodedata
@@ -52,15 +53,25 @@ def _normal(text):
     return unicodedata.normalize("NFC", " ".join(text.split())).casefold()
 
 
+def _aliases(item):
+    branch = item.get("slug", item["id"])
+    return {_normal(item["title"]), branch, "verrun/" + branch}
+
+
+def branch_refs(items, tasks=()):
+    """Offer only unambiguous, shell-safe selectors from validated receipts. Never paste a title."""
+    items = list(items)
+    counts = Counter(name for item in items for name in _aliases(item))
+    counts.update(_normal(task["title"]) for task in tasks)
+    return {item["id"]: "verrun/" + item["slug"] for item in items
+            if "slug" in item and counts["verrun/" + item["slug"]] == 1}
+
+
 def resolve(local, value, tasks=()):
     if receipts.KEY.fullmatch(value) or re.fullmatch(r"F[0-9]+", value):
         return value
     query = _normal(value)
-    matches = []
-    for item in receipts.records(local):
-        branch = item.get("slug", item["id"])
-        if query in (_normal(item["title"]), branch, "verrun/" + branch):
-            matches.append(item["id"])
+    matches = [item["id"] for item in receipts.records(local) if query in _aliases(item)]
     matches += [t["id"] for t in tasks if _normal(t["title"]) == query]
     require(len(matches) <= 1, "More than one matching name. Choose an ID: " + ", ".join(matches))
     return matches[0] if matches else value

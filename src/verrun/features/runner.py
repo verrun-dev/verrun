@@ -7,7 +7,7 @@ from .. import __version__, commit, intake, progress
 from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
-from ..core import load_config, require, safe_path
+from ..core import Blocked, load_config, require, safe_path
 from . import acceptance, journal, names, private, receipts, resume as recovery
 from .confirmation import attended_runner, confirm
 
@@ -79,8 +79,10 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         if resume is True:
             keys = private.unfinished(root)
             require(keys, "No unfinished feature in this checkout. Start one from a description or SPEC.md")
-            require(len(keys) == 1, "Choose the feature to continue:\n" +
-                    "\n".join(f"  {cli()} feature --resume {item}" for item in keys))
+            if len(keys) > 1:
+                refs = names.branch_refs(receipts.records(root / ".verrun/local"))
+                raise Blocked("Choose the feature to continue:\n" +
+                              "\n".join(f"  {cli()} feature --resume {refs.get(item, item)}" for item in keys))
             resume = keys[0]
         local = safe_path(root, ".verrun/local")
         key = names.resolve(local, resume)
@@ -123,7 +125,6 @@ def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=N
     again = f"{cli()} feature --resume {key}"
     flags = [flag for flag, granted in zip(("--subscription-only", "--authorize-claude"),
                                           automatic_run.permissions(cfg, args)) if granted]
-    progress.say(f"[VERRUN] Private clone ready · resume from this checkout with {again}")
     log = None
     try:
         require(commit.git(root, "--no-literal-pathspecs", "check-ignore", "-q", ".verrun/local/features/",
@@ -135,6 +136,9 @@ def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=N
     try:
         private.check_source(root, record)
         with journal.observing(log):
+            ref = _reference(log, cfg, key)
+            progress.say(f"[VERRUN] Private clone ready · verrun/{private.destination(record, key)}")
+            progress.say(f"Resume from this checkout with {cli()} feature --resume {ref}")
             if attended:
                 batch = _integration(target, record["pin"])
                 require(attended_runner(batch.cfg, args, target) is attended,
@@ -156,15 +160,29 @@ def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=N
         progress.say(f"[VERRUN] Verified branch verrun/{branch} · your checkout is unchanged")
         progress.say(f"  git diff HEAD...verrun/{branch}")
         if log:
-            progress.say(f"  {cli()} report {key}")
+            progress.say(f"  {cli()} report {_reference(log, cfg, key)}")
         return 0
     finally:
         if not returned:
             if log:
                 log.update("PAUSED", log.applied)
-                progress.say(f"[VERRUN] {key} · {len(log.applied)}/{len(log.batch.parts)} parts integrated · "
-                             f"{cli()} status {key}")
+                ref = _reference(log, cfg, key)
+                progress.say(f"[VERRUN] {log.meta['title']} · {len(log.applied)}/{len(log.batch.parts)} parts integrated · "
+                             f"{cli()} status {ref}")
+                again = f"{cli()} feature --resume {ref}"
             # A relative launcher in the clone would run the feature's modified copy of Verrun.
             launcher = shlex.quote(str(Path.cwd() / "verrun")) if cli() == LOCAL else cli()
             progress.say(f"Private work saved. Inspect the clone: (cd {shlex.quote(str(target))} && {launcher} status)")
             progress.say(f"After resolving the stop, continue from the original checkout: {again}")
+
+
+def _reference(log, cfg, key):
+    """The ID always works, even when a receipt could not be saved or has a conflicting alias."""
+    if log:
+        try:
+            refs = names.branch_refs(receipts.records(log.local), cfg["tasks"].values())
+            if refs.get(key) == "verrun/" + log.meta.get("slug", ""):
+                return refs[key]
+        except receipts.ERRORS:
+            pass
+    return key

@@ -58,6 +58,13 @@ def _part(task, part, state, revision):
     return info
 
 
+def active_branch(target):
+    """Display the managed branch while keeping the stable invocation in approval history."""
+    current = _active.get()
+    if current and current.target == target and "slug" in current.meta:
+        return "verrun/" + current.meta["slug"]
+
+
 def checkpoint(target, applied):
     """Called only after Integration rechecked the new private tip. Observers cannot approve a part."""
     current = _active.get()
@@ -161,7 +168,7 @@ class Journal:
                         source = f"{self.key}:{part['id']}"
                         part["experience"] = [r["code"] for r in saved if r["source"] == source]
                 receipts.save(self.local, dict(item, stage="COMPLETED", updated=now()))
-                progress.say(f"[VERRUN] {self.key} · {len(item['parts'])} parts · {len(item['runs'])} model calls")
+                progress.say(f"[VERRUN] {item['title']} · {len(item['parts'])} parts · {len(item['runs'])} model calls")
                 return
             except receipts.ERRORS:
                 pass

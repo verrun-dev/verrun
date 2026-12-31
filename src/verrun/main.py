@@ -665,9 +665,13 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             flow.grant(planned[0] if planned else [])
         if done:
             # A security task that nobody was asked about says so at each approval: it is never approved quietly.
-            by = (f" Automatically, by {progress.shorten(auto.typed)}" + (
-                " · risk security, with the independent security review of the plan and of the candidate"
-                if flow.security_review() else "")) if auto and not own else ""
+            from .features import journal
+            by = ""
+            if auto and not own:
+                branch = journal.active_branch(flow.root)
+                by = f" Automatically for {branch}" if branch else f" Automatically, by {progress.shorten(auto.typed)}"
+                if flow.security_review():
+                    by += " · risk security, with the independent security review of the plan and of the candidate"
             progress.say("\n" + views.approved_text(flow, asked[-1] if asked else name) + by)
             if wanted == [True]:
                 print(flush=True)

@@ -126,10 +126,10 @@ def entry(item, *, head=None):
             "status": f"{status} · {progress}", "now": progress, "calls": len(item["runs"])}
 
 
-def summary(item, *, head=None):
+def summary(item, *, head=None, reference=None):
     view = entry(item, head=head)
     key = item["id"]
-    lines = [f"{item['title']} · {key}", view["status"],
+    lines = [item["title"], view["status"],
              f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
              + f" · {item['resumes']} resumes"]
     if "slug" in item and item["stage"] != "COMPLETED":
@@ -149,13 +149,14 @@ def summary(item, *, head=None):
             lines.append(f"HEAD is {head[:12]}. This plan cannot resume on this commit.")
             lines.append("Use the original checkout at its starting commit or start a new plan from the brief.")
         else:
-            lines.append(f"Continue from this checkout: {cli()} feature --resume {key}")
+            lines.append(f"Continue from this checkout: {cli()} feature --resume {reference or key}")
+    lines.append(f"Request ID: {key}")
     return lines
 
 
-def markdown(item, *, head=None):
-    key = item["id"]
-    lines = [f"# {key}", "", *("    " + line for line in summary(item, head=head)), "",
+def markdown(item, *, head=None, reference=None):
+    detail = summary(item, head=head, reference=reference)
+    lines = [f"# {literal(detail[0])}", "", *("    " + line for line in detail[1:]), "",
              f"Source `{item['start']}`", "", f"Order `{item['pin']}`", ""]
     if item.get("scaffold"):
         lines += [f"Module preparation `{item['scaffold']}`", ""]

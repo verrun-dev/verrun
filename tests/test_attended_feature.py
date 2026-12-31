@@ -84,6 +84,8 @@ class AttendedFeatureTest(managed.Fixture):
         self.assertIn("F002", permits[1])
         self.assertEqual(managed.git(self.root, "rev-parse", "HEAD"), self.start)
         self.assertEqual(managed.git(self.root, "rev-list", "--count", "HEAD..verrun/pilot"), "2")
+        self.assertIn("Automatically for verrun/pilot", self.out.getvalue())
+        self.assertIn("report verrun/pilot", self.out.getvalue())
 
     def test_preserve_plan_and_build_question_agree_on_launch_and_resume(self):
         plan = {"requirements": [{"id": "R1", "text": "Keep behavior"}], "assumptions": [],
@@ -94,6 +96,8 @@ class AttendedFeatureTest(managed.Fixture):
                 self.prompts.clear()
                 self.assertEqual(app.main(args, self.root), app.STOPPED, self.out.getvalue())
                 self.assertIn("PRESERVE for every part", self.prompts[-2])
+                self.assertTrue(self.prompts[-2].startswith("Reader\n2 parts"))
+                self.assertIn("verrun/reader", self.prompts[-2])
                 self.assertIn("PRESERVE, UNITTEST", self.prompts[-1])
                 self.assertNotIn("RED, UNITTEST", self.prompts[-1])
                 self.assertFalse(self.calls)

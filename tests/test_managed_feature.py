@@ -217,7 +217,8 @@ class RunnerTest(Fixture):
         self.assertEqual(argv[:3], ["run-all", "--isolated", "--integrate"])
         self.assertEqual(argv[4:], ["--subscription-only", "--authorize-claude"])
         self.assertNotIn("--authorize-claude", kwargs["typed"])
-        self.assertIn("feature --resume " + self.key, self.output.getvalue())
+        self.assertIn("feature --resume verrun/add-another-operation", self.output.getvalue())
+        self.assertIn("feature --resume " + self.key, kwargs["typed"])
         order = target / ".verrun/local/batch/order.json"
         stored = json.loads(order.read_text())
         self.assertIsNone(stored["acceptance"])
@@ -391,7 +392,7 @@ class FeatureReceiptTest(Fixture):
         self.build.return_value["passed"] = False
         self.assertEqual(self.launch(), 1)
         self.assertEqual(self.data("status", self.key)["tasks"][0]["stage"], "PAUSED")
-        self.assertIn("feature --resume " + self.key, self.output("status"))
+        self.assertIn("feature --resume verrun/add-export", self.output("status"))
         self.assertFalse((self.store / "REPORT.md").exists())
         self.build.return_value["passed"] = True
         self.assertEqual(self.launch(resume=True), 0)

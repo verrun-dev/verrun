@@ -165,6 +165,32 @@ class FeatureNamesTest(unittest.TestCase):
         self.assertEqual(metadata["intake_hash"], sha(request.encode()))
         self.assertEqual((task / "SPEC.md").read_text().partition("## Request\n\n")[2], request + "\n")
 
+    def test_named_refactor_uses_its_branch_in_commands_and_title_in_the_report(self):
+        target = private.location(self.root, KEY, create=True)
+        target.mkdir(mode=0o700)
+        target.with_suffix(".json").write_text("{}")
+        item = dict(self.store(title=TITLE, completed=False), slug="innsyn", kind="refactor")
+        receipts.save(self.local, item)
+        for view in (self.output("list"), self.output("status"), self.output("report", KEY)):
+            self.assertLess(view.index(TITLE), view.index("Request ID: " + KEY))
+            self.assertIn("verrun/innsyn", view)
+        self.assertTrue(self.output("report", KEY).startswith("# `" + TITLE + "`"))
+        self.output("rename", KEY, "Se sak $(date)")
+        for verb in ("status", "report"):
+            view = self.output(verb, "verrun/innsyn")
+            self.assertIn("Se sak $(date)", view)
+            self.assertIn("feature --resume verrun/innsyn", view)
+            self.assertNotIn("--resume Se sak", view)
+        self.assertEqual(self.data("report", "verrun/innsyn")["id"], KEY)
+
+    def test_conflicting_branch_alias_offers_only_stable_resume_id(self):
+        item = dict(self.store(title=TITLE, completed=False), slug="innsyn")
+        receipts.save(self.local, item)
+        self.store(OTHER, "Verrun/INNSYN")
+        for view in (self.output("status"), self.output("status", KEY), self.output("report", KEY)):
+            self.assertNotIn("feature --resume verrun/innsyn", view)
+            self.assertIn("feature --resume " + KEY, view)
+
 
 if __name__ == "__main__":
     unittest.main()

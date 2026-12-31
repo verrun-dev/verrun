@@ -63,7 +63,7 @@ class ManagedPrecheck(managed.Fixture):
             with redirect_stdout(StringIO()) as result:
                 self.assertEqual(main.main([verb, self.key], self.root), 0)
             self.assertIn("inside the sandbox", result.getvalue())
-            self.assertIn("feature --resume " + self.key, result.getvalue())
+            self.assertIn("feature --resume verrun/case-list", result.getvalue())
         self.args, self.plan = SimpleNamespace(resume=self.key), None
         self.assertEqual(self.launch(lambda *a, **kw: 2), 2)
         self.assertNotIn("precheck_stop", receipts.read(self.local, self.key))

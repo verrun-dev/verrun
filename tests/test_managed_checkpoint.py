@@ -136,7 +136,7 @@ class ManagedCheckpointTest(managed.Fixture):
             self.assertEqual(app.main(["feature", str(plan), "--auto", "--name", self.args.feature_name],
                                       self.root), 130, self.out.getvalue())
         self.key, = private.unfinished(self.root)
-        self.assertIn(f"feature --resume {self.key}", self.out.getvalue())
+        self.assertIn("feature --resume verrun/bedre-saksoversikt", self.out.getvalue())
         self.assertIn("Private work saved.", self.out.getvalue())
         advice = self.out.getvalue().split("Private work saved.")[-1]
         self.assertNotIn("resume F002", advice)

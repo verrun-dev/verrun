@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the title and planned branch for multi-part features and refactorings. Use an unambiguous branch name in resume and report hints and label the stable request ID separately.
+
 - Identify each private part by title and ID, explain when its saved specification can avoid a call and omit the single-task skip hint during managed checks.
 
 - Continue the original request after setup without suggesting a second task. Show the name and any explicit PRESERVE requirement before the planning call.
