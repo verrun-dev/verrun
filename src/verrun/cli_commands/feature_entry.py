@@ -6,39 +6,46 @@ def first_request(root, args, *, command, ask):
     from .. import initialize, ui
     from ..cli import cli
     from ..core import load_config, require
+    from ..features.funnel import needs_composition
     from .automatic_run import permissions
 
     if args.command != "new" or args.interactive is False or ui.in_ci():
         return None
+    planning = needs_composition(args)
     shared = root / initialize.SHARED
     if not shared.is_file():
         initialize.check_earlier_settings(root)
         step = "init"
     else:
-        if (root / initialize.LOCAL_FILE).exists() or args.subscription_only or initialize.context_only(root):
+        if args.subscription_only or initialize.context_only(root):
             return None
         cfg = load_config(shared)
-        if not cfg["verrun"].get("interactive", True) or permissions(cfg, args)[0]:
+        if not cfg["verrun"].get("interactive", True):
             return None
-        step = "setup"
+        step = None if permissions(cfg, args)[0] else "setup"
+        if step is None and not planning:
+            return None
+        # An interrupted init may have written the starter before offering setup.
+        personal = root / initialize.LOCAL_FILE
+        if step and personal.is_file() and not initialize.untouched(root, personal.read_text()):
+            return None
     if initialize.git_root(root) != root.resolve():
         return None
-    from ..features.funnel import needs_composition
-    planning = needs_composition(args)
-    if planning and step == "init":
-        print("A private plan needs shared settings committed to Git. You can commit them after setup.")
-    question = f"Run {cli()} {step} in this trusted repository and continue this request"
-    if not ui.ask_yes_no(ask, question, enter="stop"):
-        print(f"No task registered. Run {cli()} {step} when ready.")
-        return 1
-    code = command([step], root, chained=True)
-    if code:
-        return code
-    require(shared.is_file() and not initialize.context_only(root),
-            f"No task registered. Configure the project checks with {cli()} init first.")
+    if step:
+        if planning and step == "init":
+            print("A private plan needs shared settings committed to Git. You can commit them after setup.")
+        question = f"Run {cli()} {step} in this trusted repository and continue this request"
+        if not ui.ask_yes_no(ask, question, enter="stop"):
+            print(f"No task registered. Run {cli()} {step} when ready.")
+            return 1
+        code = command([step], root, chained=True)
+        if code:
+            return code
+        require(shared.is_file() and not initialize.context_only(root),
+                f"No task registered. Configure the project checks with {cli()} init first.")
+        cfg = load_config(shared)
     require(initialize.committed(root),
             "No task registered. Review and commit the initial project files, then repeat your request.")
-    cfg = load_config(shared)
     require(permissions(cfg, args)[0],
             f"No task registered. Review subscription permission with {cli()} setup before starting.")
     if planning and initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode:
@@ -54,7 +61,8 @@ def first_request(root, args, *, command, ask):
             return 1
         require(not initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode,
                 "Shared settings are still missing from HEAD. Commit .verrun/verrun.toml before planning.")
-    print("Setup complete. Continuing your original request.")
+    if step:
+        print("Setup complete. Continuing your original request.")
     return None
 
 

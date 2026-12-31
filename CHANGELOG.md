@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Offer setup again after an interrupted first request and show the exact shared files to commit before private planning.
+
 - Ask once more if a terminal sends Ctrl-A before a yes at feature planning, launch, resume or build permission. Only a fresh affirmative answer grants permission.
 
 - Keep recovery instructions in the original feature checkout and check isolated parts for unresolved model calls under lock on every supported build system.

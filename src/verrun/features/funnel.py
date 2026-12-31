@@ -44,9 +44,10 @@ def _source(root, cfg):
     tree = commit.tree(root, head, local_only=True)
     require(not any(p.casefold().startswith(".verrun/local/") or p.casefold() == ".verrun/verrun.local.toml"
                     for p in tree), "The starting commit includes private settings or task state")
+    ignore = " and the ignore rules in .verrun/.gitignore" if (root / ".verrun/.gitignore").is_file() else ""
     require(".verrun/verrun.toml" in tree,
-            "A private feature needs committed project settings. Review and commit .verrun/verrun.toml and "
-            "the ignore rules in .verrun/.gitignore first. Keep verrun.local.toml private.")
+            f"A private feature needs committed project settings. Review and commit .verrun/verrun.toml{ignore} "
+            "first. Keep verrun.local.toml private.")
     names = [p for p in tree if selected(cfg, p)]
     fingerprint, manifest = read_manifest(root, names)
     require(not commit.manifest_differences(root, tree, manifest, local_only=True),

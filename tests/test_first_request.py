@@ -124,6 +124,59 @@ class FirstRequest(test_check.Check):
         self.answer.assert_not_called()
         self.start.assert_not_called()
 
+    def test_interrupt_after_init_does_not_hide_setup_on_repeat(self):
+        self.personal.write_text(app.initialize.starter_text(self.root))
+        self.answer.side_effect = ["", "yes"]
+        self.assertEqual(app.main(["refactor", "Separate the query"], self.root), 1)
+        self.assertIn("setup", self.answer.call_args.args[0])
+        self.configure.assert_not_called()
+        self.start.assert_not_called()
+        self.assertEqual(app.main(["refactor", "Separate the query"], self.root), 0)
+        self.configure.assert_called_once()
+        self.start.assert_called_once()
+
+    def test_satisfied_setup_only_waits_for_uncommitted_settings_for_a_plan(self):
+        self.setup_project(self.root, None)
+        self.git("rm", "--cached", ".verrun/verrun.toml", ".verrun/.gitignore")
+        self.personal.with_name(".gitignore").unlink()
+        (self.root / ".gitignore").write_text(".verrun/local/\n.verrun/verrun.local.toml\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore personal files from the root")
+        initial = self.git("status", "--porcelain")
+        self.answer.return_value = ""
+        request = ["feature", "Change 60 files"]
+        self.assertEqual(app.main(request, self.root), 1)
+        self.assertEqual(self.git("status", "--porcelain"), initial)
+        self.assertIn("git add -- .verrun/verrun.toml\n", self.out.getvalue())
+        self.assertNotIn(".verrun/.gitignore", self.out.getvalue())
+        self.assertNotIn("git add -- .verrun/verrun.local.toml", self.out.getvalue())
+        self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
+        self.assertEqual(self.answer.call_count, 1)
+
+        def commit(prompt):
+            self.assertIn("Continue after committing", prompt)
+            self.git("add", "--", ".verrun/verrun.toml")
+            self.git("commit", "-qm", "reviewed build settings")
+            return "yes"
+
+        self.answer.side_effect = commit
+        with patch.object(app, "terminal_answer", return_value="n") as planning:
+            for _ in range(2):
+                with self.assertRaisesRegex(Blocked, "Declined"):
+                    app.main(request, self.root)
+        self.assertEqual(self.answer.call_count, 2)
+        self.assertEqual(planning.call_count, 2)
+        self.configure.assert_not_called()
+
+    def test_starter_respects_per_command_permission_and_noninteractive_settings(self):
+        self.personal.write_text(app.initialize.starter_text(self.root))
+        self.assertEqual(app.main(["feature", "Check totals", "--subscription-only"], self.root), 0)
+        self.personal.write_text("[verrun]\ninteractive = false\n")
+        with self.assertRaisesRegex(Blocked, "interactive terminal"):
+            app.main(["feature", "Change 60 files"], self.root)
+        self.answer.assert_not_called()
+        self.configure.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
