@@ -79,13 +79,20 @@ def activity(flow, phase=None):
     observed = phase or stage
     if part["id"] != flow.task["id"] or not receipts.valid_activity(stage, observed):
         return
-    if observed == part.get("activity") and stage == part["stage"]:
+    # BUILD_PERMISSION is emitted by the terminal question itself. Never count a
+    # cached permit, an isolated check or the confirmation of the entire plan.
+    question = phase == "BUILD_PERMISSION" and "separate_build_questions" in current.meta
+    if question:
+        current.meta["separate_build_questions"] += 1
+    elif observed == part.get("activity") and stage == part["stage"]:
         return
     try:
         safe_path(current.root, f".verrun/local/features/{current.key}")
         parts = item["parts"].copy()
         parts[index] = dict(part, stage=stage, activity=observed)
         latest = dict(item, parts=parts, updated=now())
+        if question:
+            latest["separate_build_questions"] = current.meta["separate_build_questions"]
         receipts.save(current.local, latest)
         current.latest = latest
     except receipts.ERRORS:
@@ -137,10 +144,14 @@ class Journal:
                 require(previous["pin"] == record["pin"] and previous["start"] == record["start"],
                         "Feature receipt belongs to another order")
                 self.meta.update({k: previous[k] for k in ("started", "title", "resumes", "request")})
+                if "separate_build_questions" in previous:
+                    self.meta["separate_build_questions"] = previous["separate_build_questions"]
                 self.composition = previous["runs"][:previous["composition_calls"]]
             self.meta["resumes"] += 1
-        elif getattr(args, "description", None):
-            self.meta["request"] = archive.document(self.home, "REQUEST", args.description)
+        else:
+            self.meta["separate_build_questions"] = 0
+            if getattr(args, "description", None):
+                self.meta["request"] = archive.document(self.home, "REQUEST", args.description)
 
     def snapshot(self, stage, applied):
         safe_path(self.root, f".verrun/local/features/{self.key}")
@@ -199,6 +210,7 @@ class Journal:
                         part["experience"] = [r["code"] for r in saved if r["source"] == source]
                 receipts.save(self.local, dict(item, stage="COMPLETED", updated=now()))
                 progress.say(f"[VERRUN] {item['title']} · {len(item['parts'])} parts · {len(item['runs'])} model calls")
+                progress.say(f"[VERRUN] Full report · .verrun/local/features/{self.key}/REPORT.md")
                 return
             except receipts.ERRORS:
                 pass

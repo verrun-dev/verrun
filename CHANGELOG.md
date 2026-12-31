@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Print the combined report path after delivery and count separate build permission questions across resumes independently of recorded stops.
 - Use the recorded reason for a refinement retry when selecting local reminders for future work. Ignore older retries whose cause is unknown.
 - Generate the optional Kotlin Spring Boot price lookup with [httpkt](https://github.com/httpkt/httpkt) 1.2.0 and test a stalled response body with WireMock.
 

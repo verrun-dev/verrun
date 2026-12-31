@@ -216,6 +216,25 @@ class AttendedFeatureTest(managed.Fixture):
         self.assertEqual(item["parts"][0]["commit"], saved["parts"][0]["commit"])
         self.assertEqual(item["tip"], managed.git(self.root, "rev-parse", "verrun/pilot"))
 
+    def test_one_report_shows_extra_build_questions_even_after_a_restart(self):
+        with patch.object(isolated_java, "needs_local_builds", return_value=True), \
+                patch.object(app, "terminal_answer", side_effect=["y", KeyboardInterrupt, "y"]):
+            self.assertEqual(app.main(self.start_args, self.root), 130)
+            receipt = self.current_receipt()
+            self.assertEqual(receipt["separate_build_questions"], 1)
+            self.assertNotIn("REPORT.md", self.out.getvalue())
+            self.assertEqual(app.main(["resume", "Pilot"], self.root), 0)
+
+        report = Path(".verrun/local/features") / receipt["id"] / "REPORT.md"
+        self.assertIn(str(report), self.out.getvalue())
+        text = (self.root / report).read_text()
+        self.assertIn("Separate build questions after plan confirmation · 1", text)
+        for part in ("F001", "F002"):
+            self.assertIn(f"({part}/Specification.txt)", text)
+        item = receipts.read(self.root / ".verrun/local", receipt["id"])
+        self.assertEqual(item.pop("separate_build_questions"), 1)
+        self.assertNotIn("Separate build questions", receipts.markdown(item))
+
     def test_original_checkout_shows_the_part_waiting_for_permission_and_then_its_stage(self):
         observed = []
 

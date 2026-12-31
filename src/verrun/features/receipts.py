@@ -58,6 +58,8 @@ def _measurements(item):
 
     runs = item["runs"]
     parts = item["parts"]
+    if "separate_build_questions" in item and not count(item["separate_build_questions"]):
+        return False
     if "precheck_stop" in item:
         stop = item["precheck_stop"]
         if not (item["stage"] == "PAUSED" and stop["reason"] in PRECHECK_STOPS
@@ -156,6 +158,8 @@ def summary(item, *, head=None, reference=None):
     if item["stage"] == "RUNNING":
         counts = "At last checkpoint · " + counts
     lines = [item["title"], view["status"], counts + f" · {item['resumes']} resumes"]
+    if "separate_build_questions" in item:
+        lines.append(f"Separate build questions after plan confirmation · {item['separate_build_questions']}")
     if "slug" in item and item["stage"] != "COMPLETED":
         lines.append(f"Planned branch verrun/{item['slug']}")
     if item["stage"] == "COMPLETED":
@@ -199,7 +203,8 @@ def markdown(item, *, head=None, reference=None):
                   f"Requirements {literal(', '.join(part['requirements']))} · "
                   f"depends on {literal(', '.join(part['dependencies']) or 'none')}", "",
                   f"{literal(part.get('commit') or part['stage'])} · {part['calls']} calls · "
-                  f"{part['corrections']} corrections · {part['stops']} recorded stops", ""]
+                  f"{part['corrections']} {'correction' if part['corrections'] == 1 else 'corrections'} · "
+                  f"{part['stops']} recorded stops", ""]
         if part.get("commit"):
             lines += [f"{part['verification']} · {part['tests'] if part['tests'] is not None else 'unknown'} tests · "
                       f"review {literal(part['review'])}", ""]

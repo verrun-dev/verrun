@@ -301,19 +301,27 @@ and asks before continuing.
 
 ### One receipt for the whole request
 
-For a managed plan started with `verrun feature` or `verrun refactor`, use the printed
-`feature-…` ID in the original checkout. The private parts never become a second queue there.
-`verrun list` shows one row. `verrun status ID` shows the integrated part count at the last checkpoint.
-`verrun report ID` shows the dependencies, requirements, corrections, test counts and reviews per part.
-Use `verrun report ID --json` for the measurements. Counts from successive builds may cover the same tests.
+A managed `verrun feature` or `verrun refactor` appears as one row in `verrun list` in the original
+checkout. Use the title, result branch or stable request ID. For example, after the
+[Startlån feature](startlaan.md), run `verrun report verrun/bedre-saksoversikt`.
+If titles repeat, use the ID printed for that run.
+
+`verrun status ID` shows the integrated part count at the last checkpoint. `verrun report ID`
+shows dependencies, requirements, corrections, tests and reviews for each part. Add `--json`
+for the measurements. Counts from successive builds may cover the same tests.
+
+Zero recorded stops can still mean you answered questions. New receipts count separate terminal
+requests for build permission after plan confirmation, including a question interrupted with Ctrl-C.
+The count excludes setup, the plan confirmation itself and checks using an existing permission.
+Older receipts without a count omit it.
 
 The combined checks must pass and the local branch must be created before the receipt says delivered.
 An owner exception remains visible as an unverified review. After interruption, use
 `verrun feature --resume`. A saved checkpoint can outlive the process that wrote it.
 The original pinned order and source checks still govern resumption.
 
-Verrun saves a local snapshot under `.verrun/local/features/ID/`. On delivery it also writes
-`REPORT.md` with links to available copies of the brief, specifications, summaries, plans and reviews.
+On delivery Verrun prints the path to `.verrun/local/features/ID/REPORT.md`. Open that one file
+for links to available copies of the original brief and every part's specification, summary, plan and review.
 These are private project documents. Review before sharing. The report records history and cannot
 authorize a change. It remains readable without the private clone. The clone retains the full raw evidence.
 `verrun report --stats` counts each managed order once, including its recorded planning calls and
