@@ -4,6 +4,8 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- A soft hyphen within a word in a generated part description no longer costs another planning call. Paths, identifiers and evidence still require strict validation.
+- The task summary states when characterisation tests passed on both the original and approved code, using matching saved PRESERVE results.
 - Confirm the managed plan and first pending local build together. Each later part asks separately before it can run newly generated code with your permissions.
 - Resume an owner-interrupted first check or build prompt in a later part without repeating integrated work. Keep unknown model outcomes and direct queues blocked.
 - Keep the original request open when a shared settings commit is still missing after an early confirmation.
