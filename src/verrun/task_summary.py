@@ -3,6 +3,8 @@ import sys
 from textwrap import wrap
 
 from . import changed_tests, commit, criteria
+from .core import writer_edits
+from .kernel import json_sha
 from .kernel.errors import VerrunError
 from .log_safety import printable, redact_saved
 from .markdown_text import literal
@@ -26,6 +28,49 @@ def excerpt(data, read_artifact):
             f"A model wrote this. {criteria.UNLINKED}", ""] + [
         "    " + row for line in text.splitlines() for row in wrap(printable(line), width=92)
     ]
+
+
+def _additions(data, digest):
+    """Read a single GREEN batch and its saved checkpoint for these exact edits."""
+    from . import checkpoints, green_requirements
+    from .verification import skips
+
+    folder = next((r["evidence"] for r in reversed(data["gates"]) if r.get("candidate") == digest
+                   and str(r.get("evidence")).startswith("green-evidence-")), None)
+    if not folder:
+        return {}
+    records = [r for r in data["gates"] if r.get("evidence") == folder]
+    if not any(checkpoints.current(point, data["policy_hash"]) and point.get("evidence")
+               and point.get("baseline_commit") == data["baseline"]["commit"]
+               and point.get("records") == records and checkpoints.reusable(point, "green")
+               for point in data.get("quality_checkpoints", {}).values()):
+        return {}
+    reports = [r for r in records if "tests" in r or r.get("reports")]
+    if (not all(r.get("candidate") == digest and skips.consistent(r) for r in records)
+            or not reports or not all(r.get("skipped") == 0 and skips.passing_group(r) for r in reports)):
+        return {}
+    return green_requirements.preserved_additions(records)
+
+
+def _characterisation_passed(data, candidate):
+    """Match the tests-only build to the approved change without consulting today's project."""
+    try:
+        final = data["approvals"]["final"]["binding"]
+        scope = final.get("scope", {})
+        if (scope.get("verification") != "preserve" or scope.get("test_moves")
+                or any(data["approvals"]["baseline"]["binding"][k] != final[k]
+                       for k in ("scope", "baseline_commit", "source_fingerprint", "policy_hash", "task_hash"))
+                or data["policy_hash"] != final["policy_hash"] or data["task_hash"] != final["task_hash"]):
+            return False
+        tests = {k: v for k, v in writer_edits(data).items() if k in scope["test_files"]}
+        before = json_sha({"baseline": data["baseline"]["fingerprint"], "edits": tests})
+        if not tests or before == candidate:
+            return False
+        original = _additions(data, before)
+        changed = _additions(data, candidate)
+        return bool(original) and all(changed.get(test, 0) >= n for test, n in original.items())
+    except (VerrunError, KeyError, TypeError, AttributeError, ValueError):
+        return False
 
 
 def render(data, read_artifact, changed=()):
@@ -53,6 +98,8 @@ def render(data, read_artifact, changed=()):
     lines.extend(["", "## Verification", ""])
     if evidence["green"] == "recorded":
         count = evidence["tests"]
+        if _characterisation_passed(data, digest):
+            lines.append("- PRESERVE · Characterisation tests passed on the original code and on the approved candidate.")
         lines.append(f"- GREEN passed · {count} tests" if count else "- GREEN passed · test count unavailable")
         if evidence.get("skipped"):
             lines.append(f"- {evidence['skipped']} skipped tests excluded from the passing count")

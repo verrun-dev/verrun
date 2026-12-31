@@ -19,6 +19,7 @@ Covers:
    tasks, baselines, or modified candidates.
 """
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from hashlib import sha256
 from io import StringIO
 import json
@@ -34,7 +35,7 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from verrun import main as app, views
+from verrun import main as app, task_summary, views
 from verrun.build_execution import BuildPermit, setup_digest
 from verrun.core import Blocked, State, identity, load_config, read_manifest
 from verrun.intake import HEADINGS, load_tasks
@@ -538,6 +539,32 @@ class BatchQueueSelectionTest(unittest.TestCase):
 class SyntheticPythonAndKotlinPreserveRelocationTest(unittest.TestCase):
     """Task 3.5: Queue, stop, preserve refactor, and root relocation (`æøå` + spaces) in Python & Kotlin/Maven."""
 
+    def assert_preserve_summary(self, flow):
+        line = "PRESERVE · Characterisation tests passed on the original code and on the approved candidate."
+        self.assertIn(line, (flow.state.directory / "SUMMARY.md").read_text())
+        for problem in ("no original", "wrong policy", "wrong scope", "different tests", "skipped", "later failure"):
+            with self.subTest(problem=problem):
+                data = deepcopy(flow.data)
+                before = flow.characterisation_hash()
+                original = next(r for r in data["gates"] if r["candidate"] == before and "baseline_inventory" in r)
+                saved = next(q for q in data["quality_checkpoints"].values() if original in q["records"])
+                if problem == "no original":
+                    data["gates"] = [r for r in data["gates"] if r["candidate"] != before]
+                    saved["records"] = []
+                elif problem == "wrong policy":
+                    saved["policy_hash"] = "obsolete"
+                elif problem == "wrong scope":
+                    data["approvals"]["final"]["binding"]["scope"]["verification"] = "green"
+                elif problem == "later failure":
+                    data["gates"].append(dict(original, evidence="green-evidence-failed", passed=False))
+                else:
+                    for row in (original, next(r for r in saved["records"] if "baseline_inventory" in r)):
+                        if problem == "different tests":
+                            row["baseline_inventory"]["added"] = {"0" * 64: 1}
+                        else:
+                            row["skipped"] = 1
+                self.assertNotIn(line, task_summary.render(data, flow.read_artifact))
+
     def _exercise_synthetic_project(
         self,
         *,
@@ -635,6 +662,7 @@ class SyntheticPythonAndKotlinPreserveRelocationTest(unittest.TestCase):
             State(root / ".verrun/local/F001", cfg_before["tasks"]["F001"]), None, None,
         )
         self.assertEqual(flow_before.data["stage"], "COMPLETED")
+        self.assert_preserve_summary(flow_before)
         cand_before = flow_before.candidate_hash()
         policy_before = flow_before.policy_hash()
         permit_old_root = BuildPermit(
