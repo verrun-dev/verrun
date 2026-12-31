@@ -89,6 +89,7 @@ class UpgradeDelivery(managed.Fixture):
             before = progress.read_bytes()
             with self.assertRaisesRegex(Blocked, "F001.*different rules") as stopped:
                 launch(True)
+            self.assertIn("settings that checked F001", str(stopped.exception))
             self.assertIn("feature --resume " + self.key, str(stopped.exception))
             self.assertEqual(progress.read_bytes(), before)
             self.assertEqual(len(prompts), 1)

@@ -163,11 +163,11 @@ Verrun asks before planning and again before running the proposed parts. In this
 
 We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
 
-**Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
+**Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. Verrun finds the unfinished plan and shows where it will continue before you confirm. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
 ### Follow one request from start to delivery
 
-In **0.8.0 beta 4**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
+In **0.8.0 beta 5**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
 The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
 
 ```sh
@@ -354,15 +354,17 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install Verrun 0.8.0 beta 4**
+**Install Verrun 0.8.0 beta 5**
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
+**Upgrading with work in progress?** Finish any parts approved under older rules with the version that checked them first. [Check what carries over](#upgrading-with-open-tasks).
+
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b4`.
-Run `verrun --version` to confirm you are using **0.8.0b4**.
+With pipx, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b5`.
+Run `verrun --version` to confirm you are using **0.8.0b5**.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -381,14 +383,18 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 
 </details>
 
-<details>
-<summary>Upgrading to 0.8.0 beta 4 with open tasks</summary>
+### Upgrading with open tasks
 
-> **Beta 4** lets you [choose a workflow once](#choose-the-workflow-once) and continue a first request through setup. Changes to configuration validation can require a fresh approval. See [all changes](CHANGELOG.md#080b4-beta-4-2026-12-31).
+Beta 5 changes how approvals are checked. Stop active runs before updating. Keep private backups of `.verrun/local/` and `~/.local/share/verrun/batches/` if you have unfinished work. [Beta 5 changes](CHANGELOG.md#080b5-beta-5-2026-12-31).
 
-Finish important tasks first or stop active runs and back up `.verrun/local/` privately. Check `verrun status ID`. If only the rules changed, an open task with a ready specification keeps its saved state until you accept a new baseline with `verrun approve ID --baseline`. Review the scope first. Old approvals do not transfer. Changes to source or specification can still invalidate them, and an incompatible scope can require refinement. After an interrupted model call, use `verrun resume ID` at an interactive terminal to authorise the next call. The interrupted call still counts.
+| What you have | What to do |
+| --- | --- |
+| A managed feature or refactoring | Run `verrun feature --resume` in the original checkout. Check the next part and confirm once. Beta 5 recognises beta 1–4 orders when the source, settings and checks match and no part is bound to obsolete rules. |
+| A part checked under different rules | Use the engine and settings that checked that part to finish the order, or start a new order for fresh verification. Verrun leaves the incompatible checkpoint alone. |
+| A single task | Run `verrun status ID`. If only the rules changed, review the ready specification before `verrun approve ID --baseline`. This resets the active plan, approvals and checks. An interrupted call still counts when you run `verrun resume ID`. |
+| Team settings and permissions | Keep your existing `.verrun/verrun.toml`. One-command permissions such as `--subscription-only` and `--authorize-claude` expire after that command. Verrun reads your current permissions again on resume. |
 
-</details>
+From beta 5 onward, a version number change alone can keep approvals valid. Each saved delivery still has to match its evidence and Git history. Verrun runs the integrated checks and any configured acceptance program before returning the branch.
 
 ## How to
 

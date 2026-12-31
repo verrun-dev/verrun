@@ -22,7 +22,7 @@ def preview(batch, key, started):
             raise Blocked(
                 f"{key} · {name} was checked under different rules. Saved work is unchanged. "
                 f"This order started with Verrun {started}. Check {cli()} --version. "
-                f"With the original engine and project settings, run {cli()} feature --resume {key} "
+                f"With the engine and settings that checked {name}, run {cli()} feature --resume {key} "
                 "from the original checkout. If the rules must change, start a new order for fresh verification.")
     return batch.preview()
 

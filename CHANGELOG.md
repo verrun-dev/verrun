@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.0b5 (beta 5), 2026-12-31
+
+- Keep existing project settings and one-command permission limits. [Check upgrade steps for open tasks](README.md#upgrading-with-open-tasks).
+
 - Show the next part and starting release when resuming after an upgrade. Stop before spending calls on incompatible approvals and recheck the saved order and permissions after confirmation.
 
 - Resume compatible private orders across releases, including recognised beta 1–4 settings. Keep readiness tied to the exact engine and recheck each delivery.
