@@ -153,6 +153,22 @@ class RunnerTest(Fixture):
         self.assertTrue((self.root / ".verrun/local/features" / self.key / "receipt.json").is_file())
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
 
+    def test_named_branch_is_confirmed_once_and_kept_on_resume(self):
+        self.args.feature_name = "Øk søkerens innsyn i Ålesund"
+        git(self.root, "branch", "verrun/ok-sokerens-innsyn-i-alesund")
+        self.assertEqual(self.launch(), 2)
+        slug = "ok-sokerens-innsyn-i-alesund-012345"
+        self.assertIn(self.args.feature_name, self.prompts[0])
+        self.assertIn("verrun/" + slug, self.prompts[0])
+        self.args.resume, self.doc = slug, None
+        self.assertEqual(self.launch(), 2)
+        self.assertIn("verrun/" + slug, self.prompts[1])
+        self.assertEqual(private.unfinished(self.root), [self.key])
+        git(self.root, "branch", "verrun/" + slug)
+        with self.assertRaisesRegex(Blocked, "already exists"):
+            self.launch()
+        self.assertEqual(private.unfinished(self.root), [])
+
     def test_denial_or_malformed_plan_creates_no_work_or_clone(self):
         with self.assertRaisesRegex(Blocked, "Declined"):
             runner.run(self.root, self.cfg, self.args, "", self.doc, command=self.stop, ask=lambda _: "")
@@ -281,7 +297,7 @@ class RunnerTest(Fixture):
         self.assertEqual(self.launch(app.main), 0, self.output.getvalue())
         self.assertEqual(isolated.call_count, 1)
         self.assertEqual(builds, [tips["F001"]] * 2)
-        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), tips["F001"])
+        self.assertEqual(git(self.root, "rev-parse", "verrun/add-another-operation"), tips["F001"])
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
 
 
@@ -372,7 +388,8 @@ class FeatureReceiptTest(Fixture):
         self.assertIn("2/2 parts", self.output("status", self.key))
         report = self.data("report", self.key)
         self.assertEqual((report["integrated"], report["resumes"], report["composition_calls"]), (2, 1, 1))
-        self.assertEqual(report["tip"], git(self.root, "rev-parse", "verrun/" + self.key))
+        self.assertEqual(report["slug"], "add-export")
+        self.assertEqual(report["tip"], git(self.root, "rev-parse", "verrun/add-export"))
         self.assertEqual([p["commit"] for p in report["parts"]], list(self.tips.values()))
         self.assertEqual(report["parts"][1]["dependencies"], ["F001"])
         self.assertNotIn("private prompt", json.dumps(report))
@@ -447,4 +464,4 @@ class FeatureReceiptTest(Fixture):
         self.store.symlink_to(outside)
         self.assertEqual(self.launch(), 0)
         self.assertFalse(list(outside.iterdir()))
-        self.assertEqual(git(self.root, "rev-parse", "verrun/" + self.key), self.tips["F002"])
+        self.assertEqual(git(self.root, "rev-parse", "verrun/separate-public-apis"), self.tips["F002"])

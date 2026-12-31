@@ -41,6 +41,10 @@ def resolve(args, new_request, *, detect_file=True):
     """Single tasks use new, including its consent, duplicate and budget checks. Plans never run new."""
     words = args.words
     if args.command == "feature":
+        if getattr(args, "feature_name", None) is not None:
+            from ..features import names
+            require(args.resume is None and not args.draft_plan, "Use rename FEATURE_ID NAME for existing features")
+            args.feature_name = names.checked(args.feature_name)
         if (detect_file and len(words) == 1 and words[0].lower().endswith(".json") and not args.request_file
                 and (not any(c.isspace() for c in words[0]) or Path(words[0]).is_file())):
             require(not args.plan, "Supply only one JSON plan")
@@ -57,6 +61,7 @@ def resolve(args, new_request, *, detect_file=True):
                 args.kind, args.file = args.kind or "feature", args.plan
             return
         if args.plan or args.draft_plan:
+            require(not getattr(args, "feature_name", None), "Name a plan when running it with --auto")
             require(not any((words, args.auto, args.compose, args.describe, args.depends_on,
                              args.requires_source, args.priority, args.check, args.no_check, args.max_calls,
                              args.subscription_only, args.authorize_claude, args.interactive is not None)),

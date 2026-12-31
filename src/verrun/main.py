@@ -1103,7 +1103,7 @@ def register_request(root, cfg, local, screen, args, invocation):
     text = args.description if command == "new" else args.file.read_text()
     priority = args.priority or {"security": "P0", "bug": "P1"}.get(args.kind, "P2")
     key, created = register(root, cfg, text, args.kind, priority, args.depends_on, imported=command == "intake",
-                            requires_source=args.requires_source)
+                            requires_source=args.requires_source, title=getattr(args, "feature_name", None))
     cfg["tasks"].clear()
     load_tasks(root, cfg)
     task = cfg["tasks"][key]
@@ -1420,6 +1420,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "lessons":
         from .cli_commands import lesson_overview
         return lesson_overview.run(root, cfg, local)
+    if command == "rename":
+        from .features import names
+        return names.rename(root, local, args.feature_id, args.title)
     if command == "list":
         return cli_inspect.list_tasks(root, cfg, local, args)
     if command == "report" and args.stats:
@@ -1440,8 +1443,11 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     def find(name):
         return cfg["tasks"].get(name) or next((t for t in cfg["tasks"].values() if t["id"] == name), None)
 
-    if command in {"report", "show", "status"} and (args.task or "").startswith("feature-"):
-        return cli_inspect.feature_view(local, args)
+    if command in {"report", "show", "status"} and args.task and not find(args.task):
+        from .features import names, receipts
+        args.task = names.resolve(local, args.task, cfg["tasks"].values())
+        if receipts.KEY.fullmatch(args.task):
+            return cli_inspect.feature_view(local, args)
     if command == "status":
         selected = find(args.task) if args.task else None
         if args.task and not selected:

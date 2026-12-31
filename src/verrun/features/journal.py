@@ -82,6 +82,8 @@ class Journal:
                          start=record["start"], pin=record["pin"], started=now(), resumes=0,
                          acceptance=batch.plan["acceptance"] is not None, request=None,
                          scaffold=batch.plan["start"] if batch.plan["start"] != record["start"] else None)
+        if "slug" in record:
+            self.meta.update(slug=record["slug"], title=_title(record["title"]))
         self.composition = getattr(args, "composition_runs", [])
         if resume:
             self.applied = batch.preview()["applied"]

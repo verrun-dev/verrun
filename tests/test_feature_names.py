@@ -1,0 +1,136 @@
+"""Human-readable names use checkout-local feature history and leave delivery IDs intact."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from verrun import main as app
+from verrun.core import Blocked, sha
+from verrun.features import private, receipts
+from verrun.providers import Providers
+
+
+KEY = "feature-012345abcdef"
+OTHER = "feature-123456abcdef"
+TITLE = "Forbedre saksbehandlers innsyn i saker"
+
+
+class FeatureNamesTest(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        self.enterContext(patch.object(app, "at_terminal", return_value=False))
+        self.enterContext(patch.object(Providers, "invoke", side_effect=AssertionError("unexpected model call")))
+        self.root = home / "shop"
+        shutil.copytree(Path(__file__).parent / "fixtures/python-project", self.root,
+                        ignore=shutil.ignore_patterns("local", "build", "__pycache__"))
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.local = self.root / ".verrun/local"
+
+    def store(self, key=KEY, title="Original request", *, completed=True):
+        stage = "COMPLETED" if completed else "PAUSED"
+        tip = "b" * 40 if completed else None
+        part = dict(id="F001", title="Display cases", stage=stage, calls=0, stops=0, corrections=0,
+                    test_corrections=0, reasons=[], requirements=["R1"], dependencies=[], commit=tip)
+        if completed:
+            part.update(tests=3, review="APPROVED", verification="GREEN", profile="standard", exception=False)
+        item = dict(schema=1, id=key, title=title, kind="feature", stage=stage, parts=[part], runs=[],
+                    start="a" * 40, tip=tip, pin="c" * 64, integrated=int(completed), scaffold=None,
+                    changed_files=2 if completed else None, acceptance=False, request=None, scope_files=2,
+                    resumes=0, composition_calls=0, interventions={}, correction_reasons={}, autonomous=False,
+                    started="2025-01-01T12:00:00Z", updated="2025-01-01T12:01:00Z", active_seconds=60)
+        receipts.save(self.local, item)
+        return item
+
+    def output(self, *args):
+        with redirect_stdout(StringIO()) as stream:
+            code = app.main(list(args), self.root)
+        self.assertEqual(code, 0, stream.getvalue())
+        return stream.getvalue()
+
+    def data(self, *args):
+        return json.loads(self.output(*args, "--json"))
+
+    def test_rename_and_inspect_a_delivery_after_the_private_clone_has_gone(self):
+        target = private.location(self.root, KEY, create=True)
+        target.mkdir(mode=0o700)
+        original = self.store()
+        target.rmdir()
+        self.output("rename", KEY, TITLE)
+        self.assertFalse(target.exists())
+        entry, = self.data("list")["tasks"]
+        self.assertEqual((entry["id"], entry["title"], entry["stage"]), (KEY, TITLE, "COMPLETED"))
+        listing = self.output("list")
+        self.assertIn(KEY, listing)
+        self.assertIn(TITLE, listing)
+        for verb in ("status", "show", "report"):
+            with self.subTest(verb=verb):
+                text = self.output(verb, TITLE.upper())
+                self.assertIn(TITLE, text)
+                self.assertIn(KEY, text)
+                by_name = self.data(verb, TITLE.lower())
+                self.assertEqual(by_name, self.data(verb, KEY))
+                if verb == "status":
+                    self.assertEqual(by_name["tasks"], [entry])
+                else:
+                    self.assertEqual(by_name["title"], TITLE)
+                    for field in ("id", "stage", "pin", "start", "tip", "parts"):
+                        self.assertEqual(by_name[field], original[field])
+        self.assertFalse(target.exists())
+
+    def test_names_are_exact_and_case_insensitive_including_norwegian_letters(self):
+        name = "Åpne søknadsoversikten"
+        self.store(title=name)
+        self.assertEqual(self.data("report", name.upper())["id"], KEY)
+        with self.assertRaises(Blocked):
+            self.output("report", "Åpne søknad")
+
+    def test_ambiguous_names_leave_both_features_addressable_by_id(self):
+        self.store(KEY, TITLE)
+        self.store(OTHER, TITLE.upper())
+        for verb in ("status", "show", "report"):
+            with self.subTest(verb=verb), self.assertRaises(Blocked) as problem:
+                self.output(verb, TITLE)
+            for key in (KEY, OTHER):
+                self.assertIn(key, str(problem.exception))
+        for key in (KEY, OTHER):
+            self.assertEqual(self.data("report", key)["id"], key)
+
+    def test_invalid_names_leave_the_saved_title_intact(self):
+        self.store()
+        before = self.data("report", KEY)
+        for name in ("", "   ", "F001", OTHER, "next\nline", "hidden\x1b[2J", "Bearer " + "x" * 40):
+            with self.subTest(name=name), self.assertRaises(Blocked):
+                self.output("rename", KEY, name)
+        self.assertEqual(self.data("report", KEY), before)
+
+    def test_resume_resolves_the_name_before_locating_the_private_order(self):
+        self.store(title=TITLE, completed=False)
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(private, "location", side_effect=Blocked("stop before resume")) as locate, \
+                self.assertRaisesRegex(Blocked, "stop before resume"):
+            self.output("feature", "--resume", TITLE.upper())
+        locate.assert_called_once_with(self.root, KEY)
+
+    def test_named_single_feature_preserves_the_original_request(self):
+        request = "Show the submitted date in the case list."
+        self.output("feature", "--name", TITLE, request)
+        task = self.local / "tasks/F001"
+        metadata = json.loads((task / "intake.json").read_text())
+        self.assertEqual(metadata["title"], TITLE)
+        self.assertEqual(metadata["intake_hash"], sha(request.encode()))
+        self.assertEqual((task / "SPEC.md").read_text().partition("## Request\n\n")[2], request + "\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

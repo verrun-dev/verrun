@@ -22,9 +22,13 @@ def _requirements(cfg, kind, parts):
             yield f"Minimum proof: {mode} for {', '.join(keys)}"
 
 
-def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, checkpoint=None):
+def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, checkpoint=None,
+            title=None, branch=None):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
     lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
+    if title:
+        from ..log_safety import diagnostic_line
+        lines.insert(0, diagnostic_line(title))
     if checkpoint:
         lines.append(checkpoint)
     lines.extend(_requirements(cfg, kind, parts))
@@ -40,7 +44,7 @@ def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, ch
     lines.extend([f"Up to {limit} model calls per part including earlier calls. Project approval rules apply.",
                   "Parts run in isolation. The final project checks run with your account's permissions.",
                   f"Also run the committed acceptance program: {path}" if path else "No separate acceptance program.",
-                  f"On success, create verrun/{key} here. No switch, merge or push."])
+                  f"On success, create verrun/{branch or key} here. No switch, merge or push."])
     prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"
     question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt} [y/N] (Enter = No) "
     require(automatic_run.affirmative(ask(question)), "Declined. No feature work was started")

@@ -75,6 +75,7 @@ def read(local, key):
             and REVISION.fullmatch(item["start"]) and REVISION.fullmatch(item["pin"])
             and isinstance(item["parts"], list) and item["parts"]
             and (item["scaffold"] is None or REVISION.fullmatch(item["scaffold"]))
+            and ("slug" not in item or len(item["slug"]) <= 45 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", item["slug"]))
             and _measurements(item) and item["title"] == diagnostic_line(item["title"]), "Invalid feature receipt")
     if item["stage"] in ("RETURNING", "COMPLETED"):
         require(type(item["changed_files"]) is int and item["changed_files"] >= 0
@@ -99,19 +100,22 @@ def records(local, unreadable=None):
 
 def entry(item):
     key, stage = item["id"], item["stage"]
+    branch = item.get("slug", key)
     progress = f"{item['integrated']}/{len(item['parts'])} parts"
     status = {"RUNNING": "In progress", "PAUSED": "Stopped", "RETURNING": "Return pending",
-              "COMPLETED": f"Delivered on verrun/{key}"}[stage]
-    return {"id": key, "title": item["title"], "kind": item["kind"], "priority": None, "stage": stage,
+              "COMPLETED": f"Delivered on verrun/{branch}"}[stage]
+    return {"id": key, **({"slug": branch} if "slug" in item else {}), "title": item["title"], "kind": item["kind"], "priority": None, "stage": stage,
             "status": f"{status} · {progress}", "now": progress, "calls": len(item["runs"])}
 
 
 def summary(item):
     view = entry(item)
     key = item["id"]
-    lines = [f"{key} · {item['title']}", view["status"],
+    lines = [f"{item['title']} · {key}", view["status"],
              f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
              + f" · {item['resumes']} resumes"]
+    if "slug" in item and item["stage"] != "COMPLETED":
+        lines.append(f"Planned branch verrun/{item['slug']}")
     if item["stage"] == "COMPLETED":
         lines.append(f"{item['changed_files']} files changed · {sum(p['stops'] for p in item['parts'])} recorded part stops")
         lines.append(f"Integrated checks passed on {item['tip'][:12]} · " +

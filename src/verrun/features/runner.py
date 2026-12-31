@@ -8,7 +8,7 @@ from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
-from . import acceptance, journal, private, receipts, resume as recovery
+from . import acceptance, journal, names, private, receipts, resume as recovery
 from .confirmation import confirm
 
 
@@ -20,7 +20,9 @@ def _prepare(root, cfg, args, document, specs, ask, key):
             "Use --kind refactor for a plan that deletes files")
     path = acceptance.selected(cfg, args)
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
-    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files)
+    label = names.title(args, plan["parts"][0]["title"])
+    slug = names.choose(root, key, label)
+    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files, title=label, branch=slug)
     private.check_source(root, {"start": start, "engine": __version__, "settings": private.settings(cfg)})
     target = private.location(root, key, create=True)
     branch, shared = feature.private_clone(root, cfg, target, start)
@@ -38,7 +40,7 @@ def _prepare(root, cfg, args, document, specs, ask, key):
             "The committed project does not match the proposed scope")
     result = feature.register(root, target, active, validated, base, branch, kind, path, locked,
                               managed=True, specs=specs)
-    return target, private.save(root, target, start, result["pin"], cfg)
+    return target, private.save(root, target, start, result["pin"], cfg, slug=slug, title=label)
 
 
 def _integration(target, pin):
@@ -78,17 +80,18 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
             require(len(keys) == 1, "Choose the feature to continue:\n" +
                     "\n".join(f"  {cli()} feature --resume {item}" for item in keys))
             resume = keys[0]
-        key = resume
+        key = names.resolve(safe_path(root, ".verrun/local"), resume)
         target = private.location(root, key)
         record = private.restore(root, target, cfg)
         private.check_source(root, record)
         batch = _integration(target, record["pin"])
-        require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
+        require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + private.destination(record, key),
                                 check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         started = private.starting_release(record, cfg)
         snapshot = recovery.preview(batch, key, started)
         confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"],
-                resume=True, checkpoint=recovery.summary(snapshot, started))
+                resume=True, checkpoint=recovery.summary(snapshot, started),
+                branch=private.destination(record, key), title=record.get("title"))
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]
@@ -103,8 +106,9 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
             current = _integration(target, record["pin"])
             require(recovery.preview(current, key, started) == snapshot,
                     "Feature progress changed during confirmation. Review it again before continuing.")
-        require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + key,
-                                check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
+        for ref in {key, private.destination(record, key)}:
+            require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + ref,
+                                    check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         return _deliver(root, cfg, args, target, record, key, resume, command)
 
 
@@ -132,8 +136,9 @@ def _deliver(root, cfg, args, target, record, key, resume, command):
         if code:
             return code
         returned = True
-        progress.say(f"[VERRUN] Verified branch verrun/{key} · your checkout is unchanged")
-        progress.say(f"  git diff HEAD...verrun/{key}")
+        branch = private.destination(record, key)
+        progress.say(f"[VERRUN] Verified branch verrun/{branch} · your checkout is unchanged")
+        progress.say(f"  git diff HEAD...verrun/{branch}")
         if log:
             progress.say(f"  {cli()} report {key}")
         return 0

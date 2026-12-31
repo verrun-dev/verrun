@@ -35,6 +35,16 @@ def _store(root, *, create=False):
     return parent, project + "-"
 
 
+def destination(record, key):
+    """Old orders use the internal key. A new destination is one literal Git path component."""
+    if "slug" not in record:
+        return key
+    slug = record["slug"]
+    require(isinstance(slug, str) and len(slug) <= 45 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug)
+            and not _KEY.fullmatch(slug), "Invalid saved feature branch")
+    return slug
+
+
 def unfinished(root):
     """Discover keys only. The runner still validates the clone, pinned order and current checkout."""
     parent, prefix = _store(root)
@@ -45,8 +55,13 @@ def unfinished(root):
         if record.suffix != ".json" or not record.stem.startswith(prefix):
             continue
         key = record.stem[len(prefix):]
-        if _KEY.fullmatch(key) and "refs/heads/verrun/" + key not in published:
-            keys.append(key)
+        if _KEY.fullmatch(key):
+            try:
+                branch = destination(json.loads(read_regular(record)), key)
+            except (OSError, ValueError, TypeError, Blocked, RecursionError):
+                branch = key
+            if "refs/heads/verrun/" + branch not in published:
+                keys.append(key)
     return sorted(keys)
 
 
@@ -128,10 +143,12 @@ def delivery_lock(target):
         yield
 
 
-def save(root, target, start, pin, cfg):
+def save(root, target, start, pin, cfg, *, slug=None, title=None):
     # The authoritative pin stays outside the checkout that holds the parts and runs the checks.
     record = {"origin": sha(os.fsencode(root.resolve())), "start": start, "pin": pin,
               "engine": __version__, "settings": settings(cfg)}
+    if slug:
+        record.update(slug=slug, title=title)
     write_json(target.with_suffix(".json"), record)
     return record
 
@@ -161,7 +178,7 @@ def publish(root, target, record, key, tip):
             "Invalid feature clone or result commit")
     check_source(root, record)
     require(together.ancestor(target, record["start"], tip), "The verified feature is not based on this checkout")
-    ref = "refs/heads/verrun/" + key
+    ref = "refs/heads/verrun/" + destination(record, key)
     require(commit.git(root, "symbolic-ref", "-q", ref, check=False, local_only=True).returncode == 1,
             "Cannot create a result over an existing symbolic reference")
     refs = commit.git(root, "worktree", "list", "--porcelain", "-z", local_only=True).stdout.split(b"\0")

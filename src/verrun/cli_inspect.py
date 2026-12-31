@@ -153,8 +153,16 @@ def list_tasks(root, cfg, local, args):
 
     from .features import receipts
     entries = list(views.task_list(root, cfg, local))
-    entries.extend(receipts.entry(item) for item in receipts.records(local))
-    emit({"tasks": entries}) if args.json else print(ui.panel(views.list_text(entries), "Tasks"))
+    managed = [receipts.entry(item) for item in receipts.records(local)]
+    if args.json:
+        emit({"tasks": entries + managed})
+    else:
+        lines = [views.list_text(entries)] if entries or not managed else []
+        for item in managed:
+            lines.append(f"{item['title']}  ·  {item['id']}")
+            branch = "  ·  verrun/" + item["slug"] if "slug" in item and item["stage"] != "COMPLETED" else ""
+            lines.append(f"  {item['status']}{branch}")
+        print(ui.panel("\n".join(lines), "Tasks"))
     return 0
 
 

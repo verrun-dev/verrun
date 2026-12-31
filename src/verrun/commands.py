@@ -171,6 +171,9 @@ def build_parser():
                              help="for this command only: authorize this Claude account (setup saves it for the project)")
     commands.add_parser("list", help="all tasks, one line each").add_argument(
         "--json", action="store_true", help=machine)
+    rename = commands.add_parser("rename", help="change a local feature title, keeping the branch and ID")
+    rename.add_argument("feature_id", metavar="FEATURE_ID")
+    rename.add_argument("title", metavar="NAME")
     status = commands.add_parser("status", help="where each task is and what to run next")
     status.add_argument("task", nargs="?")
     status.add_argument("--verbose", action="store_true", help=technical)
@@ -207,13 +210,15 @@ def build_parser():
             if name in ("feature", "refactor"):
                 sub.description = (f"In an interactive terminal, {name} runs automatically after confirmation. "
                                    f"Team approvals still apply. For one task step by step, use {cli()} new {name}.")
+                sub.add_argument("--name", dest="feature_name", metavar="TITLE",
+                                 help="use a short title instead of the first request line")
                 if name == "refactor":
                     sub.set_defaults(command="feature", kind="refactor", resume=None)
                     sub.epilog = "Continue a saved multi-part refactor with verrun feature --resume."
                 else:
                     sub.add_argument("--kind", choices=("feature", "refactor"), help="task kind for all parts")
                     sub.add_argument("--resume", nargs="?", const=True, metavar="FEATURE_ID",
-                                     help="continue a saved feature here. Omit the ID when only one is unfinished")
+                                     help="continue by ID, slug or title. Omit when only one is unfinished")
                 sub.add_argument("--plan", type=Path, metavar="PLAN.json",
                                  help="preview a multi-part JSON plan without a model call, or add --auto to execute it")
                 sub.add_argument("--compose", action="store_true",
