@@ -8,14 +8,21 @@
 
 Describe a change in one sentence or a Markdown file. Verrun (Verified Run) coordinates your coding agents in a private copy of your repository. It runs your build, reads the test reports and sends the diff for independent review. You get one local branch and a report for the whole request. You decide when to merge.
 
-**[Startlån in Warp](docs/startlaan.md) · One request, one branch, one report.** Warp operated the terminal. Verrun split each request into two dependent parts, coordinated the coding agents and checked the combined result before returning a local branch.
+## What Verrun delivered in Startlån
 
-| What the developer asked for | What Verrun delivered |
-| --- | --- |
-| Refactor the case list without changing its API | Two commits across four of eight Maven modules. The same 54 tests passed before and after the second change. |
-| Give municipal staff a worklist | Two commits covering the service and API. A separate follow-up test checked access across two municipalities and confirmed that repeated reads left the cases unchanged. |
+[Startlån](https://github.com/verrun-dev/startlaan) is a fictional Norwegian municipal loan service built with Kotlin, Spring Boot, PostgreSQL and React across eight Maven modules. We gave Verrun two independent requests through Warp.
 
-The two branches were `verrun/lesemodell-med-bevaring` and `verrun/bedre-saksoversikt`. Each report lists the requirements, commits and test counts for both parts and links to the plans and reviews. The developer confirmed local builds and kept control of the merge.
+**Feature · [Prioritize cases for municipal staff](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/05-arbeidsliste.md)**
+
+Verrun added `GET /api/cases/worklist`. Officers see only their own municipality's cases and counts, with replies from applicants first, then new applications, then cases under review. Applicants get HTTP 403. The final build on `verrun/bedre-saksoversikt` passed 57 tests. A separate test checked access across two municipalities and confirmed that reading the list twice left cases and journals unchanged.
+
+**Refactoring · [Load the case list without fetching entire journals](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/02-lesemodell.md)**
+
+Verrun changed four modules so `GET /api/cases` fetches just six fields in one database query per lookup. Tests checked the response, sort order and access rules for applicants and staff. The same 54 tests passed before and after the second commit on `verrun/lesemodell-med-bevaring`.
+
+Warp operated the terminal. Verrun planned two dependent parts for each request, verified both commits together and returned **one local branch and one report per request**. The developer approved local builds and kept control of the merge.
+
+[See the commands, branches, commits and test evidence](docs/startlaan.md)
 
 ### Try the beta on macOS or Linux
 
@@ -23,7 +30,7 @@ The two branches were `verrun/lesemodell-med-bevaring` and `verrun/bedre-saksove
 brew install verrun-dev/tap/verrun
 ```
 
-You can also [install a published tag from GitHub with pipx](#get-started). The Startlån runs used a development build. Named branches ship in beta 6.
+You can also [install a published tag from GitHub with pipx](#get-started). The Startlån runs used a development build of beta 5. Named branches ship in beta 6.
 
 In a trusted Git repository, with a signed-in coding agent or a [local model](docs/local-models.md), try a small change.
 
