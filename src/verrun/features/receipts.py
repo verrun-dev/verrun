@@ -3,7 +3,7 @@ import json
 import re
 
 from ..cli import cli
-from ..core import Blocked, atomic_write, require, safe_path, write_json
+from ..core import TRANSITIONS, Blocked, atomic_write, require, safe_path, write_json
 from ..kernel import json_sha
 from ..log_safety import diagnostic_line, read_regular
 from ..markdown_text import literal
@@ -12,6 +12,8 @@ KEY = re.compile(r"feature-[0-9a-f]{12}")
 REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 ERRORS = (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError)
 STAGES = ("RUNNING", "PAUSED", "RETURNING", "COMPLETED")
+BUILD_ACTIVITY = {"BUILD_PERMISSION": "waiting for build permission in the original terminal",
+                  "BUILD_PERMITTED": "build checks enabled", "PRECHECK": "checking the project"}
 PRECHECK_STOPS = {
     "docker": "Docker or Testcontainers is unavailable. Check Docker access before resuming.",
     "isolated_docker": ("Docker or Testcontainers is unavailable inside the sandbox. "
@@ -31,6 +33,16 @@ def save(local, item):
     write_json(safe_path(home, "receipt.json"), {"receipt": item, "digest": json_sha(item)})
     if item["stage"] == "COMPLETED":
         atomic_write(safe_path(home, "REPORT.md"), markdown(item).encode())
+
+
+def valid_activity(stage, phase):
+    """A resumed part asks for permission before leaving its saved checkpoint."""
+    if not isinstance(stage, str) or not isinstance(phase, str):
+        return False
+    if stage in {"PAUSED", "BLOCKED"}:
+        return phase in BUILD_ACTIVITY
+    return stage in TRANSITIONS and stage != "COMPLETED" and (
+        phase in BUILD_ACTIVITY or phase == stage or phase == "REFINING" and stage in {"BACKLOG", "REFINED"})
 
 
 def _measurements(item):
@@ -60,6 +72,9 @@ def _measurements(item):
             and isinstance(item["updated"], str) and isinstance(item["autonomous"], bool)):
         return False
     for index, part in enumerate(parts):
+        if "activity" in part and not (item["stage"] == "RUNNING" and index == item["integrated"]
+                and valid_activity(part["stage"], part["activity"])):
+            return False
         if not (re.fullmatch(r"F[0-9]{3,}", part["id"]) and label(part["stage"])
                 and all(count(part[k]) for k in ("calls", "stops", "corrections", "test_corrections"))
                 and all(label(reason) for reason in part["reasons"])
@@ -118,6 +133,14 @@ def entry(item, *, head=None):
     key, stage = item["id"], item["stage"]
     branch = item.get("slug", key)
     progress = f"{item['integrated']}/{len(item['parts'])} parts"
+    if stage == "RUNNING":
+        if item["integrated"] == len(item["parts"]):
+            progress += " · final checks pending"
+        else:
+            part = item["parts"][item["integrated"]]
+            if phase := part.get("activity"):
+                label = BUILD_ACTIVITY.get(phase, phase.lower().replace("_", " "))
+                progress += f" · {part['id']} · {label}"
     status = {"RUNNING": "In progress", "PAUSED": "Stopped", "RETURNING": "Return pending",
               "COMPLETED": f"Delivered on verrun/{branch}"}[stage]
     if source_moved(item, head):
@@ -129,9 +152,10 @@ def entry(item, *, head=None):
 def summary(item, *, head=None, reference=None):
     view = entry(item, head=head)
     key = item["id"]
-    lines = [item["title"], view["status"],
-             f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
-             + f" · {item['resumes']} resumes"]
+    counts = f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
+    if item["stage"] == "RUNNING":
+        counts = "At last checkpoint · " + counts
+    lines = [item["title"], view["status"], counts + f" · {item['resumes']} resumes"]
     if "slug" in item and item["stage"] != "COMPLETED":
         lines.append(f"Planned branch verrun/{item['slug']}")
     if item["stage"] == "COMPLETED":
@@ -148,6 +172,9 @@ def summary(item, *, head=None, reference=None):
         if source_moved(item, head):
             lines.append(f"HEAD is {head[:12]}. This plan cannot resume on this commit.")
             lines.append("Use the original checkout at its starting commit or start a new plan from the brief.")
+        elif item["stage"] == "RUNNING":
+            lines.append(f"Last update: {diagnostic_line(item['updated'])[:32]}.")
+            lines.append(f"If the original command has stopped: {cli()} feature --resume {reference or key}")
         else:
             lines.append(f"Continue from this checkout: {cli()} feature --resume {reference or key}")
     lines.append(f"Request ID: {key}")

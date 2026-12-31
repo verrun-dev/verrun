@@ -47,7 +47,7 @@ def _checkpoint(batch, key, name, state):
                    and prior in {"RED_VERIFICATION", "GREEN_VERIFICATION"})
     if (batch.plan["version"] == 2 and not unknown and (owner or environment)
             and event.get("to") == stage and event.get("from") == prior
-            and prior in TRANSITIONS and prior not in {"BACKLOG", "COMPLETED"}
+            and prior in TRANSITIONS and prior != "COMPLETED"
             and not data.get("stale") and "extra_calls_since" not in data.get("timing", {})):
         reason = "resume the owner-paused checkpoint" if owner else "retry the build after the environment fix"
         return Checkpoint(batch.root, batch.pin, name, json_sha(data), reason)

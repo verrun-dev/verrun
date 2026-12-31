@@ -153,11 +153,20 @@ class Auto(AutomaticRun):
 
     def allow_builds(self, flow):
         from . import views
-        return super().allow_builds(
-            flow, ask=terminal_answer, at_terminal=at_terminal, say=progress.say,
+        from .features import journal
+
+        def ask(question):
+            journal.activity(flow, "BUILD_PERMISSION")
+            return terminal_answer(question)
+
+        allowed = super().allow_builds(
+            flow, ask=ask, at_terminal=at_terminal, say=progress.say,
             shared_path=ui.path(initialize.SHARED), run_id_factory=lambda: uuid4().hex,
             resume_command=lambda: self.feature_resume or views.command(flow, "resume", *self.flags()),
         )
+        if allowed:
+            journal.activity(flow, "BUILD_PERMITTED")
+        return allowed
 
     def extend_budget(self, flow, extra, *, reason=None):
         return super().extend_budget(flow, extra, ask=terminal_answer, at_terminal=at_terminal, reason=reason)
@@ -957,6 +966,8 @@ def enter_refinement(flow, args, session, typed, auto, flags, claude):
         options += ["--pipeline", args.pipeline]
     code = main(["refine", flow.task["id"], *flags, *options], flow.root, session=session,
                 chained=True, typed=typed, carried=auto)
+    if code == 130 and part:
+        return code
     state = State(flow.state.directory, flow.task)
     if code or state.data["stage"] != "REFINED" or state.data["refinement"]["outcome"] != "ready":
         if auto and state.data["stage"] == "REFINED":
@@ -1014,6 +1025,8 @@ def before_first_call(flow, root, cfg, local, args):
     options = {"quality": flow.quality} if flow.auto and isinstance(flow.quality, Quality) else {}
     announcement = (f"[CHECK] Checking the project before starting {flow.task['id']}."
                     if getattr(flow, "pinned_part", None) else CHECK_BY_DEFAULT)
+    from .features import journal
+    journal.activity(flow, "PRECHECK")
     return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say,
                          announce=None if check_typed else announcement, **options)
 
@@ -1504,8 +1517,11 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
     batch_task = auto and (auto.executor is not None or getattr(auto, "batch_part", None) is not None)
     checkpoint = getattr(auto, "feature_checkpoint", None)
+    paused_backlog = (checkpoint is not None and state.data["stage"] == "PAUSED"
+                      and state.data.get("resume_stage") == "BACKLOG")
     if checkpoint:
-        require(automatic_resume and getattr(auto, "batch_part", None)
+        nested_refine = paused_backlog and invocation.chained and command == "refine"
+        require((automatic_resume or nested_refine) and getattr(auto, "batch_part", None)
                 and checkpoint.matches(root, state), "The interrupted part changed before startup.")
     if getattr(args, "test_feedback", None) is not None:
         from .workflow_steps.candidate_test_request import checked_feedback
@@ -1540,17 +1556,20 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     if command in {"show", "diff"} or dry:
         flow = task_flow(state)
         return diff(flow, screen, args) if command == "diff" else show(flow, screen, args, dry=dry)
-    # A nested refine is never an explicit request to resume an interrupted task. Between steps the
-    # owner can pause, cancel or advance it from another terminal, including during a delivery question.
-    expected = "BACKLOG" if invocation.chained and command == "refine" else None
+    # Only the exact owner-confirmed pause can enter a nested refine. A new pause or
+    # cancellation during startup still fails the stage or checkpoint check under lock.
+    expected = None
+    if invocation.chained and command == "refine":
+        expected = "PAUSED" if paused_backlog else "BACKLOG"
     if command == "run" and invocation.carried:
         expected = "REFINED"
-    if automatic_resume and state.data["stage"] == "BACKLOG":
+    if automatic_resume and (state.data["stage"] == "BACKLOG" or paused_backlog):
         # A task that is registered but not refined, or returned there by a new baseline: an automatic resume
         # refines it first, as `new --auto` does, and goes on from the specification.
         code = refine_first(root, cfg, task, state, args, invocation.session, invocation.typed, auto)
         if code is not None:
             return code
+        checkpoint = None  # The nested refine consumed it under the task lock before the source check.
         expected = "REFINED"
         state = State(directory, task, args.pipeline)
     elif (automatic_resume and state.data["stage"] == "REFINED"
@@ -1620,7 +1639,12 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         return 0
     if auto and flow.data["stage"] == "COMPLETED":
         return auto_result(flow)
-    show_stage = live_status.reporter(flow, quiet=getattr(args, "json", False))
+    report_stage = live_status.reporter(flow, quiet=getattr(args, "json", False))
+
+    def show_stage(phase=None):
+        from .features import journal
+        journal.activity(flow, phase)
+        report_stage()
 
     def on_stage():
         mirror(flow, screen)
@@ -1687,7 +1711,9 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
         return 1
     except KeyboardInterrupt:
         task_stops.record_interrupt(flow)
-        describe(flow, attention=flow.rules_changed)
+        from .features import journal
+        if not (flow.integrating and journal.active_branch(flow.root)):
+            describe(flow, attention=flow.rules_changed)
         return 130
     except (Blocked, ProcessFailure) as error:
         # Whether this stops the task or only the command, and as which stage, is decided in task_stops.
@@ -1824,6 +1850,8 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
             return STOPPED
         flow.build_terminal = at_terminal
         if flow.quality.execution.isolated and cfg["quality"].get("java_versions"):
+            from .features import journal
+            journal.activity(flow, "PRECHECK")
             if not precheck.isolated_start(flow, local, progress.say):
                 return STOPPED
     if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:
@@ -1851,7 +1879,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
         return STOPPED if auto else 1
     lesson_review.say_if_kept(flow)
     if command == "refine" or (command == "resume" and flow.data["stage"] == "REFINING"):
-        show_stage()
+        show_stage("REFINING")
         pipeline = args.pipeline or (auto.refinement_pipeline if auto else None)
         flow.refine(getattr(args, "provider", None), pipeline)
         flow.collect_runs()

@@ -48,19 +48,26 @@ def first_request(root, args, *, command, ask):
             "No task registered. Review and commit the initial project files, then repeat your request.")
     require(permissions(cfg, args)[0],
             f"No task registered. Review subscription permission with {cli()} setup before starting.")
-    if planning and initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode:
+
+    def shared_in_head():
+        return bool(initialize.git(root, "ls-tree", "--name-only", "HEAD", "--", initialize.SHARED).stdout)
+
+    if planning and not shared_in_head():
         print("Keep this terminal open. In a second terminal, review and commit the shared settings.")
         files = initialize.SHARED
         if (root / initialize.IGNORE_FILE).is_file():
             files += " " + initialize.IGNORE_FILE
         print(f"  git status --short\n  git add -- {files}")
         print(f'  git diff --cached -- {files}\n  git commit --only -m "Configure Verrun checks" -- {files}')
-        print("Keep verrun.local.toml private. Verrun will recheck the project before planning.")
-        if not ui.ask_yes_no(ask, "Continue after committing the shared settings", enter="stop"):
+        print("Keep verrun.local.toml private. Answering y checks Git. You make the commit.")
+        while ui.ask_yes_no(ask, "Continue after committing the shared settings", enter="stop"):
+            if shared_in_head():
+                break
+            print(f"{initialize.SHARED} is still missing from HEAD. Your request is still open.")
+            print("Finish the commit in the second terminal. Answer y here to check again.")
+        else:
             print("Setup kept. No task registered.")
             return 1
-        require(not initialize.git(root, "cat-file", "-e", f"HEAD:{initialize.SHARED}", check=False).returncode,
-                "Shared settings are still missing from HEAD. Commit .verrun/verrun.toml before planning.")
     if step:
         print("Setup complete. Continuing your original request.")
     return None

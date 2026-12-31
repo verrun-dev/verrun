@@ -65,6 +65,33 @@ def active_branch(target):
         return "verrun/" + current.meta["slug"]
 
 
+def activity(flow, phase=None):
+    """Refresh the last observed step without scanning the other parts or reading back a receipt."""
+    current = _active.get()
+    if current is None or current.target != flow.root or not current.latest:
+        return
+    item = current.latest
+    index = item["integrated"]
+    if item["stage"] != "RUNNING" or index >= len(item["parts"]):
+        return
+    part = item["parts"][index]
+    stage = flow.data["stage"]
+    observed = phase or stage
+    if part["id"] != flow.task["id"] or not receipts.valid_activity(stage, observed):
+        return
+    if observed == part.get("activity") and stage == part["stage"]:
+        return
+    try:
+        safe_path(current.root, f".verrun/local/features/{current.key}")
+        parts = item["parts"].copy()
+        parts[index] = dict(part, stage=stage, activity=observed)
+        latest = dict(item, parts=parts, updated=now())
+        receipts.save(current.local, latest)
+        current.latest = latest
+    except receipts.ERRORS:
+        pass  # The ordinary checkpoint retries the full snapshot. Display never decides a gate.
+
+
 def checkpoint(target, applied):
     """Called only after Integration rechecked the new private tip. Observers cannot approve a part."""
     current = _active.get()
@@ -90,6 +117,7 @@ class Journal:
         self.local = safe_path(root, ".verrun/local")
         self.home = receipts.folder(self.local, key)
         self.applied = []
+        self.latest = None
         self.states = []
         self.key = key
         title = getattr(args, "description", "") or ""
@@ -151,9 +179,11 @@ class Journal:
                     autonomous=all(row["autonomous"] for row in interventions))
 
     def update(self, stage, applied):
+        self.latest = None
         try:
             item = self.snapshot(stage, applied)
             receipts.save(self.local, item)
+            self.latest = item
             return item
         except receipts.ERRORS:
             progress.say("[VERRUN] Could not refresh the local feature report. The private work is preserved.")

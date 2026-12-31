@@ -16,6 +16,7 @@ import test_managed_feature as managed
 from verrun import main as app, providers
 from verrun.core import Blocked, State
 from verrun.features import private, runner
+from verrun.verification import isolated_java
 from verrun.workflow import Workflow
 
 
@@ -68,8 +69,18 @@ class ManagedCheckpointTest(managed.Fixture):
         self.assertEqual(state.file.read_bytes(), before)
 
     def test_unfinished_call_appearing_under_lock_stops_non_java_refinement(self):
+        self.unfinished_at_lock(paused=False)
+
+    def test_unfinished_call_under_lock_invalidates_confirmed_backlog_pause(self):
+        self.unfinished_at_lock(paused=True)
+
+    def unfinished_at_lock(self, *, paused):
         state = self.prepare_pause(None)
         self.assertEqual(state.data["stage"], "BACKLOG")
+        if paused:
+            state.move("PAUSED", "Interrupted before refinement")
+            state.data["events"][-1]["code"] = "owner"
+            state.save()
         original = State.lock
         path = state.directory / "refine-interrupted/result.json"
 
@@ -82,9 +93,14 @@ class ManagedCheckpointTest(managed.Fixture):
                 yield
 
         with patch.object(State, "lock", race), patch.object(Workflow, "refine") as refine:
-            self.assertEqual(self.resume(), app.STOPPED, self.out.getvalue())
+            if paused:
+                with self.assertRaisesRegex(Blocked, "changed during startup"):
+                    self.resume()
+                self.assertEqual(json.loads(state.file.read_text())["stage"], "PAUSED")
+            else:
+                self.assertEqual(self.resume(), app.STOPPED, self.out.getvalue())
+                self.assertIn("unknown outcome", self.out.getvalue())
         self.assertTrue(path.exists())
-        self.assertIn("unknown outcome", self.out.getvalue())
         refine.assert_not_called()
 
     def test_not_even_owner_pause_can_hide_a_previous_block(self):
@@ -108,7 +124,7 @@ class ManagedCheckpointTest(managed.Fixture):
         with self.assertRaisesRegex(Blocked, "F001|changed during confirmation"):
             self.resume(change)
 
-    def test_ctrl_c_during_second_build_resumes_only_that_part_with_original_order(self):
+    def terminal_plan(self):
         def invoke(role, model, prompt, cwd, schema):
             _, key, _, stage, _ = prompt.split(maxsplit=4)
             self.calls.append((key, stage))
@@ -120,6 +136,56 @@ class ManagedCheckpointTest(managed.Fixture):
             return providers.AgentResult(process, payload, model["model"], {}, "fake-session")
 
         self.enterContext(patch.object(providers.Providers, "invoke", side_effect=invoke))
+        plan = self.home / "plan.json"
+        plan.write_text(json.dumps(self.doc))
+        self.enterContext(patch.object(app, "at_terminal", return_value=True))
+        self.enterContext(patch.object(app.ui, "in_ci", return_value=False))
+        self.enterContext(patch.object(app, "terminal_answer", side_effect=self.ask))
+        return plan
+
+    def test_ctrl_c_during_the_source_check_of_part_two_resumes_from_the_original_checkout(self):
+        self.resume_source_check("feature", attended=True)
+
+    def test_ctrl_c_during_the_source_check_of_an_isolated_refactor_also_rechecks_part_two(self):
+        self.resume_source_check("refactor", attended=False)
+
+    def resume_source_check(self, kind, *, attended):
+        plan = self.terminal_plan()
+        checked = []
+
+        def check(root, cfg, local, cache, task, key, say, **kwargs):
+            checked.append(key)
+            if key == "F002" and checked.count(key) == 1:
+                raise KeyboardInterrupt
+            return True
+
+        with patch.object(isolated_java, "needs_local_builds", return_value=attended), \
+                patch.object(app, "both_streams_terminal", return_value=True), \
+                patch.object(app.precheck, "gate", side_effect=check):
+            result = app.main([kind, str(plan), "--auto", "--name", "Pilot"], self.root)
+            self.assertNotEqual(result, 0, self.out.getvalue())
+            self.assertEqual(checked, ["F001", "F002"])
+            before = list(self.calls)
+            self.assertEqual({key for key, _ in before}, {"F001"})
+            key, = private.unfinished(self.root)
+            clone = private.location(self.root, key)
+            pin = private.restore(self.root, clone, self.cfg)["pin"]
+            self.assertEqual(app.main(["run-all", "--isolated", "--integrate", pin], clone), 2)
+            self.assertIn("Batch stopped at F002", self.out.getvalue())
+            self.assertEqual(self.calls, before)
+            start = self.out.tell()
+            self.assertEqual(app.main(["feature", "--resume", "Pilot"], self.root), 0, self.out.getvalue())
+        self.assertEqual(checked, ["F001", "F002", "F002"])
+        self.assertEqual(self.calls[len(before):], [("F002", stage) for stage in
+                                                   ("refine", "tests", "implement", "final-review")])
+        self.assertIn("owner-paused", self.prompts[-1])
+        self.assertIn("Part 2/2 · F002", self.out.getvalue()[start:])
+        self.assertNotIn("Part 1/2", self.out.getvalue()[start:])
+        self.assertEqual(private.restore(self.root, clone, self.cfg)["pin"], pin)
+        self.assertEqual(managed.git(self.root, "rev-list", "--count", "HEAD..verrun/pilot"), "2")
+
+    def test_ctrl_c_during_second_build_resumes_only_that_part_with_original_order(self):
+        plan = self.terminal_plan()
         original = Workflow.implement
 
         def interrupt(flow, stage):
@@ -127,11 +193,6 @@ class ManagedCheckpointTest(managed.Fixture):
                 raise KeyboardInterrupt
             return original(flow, stage)
 
-        plan = self.home / "plan.json"
-        plan.write_text(json.dumps(self.doc))
-        self.enterContext(patch.object(app, "at_terminal", return_value=True))
-        self.enterContext(patch.object(app.ui, "in_ci", return_value=False))
-        self.enterContext(patch.object(app, "terminal_answer", side_effect=self.ask))
         with patch.object(Workflow, "implement", interrupt):
             self.assertEqual(app.main(["feature", str(plan), "--auto", "--name", self.args.feature_name],
                                       self.root), 130, self.out.getvalue())

@@ -217,7 +217,7 @@ def status(root, cfg, local, args, selected, *, flow_for, emit_json):
         from .features import names, receipts
         items = list(receipts.records(local))
         head = _feature_head(root, items)
-        refs = {} if args.json else names.branch_refs(items)
+        refs = {} if args.json else names.branch_refs(items, cfg["tasks"].values())
         for item in items:
             if args.json:
                 blocks.append(receipts.entry(item, head=head))
@@ -240,6 +240,13 @@ def status(root, cfg, local, args, selected, *, flow_for, emit_json):
         print(views.list_text([]))
     if finished := kinds.count("finished"):
         print(("\n" if shown else "") + views.finished_line(finished))
+    if not shown and items:
+        from .cli import cli
+        latest = max(items, key=lambda item: item["updated"])
+        branch = "verrun/" + latest.get("slug", latest["id"])
+        reference = refs.get(latest["id"], latest["id"])
+        print(f"Last recorded delivery · {latest['title']} · {branch} at {latest['tip'][:12]}")
+        print(f"  {cli()} report {reference}")
     section = views.quota_section(local)
     if section:
         print("\n" + section)

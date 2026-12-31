@@ -39,13 +39,17 @@ def affirmative(answer):
     return answer.strip().lower() in {"y", "yes", "approve"}
 
 
-def confirm_run(ask, question):
+def run_answer(ask, question):
     """Discard a Ctrl-A-prefixed yes and get one fresh answer from the same terminal."""
     answer = ask(question)
     if any(answer.startswith(prefix) and affirmative(answer[len(prefix):]) for prefix in ("\x01", "^A")):
         answer = ask("Unexpected Ctrl-A. Nothing was approved. Type y to confirm or press Enter to decline.\n"
                      + question)
-    return affirmative(answer)
+    return answer
+
+
+def confirm_run(ask, question):
+    return affirmative(run_answer(ask, question))
 
 
 def permissions(cfg, args):
@@ -192,11 +196,14 @@ def auto_batch_note(count, reason, approved, *, budget, allowed):
             f"{approved} approved · {rule} · why: {reason}")
 
 
+def check_names(quality):
+    return ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
+                                               *quality["checks"]])
+
+
 def build_permit_question(flow, limit, shared_path, *, ask_at=(), minimum_proof=None):
     ask_at = tuple(dict.fromkeys((*ask_at, *approval_points.required_points(flow.cfg))))
-    quality = flow.cfg["quality"]
-    checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
-                                                 *quality["checks"]])
+    checks = check_names(flow.cfg["quality"])
     bounds = budget_hint.task_call_bounds(flow)
     effective_limit = limit if limit is not None else (bounds[1] if bounds else None)
     if bounds is not None:

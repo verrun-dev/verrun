@@ -175,6 +175,27 @@ class NotesReachTheWritersTest(PlanNotesFixture):
 
 
 class PlanApprovalTest(PlanNotesFixture):
+    def test_plan_describes_the_bound_proof_before_final_review(self):
+        _, error = self.plan_run({})
+        self.ready(error)
+        binding = self.flow.approval_value("plan")
+        for proof, tests, expected in (("red", True, "RED check"),
+                                      ("green", True, "Tests, implementation"),
+                                      ("green", False, "Implementation"),
+                                      ("preserve", True, "Characterisation tests"),
+                                      ("preserve", False, "test inventory")):
+            with self.subTest(proof=proof, tests=tests):
+                scope = dict(binding["scope"], verification=proof, test_files=["test.py"] if tests else [])
+                summary = views.approval_summary(self.flow, "plan", dict(binding, scope=scope))
+                then = summary.split("Then", 1)[1]
+                self.assertIn(expected, then)
+                self.assertIn("GREEN", then)
+                self.assertIn("final review", then)
+                self.assertEqual("RED check" in then, proof == "red")
+                if not tests:
+                    self.assertNotIn("Tests,", then)
+                    self.assertNotIn("Characterisation tests", then)
+
     def with_notes(self):
         _, error = self.plan_run({TESTER: [("CHANGES_REQUIRED", REPORT, [NOTE])], ARCHITECT: [("APPROVED", REPORT, [OTHER])]})
         self.not_sent_back(error)

@@ -4,6 +4,14 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- Combine the first local build permit with managed plan confirmation. On eligible plans, type `build all` for the listed parts in this command, with separate budgets and permits.
+- Resume an owner-interrupted first check or build prompt in a later part without repeating integrated work. Keep unknown model outcomes and direct queues blocked.
+- Keep the original request open when a shared settings commit is still missing after an early confirmation.
+- Describe characterisation and baseline checks for PRESERVE and show a RED check only when required.
+- When no tasks remain open, show the last recorded managed delivery and a command to inspect its report.
+
+- Show the last observed part and stage in the original checkout during a managed run, including waits for terminal build permission. Call totals still update at checkpoints.
+
 - Check explicitly selected offline Java tools before planning ordered milestones or a required acceptance check. Warn when isolated checks may need access to the host Docker socket.
 
 - Identify the running engine in doctor and show its location on settings compatibility errors so you can check for another installation before editing verrun.toml.

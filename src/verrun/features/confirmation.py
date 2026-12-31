@@ -16,7 +16,7 @@ def attended_runner(cfg, args, target=None):
     return None
 
 
-LOCAL_NOTICE = ("No offline tools for the private clone. Each part will ask before running checks "
+LOCAL_NOTICE = ("No offline tools for the private clone. Local checks require permission to run "
                 "outside the OS sandbox with your account's permissions. Only continue for a trusted project.")
 
 
@@ -42,7 +42,7 @@ def _requirements(cfg, kind, parts):
 
 
 def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, checkpoint=None,
-            title=None, branch=None, attended=False):
+            title=None, branch=None, attended=False, batch=None, pending=()):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
     lines = [f"{len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
     if title:
@@ -61,12 +61,17 @@ def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, ch
             lines.append("    Delete: " + ", ".join(deletes))
     limit = automatic_run.budget_for(None, None, planned=True, security_review=True, cfg=cfg)
     lines.extend([f"Up to {limit} model calls per part including earlier calls. Project approval rules apply.",
-                  LOCAL_NOTICE if attended else "Parts run in isolation.",
+                  ("Local checks require a trusted project." if pending else LOCAL_NOTICE)
+                  if attended else "Parts run in isolation.",
                   "The final project checks run with your account's permissions.",
                   f"Also run the committed acceptance program: {path}" if path else "No separate acceptance program.",
                   f"On success, create verrun/{branch or key} here. No switch, merge or push."])
     if resume or not branch or branch == key:
         lines.append(f"Request ID: {key}")
     prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"
-    question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt} [y/N] (Enter = No) "
-    require(automatic_run.confirm_run(ask, question), "Declined. No feature work was started")
+    question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt}"
+    if attended and pending:
+        from . import local_checks
+        first = next(part for part in parts if part["id"] == pending[0])
+        return local_checks.confirm(ask, batch, pending, limit, question, minimum_proof(cfg, first, kind))
+    require(automatic_run.confirm_run(ask, question + " [y/N] (Enter = No) "), "Declined. No feature work was started")

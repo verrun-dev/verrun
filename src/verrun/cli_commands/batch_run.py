@@ -54,12 +54,12 @@ class BatchRunner:
         checkpoint = getattr(getattr(args, "automatic_run", None), "feature_checkpoint", None)
         return self._parts(batch, typed, flags, checkpoint, attended=False)
 
-    def attended_parts(self, batch, typed, flags, checkpoint):
+    def attended_parts(self, batch, typed, flags, checkpoint, *, checks=None):
         """Only a confirmed feature in a terminal. Never a run-all option or a sandbox retry."""
         require(batch.plan["version"] == 2, "Attended checks require a managed feature")
-        return self._parts(batch, typed, flags, checkpoint, attended=True)
+        return self._parts(batch, typed, flags, checkpoint, attended=True, checks=checks)
 
-    def _parts(self, batch, typed, flags, checkpoint, *, attended):
+    def _parts(self, batch, typed, flags, checkpoint, *, attended, checks=None):
         root, local, cfg = batch.root, batch.local, batch.cfg
 
         def dispatch(part):
@@ -84,10 +84,11 @@ class BatchRunner:
                 progress.say(f"[VERRUN] Batch · {key}")
             if attended:
                 from ..features.confirmation import minimum_proof
-                # Each part has its own terminal build permit. The plan's yes
-                # never authorizes a host build or a larger model budget.
+                # Each part still gets a distinct, setup-bound permit and budget.
                 auto = self.automatic(typed, person=True, feature_resume=typed, minimum_proof=minimum_proof(cfg, part))
                 auto.batch_part = part
+                if checks is not None:
+                    checks.bind(batch, key, auto)
                 if point:
                     auto.feature_checkpoint = point
                 return self.command(["resume", key, "--auto", *flags], root, typed=typed, carried=auto)

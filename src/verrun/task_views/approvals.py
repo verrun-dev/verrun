@@ -149,6 +149,20 @@ def scope(flow, binding, show, existing, *, file_name, mention_lines, ask_at=())
     return "Scope approval", pairs
 
 
+def _plan_checks(scope):
+    if scope["verification"] == "preserve":
+        # Moving tests alone doesn't require a characterisation build.
+        before = "Characterisation tests must pass on the original code. " if scope["test_files"] else ""
+        if scope.get("test_moves"):
+            before = "Any added tests must pass on the original code. "
+        return before + "After implementation, GREEN checks the baseline test inventory before final review."
+    if not scope["test_files"]:
+        return "Implementation, GREEN check and final review run."
+    if scope["verification"] == "red":
+        return "Tests, RED check, implementation, GREEN check and final review run."
+    return "Tests, implementation, GREEN check and final review run."
+
+
 def plan(flow, binding, *, command, ask_at=()):
     """The plan the independent reviews approved, with their verdicts and the notes the writers get."""
     data = flow.data
@@ -167,7 +181,7 @@ def plan(flow, binding, *, command, ask_at=()):
                               "Reviews: " + " · ".join(verdicts), *notes]),
              ("Kept", f"Your scope approval of {when(data['approvals']['baseline']['at'])}."),
              ("Then", ["The writers implement the plan. After GREEN, you review and approve the candidate."]
-              if personal else ["Tests, RED check, implementation, GREEN check and final review run.",
+              if personal else [_plan_checks(binding["scope"]),
                        AUTO_RESULT if flow.auto and "final" not in ask_at
                        else "You approve the result before the task completes."])]
     return "Plan approval", pairs
