@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A planner correcting a read-only test citation now sees which configured checks can collect its report. The same scope and evidence checks still apply.
+- Test writers receive the missing test diagnostic without a private GREEN evidence path, including on resume. The local build record retains the path.
+- An empty Antigravity result after a denied file read now reports a permission failure and avoids an automatic retry. This provider change can require [fresh approval on open tasks](README.md#upgrading-with-open-tasks).
+
 ## 0.8.0b7 (beta 7), 2026-12-31
 
 - Maven setup can select a unit test in each strict dependency during RED. Review older standard filters with `verrun init --review-checks`. A dependency with no selected tests now gets setup advice before another test writer call.

@@ -38,6 +38,18 @@ def require_planned_tests(flow):
             code="missing_evidence")
 
 
+def _test_diagnostic(flow, text):
+    """Keep the owner's GREEN log location out of writer feedback, including saved feedback on resume.
+
+    _inventory_check appends the directory outside the snapshot. A saved correction can also have a
+    diff after the diagnostic. Keep that diff and the original failure description intact.
+    """
+    if not text or "MISSING_EVIDENCE:" not in text or ". Evidence: " not in text:
+        return text
+    prefix = ". Evidence: " + flow.shown("green-evidence-")
+    return re.sub(re.escape(prefix) + r"[a-zA-Z0-9_-]+\.?(?=\r?\n|\Z)", "", text)
+
+
 def write_tests(flow):
     if not flow.task["test_files"]:
         flow.state.move("IMPLEMENTATION", "Approved scope needs GREEN only")
@@ -47,12 +59,12 @@ def write_tests(flow):
         strategy = flow.current_reviews(flow.data.get("plan_review_round", "rereview"))["tester"]
         context["Independent test strategy"] = flow.read_artifact(strategy["artifact"])
         context.update(flow.plan_notes())
-    correcting = flow.data.get("correction_reason")
+    correcting = _test_diagnostic(flow, flow.data.get("correction_reason"))
     if correcting:
         context["What is wrong in your earlier test proposal must be replaced. The specification's acceptance criteria "
                 "decide what the tests must show: correct the defect, and never weaken or drop a check "
                 "of an approved criterion to make the build pass. Correct exactly this"] = correcting
-    if feedback := flow.data.get("red_feedback"):
+    if feedback := _test_diagnostic(flow, flow.data.get("red_feedback")):
         context["Your previous test proposal was rejected. Correct exactly this"] = feedback
     if observation := getattr(flow, "test_feedback", None):
         flow.keep_round(2 + flow.final_reviews())
@@ -96,7 +108,7 @@ def write_tests(flow):
                         task_id=flow.task["id"], event_code="writer_no_changes")
             if flow.allow_auto_continuation(stop, key=key, calls_needed=needed):
                 # An empty proposal consumes one ordinary test correction, including on resume.
-                flow.retry_tests(asked_again(flow.data.get("red_feedback")), proposal=[])
+                flow.retry_tests(asked_again(feedback), proposal=[])
                 return
         raise
     if previous := flow.progress_tests():
@@ -123,7 +135,7 @@ def write_tests(flow):
         try:
             before = flow.quality_run("green", characterisation=True)
         except MissingTestMethod as error:
-            flow.retry_tests(str(error), proposal=result["changes"])
+            flow.retry_tests(_test_diagnostic(flow, str(error)), proposal=result["changes"])
             return
         require(not any(r.get("missing") or r.get("environment_failure") for r in before),
                 "Characterisation checks need every configured build runtime",
@@ -422,7 +434,7 @@ def verify_green(flow):
                             task_id=flow.task["id"], event_code="missing_evidence")
                 if flow.allow_auto_continuation(stop, key="green_new_test_missing_evidence",
                                                 calls_needed=1 + flow.final_reviews()):
-                    flow.correction(str(error), tests=True,
+                    flow.correction(_test_diagnostic(flow, str(error)), tests=True,
                                     source="GREEN could not confirm that the new tests ran.")
                     return
         raise

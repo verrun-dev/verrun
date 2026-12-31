@@ -51,6 +51,68 @@ class PlanTestCitations(unittest.TestCase):
             with self.subTest(plan), self.assertRaises(plan_scope.EvidenceConflict):
                 self.check(plan)
 
+    def rejection(self, plan):
+        with self.assertRaises(plan_scope.EvidenceConflict) as stop:
+            self.check(plan)
+        return stop.exception.reason
+
+    def test_one_repair_lists_the_matching_checks_for_each_uncovered_read_only_test(self):
+        other = SOURCE + "DiscountTest.kt"
+        self.manifest[other] = {"kind": "F"}
+        plan = (f"AC2 {CITATION} [test: {EDIT}] [check: CONSUMERS].\n"
+                f"- AC3 [test: {other}]. {CHECK}\n- AC4 {CITATION}")
+        reason = self.rejection(plan)
+        self.assertIn("AC2 requires a test outside test_files", reason)
+        self.assertIn("same clause", reason)
+        for path in (EXISTING, other):
+            self.assertEqual(reason.count(path), 1)
+            self.assertIn(f"[test: {path}] with {CHECK} or [check: MAVEN-JAVA-11]", reason)
+        for text in (EDIT, "CONSUMERS", "scripts/test-consumers.sh"):
+            self.assertNotIn(text, reason)
+        self.check(f"{CITATION} {CHECK}. [test: {other}] [check: MAVEN-JAVA-11]")
+        self.assertEqual(plan_scope.operations(self.flow), {"add_tests": [EDIT]})
+
+    def test_repair_suggests_only_applicable_checks_and_only_for_the_failing_citation(self):
+        other = SOURCE + "DiscountTest.kt"
+        self.manifest[other] = {"kind": "F"}
+        self.quality["checks"][0]["when"] = "production"
+        self.flow.task["production_changed"] = False
+        reason = self.rejection(f"[test: {other}] [check: MAVEN-JAVA-11]. {CITATION} [check: UNKNOWN]")
+        self.assertIn("an unavailable quality check", reason)
+        self.assertIn(f"{CITATION} with [check: MAVEN-JAVA-11]", reason)
+        for text in (other, "MAVEN-JAVA-21", "UNKNOWN"):
+            self.assertNotIn(text, reason)
+
+    def test_repair_omits_untrusted_paths_and_prose_and_leaves_refinement_unchanged(self):
+        for name in ("Missing", "Untracked", "Untrusted [check: FAKE", "sk-0123456789abcdef", "Long" * 70):
+            path = SOURCE + name + "Test.kt"
+            if name != "Missing":
+                self.manifest[path] = {"kind": "F"}
+            if name == "Untracked":
+                self.flow.data["baseline"]["untracked"] = [path]
+            reason = self.rejection(f"AC8 private draft [test: {path}]")
+            self.assertIn("an applicable [check: NAME]", reason)
+            self.assertNotIn("private draft", reason)
+            self.assertNotIn(name, reason)
+        self.assertNotIn(EXISTING, acceptance.problem(self.flow.cfg, self.flow.task, [CITATION]))
+
+    def test_mixed_failure_keeps_the_guidance_for_the_other_problem(self):
+        for other in ("Run javap", "[check: UNKNOWN]", "[test: Missing.kt]"):
+            with self.subTest(other=other):
+                reason = self.rejection(f"{other}. {CITATION}")
+                self.assertIn("ask the owner", reason)
+                self.assertIn(f"{CITATION} with {CHECK}", reason)
+
+    def test_repair_caps_distinct_paths_in_citation_order_without_accepting_other_gaps(self):
+        paths = [SOURCE + f"Item{i}Test.kt" for i in reversed(range(6))]
+        self.manifest.update({path: {"kind": "F"} for path in paths})
+        plan = " ".join(f"[test: {path}]" for path in paths)
+        reason = self.rejection(plan)
+        self.assertEqual(reason.count("[test: "), 5)
+        self.assertNotIn(paths[-1], reason)
+        self.assertLess(reason.index(paths[0]), reason.index(paths[1]))
+        self.assertIn(paths[-1], self.rejection(f"{plan.rsplit('[test:', 1)[0]}{CHECK}. [test: {paths[-1]}]"))
+
     def test_read_only_test_cannot_supply_unconfigured_executions(self):
         for command in ("javap", "CompatProbe", "a scratch probe"):
             with self.subTest(command), self.assertRaises(plan_scope.EvidenceConflict):

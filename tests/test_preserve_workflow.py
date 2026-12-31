@@ -153,6 +153,46 @@ class PreserveWorkflowTest(unittest.TestCase):
                 self.run_stage()
         self.assertEqual(self.flow.data["red_corrections"], 1)
 
+    def test_inventory_directory_stays_in_owner_evidence_only(self):
+        folder = self.flow.state.directory / "green-evidence-ex_123"
+        diagnostic = "MISSING_EVIDENCE: GREEN did not confirm the new test method Calc.test_extra."
+        with self.assertRaises(MissingTestMethod) as caught:
+            with self.flow._inventory_check([], folder, self.flow.candidate_hash):
+                raise MissingTestMethod(diagnostic, code="missing_evidence")
+        self.assertIn(self.flow.shown(folder.name), str(caught.exception))
+        with patch.object(self.flow, "quality_run", side_effect=caught.exception):
+            self.run_stage()
+        self.assertIn(diagnostic, self.flow.data["red_feedback"])
+        self.assertNotIn(folder.name, self.flow.data["red_feedback"])
+
+    def test_green_correction_omits_directory_but_owner_stop_keeps_it(self):
+        self.flow.task["verification"] = "green"
+        self.flow.data.update(stage="GREEN_VERIFICATION", edits={TEST: MORE, SOURCE: NEW})
+        self.flow.grant(self.flow.planned_calls())
+        self.flow.auto, self.flow.call_limit = True, 10
+        evidence = self.flow.shown("green-evidence-green_123")
+        diagnostic = "MISSING_EVIDENCE: no new test ran from tests/test_calc.py"
+        error = Blocked(f"{diagnostic}. Evidence: {evidence}", code="missing_evidence")
+        with patch.object(self.flow, "quality_run", side_effect=error), \
+                patch.object(self.flow, "allow_auto_continuation", return_value=True) as allow:
+            self.run_stage()
+        self.assertIn(evidence, allow.call_args.args[0].reason)
+        self.assertIn(diagnostic, self.flow.data["correction_reason"])
+        self.assertNotIn(evidence, self.flow.data["correction_reason"])
+
+    def test_resumed_test_writer_gets_diagnostics_and_diff_without_local_evidence_paths(self):
+        evidence = self.flow.shown("green-evidence-old_123")
+        diagnostic = "MISSING_EVIDENCE: no new test method confirmed for Calc"
+        additions = "\nYour earlier additions:\n+test_extra"
+        self.flow.data.update(red_feedback=f"Correction 1 of 2. {diagnostic}. Evidence: {evidence}",
+                              correction_reason=f"GREEN failed.\n\n{diagnostic}. Evidence: {evidence}.{additions}")
+        with patch.object(self.flow, "invoke", side_effect=Blocked("stop here")) as invoke:
+            with self.assertRaisesRegex(Blocked, "stop here"):
+                self.run_stage()
+        context = invoke.call_args.args[3]
+        self.assertIn(f"Correction 1 of 2. {diagnostic}", context.values())
+        self.assertIn(f"GREEN failed.\n\n{diagnostic}{additions}", context.values())
+
     def test_a_named_characterisation_suite_cannot_be_substituted(self):
         other = "tests/test_other.py"
         self.flow.task["test_files"].append(other)

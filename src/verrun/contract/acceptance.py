@@ -100,21 +100,29 @@ def _reported(options, task, path, cited):
                 and options["red"]["reports"].replace("{module}", module) in patterns - integrations)
 
 
-def _issue(line, checks, tests, covered):
+_UNROUTED_TEST = "a test outside test_files"
+
+
+def _issue(line, checks, tests, covered, missing):
     cited = []
-    references = set()
+    references = {}
+    unknown = False
     for kind, value in _CITATION.findall(line):
         name = value.strip().strip("`")
         if kind.lower() == "test":
-            references.add(name)
+            references[name] = None
         elif name not in checks:
-            return "an unavailable quality check"
+            unknown = True
         else:
             cited.append(checks[name])
 
-    if any(not covered(path, cited) for path in references - tests):
-        return "a test outside test_files"
-    writable_test = references & tests  # A read-only reference cannot supply an extra execution.
+    gaps = [path for path in references if path not in tests and not covered(path, cited)]
+    missing.update(dict.fromkeys(gaps))
+    if unknown:
+        return "an unavailable quality check"
+    if gaps:
+        return _UNROUTED_TEST
+    writable_test = references.keys() & tests  # A read-only reference cannot supply an extra execution.
     for pattern in (_EXTERNAL, _JAVAP, _PROBE):
         for match in pattern.finditer(line):
             prefix = line[:match.start()]
@@ -153,20 +161,50 @@ def problem(cfg, task, lines, *, baseline=None):
                 and not derived_owner(cfg, path) and not build_output(path, cfg["quality"]["build_directories"])
                 and _reported(cfg["quality"], task, path, cited))
 
-    # Join wrapped lines, keeping separate paragraphs, list items and sentences independent.
+    # Collect citation gaps across the draft for the planner's one correction.
+    # Keep the original first failure, including when no safe suggestion is possible.
+    missing = {}
+    only_gaps = True
+    reason = None
     body = "\n".join(lines)
     for item in re.split(r"\n(?=[ \t]*(?:\n|[-*+|#]|AC-?\d|\d+[.)]))", body):
         ids = list(dict.fromkeys(ac.upper() for ac in _CRITERION.findall(item)))[:3]
         for line in re.split(r"(?<=[.;!?])\s+|\bbut\s+", item, flags=re.I):
-            if not (issue := _issue(line.strip(), checks, tests, covered)):
-                continue
-            where = ", ".join(ids) if ids else "The proposed verification"
-            verb = "require" if len(ids) > 1 else "requires"
-            return (f"{where} {verb} {issue}. Keep the required behavior. Cite an automated test in "
-                    f"test_files or an applicable [check: NAME] from quality.checks ({check_names(cfg, task)}). "
-                    "Use source inspection only for directly observable facts. If execution is essential "
-                    "and no route exists, ask the owner for the missing scope or check.")
-    return None
+            issue = _issue(line.strip(), checks, tests, covered, missing)
+            if issue and issue != _UNROUTED_TEST:
+                only_gaps = False
+            if issue and not reason:
+                where = ", ".join(ids) if ids else "The proposed verification"
+                verb = "require" if len(ids) > 1 else "requires"
+                reason = f"{where} {verb} {issue}. Keep the required behavior."
+                if not baseline:
+                    break
+        if reason and not baseline:
+            break
+    if not reason:
+        return None
+
+    hints = []
+    for path in missing:
+        # A valid repository path may still contain punctuation that breaks a citation.
+        if not re.fullmatch(r"[\w./-]{1,240}", path):
+            continue
+        matches = [f"[check: {name}]" for name, check in checks.items() if covered(path, [check])]
+        if matches:
+            hint = f"[test: {path}] with " + " or ".join(matches) + "."
+            if diagnostic_line(hint) == hint and len(hint) <= 480:
+                hints.append(hint)
+                if len(hints) == 5:
+                    break
+    if not only_gaps or not hints or len(hints) < len(missing):
+        reason += (" Cite an automated test in test_files or an applicable [check: NAME] "
+                   f"from quality.checks ({check_names(cfg, task)}). "
+                   "Use source inspection only for directly observable facts. If execution is essential "
+                   "and no route exists, ask the owner for the missing scope or check.")
+    if hints:
+        reason += (" Cite each read-only test with a matching check in the same clause. "
+                   + " ".join(hints) + " Leave these tests out of plan_files.")
+    return reason
 
 
 def check_refinement(cfg, detail, spec):

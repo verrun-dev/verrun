@@ -37,5 +37,12 @@ class AntigravityCli:
                 end = event.get("result", event)
         status = end.get("status")
         error = (end.get("error") or f"Unsuccessful or missing result: {status}") if status != "SUCCESS" else None
+        # agy can finish successfully but give no answer after the sandbox refused a read.
+        # Only the final result counts. Never copy tool arguments or paths into the error.
+        denied = end.get("denied_actions")
+        if (not error and result.code == 0 and end.get("response") == "" and end.get("structured_output") is None
+                and isinstance(denied, list)
+                and any(isinstance(item, dict) and item.get("action") == "read_file" for item in denied)):
+            error = "Permission denied reading a file"
         return AgentResult(result, structured(end.get("structured_output")) or structured(end.get("response")),
                            start.get("model"), end.get("usage", {}), end.get("conversation_id"), error)
