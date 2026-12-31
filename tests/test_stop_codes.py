@@ -119,7 +119,7 @@ class ClientStopCodeAndSingleActionTest(unittest.TestCase):
 
     def test_specific_codes_expose_stable_code_cause_and_single_action(self):
         cases = (
-            ("configuration_required", "CONFIGURATION_REQUIRED: bad check", "resume"),
+            ("configuration_required", "CONFIGURATION_REQUIRED: bad check", "--baseline"),
             ("missing_evidence", "MISSING_EVIDENCE: report absent", "resume"),
             ("environment_failure", "ENVIRONMENT_FAILURE: docker down", "resume"),
             ("invalid_model_answer", "Missing agent report", "--retry-agent"),

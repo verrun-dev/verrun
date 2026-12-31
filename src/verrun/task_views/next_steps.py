@@ -332,6 +332,33 @@ def raise_limit_step(stop_hint, *, cmd, flags=("--auto",)):
             "commands": [cmd("resume", *options)]}
 
 
+CHECK_FIXES = {
+    "configuration_required": "Configure the required check or report group under [quality] in .verrun/verrun.toml",
+    "missing_evidence": "Check test discovery and report paths",
+    "environment_failure": "Restore the required build runtime, Docker or JDK",
+}
+
+
+def check_step(step, resume_stage, *, cmd):
+    """A changed check requires approval. A repair outside the rules can keep the checkpoint."""
+    fix = CHECK_FIXES[step]
+    baseline = cmd("approve", "--baseline")
+    if step == "configuration_required":
+        return {"text": f"{fix}, then review and approve the new baseline. "
+                        "Verrun reuses saved answers when their inputs are unchanged.",
+                "commands": [baseline]}
+    if step == "missing_evidence":
+        fix += ". A build-only check provides no test evidence"
+    else:
+        fix += ". Check that the build can access its dependencies"
+    retry = ("resume to retry the build checks first. Later steps may call a model."
+             if resume_stage in stop_decisions.BUILD_STAGES else
+             "resume from the checkpoint. This may call a model.")
+    return {"text": f"{fix}. After a fix outside the project rules, {retry} "
+                    f"If you changed a check or report under [quality], run {baseline} instead.",
+            "commands": [cmd("resume", live=True)]}
+
+
 SPECIFIC_ACTIONS = {
     "test_feedback": (
         "Replace the quoted text with what the test writer should check in the new test. "
@@ -362,18 +389,6 @@ SPECIFIC_ACTIONS = {
         "The quick check failed. Run resume without --auto at a terminal to allow the full checks "
         "and any correction within the limit. Extra model calls need your approval.",
         ("resume",), False,
-    ),
-    "configuration_required": (
-        "Check .verrun/verrun.toml so the required check or report group is configured, then resume.",
-        ("resume",), True,
-    ),
-    "missing_evidence": (
-        "Check test discovery and configured reports for the missing evidence, then resume.",
-        ("resume",), True,
-    ),
-    "environment_failure": (
-        "Restore the required build runtime, Docker or JDK, then resume without spending a model call.",
-        ("resume",), True,
     ),
     "baseline_failed": (
         "Fix the build failure on the unchanged source, then resume before any model call.",
@@ -504,8 +519,8 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return {"text": "Check the saved request. " + REMEDIES[stop.event_code], "commands": [cmd("show")]}
     if step == "refine":
         cause = SPECIFIC_ACTIONS.get(stop.event_code, ("",))[0].partition(", then resume")
-        return {"text": f"{cause[0] if cause[1] else 'Fix what stopped it'}, then refine the request against the "
-                        "repository (one model call).",
+        fix = CHECK_FIXES.get(stop.event_code, cause[0] if cause[1] else "Fix what stopped it")
+        return {"text": f"{fix}, then refine the request against the repository (one model call).",
                 "commands": [cmd("refine", live=True)]}
     if step == "planned_refinement":
         planned = planned_fn()
@@ -521,6 +536,8 @@ def following_step(stop, *, cmd, baseline_fn, quota_fn, raise_fn, limit_fn, retr
         return retry_fn(stop)
     if step == "review_evidence" and getattr(stop, "owner_evidence", False):
         return {"text": OWNER_EVIDENCE, "commands": [cmd("report"), cmd("approve")]}
+    if step in CHECK_FIXES:
+        return check_step(step, stop.resume_stage, cmd=cmd)
     if action := (SPECIFIC_ACTIONS.get(step) or (step == "fix_and_resume" and CODED_ACTIONS.get(stop.event_code)) or
                   PLAN_ACTIONS.get(step)):
         text, args, live = action

@@ -1,12 +1,17 @@
-"""Group the controller's stop notes into fixed reasons, with synthetic notes only."""
+"""Group the controller's stop notes and check the next steps for synthetic verification stops."""
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import intake, metrics, workflow
-from verrun.core import Blocked
+from verrun import intake, main, metrics, views, workflow
+from verrun.cli_commands import task_stops
+from verrun.core import Blocked, State, load_config
+from verrun.rules import RulesChanged
 
 
 def reason(note):
@@ -117,6 +122,70 @@ class StopCategoriesTest(unittest.TestCase):
         for notes in NEW.values():
             for note in notes:
                 self.assertRegex(reason(note), r"\A[a-z_]+\Z")
+
+
+class CheckAdviceTest(unittest.TestCase):
+    def test_changing_a_report_requires_a_new_baseline_and_keeps_the_candidate(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = load_config(Path(__file__).parent / "fixtures/python-project/.verrun/verrun.toml", include_local=False)
+        task = {"id": "F001", "directory": ".verrun/local/tasks/F001", "kind": "bug"}
+        state = State(root / ".verrun/local/F001", task)
+        state.data.update(stage="REFINED", refinement={
+            "outcome": "ready", "risk": "low", "verification": "green", "paths": [],
+            "test_files": ["tests/test_add.py"], "implementation_files": ["src/add.py"]})
+        providers, checks = Mock(spec=["invoke"]), Mock(spec=["green"])
+        flow = workflow.Workflow(root, cfg, task, state, providers, checks)
+        flow.spec_path.parent.mkdir(parents=True)
+        flow.spec_path.write_text("Add two numbers")
+        source = {"commit": "base", "fingerprint": "original", "manifest": {}}
+        self.enterContext(patch.object(flow, "checked_source", return_value=source))
+        flow.prepare()
+        flow.approve("baseline", lambda *_: True)
+        edits = {"src/add.py": "def add(a, b): return a + b\n", "tests/test_add.py": "assert add(1, 2) == 3\n"}
+        state.data.update(stage="GREEN_VERIFICATION", edits=dict(edits))
+        task_stops.record_failure(flow, "run", Blocked("Missing report group", code="configuration_required"))
+        flow.auto_flags = lambda: ["--auto", "--max-calls", "8"]
+        step = views.next_step(flow)
+        self.assertEqual(step["commands"], ["./verrun approve F001 --baseline"])
+        self.assertIn("new baseline", step["text"])
+        self.assertIn("saved answers", step["text"])
+        self.assertNotIn("resume", step["text"].lower())
+
+        cfg["quality"]["checks"][0]["reports"]["tests"] = "build/reports/TEST-*.xml"
+        args = SimpleNamespace(command="resume", automatic_run=False)
+        with self.assertRaises(RulesChanged):
+            main._execute_locked(flow, None, args, root / ".verrun/local", None, None)
+        self.assertEqual((state.data["stage"], state.data["edits"]), ("BLOCKED", edits))
+        providers.invoke.assert_not_called()
+        checks.green.assert_not_called()
+
+    def step(self, code, stage="GREEN_VERIFICATION"):
+        data = {"stage": "BLOCKED", "resume_stage": stage,
+                "events": [{"from": stage, "to": "BLOCKED", "code": code, "note": "Stopped"}]}
+        flow = SimpleNamespace(task={"id": "F042"}, data=data, auto_flags=lambda: ["--auto", "--max-calls", "8"])
+        return views.following(flow, None)
+
+    def test_resuming_with_unchanged_rules_keeps_flags_and_names_the_alternative_if_checks_change(self):
+        for code in ("missing_evidence", "environment_failure"):
+            with self.subTest(code=code):
+                step = self.step(code)
+                self.assertEqual(step["commands"], ["./verrun resume F042 --auto --max-calls 8"])
+                self.assertIn("outside the project rules", step["text"])
+                self.assertIn("./verrun approve F042 --baseline", step["text"])
+                self.assertIn("build checks first", step["text"])
+                self.assertIn("may call a model", step["text"])
+                self.assertEqual("build-only" in step["text"], code == "missing_evidence")
+
+    def test_before_refinement_there_is_no_baseline_to_approve(self):
+        step = self.step("configuration_required", "BACKLOG")
+        self.assertEqual(step["commands"], ["./verrun refine F042"])
+        self.assertIn("[quality]", step["text"])
+        self.assertNotIn("baseline", step["text"])
+
+    def test_a_writer_checkpoint_does_not_promise_to_start_with_a_build(self):
+        step = self.step("environment_failure", "TEST_IMPLEMENTATION")
+        self.assertNotIn("build checks first", step["text"])
+        self.assertIn("may call a model", step["text"])
 
 
 if __name__ == "__main__":
