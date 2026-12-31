@@ -17,24 +17,27 @@ LIMITS = {
     "check.py": 0,
     "classification.py": 1,
     "core.py": 2,
-    "initialize.py": 14,
+    "initialize.py": 17,  # includes package.json script discovery
     "invariants/facets.py": 1,  # the file name of the bundled report writer, moved from rules.py
     "kernel/config_primitives.py": 2,
     "onboarding.py": 0,
     "proposal_common.py": 0,
     "quality.py": 4,  # legacy XML compatibility only
+    "review_checks.py": 1,  # existing package manager install step names
     "rules.py": 0,
     "scope_mentions.py": 1,
     "unittest_junit.py": 7,
     "verification/__init__.py": 3,
     "verification/isolated_profiles.py": 14,
-    "workflow.py": 4,
+    "workflow.py": 3,
 }
 # Search for build tools and test frameworks, including executable and configuration names.
+# Match node as a quoted executable, leaving AST and XML traversal variables alone.
 SIGNAL = re.compile(
     r"maven|(?<![a-z])mvnw?(?![a-z])|pom\.xml|surefire|gradle|pytest|junit|testng|mockito|"
     r"yarn\.lock|\.yarnrc\.yml|['\"]yarn['\"]|"
-    r"(?<![a-z])(?:msbuild|dotnet|nunit|xunit|vitest|jest|mocha|cmake|bazel|cargo|sbt|ant)(?![a-z])",
+    r"\b(?:package(?:-lock)?\.json|node\.js)\b|(?<=['\"])node(?=['\"]|\s)|"
+    r"(?<![a-z])(?:msbuild|dotnet|nunit|xunit|p?npm|playwright|vitest|jest|mocha|cmake|bazel|cargo|sbt|ant)(?![a-z])",
     re.IGNORECASE)
 
 
@@ -66,6 +69,12 @@ class TechnologyBoundaryTest(unittest.TestCase):
             path.write_text(path.read_text() + "pytest\n")
             self.assertEqual(list(new_locations(package)), ["core.py:3 (pytest)"])
 
+    def test_setup_cannot_repeat_frontend_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder)
+            (package / "onboarding.py").write_text('tools = {"node": "Node.js", "npm": "npm"}\n')
+            self.assertEqual(list(new_locations(package)), ["onboarding.py:1 (node)"])
+
     def test_reports_the_new_location_and_allows_only_direct_technology_modules(self):
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder)
@@ -77,10 +86,13 @@ class TechnologyBoundaryTest(unittest.TestCase):
                              ["nested/new.py:1 (mvn)", "new.py:1 (mvn)", "technologies/__init__.py:1 (mvn)"])
 
     def test_detects_build_tools_and_test_frameworks(self):
-        for example in ('["mvn", "verify"]', 'uses_gradle', 'pytest', 'JUnit', 'pom.xml', 'MSBuild', 'yarn.lock'):
+        for example in ('["mvn", "verify"]', 'uses_gradle', 'pytest', 'JUnit', 'pom.xml', 'MSBuild', 'yarn.lock',
+                        '"node"', "'node --version'", 'Node.js', '"npm"', 'NPM-INSTALL', 'PNPM-INSTALL',
+                        'package.json', 'package-lock.json', 'playwright'):
             with self.subTest(example=example):
                 self.assertRegex(example, SIGNAL)
-        for example in ('python3', 'test_one.py', 'import unittest', 'from unittest.mock import patch'):
+        for example in ('python3', 'test_one.py', 'import unittest', 'from unittest.mock import patch',
+                        'for node in ast.walk(tree):', 'node.tag', 'node.json', 'OpenAPI traversal node limit exceeded'):
             with self.subTest(example=example):
                 self.assertNotRegex(example, SIGNAL)
 
