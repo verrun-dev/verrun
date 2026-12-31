@@ -2,16 +2,10 @@
 
 ## Unreleased
 
-- Print the combined report path after delivery and count separate build permission questions across resumes independently of recorded stops.
-- Use the recorded reason for a refinement retry when selecting local reminders for future work. Ignore older retries whose cause is unknown.
-- Generate the optional Kotlin Spring Boot price lookup with [httpkt](https://github.com/httpkt/httpkt) 1.2.0 and test a stalled response body with WireMock.
-
 ## 0.8.0b6 (beta 6), 2026-12-31
 
 - The plan and final review schemas require security defects to be marked as blocking. A provider that still flags a note as a security defect continues to block approval.
-
 - Resume from the original checkout after an interruption between final approval and the local commit. Confirm that commit separately without repeating the approved part's model calls.
-
 - A soft hyphen within a word in a generated part description no longer costs another planning call. Paths, identifiers and evidence still require strict validation.
 - The task summary states when characterisation tests passed on both the original and approved code, using matching saved PRESERVE results.
 - Confirm the managed plan and first pending local build together. Each later part asks separately before it can run newly generated code with your permissions.
@@ -19,50 +13,32 @@
 - Keep the original request open when a shared settings commit is still missing after an early confirmation.
 - Describe characterisation and baseline checks for PRESERVE and show a RED check only when required.
 - When no tasks remain open, show the last recorded managed delivery and a command to inspect its report.
-
 - Show the last observed part and stage in the original checkout during a managed run, including waits for terminal build permission. Call totals still update at checkpoints.
-
 - Check explicitly selected offline Java tools before planning ordered milestones or a required acceptance check. Warn when isolated checks may need access to the host Docker socket.
-
 - Identify the running engine in doctor and show its location on settings compatibility errors so you can check for another installation before editing verrun.toml.
-
 - Show the title and planned branch for multi-part features and refactorings. Use an unambiguous branch name in resume and report hints and label the stable request ID separately.
-
-- Keep existing shared settings and permissions. Frontend classification changes the approval rules. Finish previously approved parts with the original engine or [review upgrade steps](README.md#upgrading-with-open-tasks) before continuing.
-
+- Keep existing shared settings and permissions. Frontend classification and the security review schema change the approval rules. Finish previously approved parts with the original engine or [review upgrade steps](README.md#upgrading-with-open-tasks) before continuing.
 - Identify each private part by title and ID, explain when its saved specification can avoid a call and omit the single-task skip hint during managed checks.
-
 - Continue the original request after setup without suggesting a second task. Show the name and any explicit PRESERVE requirement before the planning call.
-
 - Show the project's available roles directly at first request and let the owner choose other providers with `b` before subscription consent.
-
 - Explain Docker and Testcontainers failures before private builds spend model calls, and keep the stop visible in status and report until the next attempt.
-
 - Defer optional display tools and diff viewer selection during setup for a first feature or refactoring.
-
 - Show the confirmed verification requirement in each managed build prompt and point interrupted users back to the whole plan in the original checkout.
-
 - Mark open plans based on a different commit in list, status and report so repeated titles are easier to distinguish.
-
 - Honor explicit PRESERVE requests in new refactoring plans, show the required proof before approval and keep it through refinement, resume and delivery. Existing saved orders retain their original requirements.
-
 - Resume a managed feature or refactoring by title, branch or ID with `verrun resume`. The same plan and terminal confirmation apply.
-
 - Let trusted interactive feature and refactoring plans run without offline Java tools by requesting a separate local build permit per part. Unattended queues still require isolation.
-
 - Offer setup again after an interrupted first request and show the exact shared files to commit before private planning.
-
 - Ask once more if a terminal sends Ctrl-A before a yes at feature planning, launch, resume or build permission. Only a fresh affirmative answer grants permission.
-
 - Keep recovery instructions in the original feature checkout and check isolated parts for unresolved model calls under lock on every supported build system.
-
 - Resume a confirmed owner pause or a failed build environment check in the original feature checkout. Stop before confirmation if a model call has an unknown outcome.
-
 - Point to baseline approval when a change to build checks invalidates a task's approval.
-
 - Give managed features readable local branches and use a name, slug or ID to inspect or resume them. Use `--name` to override the title or `verrun rename FEATURE_ID "Title"` to change the local label.
-
 - Detect staged npm frontends in Maven modules, check Node.js and npm during setup, and require a separate Vitest report when Maven runs the UI tests. Existing projects can review the new settings with `verrun init --review-checks`.
+- Print the combined report path after delivery and count separate build permission questions across resumes independently of recorded stops.
+- Use the recorded reason for a refinement retry when selecting local reminders for future work. Ignore older retries whose cause is unknown.
+- Generate the optional Kotlin Spring Boot price lookup with [httpkt](https://github.com/httpkt/httpkt) 1.2.0 and test a stalled response body with WireMock.
+- Document the [two Startlån deliveries](docs/startlaan.md) with independent follow-up checks and consolidate the remaining beta work in the [roadmap](docs/ROADMAP.md).
 
 ## 0.8.0b5 (beta 5), 2026-12-31
 
