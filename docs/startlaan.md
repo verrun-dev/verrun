@@ -1,9 +1,13 @@
-# A verified refactoring in Startlån
+# Two verified changes in Startlån
 
 [Startlån](https://github.com/verrun-dev/startlaan) is a Kotlin and React example with eight Maven
 modules. Its case list used to load complete cases, including the journal, to return six fields.
 The refactoring had to preserve the response, the order of cases and the access rules for applicants
-and municipal staff.
+and municipal staff. A separate feature added a worklist for each municipality.
+
+Warp operated the terminal. Verrun planned each request, coordinated the coding agents, verified
+each commit and checked the two parts together. Each request returned one local branch with two
+commits. The developer approved local checks for each part. Neither run merged the branch.
 
 ## Try it from the repository root
 
@@ -58,6 +62,46 @@ git --no-pager diff fac33c37eb5c..96e8a12ed213
 ```
 
 For a new run, use the branch and commit IDs from its own report. The report stays local.
+
+## What the worklist delivered
+
+In a separate checkout at `ab2d747fe312`, the operator ran
+`verrun feature oppgaver/05-arbeidsliste.md --name "Bedre saksoversikt"` with the same
+development build. The request covered the Kotlin service and HTTP endpoint. The OpenAPI
+description and React UI were outside its scope.
+
+| Part | Commit | Evidence from that build | Model calls |
+| --- | --- | --- | --- |
+| Select and order cases for the officer's municipality | `40439992d69b` | GREEN, 55 tests, approved after one correction | 11 |
+| Expose the worklist at `GET /api/cases/worklist` | `6db85f1961ff` | GREEN, 57 tests, approved after one correction | 12 |
+
+The API change started from the service commit. Verrun recorded 25 model calls including two
+for planning. The combined checks passed on `6db85f1961fffc46832220ddb410ec2d7e03bd6d`.
+Verrun returned `verrun/bedre-saksoversikt` and left the original checkout at its starting revision.
+Both reports record zero part stops. The operator still had to answer build questions.
+
+In the original checkout, inspect the whole request with one command.
+
+```sh
+verrun report verrun/bedre-saksoversikt
+```
+
+The [local report](guide.md#one-receipt-for-the-whole-request) includes the brief and links to
+the specification, plan, summary and review for each part. These documents stay in the checkout
+that ran the request. Cloning the example project does not copy them.
+
+### An independent check of the worklist
+
+The pilot did not include a separate acceptance program. We ran a separate MockMvc test with
+PostgreSQL and Kafka in Testcontainers using the beta 6 wheel from `1017202`. The same test
+file ran in two clean copies. On the starting commit it failed with HTTP 404 for the missing
+endpoint. On the delivered commit all 58 tests passed, including the extra test and four Vitest
+tests. No tests were skipped.
+
+The test switched between officers in Trondheim and Bergen and checked that an applicant got
+HTTP 403. It checked the exact response fields, counts and ordering, including tied timestamps
+and a reply entered later with an earlier timestamp. Two consecutive reads left the case, journal,
+detail response and original case list unchanged in the test.
 
 ## Rechecking PRESERVE with beta 6
 
