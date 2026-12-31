@@ -15,7 +15,7 @@ Describe a change in one sentence or a Markdown file. Verrun (Verified Run) coor
 | Refactor the case list without changing its API | Two commits across four of eight Maven modules. The same 54 tests passed before and after the second change. |
 | Give municipal staff a worklist | Two commits covering the service and API. A separate follow-up test checked access across two municipalities and confirmed that repeated reads left the cases unchanged. |
 
-One report lists the requirements, commits and test counts for both parts and links to their plans and reviews. The developer confirmed local builds and kept control of the merge.
+The two branches were `verrun/lesemodell-med-bevaring` and `verrun/bedre-saksoversikt`. Each report lists the requirements, commits and test counts for both parts and links to the plans and reviews. The developer confirmed local builds and kept control of the merge.
 
 ### Try the beta on macOS or Linux
 
@@ -72,15 +72,17 @@ Press **v** to see the full configuration or **y** to save it. Press **Enter** a
 
 ### 2. Start a feature from Markdown
 
-If your brief is in the current directory, start here.
+For a multi-part feature or refactoring in beta 6, **the brief names the branch**. Start `SPEC.md` with `# Add checked basket pricing` and run one command.
 
 ```sh
 verrun feature SPEC.md
 ```
 
+Verrun proposes `verrun/add-checked-basket-pricing`. For a refactoring, `verrun refactor SPEC.md` uses the same rule. Check the proposed name before you confirm. [Choose a shorter name or include the task type](#follow-one-request-from-start-to-delivery) with `--name`.
+
 Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first. The next prompt shows the workflow preference, minimum test evidence, scheduled approvals and files for the proposed parts. Review the whole plan before Verrun runs it.
 
-**The shop example** below comes from an earlier beta. It keeps its brief one directory up. It adds `--acceptance` to request a plan and run a specific check on the combined result. Commit that check outside the configured workspace before you start. The short commands below assume you saved the required permissions with `verrun setup`.
+**The shop example** uses a brief one directory up and an optional acceptance program. Commit the program outside the configured workspace before you start. The following walkthrough uses beta 6 branch names and the recorded checks and commits from an earlier pilot.
 
 <details>
 <summary>Read the shop’s SPEC.md</summary>
@@ -93,61 +95,37 @@ Verrun can handle the brief as one task or propose a plan for larger changes. Fo
 
 </details>
 
-```console
-$ verrun feature ../SPEC.md --acceptance acceptance/total.py
-feature-8955fc8350ac · 2 parts · --auto in a private clone
-  F001  Add Price record with validation  [R1]
-  F002  Add Basket total with overflow check  [R2]
-
-On success, create verrun/feature-8955fc8350ac here. No switch, merge or push.
-Start this plan and run the final checks? [y/N] (Enter = No) y
-[VERRUN] Batch · F001
-[CHECK] MAVEN-JAVA-21 · passed · 8 tests
-[VERRUN] F001 · verified c3704d62e8. Checking the private branch before integration.
-[VERRUN] Interrupted.
+```sh
+verrun feature ../SPEC.md --acceptance acceptance/total.py
 ```
 
-We interrupted the run after the price commit to test recovery. The feature key remembers the plan and the acceptance check. Resume from the original checkout to start the basket task without repeating the price task.
+| Part | Work | Maven tests passed |
+| --- | --- | --- |
+| F001 | Add a price type with validation | 8 |
+| F002 | Check the basket total for overflow | 13 |
 
-```console
-$ verrun feature --resume feature-8955fc8350ac
-Continue the saved feature and run the final checks? [y/N] (Enter = No) y
-[VERRUN] Batch · F002
-[CHECK] MAVEN-JAVA-21 · passed · 13 tests
-```
-
-<details>
-<summary>Exact commands used in the pilot</summary>
-
-The pilot granted subscription permission for each command with `--subscription-only`. It also included `--auto`, which is redundant for a confirmed multi-part plan. Claude requires separate permission if you use it.
+We interrupted the pilot after the price commit. From the original checkout, resume the only unfinished plan with the command below. Verrun keeps the first commit and the acceptance check.
 
 ```sh
-verrun feature ../SPEC.md --acceptance acceptance/total.py --auto --subscription-only
-verrun feature --resume feature-8955fc8350ac --subscription-only
+verrun feature --resume
 ```
-
-</details>
 
 ### 3. Inspect the branch
 
-Verrun checks the combined project, then runs the acceptance program in a fresh clone. Your working branch stays put.
+Verrun checked the combined project and ran the acceptance program in a fresh clone. The original checkout stayed on its starting branch. With the name proposed above, inspect the result with these commands.
 
-```console
-  Parts     yes 2 of 2 have a valid delivery
-  Build     yes verrun check passed on exactly this tree with verified reports
-  Accepted  yes acceptance/total.py passed in a fresh clone
+```sh
+git log --oneline HEAD..verrun/add-checked-basket-pricing
+git diff HEAD...verrun/add-checked-basket-pricing
+```
 
-[VERRUN] Verified branch verrun/feature-8955fc8350ac · your checkout is unchanged
+The pilot produced three commits. All three passed `git verify-commit` with the pilot's signing key.
 
-$ git log --oneline HEAD..verrun/feature-8955fc8350ac
+```text
 f3673e6 feat(pricing): Add Basket total with overflow check
 c3704d6 feat(pricing): Add Price record with validation
 07d49c3 Add Maven module shop-pricing
-
-$ git diff HEAD...verrun/feature-8955fc8350ac
 ```
-
-*Terminal excerpts from a real Maven pilot. We captured init separately on a fresh copy and shortened the output. The pilot used a configured provider, cached dependencies and a local signing key. All three commits passed `git verify-commit`.*
 
 > [!NOTE]
 > Multi-part plans require **0.8.0b1** or later. The refactoring command, saved acceptance check and resume without a key require **0.8.0b2**. Check your copy with `verrun --version`.
@@ -170,12 +148,11 @@ verrun refactor ../SPEC.md
 
 Verrun asks before planning and again before running the proposed parts. In this pilot the remaining steps ran without intervention. The final check exercised all 53 methods with 49 input pairs each, for **2,597 comparisons**.
 
-```console
-  Parts     yes 6 of 6 have a valid delivery
-  Build     yes verrun check passed on exactly this tree with verified reports
-  Accepted  yes acceptance/check.py passed in a fresh clone
-[VERRUN] Verified branch verrun/feature-66a131f889e6 · your checkout is unchanged
-  git diff HEAD...verrun/feature-66a131f889e6
+For a new run with the heading `# Extract the pricing rules`, inspect the resulting branch and all six parts in one report.
+
+```sh
+git diff HEAD...verrun/extract-the-pricing-rules
+verrun report verrun/extract-the-pricing-rules
 ```
 
 We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
@@ -193,36 +170,30 @@ In beta 6, if you press Ctrl-C during a build in part two, you can confirm the s
 
 ### Follow one request from start to delivery
 
-A managed feature or refactoring appears once in the original checkout. In beta 6, the first request line or Markdown heading supplies the title. You can override it with `verrun feature SPEC.md --name "Improve case visibility"` or `verrun refactor SPEC.md --name "Extract the reader"`. Confirm the proposed branch before the build. Verrun creates it after the integrated checks pass. The request ID stays stable if you rename the task. The beta 5 examples below show older ID-based branches, which still work.
+A multi-part feature or refactoring appears once in the original checkout. In beta 6 the branch is `verrun/<title>`. Verrun takes the first Markdown heading at the top of the brief or the opening sentence of a plain request and turns it into a short, lowercase name with hyphens.
+
+**No naming flag needed.** A brief starting with `# Bedre saksoversikt` produces `verrun/bedre-saksoversikt` if that name is free. If the name is taken, Verrun adds a short suffix and shows the proposed branch before you approve the plan.
+
+**Want the task type in the name?** Keep the fixed `verrun/` prefix and put the type in the heading or use `--name`. These examples override the original Startlån titles. Choose one in a fresh checkout.
 
 ```sh
-verrun list
-verrun status improve-case-visibility
-verrun feature --resume verrun/improve-case-visibility   # continue a stopped plan
-verrun report "Improve case visibility"
+verrun feature oppgaver/05-arbeidsliste.md --name "Feature Bedre saksoversikt"
+# verrun/feature-bedre-saksoversikt
+
+verrun refactor oppgaver/02-lesemodell.md --name "Refactor Lesemodell"
+# verrun/refactor-lesemodell
 ```
 
-The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
-
-If two attempts have the same title, use the branch name or ID from `verrun list`. In beta 6, the list marks open plans that started on a different commit. Run `verrun status <id>` to compare that starting point with your current checkout before resuming.
+Verrun creates the branch after the integrated checks pass. For the feature example above, use the same name while the plan runs and after delivery.
 
 ```sh
-verrun list
-verrun status feature-66a131f889e6
-verrun report feature-66a131f889e6
+verrun status verrun/feature-bedre-saksoversikt
+verrun report verrun/feature-bedre-saksoversikt
 ```
 
-We replayed the saved six-module pilot through the [beta 3 report](docs/guide.md#one-receipt-for-the-whole-request).
-The totals include planning and all six parts.
+If the plan stops, run `verrun resume verrun/feature-bedre-saksoversikt` in the original checkout. Use `verrun list` to distinguish attempts with the same title. A request ID identifies one attempt. `verrun rename FEATURE_ID "New title"` changes the display title and keeps the approved Git branch name.
 
-```text
-Delivered on verrun/feature-66a131f889e6 · 6/6 parts
-19 model calls including 1 for planning · 0 resumes
-60 files changed · 0 recorded part stops
-Integrated checks passed on d22a8f852dd9 · acceptance passed
-```
-
-New runs save the receipt automatically. Earlier runs are not imported.
+The [local report](docs/guide.md#one-receipt-for-the-whole-request) keeps the brief, specifications, summaries and reviews together even after the private clone is gone. The six-module pilot recorded 19 model calls including planning, 60 changed files, zero resumes and a passing acceptance check.
 
 **Carry fixes forward.** If a new test missed a check, the next test writer working on related files
 gets a reminder to check test discovery. Verrun selects short, fixed tips from completed local work.
@@ -250,7 +221,7 @@ Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.ve
 verrun feature "Reject negative prices and allow zero"
 ```
 
-**Read the diff.** Use the task ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
+**Read the diff.** A single task uses a branch such as `verrun/F001`. For a multi-part plan, use its [named branch](#follow-one-request-from-start-to-delivery). For a single task, use the ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
 
 ```sh
 verrun diff F001
@@ -537,7 +508,7 @@ At a terminal you can fix the files and type `r` to recheck, type `p` for a veri
 ### Larger changes
 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition; approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds.
-- **Managed features (0.8 preview).** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume an interrupted private run with `verrun feature --resume KEY`. See the [terminal example](#see-it-in-action).
+- **Managed features (0.8 preview).** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume the only interrupted plan with `verrun feature --resume`. See the [terminal example](#see-it-in-action).
 - **Manually linked tasks.** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
 - **Changing a rule.** Verrun proposes exact changes to existing assertions. Review the diff once and answer `y`. A `before_red` change proves the old code fails; a `before_green` change updates a related expectation after that proof.
 - **Refactors.** For unchanged behaviour, `preserve` checks the full baseline test inventory without requiring a failing test. Optional characterisation tests must already pass on the original code. `move_block` transfers blocks larger than 16,000 characters verbatim.
