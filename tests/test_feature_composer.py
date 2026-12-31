@@ -126,6 +126,33 @@ class ComposerTest(unittest.TestCase):
         text = self.compose(value).specs["F001"]
         self.assertEqual(sum(line == "## Scope" for line in text.splitlines()), 1)
 
+    def test_soft_hyphens_inside_prose_words_do_not_cost_a_repair(self):
+        value = large()
+        for field in ("problem", "current", "desired", "constraints", "out_of_scope"):
+            value["parts"][1][field] = "Søknads\u00adoversikten har inn\u00adsendte saker.\nFør- og ettertest."
+        result = self.compose(value, SMALL)
+        self.assertEqual((result.kind, result.calls, result.refusals), ("plan", 1, ()))
+        self.assertEqual(result.specs["F002"].count("Søknadsoversikten har innsendte saker.\nFør- og ettertest."), 5)
+        self.assertNotIn("\u00ad", result.document["parts"][1]["description"])
+
+    def test_soft_hyphen_handling_never_repairs_paths_identifiers_or_other_controls(self):
+        for path, text in (
+                (("parts", 0, "implementation_files", 0), "src/ca\u00adlc.py"),
+                (("parts", 0, "test_files", 0), "tests/test_ca\u00adlc.py"),
+                (("parts", 0, "criteria", 0, "evidence"), "tests/test_ca\u00adlc.py"),
+                (("parts", 0, "risk"), "nor\u00admal"),
+                (("requirements", 0, "id"), "Re\u00adq"),
+                (("parts", 0, "problem"), "a\u00ad b"),
+                (("parts", 0, "problem"), "a\u200bb"),
+                (("parts", 0, "problem"), "a\u00adb\x00c")):
+            with self.subTest(path=path, text=text):
+                value = target = deepcopy(SMALL)
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = text
+                with self.assertRaisesRegex(Blocked, "must be plain text"):
+                    composer._shape(value, composer.SCHEMA)
+
     def test_a_refused_answer_goes_back_with_the_reason_and_the_answer(self):
         wrong = deepcopy(SMALL)
         wrong["parts"][0]["implementation_files"] = ["lib/calc.py"]

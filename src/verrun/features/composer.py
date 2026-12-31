@@ -40,6 +40,7 @@ def _object(**properties):
 
 _TEXT = {"type": "string"}
 _TEXTS = {"type": "array", "items": _TEXT}
+_PART_PROSE = {"problem", "current", "desired", "constraints", "out_of_scope"}
 SCHEMA = _object(
     requirements={"type": "array", "items": _object(id=_TEXT, text=_TEXT)},
     assumptions=_TEXTS,
@@ -69,20 +70,28 @@ def for_task(specification, part_id, task_id):
     return specification.replace(f"# {part_id}: ", f"# {task_id}: ", 1)
 
 
+def _prose(value):
+    """Remove discretionary word breaks only between letters. All other controls still fail validation."""
+    if not isinstance(value, str) or "\u00ad" not in value:
+        return value
+    return "".join(c for i, c in enumerate(value)
+                   if not (c == "\u00ad" and 0 < i < len(value) - 1
+                           and value[i - 1].isalpha() and value[i + 1].isalpha()))
+
+
 def _shape(value, schema, where="answer"):
-    """Check the answer against SCHEMA, also when the provider did not."""
+    """Return a checked copy, leaving the original model response intact for diagnostics."""
     if "anyOf" in schema:
         return None if value is None else _shape(value, schema["anyOf"][1], where)
     kind = schema["type"]
     if kind == "object":
         require(isinstance(value, dict) and set(value) == set(schema["required"]),
                 f"{where} must have exactly {', '.join(schema['required'])}")
-        for key, inner in schema["properties"].items():
-            _shape(value[key], inner, f"{where}.{key}")
+        return {key: _shape(_prose(value[key]) if key in _PART_PROSE else value[key], inner, f"{where}.{key}")
+                for key, inner in schema["properties"].items()}
     elif kind == "array":
         require(isinstance(value, list) and len(value) <= 500, f"{where} must be a list")
-        for index, item in enumerate(value):
-            _shape(item, schema["items"], f"{where}[{index}]")
+        return [_shape(item, schema["items"], f"{where}[{index}]") for index, item in enumerate(value)]
     elif kind == "integer":
         require(type(value) is int, f"{where} must be a whole number")
     else:
@@ -207,7 +216,7 @@ def _standard_check(root, cfg, document, tree):
 
 
 def _composed(root, cfg, answer, tree, check, kind, managed, preserve):
-    _shape(answer, SCHEMA)
+    answer = _shape(answer, SCHEMA)
     scaffold = _scaffold(answer["scaffold"], tree)
     document = _document(answer, tree)
     files = {path for part in document["parts"] for path in part["implementation_files"] + part["test_files"]}
