@@ -256,10 +256,9 @@ For a managed feature or refactoring in an interactive terminal, review the buil
 Without offline Java tools the private clone runs checks with your account permissions outside the OS
 sandbox. Only accept for a trusted project. The combined prompt lists the plan and call limits.
 
-- `y` authorizes the first pending part and the final checks. Verrun asks before the next local build permit.
-- `build all` is available for multiple pending parts when the project has no scheduled approvals.
-  It authorizes local checks on the listed parts for this command. Later builds can execute code generated
-  in earlier parts. Each part still has a separate permit and call limit. Risk and review rules still apply.
+- `y` authorizes the first pending part and the final checks. Each later part asks separately because
+  it can execute code generated in earlier parts. Permits expire with the command. Each part has its
+  own call limit. Risk and review rules still apply.
 - Enter saves the plan and stops. A new invocation asks again. A plan creating a module first needs a
   separate confirmation before scaffolding, followed by individual local build permissions.
 

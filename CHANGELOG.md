@@ -4,7 +4,7 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
-- Combine the first local build permit with managed plan confirmation. On eligible plans, type `build all` for the listed parts in this command, with separate budgets and permits.
+- Confirm the managed plan and first pending local build together. Each later part asks separately before it can run newly generated code with your permissions.
 - Resume an owner-interrupted first check or build prompt in a later part without repeating integrated work. Keep unknown model outcomes and direct queues blocked.
 - Keep the original request open when a shared settings commit is still missing after an early confirmation.
 - Describe characterisation and baseline checks for PRESERVE and show a RED check only when required.

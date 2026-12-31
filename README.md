@@ -171,9 +171,9 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 **Interrupted?** In the original checkout, run `verrun feature --resume` for either a feature or a refactoring. With several plans, use the title, branch or ID, for example `verrun resume "Extract the read model"`. Verrun shows where it will continue before you confirm. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
 For a trusted project without offline Java tools, review the local checks and budgets at the plan prompt.
-`y` covers the first pending part and final checks. When offered, type `build all` to authorize local checks
-for all listed parts in this command. Later builds can run earlier generated code with your account permissions
-outside the OS sandbox. Enter saves the plan and stops. Unattended queues still require isolation.
+`y` covers the first pending part and final checks. Each later part asks separately because it can run
+newly generated code with your account permissions outside the OS sandbox. Enter saves the plan and stops.
+Unattended queues still require isolation.
 
 In beta 6, if you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
 

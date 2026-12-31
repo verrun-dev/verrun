@@ -174,7 +174,7 @@ def summary(item, *, head=None, reference=None):
             lines.append("Use the original checkout at its starting commit or start a new plan from the brief.")
         elif item["stage"] == "RUNNING":
             lines.append(f"Last update: {diagnostic_line(item['updated'])[:32]}.")
-            lines.append(f"If the original command has stopped: {cli()} feature --resume {reference or key}")
+            lines.append("Check the original terminal for progress or a pending question.")
         else:
             lines.append(f"Continue from this checkout: {cli()} feature --resume {reference or key}")
     lines.append(f"Request ID: {key}")

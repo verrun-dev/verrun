@@ -157,7 +157,7 @@ def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=N
                 batch = _integration(target, record["pin"])
                 require(attended_runner(batch.cfg, args, target) is attended,
                         "The build mode changed during confirmation. Review the saved plan again.")
-                if checks is not None and not checks.keys:
+                if checks is not None and checks.first is None:
                     stopped_by_owner = True
                     progress.say(f"[VERRUN] Build permission was not granted. Plan saved. Continue with {again}")
                     return 130 if checks.interrupted else attended.stopped

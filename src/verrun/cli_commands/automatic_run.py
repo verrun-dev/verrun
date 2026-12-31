@@ -39,17 +39,13 @@ def affirmative(answer):
     return answer.strip().lower() in {"y", "yes", "approve"}
 
 
-def run_answer(ask, question):
+def confirm_run(ask, question):
     """Discard a Ctrl-A-prefixed yes and get one fresh answer from the same terminal."""
     answer = ask(question)
     if any(answer.startswith(prefix) and affirmative(answer[len(prefix):]) for prefix in ("\x01", "^A")):
         answer = ask("Unexpected Ctrl-A. Nothing was approved. Type y to confirm or press Enter to decline.\n"
                      + question)
-    return answer
-
-
-def confirm_run(ask, question):
-    return affirmative(run_answer(ask, question))
+    return affirmative(answer)
 
 
 def permissions(cfg, args):
