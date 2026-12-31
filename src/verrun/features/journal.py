@@ -65,6 +65,16 @@ def checkpoint(target, applied):
         current.update("RUNNING", applied)
 
 
+def precheck_failed(target, task_id, reason):
+    """A source check can stop before the part has a workflow transition."""
+    current = _active.get()
+    if current is None or current.target != target:
+        return False
+    # Only the current invocation records this observation. Never replay it as a gate.
+    current.meta["precheck_stop"] = {"part": task_id, "reason": reason}
+    return True
+
+
 class Journal:
     def __init__(self, root, key, record, batch, args, resume):
         self.root = root

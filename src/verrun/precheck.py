@@ -50,6 +50,11 @@ def empty_group(found):
                for group in item.get("groups", ()))
 
 
+def docker_failure(found):
+    # A missing report or an unavailable JDK alone does not establish a Docker failure.
+    return any(item.get("integration_status") == "ENVIRONMENT_FAILURE" for item in found["checks"])
+
+
 def failed_lines(found):
     lines = []
     if found["source_problem"]:
@@ -97,12 +102,21 @@ def gate(root, cfg, local, cache, task, task_id, say, announce=None, *, quality=
     if found["passed"]:
         say(f"[CHECK] Project checks pass on the source · {round(found['seconds'])} s · no model was called yet")
         return True
-    next_step = f"{cli()} init --review-checks" if empty_group(found) else f"{cli()} check"
+    from .features import journal
+    docker = docker_failure(found)
+    managed = journal.precheck_failed(root, task_id, "docker" if docker else "source")
+    if docker:
+        advice = ["Check that Docker is running and accessible to Testcontainers before retrying."]
+    elif managed:
+        advice = ["Inspect the failed check in the private checkout before continuing the saved plan."]
+    else:
+        next_step = f"{cli()} init --review-checks" if empty_group(found) else f"{cli()} check"
+        advice = [f"Next: {next_step}", f"To work on the failure itself: {cli()} refine {task_id} --no-check"]
+    note = "No model was called for this part in this attempt." if managed else "No model was called."
     # A check that cannot start says little. What this machine or repository lacks is known without a build.
     say("\n".join([*failed_lines(found), *setup_check.described(setup_problems(root, cfg, quality)), "",
-                   "[VERRUN] BLOCKED · The project's checks fail before this change. No model was called.",
-                   f"Next: {next_step}",
-                   f"To work on the failure itself: {cli()} refine {task_id} --no-check"]))
+                   f"[VERRUN] BLOCKED · The project's checks fail before this change. {note}",
+                   *advice]))
     return False
 
 
@@ -121,9 +135,19 @@ def isolated_start(flow, local, say):
         found = check.run(flow.root, flow.cfg, directory, executor.cache, quiet=True,
                           quality=quality, task_id=task_id)
         if not found["passed"]:
-            say("\n".join([*failed_lines(found),
-                           "[VERRUN] Offline build failed. Check the tool directory and dependencies. "
-                           "No model was called."]))
+            from .features import journal
+            docker = docker_failure(found)
+            managed = journal.precheck_failed(flow.root, task_id, "isolated_docker" if docker else "isolated")
+            if docker:
+                detail = ("Docker or Testcontainers is unavailable inside the sandbox. "
+                          "A passing host check does not establish sandbox access.")
+                if managed:
+                    detail += (" In a trusted interactive project without an offline tool selection, "
+                               "Verrun can request local build permission for each part.")
+            else:
+                detail = "Check the tool directory and dependencies."
+            note = "No model was called for this part in this attempt." if managed else "No model was called."
+            say("\n".join([*failed_lines(found), f"[VERRUN] Offline build failed. {detail} {note}"]))
             return False
     executor.java_checked = True
     return True

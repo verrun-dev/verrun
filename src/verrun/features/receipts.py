@@ -12,6 +12,13 @@ KEY = re.compile(r"feature-[0-9a-f]{12}")
 REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 ERRORS = (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError)
 STAGES = ("RUNNING", "PAUSED", "RETURNING", "COMPLETED")
+PRECHECK_STOPS = {
+    "docker": "Docker or Testcontainers is unavailable. Check Docker access before resuming.",
+    "isolated_docker": ("Docker or Testcontainers is unavailable inside the sandbox. "
+                        "A passing host check does not establish sandbox access."),
+    "isolated": "The isolated project check failed. Review the offline tools and build logs before resuming.",
+    "source": "The project check failed. Review the build logs before resuming.",
+}
 
 
 def folder(local, key):
@@ -39,6 +46,11 @@ def _measurements(item):
 
     runs = item["runs"]
     parts = item["parts"]
+    if "precheck_stop" in item:
+        stop = item["precheck_stop"]
+        if not (item["stage"] == "PAUSED" and stop["reason"] in PRECHECK_STOPS
+                and any(part["id"] == stop["part"] and not part["commit"] for part in parts)):
+            return False
     if not (isinstance(runs, list) and all(isinstance(call, dict) and counts(call["usage"])
             and all(label(call[field]) for field in ("provider", "role", "stage")) for call in runs)
             and all(count(item[k]) for k in ("resumes", "integrated", "scope_files", "composition_calls"))
@@ -131,6 +143,8 @@ def summary(item, *, head=None):
     else:
         if item["stage"] == "RETURNING":
             lines.append("Check the result branch before trying to resume. Delivery is not recorded.")
+        if stop := item.get("precheck_stop"):
+            lines.append(f"{stop['part']} · Before model calls for this attempt · {PRECHECK_STOPS[stop['reason']]}")
         if source_moved(item, head):
             lines.append(f"HEAD is {head[:12]}. This plan cannot resume on this commit.")
             lines.append("Use the original checkout at its starting commit or start a new plan from the brief.")

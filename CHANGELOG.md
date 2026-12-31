@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain Docker and Testcontainers failures before private builds spend model calls, and keep the stop visible in status and report until the next attempt.
+
 - Defer optional display tools and diff viewer selection during setup for a first feature or refactoring.
 
 - Show the confirmed verification requirement in each managed build prompt and point interrupted users back to the whole plan in the original checkout.

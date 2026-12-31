@@ -254,6 +254,10 @@ project checks as your account outside the OS sandbox. Only accept for a trusted
 keeps the plan for later. A selected offline tool directory or saved clone profile stays on the isolated
 path, including when its validation fails. Direct `run-all --isolated` always requires isolation.
 
+If Docker or Testcontainers fails during a managed plan's initial build, check `verrun status <id>` in
+the original checkout. A passing `verrun check` on the host does not prove Docker is available inside
+the sandbox. Resolve the environment issue before retrying. The failed build cannot supply test evidence.
+
 When the first interactive `feature` or `refactor` request opens setup, choose providers and review
 permissions there. Run `verrun setup` separately to choose a diff viewer or install optional display tools.
 
