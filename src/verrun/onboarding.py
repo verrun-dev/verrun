@@ -369,6 +369,8 @@ def next_steps(found):
 
 def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
     """The human-readable survey. Formatting never changes the raw paths or sign-in facts in JSON."""
+    from .cli_commands import engine_version
+
     def binary(path):
         return ui.fmt_path(path, max_dir=None if verbose else 36) if path else None
 
@@ -380,7 +382,8 @@ def doctor_text(root, found, next_step=True, checks=None, *, verbose=False):
         return prefix + ui.style(message[len(prefix):], progress.RED)
 
     lines = [ui.header("doctor", root, "Version, help and module checks only. No model call or account usage check."),
-             "", ui.heading("Required"), line("python", found["python"]),
+             "", ui.heading("Required"), line("verrun", engine_version.identity(verbose=verbose)),
+             line("python", found["python"]),
              line("git", binary(found["required"]["git"]), "install Git"),
              "", ui.heading("AI providers" if "local" in found["providers"]
                             else "AI providers (at least one signed-in official CLI)")]

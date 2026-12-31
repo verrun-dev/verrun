@@ -4,6 +4,8 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- Identify the running engine in doctor and show its location on settings compatibility errors so you can check for another installation before editing verrun.toml.
+
 - Show the title and planned branch for multi-part features and refactorings. Use an unambiguous branch name in resume and report hints and label the stable request ID separately.
 
 - Keep existing shared settings and permissions. Frontend classification changes the approval rules. Finish previously approved parts with the original engine or [review upgrade steps](README.md#upgrading-with-open-tasks) before continuing.

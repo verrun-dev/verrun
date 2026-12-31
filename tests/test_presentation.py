@@ -2007,6 +2007,15 @@ class OnboardingTest(Presentation):
         self.assertIn("Not ready: install what is marked MISSING under AI providers (one is enough).\n",
                       onboarding.doctor_text(self.root, machine(providers=())), "only the section that lacks something")
 
+    def test_doctor_identifies_loaded_code_and_shows_the_installation_in_verbose_mode(self):
+        from verrun.cli_commands import engine_version
+        with patch("verrun.main.survey", return_value=machine()), \
+                patch.object(engine_version, "ENGINE", Path("/other/venv/verrun")):
+            plain = self.ok("doctor")
+            self.assertIn("engine " + metrics.engine_identity(), plain)
+            self.assertNotIn("/other/venv/", plain)
+            self.assertIn("/other/venv/verrun", self.ok("doctor", "--verbose"))
+
     def test_doctor_json_is_the_same_survey(self):
         found = machine()
         with patch("verrun.main.survey", return_value=found):

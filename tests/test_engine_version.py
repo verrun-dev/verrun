@@ -33,6 +33,29 @@ class VersionTest(unittest.TestCase):
             self.assertEqual(self.version(), self.prefix)
             commands.build_parser().parse_args(["status"])
 
+    def test_unknown_setting_identifies_the_loaded_engine_before_editing_the_project(self):
+        from contextlib import redirect_stderr
+        from verrun import main as app
+        shared = self.tmp / ".verrun/verrun.toml"
+        shared.parent.mkdir()
+        source = (Path(__file__).parent / "fixtures/python-project/.verrun/verrun.toml").read_text()
+        config = source.replace("[classification]", "[classification]\nproduction_sourcess = []")
+        shared.write_text(config)
+        err = StringIO()
+        with patch.object(app.initialize, "target_root", return_value=self.tmp), patch.object(app, "use"), \
+                patch.object(sys, "argv", ["verrun", "check"]), redirect_stderr(err), \
+                patch.object(engine_version, "ENGINE", Path("/other/venv/\x1b[1mverrun")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process")), \
+                self.assertRaises(SystemExit) as done:
+            app.run()
+        self.assertEqual(done.exception.code, 1)
+        self.assertIn("Unknown setting [classification].production_sourcess", err.getvalue())
+        self.assertIn(f"Running {self.prefix} · engine {metrics.engine_identity()}", err.getvalue())
+        self.assertIn("/other/venv/", err.getvalue())
+        self.assertNotIn("\x1b[1mverrun", err.getvalue())
+        self.assertIn("type -a verrun", err.getvalue())
+        self.assertEqual(shared.read_text(), config)
+
     def test_checkout_uses_the_engines_branch_and_commit_even_from_another_repository(self):
         repo = self.tmp / "engine"
         package = repo / "src/verrun"

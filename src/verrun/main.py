@@ -1968,7 +1968,15 @@ def run():
         sys.exit(0)
     except (VerrunError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError,
             subprocess.SubprocessError) as error:
-        print(f"{ui.error_tag()} {error}", file=sys.stderr)
+        if isinstance(error, Blocked) and str(error).startswith(("Unknown setting [", "Unsupported verrun.toml schema")):
+            from .cli_commands import engine_version
+            from .log_safety import diagnostic_line
+            print(f"{ui.error_tag()} {diagnostic_line(str(error))[:400]}", file=sys.stderr)
+            print(f"Running verrun {engine_version.identity(verbose=True)}\n"
+                  "Before editing verrun.toml, check which version created it. "
+                  "Run type -a verrun to find other installations.", file=sys.stderr)
+        else:
+            print(f"{ui.error_tag()} {error}", file=sys.stderr)
         sys.exit(1)
 
 

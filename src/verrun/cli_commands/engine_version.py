@@ -2,9 +2,19 @@
 import subprocess
 import tomllib
 
-from .. import commit, core, metrics, rules
+from .. import __version__, commit, core, metrics, rules
 from ..core import ENGINE
 from ..log_safety import diagnostic_line
+
+
+def identity(*, verbose=False):
+    """Identify the loaded code even when two installations share a version. Never start Git."""
+    try:
+        engine = metrics.engine_identity()
+    except OSError:
+        engine = "unavailable"
+    location = " · " + diagnostic_line(str(ENGINE))[:240] if verbose else ""
+    return f"{__version__} · engine {engine}{location}"
 
 
 def _origin():
