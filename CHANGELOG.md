@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep approvals across future version-only updates. Beta 5 changes the approval rules once, so earlier approvals still need review.
+
 ## 0.8.0b4 (beta 4), 2026-12-31
 
 - Show workflow, minimum test evidence and scheduled approvals before starting or resuming a managed feature.

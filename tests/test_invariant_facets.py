@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from verrun import rules
+from verrun import __version__, rules
 from verrun.invariants import facets
 
 
@@ -38,6 +38,24 @@ class FacetTest(unittest.TestCase):
         for name in found:
             with self.subTest(file=name):
                 self.assertEqual(self.changed(name), {"evidence" if name in evidence else "security"})
+
+    def test_only_the_release_number_in_the_inert_package_header_is_metadata(self):
+        header = self.copy / "__init__.py"
+        source = header.read_bytes()
+        newer = source.replace(__version__.encode(), b"99.1.2b7")
+        self.assertNotEqual(source, newer)
+        header.write_bytes(newer)
+        self.assertEqual(facets.facets(self.copy), self.before)
+        self.assertEqual(rules.approval_entry({}, "owner")["engine"]["version"], __version__)
+        for changed in (newer + b"active = True\n", newer.replace(b"Verrun", b"Changed"),
+                        newer.replace(b"99.1.2b7", b"development")):
+            header.write_bytes(changed)
+            self.assertNotEqual(facets.facets(self.copy)["security"], self.before["security"])
+        # If the module acquires behavior even a change of version must bind.
+        header.write_bytes(source + b"active = __version__\n")
+        previous = facets.sources(self.copy)
+        header.write_bytes(newer + b"active = __version__\n")
+        self.assertNotEqual(facets.sources(self.copy), previous)
 
     def test_a_prompt_changes_only_the_prompt_facet(self):
         self.assertEqual(self.changed("prompts/refine.txt"), {"prompts"})

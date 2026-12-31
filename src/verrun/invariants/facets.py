@@ -7,6 +7,7 @@ no approval: which prompts were in force is recorded with each approval and show
 import ast
 from functools import lru_cache
 from pathlib import Path
+import re
 import warnings
 
 from ..kernel import json_sha, require, sha
@@ -67,6 +68,17 @@ def internal_imports(source, parts):
     return tuple(modules)
 
 
+# Only the inert package header may vary by release. Any extra statement, import,
+# alternate spelling or non-release value falls back to hashing every byte.
+_RELEASE_HEADER = re.compile(rb'("""[^"]*"""\n\n__version__ = ")[0-9]+\.[0-9]+\.[0-9]+(?:b[0-9]+)?("\n)')
+
+
+def _bound_source(name, source):
+    if name == "__init__.py" and (header := _RELEASE_HEADER.fullmatch(source)):
+        return header[1] + b"<release>" + header[2]
+    return source
+
+
 def sources(directory=None, roots=GUARDED):
     """Hash enforcement roots and their internal import closure without importing a module."""
     directory = (directory or ENGINE).resolve()
@@ -95,7 +107,7 @@ def sources(directory=None, roots=GUARDED):
         require(path.is_file() and path.resolve() == path, f"Guarded controller source is missing or linked: {name}")
         source = path.read_bytes()
         if name not in PRESENTATION:
-            digests[name] = sha(source)
+            digests[name] = sha(_bound_source(name, source))
         for module in internal_imports(source, Path(name).parts[:-1]):
             add_module(module)
     return dict(sorted(digests.items()))
