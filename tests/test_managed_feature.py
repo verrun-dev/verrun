@@ -320,6 +320,91 @@ class RunnerTest(Fixture):
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.start)
 
 
+class ManagedLearningTest(Fixture):
+    def test_corrected_green_teaches_the_next_private_developer_only_the_fixed_tip(self):
+        from verrun import experience, main as app, providers
+        from verrun.build_execution import LocalExecution
+        from verrun.intake import HEADINGS
+        from verrun.verification import isolated_java
+
+        settings = self.root / self.local
+        settings.write_text(settings.read_text().replace("lessons = false", "lessons = true"))
+        git(self.root, "config", "user.name", "Test")
+        git(self.root, "config", "user.email", "owner@example.invalid")
+        source, test = "src/step.py", "tests/test_step.py"
+        plan = self.home / "plan.json"
+        calls, prompts = [], []
+        diagnostic = "private first build diagnostic"
+
+        def build(argv, cwd, *, label, **kwargs):
+            # Simulate the project command, leaving report parsing and verification to Verrun.
+            if label.startswith("DIFF-"):
+                return providers.ProcessResult(argv, 0, 0.01, "", "")
+            self.assertIn(label, ("UNITTEST", "UNITTEST-BASELINE"))
+            extra = (cwd / test).exists()
+            failed = extra and (cwd / source).read_text() == "value = 0\n"
+            failure = f'<failure type="AssertionError" message="{diagnostic}"/>' if failed else ""
+            case = f'<testcase classname="test_step.StepTest" name="test_value">{failure}</testcase>' if extra else ""
+            report = cwd / "build/tests.xml"
+            report.parent.mkdir(exist_ok=True)
+            report.write_text(f'<testsuite name="suite" tests="{1 + extra}" failures="{int(failed)}" errors="0" skipped="0">'
+                              f'<testcase classname="test_calc.CalcTest" name="test_double"/>{case}</testsuite>')
+            return providers.ProcessResult(argv, int(failed), 0.01, "", diagnostic if failed else "")
+
+        def invoke(role, model, prompt, cwd, schema):
+            _, key, _, stage, _ = prompt.split(maxsplit=4)
+            calls.append(stage)
+            data = dict(task_id=key, stage=stage, verdict="DELIVERED", changes=[], report="Synthetic report.")
+            if stage == "refine":
+                data["report"] = f"# {key} · {title}\n\n" + "\n".join(f"## {h}\n\nScope.\n" for h in HEADINGS)
+                data["refinement"] = dict(outcome="ready", risk="low", pipeline="fast", verification="green",
+                                          title=title, paths=["src/calc.py"], test_files=[test],
+                                          implementation_files=[source], findings=["src/calc.py exists"],
+                                          red_suite=None, test_updates=[])
+            elif stage == "tests":
+                after = ("import unittest\nfrom step import value\n\nclass StepTest(unittest.TestCase):\n"
+                         f"    def test_value(self):\n        self.assertEqual(value, {number})\n")
+                data["changes"] = [dict(path=test, before="", after=after)]
+            elif stage in ("implement", "correct"):
+                self.assertEqual(role, "developer")
+                prompts.append(prompt)
+                before = "value = 0\n" if stage == "correct" else ""
+                value = 0 if stage == "implement" and number == 1 else number
+                data["changes"] = [dict(path=source, before=before, after=f"value = {value}\n")]
+            else:
+                self.assertEqual(stage, "final-review")
+                data.update(verdict="APPROVED", test_changes_required=False)
+            if "previous_findings" in json.loads(schema.read_text())["required"]:
+                data["previous_findings"] = []
+            return providers.AgentResult(providers.ProcessResult(["fake"], 0, 0.01, "", ""), data,
+                                         model["model"], {}, "fake-session")
+
+        with (patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False),
+              patch.object(app, "terminal_answer", return_value="yes"),
+              patch.object(isolated_java, "needs_local_builds", return_value=True),
+              patch.object(LocalExecution, "run", side_effect=build),
+              patch.object(providers, "executable_for", side_effect=AssertionError("real provider")),
+              patch.object(Providers, "ready", return_value="synthetic provider"),
+              patch.object(Providers, "invoke", side_effect=invoke), redirect_stdout(StringIO()) as out):
+            for number in (1, 2):
+                title = f"Step {number}"
+                part = dict(id="F001", title=title, requirements=["R1"], dependencies=[], requires_source=[],
+                            implementation_files=[source], test_files=[test])
+                plan.write_text(json.dumps(dict(version=1, requirements=["R1"], parts=[part])))
+                code = app.main(["feature", str(plan), "--auto", "--name", title], self.root)
+                self.assertEqual(code, 0, out.getvalue())
+                self.assertEqual(git(self.root, "show", f"verrun/step-{number}:{source}"), f"value = {number}")
+
+        self.assertEqual(calls, ["refine", "tests", "implement", "correct", "final-review",
+                                 "refine", "tests", "implement", "final-review"])
+        label, advice, _ = experience.TIPS["green_failure"]
+        self.assertNotIn(advice, prompts[0])
+        self.assertIn(diagnostic, prompts[1])
+        self.assertIn(f"- {label}: {advice}", prompts[2])
+        self.assertNotIn(diagnostic, prompts[2])
+        self.assertNotIn(diagnostic, (self.root / experience.STORE_PATH).read_text())
+
+
 class FeatureReceiptTest(Fixture):
     def setUp(self):
         super().setUp()

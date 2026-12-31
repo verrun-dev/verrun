@@ -26,6 +26,7 @@ from .scope_advice import SCOPE_REVIEW_FILES
 from . import verification_coverage as coverage, workflow_implementation
 from .cli import cli
 from .display import effort_text
+from .experience_signals import REFINEMENT_RETRY_CODES
 from .discovery import discovery
 from .finding_routing import (edits_route, findings_summary, implementation_findings, outside_scope,
                               routed_edits, scope_of, test_writer_first)
@@ -939,6 +940,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         )
         if decision.category in {"autonomous", "preapproved_budget"} and decision.action is not None:
             self.data.setdefault("auto_continuations", {})[key] = decision.action
+            if key.startswith("refine_validation:") and stop.event_code in REFINEMENT_RETRY_CODES:
+                self.data.setdefault("refinement_retry_codes", {})[key] = stop.event_code
             self.state.save()
             return True
         return False

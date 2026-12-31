@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use the recorded reason for a refinement retry when selecting local reminders for future work. Ignore older retries whose cause is unknown.
 - Generate the optional Kotlin Spring Boot price lookup with [httpkt](https://github.com/httpkt/httpkt) 1.2.0 and test a stalled response body with WireMock.
 
 ## 0.8.0b6 (beta 6), 2026-12-31

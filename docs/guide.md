@@ -674,6 +674,8 @@ receives new guidance only after the result branch is returned. Up to 48 records
 `.verrun/local/experience.json` with a source ID, a known problem code, file paths and a timestamp.
 Only fixed advice enters the prompt through this mechanism. The files, diagnostic text and old model
 answers stay out of it. No extra model call is needed. The report lists the saved codes by part.
+For a refinement retry, Verrun uses the recorded cause. An older retry without a known cause
+does not teach the next task to change its scope or answer format.
 
 Use `verrun config lessons off` to disable this in your checkout. Turning it off keeps existing history
 and excludes work started while it is off from future learning. Sharing a rule through
@@ -689,7 +691,11 @@ Lessons about the files of the task come first. For the refiner, which has no ap
 
 Verrun then looks for nearby lessons. For production and test files it considers other source files in the same directory. This keeps advice about `src/db/` out of a task confined to `src/api/`. For other paths it considers the same top folder, nearest first. A lesson whose files are all missing can still match a task that brings one of them back. Within the same group and folder proximity, Verrun prefers lessons covering more distinct task files and leads, then the most recent saved match or use.
 
-Only the final code review of the approved candidate can propose lessons. If a correction replaces a rejected candidate, its earlier suggestions are discarded. After verifying the local commit, interactive `--auto` offers one diff when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
+Only the final code review of the approved candidate can propose lessons. If a correction replaces a rejected candidate, its earlier suggestions are discarded. For a standalone task, interactive `--auto` offers one diff after verifying the local commit when a reviewer has proposed a new lesson. Type `y`, `yes` or `approve` to write that change or press Enter to leave the file alone. The task stays committed either way. A duplicate rule alone triggers no question.
+
+For a managed feature or refactoring, use the [combined report](#one-receipt-for-the-whole-request)
+to see which local reminders were saved. These stay in the checkout. `verrun lessons` lists
+repository rules and suggestions for review.
 
 Run `verrun lessons` in any pipeline, with or without a terminal, to see whether lessons are on in this checkout, each active rule, its source task, files and roles. It lists completed tasks with unsaved suggestions, including ones you declined, because Verrun does not record a refusal. While lessons are on, it shows how to review each suggestion. Only the review displays the proposed text. The overview calls no model and changes nothing.
 

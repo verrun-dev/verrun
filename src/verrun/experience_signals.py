@@ -11,6 +11,7 @@ from .stop_notes import stop_reason
 
 MAX_RECORDS = 48
 MAX_PATHS = 24
+REFINEMENT_RETRY_CODES = ("refinement_scope", "refinement_format", "invalid_model_answer")
 
 
 TASK_KEY = re.compile(r"[FR]\d{3,6}")
@@ -233,11 +234,15 @@ def _extract_state(state, *, source_prefix=""):
 
     continuations = state.get("auto_continuations")
     if isinstance(continuations, dict):
-        for ckey, action in continuations.items():
+        reasons = state.get("refinement_retry_codes")
+        for ckey in continuations:
             if not isinstance(ckey, str):
                 continue
             if ckey.startswith("refine_validation:"):
-                add("refinement_scope" if action == "retry_refinement_scope" else "refinement_format")
+                # Older actions record the budget decision alone. They cannot identify the defect.
+                code = reasons.get(ckey) if isinstance(reasons, dict) else None
+                if code in REFINEMENT_RETRY_CODES:
+                    add(code)
             elif ckey.startswith("invalid_answer:"):
                 add("invalid_model_answer")
             elif ckey.startswith("writer_no_changes:"):

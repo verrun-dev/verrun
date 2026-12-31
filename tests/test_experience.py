@@ -244,13 +244,39 @@ class ExperienceTest(unittest.TestCase):
         )
         self.assertNotIn(experience.HEADING, unrelated_prompt)
 
+    def test_automatic_refinement_retry_teaches_the_scope_error_after_reload(self):
+        from verrun.core import Blocked
+        from verrun.task_views.stop_decisions import Stop
+        from verrun.workflow_steps.refinement import check_pin
+
+        flow = self.make_flow(self.clone, "F001")
+        flow.auto, flow.call_limit = True, 1
+        with self.assertRaises(Blocked) as refused:
+            check_pin(flow.task, {**flow.data["refinement"], "implementation_files": ["src/wrong.py"]})
+        stop = Stop("BLOCKED", "REFINING", str(refused.exception), event_code=refused.exception.code)
+        key = "refine_validation:" + flow.data["baseline"]["fingerprint"]
+        self.assertTrue(flow.allow_auto_continuation(stop, key=key))
+        self.assertFalse(flow.allow_auto_continuation(stop, key=key))
+        checkpoint = flow.state.file.read_text()
+        self.assertNotIn(stop.reason, checkpoint)
+        state = json.loads(checkpoint)
+        self.assertEqual(state["auto_continuations"], {key: "retry_refinement_with_preapproved_calls"})
+        state.update(completed_state())
+        legacy = completed_state("F003", auto_continuations={key: "retry_refinement_once"})
+        saved = experience.remember(self.root, FEATURE_KEY, [state, legacy])
+        self.assertEqual([record["code"] for record in saved], ["refinement_scope"])
+        notes = experience.context(self.make_flow(self.root), "refiner")
+        self.assertIn(experience.TIPS["refinement_scope"][0], notes)
+        self.assertNotIn(experience.TIPS["refinement_format"][0], notes)
+        self.assertNotIn(stop.reason, notes)
+
     def test_refiner_uses_discovery_leads_and_ignores_transient_or_external_evidence_stops(self):
         state = completed_state(
             "F001",
             paths=("src/calc.py", "tests/test_calc.py"),
             scope_extensions=[{"request": {"entries": [{"path": "src/helper.py"}]}}],
-            auto_continuations={"refine_validation:abc": "retry_refinement_scope"},
             events=[
+                {"from": "REFINING", "to": "BLOCKED", "code": "refinement_scope"},
                 {"from": "IMPLEMENTATION", "to": "PAUSED", "code": "quota", "note": "Provider: quota"},
                 {"from": "FINAL_REVIEW", "to": "BLOCKED", "code": "review_evidence",
                  "note": "Independent review requires more evidence."},
