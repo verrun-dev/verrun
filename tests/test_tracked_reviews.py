@@ -45,12 +45,35 @@ class TrackedReviewsTest(unittest.TestCase):
         self.data.update(verified_candidate="second", correction_history=[{"round": 1}], review_corrections=1)
         return self.flow.schema_for(FINAL, (), role=CODE)
 
+    def test_security_schema_separates_advice_from_defects_but_raw_flags_still_block(self):
+        for stage in ("review", FINAL):
+            with self.subTest(stage=stage):
+                schema = self.flow.schema_for(stage, (), role=SECURITY)["properties"]["findings"]
+                flagged = dict(ISSUE, severity="note", origin=None, security=True)
+                self.assertFalse(matches([flagged], schema))
+                self.assertTrue(matches([dict(flagged, security=False)], schema))
+                self.assertTrue(matches([dict(flagged, severity="blocking")], schema))
+                self.assertTrue(matches([dict(flagged, severity="blocking", security=False)], schema))
+                kept, _ = self.flow.review_round(stage, SECURITY).validate([flagged], [])
+                self.assertTrue(kept[0]["security"])
+                self.assertEqual(kept[0]["severity"], "blocking")
+
+    def test_a_valid_late_origin_cannot_make_a_security_defect_a_note_in_plan_rereview(self):
+        schema = self.flow.schema_for("rereview", (), role=SECURITY)["properties"]["findings"]
+        for origin in ("introduced", "missed"):
+            finding = dict(ISSUE, origin=origin, security=True)
+            self.assertTrue(matches([finding], schema))
+            self.assertFalse(matches([dict(finding, severity="note")], schema))
+        self.assertFalse(matches([dict(ISSUE, origin=None, security=True)], schema))
+        self.assertTrue(matches([dict(ISSUE, origin=None, severity="note", security=False)], schema))
+
     def test_rereview_schema_and_validator_require_origins_for_new_blockers(self):
         self.next_round()
         for role, severity, flag, prior in (
             (CODE, "blocking", {}, [CLOSED]),
             (CODE, "note", {}, [CLOSED]),
             (SECURITY, "blocking", {"security": False}, []),
+            (SECURITY, "blocking", {"security": True}, []),
             (SECURITY, "note", {"security": True}, []),
             (SECURITY, "note", {"security": False}, []),
         ):
@@ -61,7 +84,9 @@ class TrackedReviewsTest(unittest.TestCase):
                     finding = dict(ISSUE, severity=severity, origin=origin, **flag)
                     blocking = severity == "blocking" or flag.get("security", False)
                     accepted = not blocking or origin in ("introduced", "missed")
-                    self.assertEqual(matches([finding], schema), accepted)
+                    contradictory = severity == "note" and flag.get("security", False)
+                    self.assertEqual(matches([finding], schema), accepted and not contradictory)
+                    # A provider can ignore its schema. A security flag still blocks in that case.
                     if accepted:
                         kept, _ = current.validate([finding], prior)
                         self.assertEqual(kept[0]["severity"], "blocking" if blocking else "note")

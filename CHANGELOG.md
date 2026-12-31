@@ -4,6 +4,8 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- The plan and final review schemas require security defects to be marked as blocking. A provider that still flags a note as a security defect continues to block approval.
+
 - Resume from the original checkout after an interruption between final approval and the local commit. Confirm that commit separately without repeating the approved part's model calls.
 
 - A soft hyphen within a word in a generated part description no longer costs another planning call. Paths, identifiers and evidence still require strict validation.

@@ -349,13 +349,15 @@ def findings_schema(security, *, round_number=1):
         properties["security"] = {"type": "boolean"}
     item = {"type": "object", "additionalProperties": False, "required": list(properties),
             "properties": properties}
-    if round_number >= 2:
-        late_origin = {"type": "string", "enum": list(LATE_BLOCKING_ORIGINS)}
+    if security or round_number >= 2:
+        blocking = dict(properties)
         note = {**properties, "severity": {"type": "string", "enum": ["note"]}}
+        if round_number >= 2:
+            blocking["origin"] = {"type": "string", "enum": list(LATE_BLOCKING_ORIGINS)}
         if security:
+            blocking["severity"] = {"type": "string", "enum": ["blocking"]}
             note["security"] = {"type": "boolean", "enum": [False]}
-        item["anyOf"] = [{**item, "properties": {**properties, "origin": late_origin}},
-                         {**item, "properties": note}]
+        item["anyOf"] = [{**item, "properties": blocking}, {**item, "properties": note}]
     return {"type": "array", "maxItems": FINDINGS_MAX, "items": item}
 
 
