@@ -99,6 +99,24 @@ class AttendedFeatureTest(managed.Fixture):
                 self.assertFalse(self.calls)
             compose.assert_called_once()
 
+    def test_part_checks_keep_the_plan_label_and_allow_for_specification_reuse(self):
+        plan = {"requirements": [{"id": "R1", "text": "Keep behavior"}], "assumptions": [],
+                "scaffold": None, "parts": [composition.part(1), composition.part(2)]}
+        self.approve = True
+        with patch.object(isolated_java, "needs_local_builds", return_value=True), \
+                patch.object(funnel, "_call", return_value=plan), \
+                patch.object(app, "both_streams_terminal", return_value=True), \
+                patch.object(app.precheck, "gate", return_value=False) as gate:
+            self.assertNotEqual(app.main(["refactor", composition.BRIEF, "--name", "Reader"], self.root), 0)
+        text = self.out.getvalue()
+        self.assertIn("Automatic run · F001 · Extract reader 1", text)
+        self.assertIn("saved specification", text)
+        self.assertNotIn("1 planned call before", text)
+        self.assertNotIn("resume F001 --auto", text)
+        self.assertIn("F001", gate.call_args.kwargs["announce"])
+        self.assertNotIn("--no-check", gate.call_args.kwargs["announce"])
+        self.assertFalse(self.calls)
+
     def test_lost_terminal_keeps_recovery_in_the_outer_checkout(self):
         def lose_terminal(question):
             self.assertIn("Start this plan", question)

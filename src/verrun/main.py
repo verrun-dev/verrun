@@ -901,10 +901,10 @@ def auto_result(flow, *, interactive=False):
     return STOPPED
 
 
-def automatic_intro(typed, first=None, *, cfg=None):
+def automatic_intro(typed, first=None, *, cfg=None, part=None):
     from .workflow import SCOPE_REVIEW_FILES
     intro, stops, detail = automatic_run.automatic_intro_text(
-        typed, first=first, scope_review_files=SCOPE_REVIEW_FILES,
+        typed, first=first, scope_review_files=SCOPE_REVIEW_FILES, part=part,
     )
     if cfg and (choice := approval_points.gates(cfg)):
         stops = automatic_run.configured_stops(choice, approval_points.required_points(cfg),
@@ -923,14 +923,17 @@ def enter_refinement(flow, args, session, typed, auto, flags, claude):
         except SourceRequired as error:
             print(f"{ui.error_tag()} {error}", file=sys.stderr)
             return STOPPED if auto else 1
-    first = model_block("1 planned call before there is a specification to approve", [flow.call("refine", "refiner")])
+    part = getattr(auto, "batch_part", None)
+    heading = ("Check the saved specification first. A new refinement may need a model call."
+               if part and part.get("specification") else "1 planned call before there is a specification to approve")
+    first = model_block(heading, [flow.call("refine", "refiner")])
     if auto:
         if claude:
             setup_required(claude_reason(claude) + " Nobody is asked in an automatic run.", typed)
             return STOPPED
         if not check_commit_at_startup(flow, flow.root, flow.cfg, auto):
             return STOPPED
-        print(automatic_intro(typed, first, cfg=flow.cfg), flush=True)
+        print(automatic_intro(typed, first, cfg=flow.cfg, part=flow.task if part else None), flush=True)
     else:
         try:
             go = model_confirm(first + ("\n\n" + claude_note(claude) if claude else ""), "start")
@@ -1005,8 +1008,10 @@ def before_first_call(flow, root, cfg, local, args):
     if not check_typed and not (precheck.wanted(cfg, flow.task) and both_streams_terminal()):
         return True
     options = {"quality": flow.quality} if flow.auto and isinstance(flow.quality, Quality) else {}
+    announcement = (f"[CHECK] Checking the project before starting {flow.task['id']}."
+                    if getattr(flow, "pinned_part", None) else CHECK_BY_DEFAULT)
     return precheck.gate(root, cfg, local, check_cache(root, cfg), flow.task, flow.task["id"], say,
-                         announce=None if check_typed else CHECK_BY_DEFAULT, **options)
+                         announce=None if check_typed else announcement, **options)
 
 
 def refine_first(root, cfg, task, state, args, session, typed, auto):

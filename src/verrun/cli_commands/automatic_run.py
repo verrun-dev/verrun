@@ -220,7 +220,10 @@ def build_permit_question(flow, limit, shared_path, *, ask_at=(), minimum_proof=
             "Allow build checks and this model budget for this command only? [y/N] ")
 
 
-def automatic_intro_text(typed, *, first=None, scope_review_files=SCOPE_LIMIT_FILES):
+def automatic_intro_text(typed, *, first=None, scope_review_files=SCOPE_LIMIT_FILES, part=None):
+    if part:
+        from ..log_safety import diagnostic_line
+        typed = f"{part['id']} · {diagnostic_line(part['title'])}"
     intro = f"[VERRUN] Automatic run · {progress.shorten(typed)}"
     stops = f"{PLAN_COVERAGE} {auto_stops(scope_review_files)}"
     return intro, stops, first
