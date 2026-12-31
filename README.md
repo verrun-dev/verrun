@@ -6,18 +6,23 @@
 
 **Turn a feature request into a Git branch you can inspect.**
 
-Verrun (Verified Run) runs your coding agents from the terminal. Describe one change or give it a Markdown spec. Verrun works in a copy of your project, runs your build, reads the test reports and asks a separate reviewer to check the diff. You decide when to merge.
+Describe a change in one sentence or a Markdown file. Verrun (Verified Run) coordinates your coding agents in a private copy of your repository. It runs your build, reads the test reports and sends the diff for independent review. You get one local branch and a report for the whole request. You decide when to merge.
+
+**[Startlån case study](docs/startlaan.md)** · A refactoring changed four of eight Maven modules without changing the case list API. A second request added a municipal worklist. Each produced two commits on one named branch. Both passed the combined project checks.
+
+### Try the beta on macOS or Linux
+
+```sh
+brew install verrun-dev/tap/verrun
+```
+
+In a trusted Git repository, with a signed-in coding agent or a [local model](docs/local-models.md), try a small change.
 
 ```sh
 verrun feature "Reject negative prices and allow zero"
 ```
 
-Start in a Git repository you trust. At a terminal, Verrun offers setup if needed and keeps your request.
-When the available providers match the project's roles, review the assignments and answer the subscription question. Press `b` there to choose different providers. Enter grants no permission.
-Confirm the checks and call budget. Verrun handles routine approvals within your team's rules.
-For a multi-part request, [commit the shared settings first](#quick-start).
-
-**[Startlån case study](docs/startlaan.md)** · One refactoring across four Maven modules. The second part passed its tests, received a blocking review finding, and went through one correction before Verrun returned the verified branch.
+At a terminal, Verrun offers setup and keeps your request. Review the providers, build commands and model call budget. Approved checks can run generated code with your account's permissions. For a multi-part request, [commit the shared settings first](#quick-start).
 
 [See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [Workflows](#choose-the-workflow-once) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
@@ -225,6 +230,8 @@ cd ~/git/my-project
 verrun init
 git status --short
 ```
+
+When setup proposes provider assignments, press `b` at the subscription question to change them. Enter grants no permission.
 
 Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
 
