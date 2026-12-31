@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep recovery instructions in the original feature checkout and check isolated parts for unresolved model calls under lock on every supported build system.
+
 - Resume a confirmed owner pause or a failed build environment check in the original feature checkout. Stop before confirmation if a model call has an unknown outcome.
 
 - Point to baseline approval when a change to build checks invalidates a task's approval.

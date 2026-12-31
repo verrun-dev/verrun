@@ -1360,6 +1360,9 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if feature_request:
         result = feature_entry.start(root, cfg, local, args, typed, command=main, ask=ask, emit=emit)
         if result is not None:
+            # A managed request already printed its own recovery path. A nested
+            # task's setup/resume commands would target the wrong checkout.
+            _subject.clear()
             return result
     if command in {"new", "intake"}:
         return register_request(root, cfg, local, screen, args, invocation)
@@ -1552,6 +1555,13 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
             return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
+        # Even a BACKLOG part may have an unfinished call on disk. Check under
+        # its lock, including the nested refine command and non-Java projects.
+        if auto and auto.executor and batch_queue.has_unknown_outcome_on_disk(directory, state.data, active=False):
+            key = task["id"]
+            progress.say(f"[VERRUN] {key} has a model call with unknown outcome. "
+                         f"Resume at an interactive terminal with {cli()} resume {key}")
+            return STOPPED
         flow = task_flow(state)
         if auto and (reason := auto.checkpoint_problem(flow)):
             progress.say(f"[VERRUN] Automatic run stopped: {reason}.")
@@ -1791,12 +1801,6 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
             return STOPPED
         flow.build_terminal = at_terminal
         if flow.quality.execution.isolated and cfg["quality"].get("java_versions"):
-            # Under the task lock, before an expensive offline build or any call.
-            if batch_queue.has_unknown_outcome_on_disk(flow.state.directory, flow.data, active=False):
-                key = flow.task["id"]
-                progress.say(f"[VERRUN] {key} has a model call with unknown outcome. "
-                             f"Resume at an interactive terminal with {cli()} resume {key}")
-                return STOPPED
             if not precheck.isolated_start(flow, local, progress.say):
                 return STOPPED
     if command in {"resume", "refine"} and flow.data["stage"] in INTERRUPTED:

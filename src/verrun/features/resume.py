@@ -54,10 +54,14 @@ def _checkpoint(batch, key, name, state):
     reason = ("a model call has an unknown outcome" if unknown else
               diagnostic_line(event.get("note") or stage)[:240])
     launcher = shlex.quote(str(Path.cwd() / "verrun")) if cli() == LOCAL else cli()
-    action = "resume" if unknown else "status"
+    action = f"status {name}"
+    hint = "Inspect this part in its private checkout"
+    if unknown:
+        hint = ("If you agree to use your subscription for this command, review the interrupted call "
+                "at a terminal in the private checkout")
+        action = f"resume {name} --subscription-only"
     raise Blocked(f"{key} · {name} needs attention: {reason}. No part was restarted. "
-                  f"Inspect this part in its private checkout: (cd {shlex.quote(str(batch.root))} && "
-                  f"{launcher} {action} {name})")
+                  f"{hint}: (cd {shlex.quote(str(batch.root))} && {launcher} {action})")
 
 
 def preview(batch, key, started):

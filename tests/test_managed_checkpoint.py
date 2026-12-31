@@ -1,5 +1,5 @@
 """A terminal may resume one known private checkpoint, never an unknown provider outcome."""
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -47,6 +47,8 @@ class ManagedCheckpointTest(managed.Fixture):
         self.clone = private.location(self.root, self.key)
         batch = runner._integration(self.clone, private.restore(self.root, self.clone, self.cfg)["pin"])
         state = State(batch.local / "F001", batch.cfg["tasks"]["F001"])
+        if stage is None:
+            return state
         state.data["stage"] = "GREEN_VERIFICATION"
         state.move(stage, "Synthetic stop")
         state.data["events"][-1]["code"] = code
@@ -59,10 +61,31 @@ class ManagedCheckpointTest(managed.Fixture):
         path.parent.mkdir()
         path.write_text(json.dumps({"stage": "implement", "unfinished": True}))
         before = state.file.read_bytes()
-        with self.assertRaisesRegex(Blocked, "unknown outcome"):
+        with self.assertRaisesRegex(Blocked, "unknown outcome") as stopped:
             self.resume()
+        self.assertIn("resume F001 --subscription-only", str(stopped.exception))
         self.assertEqual(len(self.prompts), 1)
         self.assertEqual(state.file.read_bytes(), before)
+
+    def test_unfinished_call_appearing_under_lock_stops_non_java_refinement(self):
+        state = self.prepare_pause(None)
+        self.assertEqual(state.data["stage"], "BACKLOG")
+        original = State.lock
+        path = state.directory / "refine-interrupted/result.json"
+
+        @contextmanager
+        def race(current):
+            with original(current):
+                if current.directory == state.directory and not path.exists():
+                    path.parent.mkdir()
+                    path.write_text(json.dumps({"stage": "refine", "unfinished": True}))
+                yield
+
+        with patch.object(State, "lock", race), patch.object(Workflow, "refine") as refine:
+            self.assertEqual(self.resume(), app.STOPPED, self.out.getvalue())
+        self.assertTrue(path.exists())
+        self.assertIn("unknown outcome", self.out.getvalue())
+        refine.assert_not_called()
 
     def test_not_even_owner_pause_can_hide_a_previous_block(self):
         state = self.prepare_pause("BLOCKED", "call_limit")
@@ -104,20 +127,33 @@ class ManagedCheckpointTest(managed.Fixture):
                 raise KeyboardInterrupt
             return original(flow, stage)
 
+        plan = self.home / "plan.json"
+        plan.write_text(json.dumps(self.doc))
+        self.enterContext(patch.object(app, "at_terminal", return_value=True))
+        self.enterContext(patch.object(app.ui, "in_ci", return_value=False))
+        self.enterContext(patch.object(app, "terminal_answer", side_effect=self.ask))
         with patch.object(Workflow, "implement", interrupt):
-            self.assertEqual(runner.run(self.root, self.cfg, self.args, "feature", self.doc,
-                                        command=app.main, ask=self.ask), 130, self.out.getvalue())
+            self.assertEqual(app.main(["feature", str(plan), "--auto", "--name", self.args.feature_name],
+                                      self.root), 130, self.out.getvalue())
+        self.key, = private.unfinished(self.root)
+        self.assertIn(f"feature --resume {self.key}", self.out.getvalue())
+        self.assertIn("Private work saved.", self.out.getvalue())
+        advice = self.out.getvalue().split("Private work saved.")[-1]
+        self.assertNotIn("resume F002", advice)
+        self.assertNotIn("verrun setup", advice)
         clone = private.location(self.root, self.key)
         first = managed.git(clone, "rev-parse", "HEAD")
         before = list(self.calls)
         pin = private.restore(self.root, clone, self.cfg)["pin"]
         self.assertEqual(app.main(["run-all", "--isolated", "--integrate", pin], clone), 2)
+        self.assertIn("Batch stopped at F002", self.out.getvalue())
         self.assertEqual(self.calls, before)
         self.assertEqual(app.main(["rename", self.key, "Nytt navn"], self.root), 0, self.out.getvalue())
-        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
-                patch.object(app, "terminal_answer", side_effect=self.ask):
-            self.assertEqual(app.main(["feature", "--resume", "Nytt navn"], self.root), 0, self.out.getvalue())
+        start = self.out.tell()
+        self.assertEqual(app.main(["feature", "--resume", "Nytt navn"], self.root), 0, self.out.getvalue())
         self.assertEqual(private.restore(self.root, clone, self.cfg)["pin"], pin)
+        self.assertIn("Part 2/2 · F002", self.out.getvalue()[start:])
+        self.assertNotIn("Part 1/2", self.out.getvalue()[start:])
         self.assertIn("Nytt navn", self.prompts[-1])
         self.assertIn("F002", self.prompts[-1])
         self.assertEqual(self.calls[len(before):], [("F002", "final-review")])
