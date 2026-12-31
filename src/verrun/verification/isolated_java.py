@@ -112,6 +112,17 @@ def _validate(tools, project):
     return _snapshot(tools)
 
 
+def needs_local_builds(options, project=None):
+    """A new private clone cannot inherit the source checkout's offline profile.
+
+    An operator-selected tool directory or existing profile always goes through
+    the isolated checks. A rejected or broken input never triggers a fallback.
+    """
+    if not options.get("java_versions") or VARIABLE in os.environ:
+        return False
+    return project is None or not os.path.lexists(offline_profile.location(project.resolve()))
+
+
 def plan(project, options):
     """Preview and dispatch share the same checks. An explicit directory always takes precedence."""
     versions, builder = _requirements(options)

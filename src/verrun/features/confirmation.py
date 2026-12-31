@@ -6,6 +6,19 @@ from ..cli_commands.approval_summary import scheduled
 from ..policy.workflow_choice import resolve
 
 
+def attended_runner(cfg, args, target=None):
+    """Select the route before asking, never in response to a failed check."""
+    from ..verification import isolated_java
+    batch = getattr(args, "attended_batch", None)
+    if batch and isolated_java.needs_local_builds(cfg["quality"], target):
+        return batch
+    return None
+
+
+LOCAL_NOTICE = ("No offline tools for the private clone. Each part will ask before running checks "
+                "outside the OS sandbox with your account's permissions. Only continue for a trusted project.")
+
+
 def _requirements(cfg, kind, parts):
     # Before registration use the request kind. On resume recover it from the pinned tasks.
     proof = {}
@@ -23,7 +36,7 @@ def _requirements(cfg, kind, parts):
 
 
 def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, checkpoint=None,
-            title=None, branch=None):
+            title=None, branch=None, attended=False):
     require(ask is not None, "Run this feature in an interactive terminal to confirm the plan and final build")
     lines = [f"{key} · {len(parts)} {'part' if len(parts) == 1 else 'parts'} · --auto in a private clone"]
     if title:
@@ -42,7 +55,8 @@ def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, ch
             lines.append("    Delete: " + ", ".join(deletes))
     limit = automatic_run.budget_for(None, None, planned=True, security_review=True, cfg=cfg)
     lines.extend([f"Up to {limit} model calls per part including earlier calls. Project approval rules apply.",
-                  "Parts run in isolation. The final project checks run with your account's permissions.",
+                  LOCAL_NOTICE if attended else "Parts run in isolation.",
+                  "The final project checks run with your account's permissions.",
                   f"Also run the committed acceptance program: {path}" if path else "No separate acceptance program.",
                   f"On success, create verrun/{branch or key} here. No switch, merge or push."])
     prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"

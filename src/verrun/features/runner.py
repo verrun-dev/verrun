@@ -9,10 +9,10 @@ from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
 from ..core import load_config, require, safe_path
 from . import acceptance, journal, names, private, receipts, resume as recovery
-from .confirmation import confirm
+from .confirmation import attended_runner, confirm
 
 
-def _prepare(root, cfg, args, document, specs, ask, key):
+def _prepare(root, cfg, args, document, specs, ask, key, *, attended=False):
     start = commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True)
     doc, plan, files = feature.preview(root, cfg, document, start)
     kind = getattr(args, "kind", None) or "feature"
@@ -22,7 +22,8 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
     label = names.title(args, plan["parts"][0]["title"])
     slug = names.choose(root, key, label)
-    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files, title=label, branch=slug)
+    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files, title=label, branch=slug,
+            attended=attended)
     private.check_source(root, {"start": start, "engine": __version__, "settings": private.settings(cfg)})
     target = private.location(root, key, create=True)
     branch, shared = feature.private_clone(root, cfg, target, start)
@@ -90,13 +91,15 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
                                 check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         started = private.starting_release(record, cfg)
         snapshot = recovery.preview(batch, key, started)
+        attended = attended_runner(batch.cfg, args, target) if batch.plan["version"] == 2 else None
         confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"],
-                resume=True, checkpoint=recovery.summary(snapshot, started),
+                resume=True, checkpoint=recovery.summary(snapshot, started), attended=bool(attended),
                 branch=private.destination(record, key), title=names.resume_title(local, key, record))
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]
-        target, record = _prepare(root, cfg, args, document, specs, ask, key)
+        attended = attended_runner(cfg, args)
+        target, record = _prepare(root, cfg, args, document, specs, ask, key, attended=bool(attended))
 
     with private.delivery_lock(target):
         # Consent belongs to this invocation. A change while the prompt was open
@@ -111,10 +114,10 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
             require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + ref,
                                     check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
         return _deliver(root, cfg, args, target, record, key, resume, command,
-                        snapshot.get("checkpoint") if resume else None)
+                        snapshot.get("checkpoint") if resume else None, attended)
 
 
-def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=None):
+def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=None, attended=None):
     # Never echo a description, credentials, approval switches or the private order's full pin in task history.
     again = f"{cli()} feature --resume {key}"
     flags = [flag for flag, granted in zip(("--subscription-only", "--authorize-claude"),
@@ -131,12 +134,17 @@ def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=N
     try:
         private.check_source(root, record)
         with journal.observing(log):
-            options = {"typed": again}
-            if checkpoint:
-                # Only this confirmed invocation may pass a paused checkpoint to the isolated queue.
-                options["carried"] = automatic_run.AutomaticRun(again)
-                options["carried"].feature_checkpoint = checkpoint
-            code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, **options)
+            if attended:
+                batch = _integration(target, record["pin"])
+                require(attended_runner(batch.cfg, args, target) is attended,
+                        "The build mode changed during confirmation. Review the saved plan again.")
+                code = attended.attended_parts(batch, again, flags, checkpoint)
+            else:
+                options = {"typed": again}
+                if checkpoint:
+                    options["carried"] = automatic_run.AutomaticRun(again)
+                    options["carried"].feature_checkpoint = checkpoint
+                code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, **options)
         if code:
             return code
         code = _finish(root, target, key, record, command, log)

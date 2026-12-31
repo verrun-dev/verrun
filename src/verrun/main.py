@@ -383,7 +383,8 @@ def check_commit_at_startup(flow, root, cfg, auto):
         if not (auto.person and at_terminal()) or stops > RECHECKS:
             break
         # A patch is the difference from a commit: a repository without one has nothing to offer it against.
-        blocked = found["state"] == delivery.BLOCKED and not found["blockers"].get("unborn_head")
+        blocked = (found["state"] == delivery.BLOCKED and not found["blockers"].get("unborn_head")
+                   and not getattr(auto, "batch_part", None))
         choices = "r checks again"
         if blocked:
             choices += ", p continues with a verified patch (.diff) instead of a local branch commit"
@@ -1181,12 +1182,15 @@ def suggest_command(root, cfg, local, args, invocation, interactive):
                 session=invocation.session, chained=True)
 
 
-def run_all(root, cfg, local, args, typed):
+def batch_runner():
     """Resolve the live CLI functions when the queue starts, including any injected implementations."""
     from .cli_commands.batch_run import BatchRunner
-    runner = BatchRunner(command=main, automatic=Auto, executor=IsolatedExecution,
-                         available=unattended_execution_available, state=State, emit=emit, stopped=STOPPED)
-    return runner.run_all(root, cfg, local, args, typed)
+    return BatchRunner(command=main, automatic=Auto, executor=IsolatedExecution,
+                       available=unattended_execution_available, state=State, emit=emit, stopped=STOPPED)
+
+
+def run_all(root, cfg, local, args, typed):
+    return batch_runner().run_all(root, cfg, local, args, typed)
 
 
 def main(argv=None, root=None, *, session=None, chained=False, typed=None, carried=None):
@@ -1338,6 +1342,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         from .cli_commands import feature_entry
         ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None
         if direct and not chained and ask is not None:
+            args.attended_batch = batch_runner()
             feature_entry.terminal_defaults(args)
     if getattr(args, "ask_at", None) and (not args.auto or args.interactive is False or getattr(args, "dry_run", False)):
         parser.error("--ask-at requires --auto without --non-interactive or --dry-run")
@@ -1480,9 +1485,10 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     # task first, so defer the pipeline match until the locked read after refinement.
     automatic_resume = command == "resume" and auto
     state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
+    batch_task = auto and (auto.executor is not None or getattr(auto, "batch_part", None) is not None)
     checkpoint = getattr(auto, "feature_checkpoint", None)
     if checkpoint:
-        require(automatic_resume and auto.executor and getattr(auto, "batch_part", None)
+        require(automatic_resume and getattr(auto, "batch_part", None)
                 and checkpoint.matches(root, state), "The interrupted part changed before startup.")
     if getattr(args, "test_feedback", None) is not None:
         from .workflow_steps.candidate_test_request import checked_feedback
@@ -1550,14 +1556,14 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
         if checkpoint:
             require(checkpoint.matches(root, state), "The interrupted part changed during startup.")
             auto.feature_checkpoint = None
-        elif auto and auto.executor and state.data["stage"] in INTERRUPTED:
+        elif batch_task and state.data["stage"] in INTERRUPTED:
             progress.say(f"[VERRUN] {task['id']} was interrupted. Review it before resuming.")
             return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
             return code  # before anything is prepared or written, and not a Blocked: that would stop the task
         # Even a BACKLOG part may have an unfinished call on disk. Check under
         # its lock, including the nested refine command and non-Java projects.
-        if auto and auto.executor and batch_queue.has_unknown_outcome_on_disk(directory, state.data, active=False):
+        if batch_task and batch_queue.has_unknown_outcome_on_disk(directory, state.data, active=False):
             key = task["id"]
             progress.say(f"[VERRUN] {key} has a model call with unknown outcome. "
                          f"Resume at an interactive terminal with {cli()} resume {key}")
@@ -1618,7 +1624,7 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
 
     flow.confirm_crash = confirm_interruption
     if auto:
-        if auto.person:
+        if auto.person and not flow.integrating:
             flow.confirm_scope = confirm_scope
             flow.scope_budget = auto.budget
         auto.attach_advice(flow)

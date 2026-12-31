@@ -248,6 +248,12 @@ For an implicit change such as “replace the pricing layer”, add `--compose` 
 3. Inspect the returned local branch with the printed `git diff` command. Your checkout stays on its
    original branch. You decide when to merge or push.
 
+For a managed feature or refactoring in an interactive terminal, review the build mode before
+confirming. If a private clone lacks offline Java tools, each part asks for separate permission to run
+project checks as your account outside the OS sandbox. Only accept for a trusted project. Declining
+keeps the plan for later. A selected offline tool directory or saved clone profile stays on the isolated
+path, including when its validation fails. Direct `run-all --isolated` always requires isolation.
+
 If you have an independent acceptance program, choose it once per checkout with
 `verrun config acceptance acceptance/total.py`. Commit it outside the editable workspace first.
 You will see the program before approving each new managed plan. Use `--acceptance PATH` for

@@ -176,6 +176,9 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     prompt = (f"Plan this {intention} with {model['provider']}/{model['model']} on a read-only copy of the committed "
               f"workspace? Up to {MAX_CALLS} calls including corrections. No build or implementation yet. "
               "[y/N] (Enter = No) ")
+    from .confirmation import LOCAL_NOTICE, attended_runner
+    if attended_runner(cfg, args):
+        prompt = LOCAL_NOTICE + "\n" + prompt
     require(automatic_run.confirm_run(ask, prompt), "Declined. No model call was started")
     args.feature_id = "feature-" + uuid4().hex[:12]
     args.composition_runs = []

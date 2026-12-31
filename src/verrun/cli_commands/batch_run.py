@@ -52,6 +52,15 @@ class BatchRunner:
             return 0
 
         checkpoint = getattr(getattr(args, "automatic_run", None), "feature_checkpoint", None)
+        return self._parts(batch, typed, flags, checkpoint, attended=False)
+
+    def attended_parts(self, batch, typed, flags, checkpoint):
+        """Only a confirmed feature in a terminal. Never a run-all option or a sandbox retry."""
+        require(batch.plan["version"] == 2, "Attended checks require a managed feature")
+        return self._parts(batch, typed, flags, checkpoint, attended=True)
+
+    def _parts(self, batch, typed, flags, checkpoint, *, attended):
+        root, local, cfg = batch.root, batch.local, batch.cfg
 
         def dispatch(part):
             nonlocal checkpoint
@@ -65,7 +74,7 @@ class BatchRunner:
             elif stage in INTERRUPTED:
                 progress.say(f"[VERRUN] Batch stopped at {key}. Review the {stage} task before continuing.")
                 return self.stopped
-            if not self.available(True):
+            if not attended and not self.available(True):
                 progress.say("[VERRUN] Integration requires an available OS sandbox.")
                 return self.stopped
             if batch.plan["version"] == 2:
@@ -73,6 +82,14 @@ class BatchRunner:
                 progress.say(f"[VERRUN] Part {number}/{len(batch.parts)} · {key}")
             else:
                 progress.say(f"[VERRUN] Batch · {key}")
+            if attended:
+                # Each part has its own terminal build permit. The plan's yes
+                # never authorizes a host build or a larger model budget.
+                auto = self.automatic(typed, person=True)
+                auto.batch_part = part
+                if point:
+                    auto.feature_checkpoint = point
+                return self.command(["resume", key, "--auto", *flags], root, carried=auto)
             if point:
                 return self._isolated_part(root, cfg, key, typed, flags, part, point)
             return self._isolated_part(root, cfg, key, typed, flags, part)
