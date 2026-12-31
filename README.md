@@ -165,6 +165,8 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 
 **Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. Verrun finds the unfinished plan and shows where it will continue before you confirm. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
+On main, if you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
+
 ### Follow one request from start to delivery
 
 A managed feature or refactoring appears once in the original checkout. On main, the first request line or Markdown heading supplies the title. You can override it with `verrun feature SPEC.md --name "Improve case visibility"`. Confirm the proposed branch before the build. The beta 5 examples below show older ID-based branches, which still work.

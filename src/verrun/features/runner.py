@@ -110,10 +110,11 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         for ref in {key, private.destination(record, key)}:
             require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + ref,
                                     check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
-        return _deliver(root, cfg, args, target, record, key, resume, command)
+        return _deliver(root, cfg, args, target, record, key, resume, command,
+                        snapshot.get("checkpoint") if resume else None)
 
 
-def _deliver(root, cfg, args, target, record, key, resume, command):
+def _deliver(root, cfg, args, target, record, key, resume, command, checkpoint=None):
     # Never echo a description, credentials, approval switches or the private order's full pin in task history.
     again = f"{cli()} feature --resume {key}"
     flags = [flag for flag, granted in zip(("--subscription-only", "--authorize-claude"),
@@ -130,7 +131,12 @@ def _deliver(root, cfg, args, target, record, key, resume, command):
     try:
         private.check_source(root, record)
         with journal.observing(log):
-            code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, typed=again)
+            options = {"typed": again}
+            if checkpoint:
+                # Only this confirmed invocation may pass a paused checkpoint to the isolated queue.
+                options["carried"] = automatic_run.AutomaticRun(again)
+                options["carried"].feature_checkpoint = checkpoint
+            code = command(["run-all", "--isolated", "--integrate", record["pin"], *flags], target, **options)
         if code:
             return code
         code = _finish(root, target, key, record, command, log)

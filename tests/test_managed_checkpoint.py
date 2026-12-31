@@ -1,0 +1,127 @@
+"""A terminal may resume one known private checkpoint, never an unknown provider outcome."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(1, str(Path(__file__).resolve().parent))
+
+import test_feature_delivery as fixture
+import test_managed_feature as managed
+from verrun import main as app, providers
+from verrun.core import Blocked, State
+from verrun.features import private, runner
+from verrun.workflow import Workflow
+
+
+class ManagedCheckpointTest(managed.Fixture):
+    def setUp(self):
+        super().setUp()
+        managed.git(self.root, "config", "user.name", "Test")
+        managed.git(self.root, "config", "user.email", "owner@example.invalid")
+        self.out = self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(patch.object(app, "IsolatedExecution", fixture.FakeSandbox))
+        self.enterContext(patch.object(app, "unattended_execution_available", return_value=True))
+        self.enterContext(patch.object(providers, "executable_for", side_effect=AssertionError("real provider")))
+        self.enterContext(patch.object(providers.Providers, "ready", return_value="synthetic provider"))
+        self.prompts, self.calls = [], []
+        self.args = SimpleNamespace(feature_id=self.key, feature_name="Bedre saksoversikt", kind="feature")
+        self.doc = {"version": 1, "requirements": ["R1", "R2"], "parts": [fixture.part(1), fixture.part(2)]}
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        return "yes"
+
+    def resume(self, ask=None):
+        return runner.run(self.root, self.cfg, SimpleNamespace(resume=self.key), "feature --resume",
+                          None, command=app.main, ask=ask or self.ask)
+
+    def prepare_pause(self, stage="PAUSED", code="owner"):
+        self.assertEqual(runner.run(self.root, self.cfg, self.args, "feature", self.doc,
+                                    command=lambda *_a, **_kw: 2, ask=self.ask), 2)
+        self.clone = private.location(self.root, self.key)
+        batch = runner._integration(self.clone, private.restore(self.root, self.clone, self.cfg)["pin"])
+        state = State(batch.local / "F001", batch.cfg["tasks"]["F001"])
+        state.data["stage"] = "GREEN_VERIFICATION"
+        state.move(stage, "Synthetic stop")
+        state.data["events"][-1]["code"] = code
+        state.save()
+        return state
+
+    def test_unfinished_provider_file_stops_before_confirmation_even_with_empty_history(self):
+        state = self.prepare_pause()
+        path = state.directory / "implement-developer-x/result.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"stage": "implement", "unfinished": True}))
+        before = state.file.read_bytes()
+        with self.assertRaisesRegex(Blocked, "unknown outcome"):
+            self.resume()
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(state.file.read_bytes(), before)
+
+    def test_not_even_owner_pause_can_hide_a_previous_block(self):
+        state = self.prepare_pause("BLOCKED", "call_limit")
+        state.move("PAUSED", "Requested from terminal")
+        state.data["events"][-1]["code"] = "owner"
+        state.save()
+        with self.assertRaisesRegex(Blocked, "F001"):
+            self.resume()
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_pause_or_environment_stop_is_rechecked_after_confirmation(self):
+        state = self.prepare_pause("BLOCKED", "environment_failure")
+
+        def change(prompt):
+            self.assertIn("environment", prompt.lower())
+            state.data["events"][-1]["code"] = "configuration_required"
+            state.save()
+            return "yes"
+
+        with self.assertRaisesRegex(Blocked, "F001|changed during confirmation"):
+            self.resume(change)
+
+    def test_ctrl_c_during_second_build_resumes_only_that_part_with_original_order(self):
+        def invoke(role, model, prompt, cwd, schema):
+            _, key, _, stage, _ = prompt.split(maxsplit=4)
+            self.calls.append((key, stage))
+            payload = {"task_id": key, "stage": stage, "verdict": "DELIVERED", "changes": [],
+                       "report": "Synthetic report.", **fixture.response(key, stage)}
+            if "previous_findings" in json.loads(schema.read_text())["required"]:
+                payload["previous_findings"] = []
+            process = providers.ProcessResult(["fake"], 0, 0.01, "", "")
+            return providers.AgentResult(process, payload, model["model"], {}, "fake-session")
+
+        self.enterContext(patch.object(providers.Providers, "invoke", side_effect=invoke))
+        original = Workflow.implement
+
+        def interrupt(flow, stage):
+            if flow.task["id"] == "F002" and stage == "GREEN_VERIFICATION":
+                raise KeyboardInterrupt
+            return original(flow, stage)
+
+        with patch.object(Workflow, "implement", interrupt):
+            self.assertEqual(runner.run(self.root, self.cfg, self.args, "feature", self.doc,
+                                        command=app.main, ask=self.ask), 130, self.out.getvalue())
+        clone = private.location(self.root, self.key)
+        first = managed.git(clone, "rev-parse", "HEAD")
+        before = list(self.calls)
+        pin = private.restore(self.root, clone, self.cfg)["pin"]
+        self.assertEqual(app.main(["run-all", "--isolated", "--integrate", pin], clone), 2)
+        self.assertEqual(self.calls, before)
+        self.assertEqual(app.main(["rename", self.key, "Nytt navn"], self.root), 0, self.out.getvalue())
+        with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \
+                patch.object(app, "terminal_answer", side_effect=self.ask):
+            self.assertEqual(app.main(["feature", "--resume", "Nytt navn"], self.root), 0, self.out.getvalue())
+        self.assertEqual(private.restore(self.root, clone, self.cfg)["pin"], pin)
+        self.assertIn("Nytt navn", self.prompts[-1])
+        self.assertIn("F002", self.prompts[-1])
+        self.assertEqual(self.calls[len(before):], [("F002", "final-review")])
+        self.assertEqual(managed.git(clone, "rev-parse", "HEAD^"), first)
+        self.assertEqual(managed.git(self.root, "rev-parse", "HEAD"), self.start)
+        self.assertEqual(managed.git(self.root, "rev-parse", "verrun/bedre-saksoversikt"),
+                         managed.git(clone, "rev-parse", "HEAD"))

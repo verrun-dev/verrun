@@ -19,7 +19,7 @@ class BatchRunner:
     emit: Callable
     stopped: int
 
-    def _isolated_part(self, root, cfg, key, typed, flags, part=None):
+    def _isolated_part(self, root, cfg, key, typed, flags, part=None, checkpoint=None):
         from ..verification import isolated_java
         tools = isolated_java.plan(root, cfg["quality"])
         executor = self.executor()
@@ -29,6 +29,8 @@ class BatchRunner:
             auto = self.automatic(typed, executor=executor)
             if part is not None:
                 auto.batch_part = part
+            if checkpoint:
+                auto.feature_checkpoint = checkpoint
             return self.command(["resume", key, "--auto", "--non-interactive", *flags], root, carried=auto)
         finally:
             executor.cleanup()
@@ -49,10 +51,18 @@ class BatchRunner:
                 print("Preview only. The final build and acceptance check are a separate command.")
             return 0
 
+        checkpoint = getattr(getattr(args, "automatic_run", None), "feature_checkpoint", None)
+
         def dispatch(part):
+            nonlocal checkpoint
             key = part["id"]
-            stage = self.state(safe_path(local, key), cfg["tasks"][key]).data["stage"]
-            if stage in INTERRUPTED or stage == "CANCELLED":
+            state = self.state(safe_path(local, key), cfg["tasks"][key])
+            stage = state.data["stage"]
+            point, checkpoint = checkpoint, None
+            if point:
+                require(batch.plan["version"] == 2 and point.pin == batch.pin and point.matches(root, state),
+                        "The interrupted part changed after confirmation. Review the feature again.")
+            elif stage in INTERRUPTED:
                 progress.say(f"[VERRUN] Batch stopped at {key}. Review the {stage} task before continuing.")
                 return self.stopped
             if not self.available(True):
@@ -63,6 +73,8 @@ class BatchRunner:
                 progress.say(f"[VERRUN] Part {number}/{len(batch.parts)} · {key}")
             else:
                 progress.say(f"[VERRUN] Batch · {key}")
+            if point:
+                return self._isolated_part(root, cfg, key, typed, flags, part, point)
             return self._isolated_part(root, cfg, key, typed, flags, part)
 
         return batch.run(dispatch)

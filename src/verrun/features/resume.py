@@ -1,10 +1,63 @@
 """Read-only checks before asking the owner to continue a private order."""
 from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+import shlex
 
 from .. import __version__
-from ..cli import cli
-from ..core import Blocked, State, require, safe_path
+from ..cli import LOCAL, cli
+from ..cli_commands.batch_queue import has_unknown_outcome_on_disk
+from ..core import Blocked, INTERRUPTED, TRANSITIONS, State, require, safe_path
+from ..kernel import json_sha
+from ..log_safety import diagnostic_line
+from ..timing import read_timing
 from ..workflow import Workflow
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """In-process consent for one exact state of one part in one pinned order."""
+    root: Path
+    pin: str
+    task: str
+    digest: str
+    reason: str
+
+    def matches(self, root, state):
+        return (root == self.root and state.data["task_id"] == self.task
+                and json_sha(state.data) == self.digest
+                and not has_unknown_outcome_on_disk(state.directory, state.data, active=False))
+
+
+def _checkpoint(batch, key, name, state):
+    data = state.data
+    stage = data["stage"]
+    if stage == "COMPLETED":
+        return None
+    event = (data.get("events") or [{}])[-1]
+    if read_timing(data, None)["activity"] == "working":
+        raise Blocked(f"{key} · {name} is running. Check {cli()} status {key} before continuing.")
+    unknown = (event.get("code") == "unknown_outcome"
+               or has_unknown_outcome_on_disk(state.directory, data, active=False))
+    if not unknown and stage not in INTERRUPTED:
+        return None
+    prior = data.get("resume_stage")
+    owner = stage == "PAUSED" and event.get("code") == "owner"
+    environment = (stage == "BLOCKED" and event.get("code") == "environment_failure"
+                   and prior in {"RED_VERIFICATION", "GREEN_VERIFICATION"})
+    if (batch.plan["version"] == 2 and not unknown and (owner or environment)
+            and event.get("to") == stage and event.get("from") == prior
+            and prior in TRANSITIONS and prior not in {"BACKLOG", "COMPLETED"}
+            and not data.get("stale") and "extra_calls_since" not in data.get("timing", {})):
+        reason = "resume the owner-paused checkpoint" if owner else "retry the build after the environment fix"
+        return Checkpoint(batch.root, batch.pin, name, json_sha(data), reason)
+    reason = ("a model call has an unknown outcome" if unknown else
+              diagnostic_line(event.get("note") or stage)[:240])
+    launcher = shlex.quote(str(Path.cwd() / "verrun")) if cli() == LOCAL else cli()
+    action = "resume" if unknown else "status"
+    raise Blocked(f"{key} · {name} needs attention: {reason}. No part was restarted. "
+                  f"Inspect this part in its private checkout: (cd {shlex.quote(str(batch.root))} && "
+                  f"{launcher} {action} {name})")
 
 
 def preview(batch, key, started):
@@ -24,7 +77,17 @@ def preview(batch, key, started):
                 f"This order started with Verrun {started}. Check {cli()} --version. "
                 f"With the engine and settings that checked {name}, run {cli()} feature --resume {key} "
                 "from the original checkout. If the rules must change, start a new order for fresh verification.")
-    return batch.preview()
+    snapshot = batch.preview()
+    for name in snapshot["remaining"]:
+        if snapshot["stages"][name] == "COMPLETED":
+            continue
+        state = State(safe_path(batch.local, name), batch.cfg["tasks"][name])
+        require(state.data["stage"] == snapshot["stages"][name], "Part changed during preview")
+        point = _checkpoint(batch, key, name, state)
+        if point:
+            snapshot["checkpoint"] = point
+        break
+    return snapshot
 
 
 def summary(snapshot, started):
@@ -37,6 +100,8 @@ def summary(snapshot, started):
     else:
         step = "repeat the integrated checks"
     line = f"{applied} of {applied + len(remaining)} parts integrated · {step}."
+    if point := snapshot.get("checkpoint"):
+        line += f" Confirm to {point.reason} for {point.task}. Later steps may use model calls."
     if started != __version__:
         line += f" Started with Verrun {started}, continuing with {__version__}."
     return line

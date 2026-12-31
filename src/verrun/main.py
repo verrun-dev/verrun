@@ -1477,6 +1477,10 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
     # task first, so defer the pipeline match until the locked read after refinement.
     automatic_resume = command == "resume" and auto
     state = State(directory, task, None if command == "refine" or automatic_resume else args.pipeline)
+    checkpoint = getattr(auto, "feature_checkpoint", None)
+    if checkpoint:
+        require(automatic_resume and auto.executor and getattr(auto, "batch_part", None)
+                and checkpoint.matches(root, state), "The interrupted part changed before startup.")
     if getattr(args, "test_feedback", None) is not None:
         from .workflow_steps.candidate_test_request import checked_feedback
         checked_feedback(state.data, args.test_feedback)
@@ -1540,7 +1544,10 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
             progress.say(f"[VERRUN] {task['id']} changed during startup. It is now {state.data['stage']}. "
                          "Review it before continuing.")
             return STOPPED
-        if auto and auto.executor and state.data["stage"] in INTERRUPTED:
+        if checkpoint:
+            require(checkpoint.matches(root, state), "The interrupted part changed during startup.")
+            auto.feature_checkpoint = None
+        elif auto and auto.executor and state.data["stage"] in INTERRUPTED:
             progress.say(f"[VERRUN] {task['id']} was interrupted. Review it before resuming.")
             return STOPPED
         if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
@@ -1805,7 +1812,7 @@ def _execute_locked(flow, screen, args, local, show_stage, invocation):
             if command == "resume":
                 plan_scope.reopen(flow)
             state.move(flow.data["resume_stage"], "Explicit resume")
-        # No engine path resumes an interrupted task, so only a resume --auto typed by the owner is exempt.
+        # Both explicit resume --auto and a confirmed feature checkpoint are owner-initiated.
         if not auto:
             flow.note_intervention("takeover", f"{command} of a task that was {was.lower()}")
     if getattr(args, "recheck", False):

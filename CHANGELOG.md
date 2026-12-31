@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Resume a confirmed owner pause or a failed build environment check in the original feature checkout. Stop before confirmation if a model call has an unknown outcome.
+
+- Point to baseline approval when a change to build checks invalidates a task's approval.
+
 - Give managed features readable local branches and use a name, slug or ID to inspect or resume them. Use `--name` to override the title or `verrun rename FEATURE_ID "Title"` to change the local label.
 
 - Detect staged npm frontends in Maven modules, check Node.js and npm during setup, and require a separate Vitest report when Maven runs the UI tests. Existing projects can review the new settings with `verrun init --review-checks`.
