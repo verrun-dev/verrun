@@ -4,6 +4,7 @@ from ..classification import build_descriptor
 from ..core import derived_owner
 from ..intake import allows_multiple_test_folders
 from ..kernel.config_primitives import build_output, selected
+from ..log_safety import diagnostic_line
 from ..policy.write_access import implementation_kind
 from ..technologies._jvm_coverage import BUILD_PATHS
 
@@ -41,6 +42,17 @@ def build_wording(cfg, manifest):
             "The controller obtains owner approval after refinement")
 
 
+def extra_sources(cfg, manifest):
+    """Only show exact files that can still be proposed in this snapshot."""
+    for path in getattr(cfg["file_rules"], "production_sources", ()):
+        if manifest is not None and (manifest.get(path) or {}).get("kind") not in {"F", "X"}:
+            continue
+        if (selected(cfg, path) and not derived_owner(cfg, path)
+                and not build_output(path, cfg["quality"].get("build_directories", ()))
+                and implementation_kind(cfg, path) == "production" and diagnostic_line(path) == path):
+            yield path
+
+
 def wording(cfg, manifest=None):
     rules, modules = cfg["file_rules"], cfg["quality"].get("modules", [])
     listed = lambda names: " or ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
@@ -55,6 +67,9 @@ def wording(cfg, manifest=None):
     production = ([f"{source} files under {folders(rules.production_directories)}"]
                   if rules.production_directories else [])
     production.extend(getattr(rules, "production_files", ()))
+    if extra := ", ".join(extra_sources(cfg, manifest)):
+        production.append(f"only these additional source files ({extra})" if len(extra.encode()) <= 4096
+                          else "only the additional files named in [classification].production_sources")
     editable_contracts = "authoritative_editable" in cfg.get("contracts", {}).get("openapi", {}).values()
     test_scope = f"{source} files {listed(locations)}"
     if not allows_multiple_test_folders(cfg["quality"]):

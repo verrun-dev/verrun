@@ -112,7 +112,7 @@ def recognise(root, names, read, project, tracked):
     return maven_proposal(root, names, read, project, tracked, _ordinary, JVM_RULES, KOTLIN_IN_PROCESS)
 
 
-def _ordinary(root, names, read, project, tracked):
+def _ordinary(root, names, read, project, tracked, frontends=(), ui_sources=()):
     if "pom.xml" not in names:
         return None
     build = getattr(names, "_read_build", read)
@@ -139,7 +139,7 @@ def _ordinary(root, names, read, project, tracked):
     version, tag = metadata.version, metadata.property_name
     kotlin = [KOTLIN_IN_PROCESS] if ".kt" in extensions else []
     verify = ["mvn", "-B", "-ntp", *kotlin, *integration, "clean", "verify"]
-    untested = [module for module in modules if module not in tested]
+    untested = [m for m in modules if m not in tested and m not in {ui.module for ui in frontends}]
     evidence = [(f"<{tag}>{version}</{tag}> in pom.xml: the checks run on JDK {version}" if version
                  else "pom.xml names no Java version: the checks run on the JDK your shell uses"),
                 "Surefire writes the JUnit XML reports to target/, which Git must ignore"]
@@ -161,6 +161,7 @@ def _ordinary(root, names, read, project, tracked):
     return propose(JvmProject(
         tool="Maven", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
         input_roots=[base + "src/it" for base, pom in projects.items() if pom.failsafe == "bound"],
+        frontends=frontends, ui_sources=ui_sources,
         sources=sources, build_files=("pom.xml",), build_directories=("target",), cache_env="MAVEN_REPO_LOCAL",
         red=["mvn", "-B", "-ntp", *kotlin, *reactor, "clean", "test", "-Dtest={class}"],
         verify=verify, report=SUREFIRE, reports=enterprise, java=version, uses=("maven",),

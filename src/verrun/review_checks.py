@@ -189,6 +189,24 @@ def lines_of(text):
     return text.splitlines(keepends=True)
 
 
+def frontend_insertion(lines, item):
+    """Anchor a missing frontend setting immediately after its explicit table header."""
+    from .technologies._jvm_setup import proposed_programs
+    field = item["table"], item["key"]
+    if field != ("classification", "production_sources") and not (
+            field == ("quality", "runtime_programs") and proposed_programs(item["today"])):
+        return None
+    place = segment(lines, *item["loc_accepted"])
+    if not place or not lines[place[0]].endswith("\n"):
+        return None
+    # A header-shaped line inside a multiline string is not a safe insertion point.
+    try:
+        tomllib.loads("".join(lines[:place[0] + 1]))
+    except tomllib.TOMLDecodeError:
+        return None
+    return Assignment(place[0] + 1, "", "", "")
+
+
 def plan(found, accepted_text, today_text):
     """Each difference as a replacement or a suggestion to apply by hand."""
     mine, new = lines_of(accepted_text), lines_of(today_text)
@@ -200,6 +218,8 @@ def plan(found, accepted_text, today_text):
         item["shown_today"] = now.text if now else f"{key} = {json.dumps(item['today'])}"
         if item["table"] == "quality" and key == "module_layout" and not item["in_accepted"]:
             old = Assignment(len(mine), "", "", "")
+        elif now and not item["in_accepted"]:
+            old = frontend_insertion(mine, item)
         item["writable"] = bool(old and now)
         item["line"] = item["shown_today"] if item["in_today"] else None
         if old and now:
@@ -296,7 +316,7 @@ def today_of(root, accepted=None, *, ask=None, as_json=False, out=print):
 def reclassifies_tests(root, accepted, proposed):
     """An inference about project layout must never turn an accepted test into production code."""
     old, new = (dig(doc, "classification") for doc in (accepted, proposed))
-    if all(old.get(key) == new.get(key) for key in ("test_directories", "test_patterns")):
+    if all(old.get(key) == new.get(key) for key in ("test_directories", "test_patterns", "production_sources")):
         return False
     try:
         before = classification.file_rules(old)
@@ -336,9 +356,12 @@ def write(root, engine, expected, found, today_text, out):
         if item["writable"]:
             start = item["number"]
             stop = start + item["length"]
-            if start == len(lines) and item["key"] == "module_layout":
-                ending = "\r\n" if lines[-1].endswith("\r\n") else "\n"
-                lines.append(ending + item["line"].replace("\n", ending) + ending)
+            if not item["length"]:
+                ending = "\r\n" if lines[start - 1].endswith("\r\n") else "\n"
+                if item["key"] == "module_layout":
+                    lines.append(ending + item["line"].replace("\n", ending) + ending)
+                else:
+                    lines[start - 1] += item["line"] + ending
                 continue
             end = lines[stop - 1]
             ending = end[len(end.rstrip("\r\n")):]
@@ -385,6 +408,7 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 def _review(root, engine, ask, as_json, out):
     from .technologies._jvm_coverage import removes_integration_reports
     from .technologies._jvm_workspace import options_removal_warning, options_warning
+    from .technologies._pom import frontend_report
 
     path = root / SHARED
     if (root / ".verrun").is_symlink() or path.is_symlink():
@@ -449,13 +473,17 @@ def _review(root, engine, ask, as_json, out):
     proposed_checks = todays["quality"]["checks"]
     verification_coverage.integration_requirements(coverage, {**accepted_quality, **todays["quality"]})
     downgrade = coverage.setup_problem(proposed_checks)
-    proposed_reports = {c["name"]: set(c.get("reports", {}).values()) for c in proposed_checks}
+    proposed_reports = {c["name"]: c.get("reports", {}) for c in proposed_checks}
     removes_extra = any(verification_coverage.EXTRA_TEST_PATTERN.search(pattern)
-                        and pattern not in proposed_reports[c["name"]]
+                        and pattern not in proposed_reports[c["name"]].values()
                         for c in accepted_checks if c["name"] in proposed_reports
                         for pattern in c.get("reports", {}).values())
     if removes_extra or removes_integration_reports(accepted_checks, proposed_checks):
         downgrade = downgrade or "Today's proposal would remove an accepted integration report group"
+    if any(frontend_report(label, pattern) and proposed_reports[c["name"]].get(label) != pattern
+           for c in accepted_checks if c["name"] in proposed_reports
+           for label, pattern in c.get("reports", {}).items()):
+        downgrade = downgrade or "Today's proposal would remove an accepted frontend report group"
     if not downgrade and reclassifies_tests(root, accepted, todays):
         downgrade = "Today's proposal could reclassify accepted tests as production code"
     if downgrade:

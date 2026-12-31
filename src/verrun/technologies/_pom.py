@@ -1,5 +1,6 @@
 """Read literal build metadata without evaluating Maven profiles or fetching XML resources."""
 from dataclasses import dataclass
+import json
 from pathlib import PurePosixPath
 import re
 from xml.etree import ElementTree as ET
@@ -190,6 +191,113 @@ def project_metadata(text, reactor=None):
                    bool(managed), _literal_failsafe(root, managed))
 
 
+VITEST_REPORT = "target/vitest-reports/TEST-frontend.xml"
+
+
+def frontend_report(label, path) -> str | None:
+    """Return the module owning a dedicated frontend test report."""
+    if isinstance(path, str) and path.endswith("/" + VITEST_REPORT):
+        module = path.removesuffix("/" + VITEST_REPORT)
+        if module and label == module.replace("/", "-") + "-vitest":
+            return module
+    return None
+
+
+@dataclass(frozen=True)
+class NpmFrontend:
+    module: str
+    stack: str
+    tested: bool
+
+    tools = (("node", "Node.js"), ("npm", "npm"))
+    programs = tuple(dict(tools))
+    hint = "Install Node.js with npm or add both programs to PATH."
+
+    @property
+    def reports(self):
+        if not self.tested:
+            return {}
+        return {self.module.replace("/", "-") + "-vitest": self.module + "/" + VITEST_REPORT}
+
+    @property
+    def summary(self):
+        checks = "Vitest tests required" if self.tested else "build only, no separate test evidence"
+        return f"Frontend in {self.module}/ · {self.stack} · npm via Maven · {checks}"
+
+
+def _staged_commands(pom):
+    """Read literal npm executions in one clean build directory, in lifecycle order."""
+    if any(pom.find(tag) is not None for tag in ("profiles", "build/directory", "properties/exec.skip")):
+        return []
+    bound = [p for p in pom.findall("build/plugins/plugin")
+             if p.findtext("artifactId", "").strip() == "exec-maven-plugin"
+             and p.findtext("groupId", "").strip() == "org.codehaus.mojo"]
+    if len(bound) != 1:
+        return []
+    plugin, commands = bound[0], []
+    for execution in plugin.findall("executions/execution"):
+        phase = execution.findtext("phase", "").strip()
+        if phase not in PHASES or "exec" not in [g.text for g in execution.findall("goals/goal")]:
+            continue
+
+        def setting(key, fallback=""):
+            key = "configuration/" + key
+            return execution.findtext(key, plugin.findtext(key, fallback)).strip()
+
+        if (setting("executable") != "npm" or setting("skip", "false") != "false"
+                or setting("workingDirectory") != "${project.build.directory}/ui"
+                or any(e.find("configuration/arguments") is not None for e in (plugin, execution))):
+            continue
+        commands.append((PHASES.index(phase), setting("commandlineArgs").split()))
+    return sorted(commands, key=lambda pair: pair[0])
+
+
+def npm_frontends(descriptors, names, read):
+    """The proposal and repository evidence checks use the same reactor and manifest."""
+    result = []
+    for module, pom in descriptors.items():
+        base = module + "/"
+        manifest = base + "package.json"
+        if (not module or pom.find("modules") is not None or manifest not in names
+                or base + "package-lock.json" not in names):
+            continue
+        commands = _staged_commands(pom)
+        if not commands:
+            continue
+        try:
+            package = json.loads(read(manifest) or "{}")
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(package, dict) or not isinstance(package.get("scripts"), dict):
+            continue
+        scripts = package["scripts"]
+        deps = {dep for group in ("dependencies", "devDependencies") if isinstance(package.get(group), dict)
+                for dep in package[group]}
+        if not isinstance(scripts.get("build"), str) or not scripts["build"].strip():
+            continue
+        installed = built = tested = False
+        for phase, argv in commands:
+            if argv[:1] == ["ci"]:
+                installed, built, tested = True, False, False
+            elif installed and argv == ["run", "build"]:
+                built = True
+            elif (built and phase >= PHASES.index("test")
+                  and argv == ["run", "test", "--", "--reporter=junit",
+                               "--outputFile=../" + VITEST_REPORT.removeprefix("target/")]):
+                tested = True
+        if not built:
+            continue
+        files = [n for n in names if n.startswith(base + "src/")]
+        test = scripts.get("test")
+        tested = (tested and "vitest" in deps and isinstance(test, str)
+                  and bool(re.fullmatch(r"vitest run(?: --[\w=-]+)*", test))
+                  and any(re.search(r"\.(?:test|spec)\.[jt]sx?$", n) for n in files))
+        stack = [title for dep, title in (("react", "React"), ("typescript", "TypeScript"), ("vite", "Vite"))
+                 if dep in deps]
+        result.append(NpmFrontend(module, " + ".join(stack) or "JavaScript", tested))
+    return result
+
+
 SUREFIRE = "target/surefire-reports/TEST-*.xml"
 FAILSAFE = "target/failsafe-reports/TEST-*.xml"
 SKIP_PROPERTY = ("Maven Failsafe has skipITs=true. Review and explicitly approve -DskipITs=false "
@@ -373,3 +481,8 @@ def describe_coverage(names, read, found):
         found.skip_override = [base + FAILSAFE for base, project in projects.items()
                                if project.skip_its == "property"]
         found.required.update(reports)
+        for frontend in npm_frontends(descriptors, names, read):
+            found.signals.append(frontend.summary)
+            if frontend.reports.keys() & found.required.keys():
+                raise ValueError("ambiguous Maven frontend report group")
+            found.required.update(frontend.reports)

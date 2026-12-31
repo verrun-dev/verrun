@@ -1,5 +1,7 @@
 """Discover literal reactor dependencies. No POM resolution or project execution."""
 import json
+from pathlib import PurePosixPath
+import re
 import tomllib
 
 from verrun.proposal_common import array
@@ -22,9 +24,10 @@ def with_layout(result, graph, integration_tasks, other_units=()):
     for module in quality["modules"]:
         unit = quality["red"]["reports"].replace("{module}", module)
         extra = {pattern: "src/" + task for owner, task, pattern in other_units if owner == module}
-        units = [p for p in patterns[module] if p == unit or p in extra]
+        frontend = module + "/" + _pom.VITEST_REPORT
+        units = [p for p in patterns[module] if p in (unit, frontend) or p in extra]
         additional = [p for p in patterns[module] if p not in units]
-        unit_roots = ["src/test", *extra.values()]
+        unit_roots = ["src"] if units == [frontend] else ["src/test", *extra.values()]
         sources = ["src/" + task for owner, task in integration_tasks if owner == module]
         lines.extend(["[[quality.module_layout]]", f"path = {json.dumps(module)}",
                       f"unit_sources = {array(unit_roots)}", f"integration_sources = {array(sources)}",
@@ -42,13 +45,41 @@ def integration_options(projects):
     return ["-DskipITs=false"] if "property" in skips else []
 
 
-def _nested(root, names, read, project, inventory, descriptors, rules, kotlin_option):
+def _stages_sources(pom):
+    """Only offer edits to files the module explicitly copies into its isolated UI build."""
+    for plugin in _pom.plugins(pom, "build/plugins/plugin", "maven-resources-plugin"):
+        for step in plugin.findall("executions/execution"):
+            if (step.findtext("phase") != "initialize" or step.findtext("goals/goal") != "copy-resources"
+                    or step.findtext("configuration/outputDirectory") != "${project.build.directory}"
+                    or step.findtext("configuration/skip", "false") != "false"):
+                continue
+            for resource in step.findall("configuration/resources/resource"):
+                if (resource.findtext("directory") == "." and resource.findtext("targetPath") == "ui"
+                        and {"src/**", "*.json"} <= {i.text for i in resource.findall("includes/include")}
+                        and all(i.text == "src/generated/**" for i in resource.findall("excludes/exclude"))):
+                    return True
+    return False
+
+
+def _ui_sources(root, frontends, descriptors, names):
+    prefixes = tuple(ui.module + "/src/" for ui in frontends
+                     if ui.tested and _stages_sources(descriptors[ui.module]))
+    return sorted(n for n in names if n.startswith(prefixes) and n.endswith((".ts", ".tsx", ".js", ".jsx", ".css"))
+                  and not n.endswith(".d.ts") and all(re.fullmatch(r"[\w-][\w.-]*", p) for p in n.split("/"))
+                  and not re.search(r"(?:^|[./])(?:tests?|specs?|generated|__tests__|__generated__|__mocks__|"
+                                    r"node_modules|fixtures|mocks|setupTests)(?:[./]|$)", n, re.I)
+                  and not any((root / part).is_symlink() for part in PurePosixPath(n).parents)
+                  and not (root / n).is_symlink() and (root / n).is_file())
+
+
+def _nested(root, names, read, project, inventory, descriptors, rules, kotlin_option, frontends, ui_sources):
     modules, parents, metadata, sources, reports = _pom.nested_layout(descriptors, names, inventory)
     integration = integration_options(metadata)
     runner = ["mvn", "-B", "-ntp", *([kotlin_option] if ".kt" in sources[1] else [])]
     return propose(JvmProject(
         tool="Maven", root=root, name=project, names=names, inventory=inventory, read=read, modules=modules,
-        sources=sources, build_files=["pom.xml", *sorted(m + "/pom.xml" for m in parents if m)],
+        sources=sources, frontends=frontends, ui_sources=ui_sources,
+        build_files=["pom.xml", *sorted(m + "/pom.xml" for m in parents if m)],
         build_directories=["target"], cache_env="MAVEN_REPO_LOCAL",
         red=[*runner, "-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false", "clean", "test",
              "-Dtest={class}"], verify=[*runner, *integration, "clean", "verify"], report=_pom.SUREFIRE, reports=reports,
@@ -65,11 +96,15 @@ def maven_proposal(root, names, read, project, tracked, ordinary, rules, kotlin_
         return None
     inventory = set(names if tracked is None else tracked)
     try:
-        descriptors = _pom.reactor(root, set(names) & inventory, getattr(names, "_read_build", read))
+        files, metadata = set(names) & inventory, getattr(names, "_read_build", read)
+        descriptors = _pom.reactor(root, files, metadata)
+        frontends = _pom.npm_frontends(descriptors, files, metadata)
+        ui_sources = _ui_sources(root, frontends, descriptors, files)
         if any("/" in path for path in descriptors):
-            result = _nested(root, names, read, project, inventory, descriptors, rules, kotlin_option)
+            result = _nested(root, names, read, project, inventory, descriptors, rules, kotlin_option,
+                             frontends, ui_sources)
         else:
-            result = ordinary(root, names, read, project, tracked)
+            result = ordinary(root, names, read, project, tracked, frontends, ui_sources)
         if not isinstance(result, dict) or len(descriptors) == 1:
             return result
         quality = tomllib.loads(result["text"])["quality"]

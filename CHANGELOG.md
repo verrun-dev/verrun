@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Detect staged npm frontends in Maven modules, check Node.js and npm during setup, and require a separate Vitest report when Maven runs the UI tests. Existing projects can review the new settings with `verrun init --review-checks`.
+
 ## 0.8.0b5 (beta 5), 2026-12-31
 
 - Keep existing project settings and one-command permission limits. [Check upgrade steps for open tasks](README.md#upgrading-with-open-tasks).

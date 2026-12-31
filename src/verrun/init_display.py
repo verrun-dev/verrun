@@ -38,6 +38,11 @@ def checks(shared, quality, *, workspace=None, classification=None):
     row("File", ui.path(shared) + "  ·  shared through Git")
     if quality.get("modules"):
         row("Modules", names(quality["modules"]))
+    if quality.get("runtime_programs"):
+        row("Tools", names(quality["runtime_programs"]))
+        groups = [g for check in quality["checks"] for g in check.get("reports", {})]
+        if groups:
+            row("Test reports", names(groups))
     for label, command in commands(quality):
         row(label, command)
     if workspace:
@@ -45,6 +50,10 @@ def checks(shared, quality, *, workspace=None, classification=None):
     if classification:
         row("Source", names([*classification["production_directories"], *classification.get("production_files", [])])
             + f"  ({' '.join(classification['source_extensions'])})")
+        if sources := classification.get("production_sources"):
+            row("Extra source", f"{len(sources)} individual files in " +
+                names(sorted({path.split("/src/")[0] + "/src/" if "/src/" in path
+                              else path.rsplit("/", 1)[0] + "/" for path in sources})))
         row("Tests", names([*classification["test_directories"], *classification.get("test_patterns", [])]))
         row("Documents", names([*classification["documentation_files"], *classification["documentation_directories"]]))
     lines.append(ui.wrap("Saving these settings does not start a build."

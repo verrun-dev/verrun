@@ -44,6 +44,8 @@ class JvmProject:
     report: str  # where one module writes its unit test reports
     summary: str  # the first line of evidence
     evidence: Sequence[str]  # after the line about the test files
+    frontends: Sequence = ()
+    ui_sources: Sequence[str] = ()
     closing_evidence: Sequence[str] = ()  # after the notes about migrations and resources
     java: int | None = None
     prefixes: Sequence[str] = ()  # workspace prefixes, when they are not the modules or src/
@@ -73,8 +75,16 @@ def propose(project, rules):
     migrations, migration_notes = rules.migrations(bases, project.inventory, project.names, project.read)
     java = [f"java = {project.java}"] if project.java else []
     uses = optional("uses", project.uses)
+    reports = dict(project.reports or {})
+    if any(ui.reports for ui in project.frontends):
+        if not reports:
+            reports = {m: m + "/" + project.report for m in tested}
+        for ui in project.frontends:
+            if reports.keys() & ui.reports.keys():
+                raise ValueError("ambiguous frontend report group")
+            reports.update(ui.reports)
     named = [f"reports.{json.dumps(label)} = {json.dumps(pattern)}"
-             for label, pattern in (project.reports or {}).items()]
+             for label, pattern in reports.items()]
     # Classification's '*' is exactly one directory. Do not open undeclared siblings at deeper levels.
     roots = bases if any("/" in module for module in modules) else ["*/"] if modules else [""]
     test_roots = [base + "src/test" for base in roots] + list(project.test_roots)
@@ -83,6 +93,7 @@ def propose(project, rules):
     lines = header(project.name) + [
         "[quality]", f"diff = {array(DIFF)}", *optional("modules", modules),
         f"build_directories = {array(project.build_directories)}",
+        *optional("runtime_programs", dict.fromkeys(name for ui in project.frontends for name in ui.programs)),
         f"cache_env = {json.dumps(project.cache_env)}", "",
         "[quality.red]", 'selector_kind = "jvm_class"', f"argv = {array(project.red)}",
         f"reports = {json.dumps(('{module}/' if modules else '') + project.report)}", *java, *uses,
@@ -93,11 +104,15 @@ def propose(project, rules):
         *test_classes, *migrations,
         "[workspace]", f"files = {array(existing(project.root, (*project.build_files, *ROOT_FILES, *contracts)))}",
         f"prefixes = {array(project.prefixes or (bases if modules else ['src/']))}", "",
-        *classification(project.root, [*extensions, *added], [base + "src/main" for base in roots], test_roots)]
+        *classification(project.root, [*extensions, *added], [base + "src/main" for base in roots], test_roots),
+        *optional("production_sources", project.ui_sources)]
     counted = (f"{len(tests)} {' and '.join(rules.languages[extension] for extension in extensions)} test "
                f"file{'s' * (len(tests) > 1)} under src/test, such as {tests[0]}{note}")
-    evidence = [project.summary, counted, *project.evidence, *migration_notes, *([said] if said else []),
+    evidence = [project.summary, *(ui.summary for ui in project.frontends), counted, *project.evidence, *migration_notes, *([said] if said else []),
                 *([f"Tests reference {', '.join(contracts)} as read-only workspace input"] if contracts else []),
                 *project.closing_evidence]
-    return {"shape": f"a {project.tool} project", "text": "\n".join(lines) + "\n", "evidence": evidence,
+    shape = f"a {project.tool} project"
+    if project.frontends:
+        shape += " with " + ", ".join(dict.fromkeys(ui.stack for ui in project.frontends))
+    return {"shape": shape, "text": "\n".join(lines) + "\n", "evidence": evidence,
             "commands": [" ".join(project.verify)]}

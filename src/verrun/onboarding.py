@@ -796,7 +796,9 @@ def offer_sign_in(root, found, yes, run, out, then=None, provider=None):
             out(f"{NAMES[name]} stays signed out. Verrun stops before any call to it until you sign in.")
 
 
-def environment_text(found):
+def environment_text(found, quality=None):
+    from .technologies._jvm_setup import frontend_summary
+
     lines = [ui.heading("Environment & sign-in")]
     for name, item in found["providers"].items():
         state = item.get("sign_in", {}).get("state", "not checked") if item["ok"] else "MISSING"
@@ -808,13 +810,25 @@ def environment_text(found):
         if detail:
             row += ("  " if ui.visible_length(row + detail) + 2 <= ui.width() else "\n    ") + detail
         lines.append(row.rstrip())
+    frontend = frontend_summary(quality or {})
+    tools = frontend.tools if frontend else {}
     for name, path in {**found["required"], **found["build"]}.items():
-        if name != "java" and not path:
+        if name != "java" and name not in tools and not path:
             lines.append(f"  {name:<18} " + ui.badge("error", "MISSING"))
     for version, detail in found["build"]["java"].items():
         state = ui.badge("ok", "available") if detail else ui.badge("error", "MISSING")
         short = re.search(r"\d+(?:\.\d+)+", detail or "")
         lines.append(f"  java {version:<3}  {short.group() if short else '':<9} {state}")
+    if frontend:
+        states = [ui.heading("Frontend")]
+        for name, label in tools.items():
+            state = ui.badge("ok", "available") if found["build"].get(name) else ui.badge("error", "MISSING")
+            states.append(f"{label} {state}")
+        row = "  " + " · ".join(states)
+        lines.append(row if ui.visible_length(row) <= ui.width() else "  " + "\n    ".join(states))
+        lines.append(ui.wrap(ui.single_line(frontend.message), indent="    "))
+        if any(not found["build"].get(name) for name in tools):
+            lines.append(ui.wrap(frontend.hint, indent="    "))
     if found.get("source_problem"):
         lines.append(ui.style(ui.wrap("NOT USABLE · " + found["source_problem"], indent="  "), progress.RED))
     lines += [ui.muted("  For full diagnostics run"), ui.command(f"{cli()} doctor --auth")]
@@ -850,7 +864,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         selectable = name == provider if provider else found.get("auth_checked") and (existing is None or starter)
         if selectable and item["ok"] and "sign_in" not in item:
             check_sign_in(root, name, item)
-    out(ui.panel(environment_text(found), rules_only=True))
+    out(ui.panel(environment_text(found, cfg["quality"]), rules_only=True))
     out("")
     yes = lambda question: ui.ask_yes_no(ask, question, out=out)
 

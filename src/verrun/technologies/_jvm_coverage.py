@@ -8,7 +8,7 @@ BUILD_PATHS = BUILD_METADATA | {"gradle/libs.versions.toml"}
 
 
 def is_build_descriptor(name):
-    return name.rsplit("/", 1)[-1] in BUILD_METADATA or name in BUILD_PATHS
+    return name.rsplit("/", 1)[-1] in BUILD_METADATA or name in BUILD_PATHS or name.endswith("/package.json")
 
 
 def keeps_integration_enabled(check):

@@ -223,6 +223,8 @@ When you are ready to merge, run `git merge --ff-only verrun/F001` from your ori
 
 Verrun supports Python (unittest, pytest), Java and Kotlin (Maven, Gradle, Spring Boot), TypeScript and JavaScript (Vitest), Go, Rust (nextest) and .NET (VSTest). The new-module example above uses Maven.
 
+**Kotlin and React in one repository?** In [Startlån](https://github.com/verrun-dev/startlaan), Maven builds both. `verrun init` identifies the frontend, `verrun setup` checks Node.js and npm, and `verrun check` lists the Vitest results separately from the JVM tests. One build runs both suites. If you already use Verrun, run `verrun init --review-checks` to [review the proposed settings](docs/guide.md#frontend-tests-in-a-maven-module).
+
 ## How it works
 
 Every step belongs to one of three roles: **you (the operator)**, an explicit **model call**, or the **Verrun engine**. Fast skips planning for small, low-risk changes. Standard adds a plan and independent plan reviews before any code is written.

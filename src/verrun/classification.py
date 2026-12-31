@@ -14,7 +14,7 @@ import re
 CATEGORIES = ("production", "test", "documentation", "other")
 FIELDS = ("source_extensions", "production_directories", "test_directories",
           "documentation_extensions", "documentation_files", "documentation_directories")
-OPTIONAL = ("test_patterns", "production_files")
+OPTIONAL = ("test_patterns", "production_files", "production_sources")
 # A project without source files, production code or tests has nothing for the test and code writers to do.
 NON_EMPTY = ("source_extensions", "production_directories", "test_directories")
 EXTENSION = re.compile(r"(\.[A-Za-z0-9]+)+")
@@ -37,6 +37,8 @@ class FileRules:
     documentation_directories: tuple[Directory, ...]
     test_patterns: tuple[str, ...] = ()
     production_files: tuple[str, ...] = ()
+    # Exact nested paths add no source extension to any other file, including tests.
+    production_sources: tuple[str, ...] = ()
 
     def category(self, path: str) -> str:
         """production, test, documentation or other: what statistics and the checks for production changes go by.
@@ -47,7 +49,7 @@ class FileRules:
         """
         if inside(path, self.test_directories) or self.test_name(path):
             return "test"
-        if path in self.production_files or inside(path, self.production_directories):
+        if path in self.production_files or path in self.production_sources or inside(path, self.production_directories):
             return "production"
         if path.endswith(self.documentation_extensions):
             return "documentation"
@@ -55,7 +57,7 @@ class FileRules:
 
     def is_source(self, path: str) -> bool:
         """Code a refinement may read as context, wherever it lies."""
-        return path.endswith(self.source_extensions)
+        return path.endswith(self.source_extensions) or path in self.production_sources
 
     def test_name(self, path: str) -> bool:
         """Whether the file name matches one of the test patterns. Only source files can be such tests."""
@@ -111,6 +113,7 @@ def file_rules(section: object) -> FileRules:
                                         for v in values["documentation_directories"]),
         test_patterns=patterns,
         production_files=tuple(files),
+        production_sources=tuple(strings(section, "production_sources")) if "production_sources" in section else (),
     )
     check_consistency(rules)
     return rules
@@ -194,6 +197,14 @@ def check_consistency(rules: FileRules) -> None:
         if (len(relative_parts("production_files", name)) != 1 or set(name) & set("*?[]")
                 or name.startswith(".env") or not rules.writable_production(name)):
             raise ValueError(f"[classification].production_files: {name!r} must name one root source file outside tests")
+    for name in rules.production_sources:
+        parts = relative_parts("production_sources", name)
+        if (len(parts) < 2 or not all(re.fullmatch(r"[\w-][\w.-]*", part) for part in parts)
+                or not PurePosixPath(name).suffix or name.endswith(rules.documentation_extensions)
+                or re.search(r"(?:^|[./])(?:tests?|specs?|generated|__tests__|__generated__)(?:[./]|$)", name, re.I)
+                or rules.category(name) == "test"):
+            raise ValueError(f"[classification].production_sources: {name!r} must name a single nested source "
+                             "outside tests, documentation and generated files")
     for production in rules.production_directories:
         if production in rules.test_directories:
             raise ValueError(f"[classification]: {'/'.join(production)} is both a production and a test directory")
