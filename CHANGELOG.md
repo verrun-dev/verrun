@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the project's available roles directly at first request and let the owner choose other providers with `b` before subscription consent.
+
 - Explain Docker and Testcontainers failures before private builds spend model calls, and keep the stop visible in status and report until the next attempt.
 
 - Defer optional display tools and diff viewer selection during setup for a first feature or refactoring.

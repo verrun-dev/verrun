@@ -33,8 +33,8 @@ class FirstRequest(test_check.Check):
         self.personal.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
         return 0
 
-    def setup_with_missing_display_tool(self, *answers):
-        machine = consent.machine("codex", "claude", "gemini")
+    def setup_with_missing_display_tool(self, *answers, available=("codex", "claude", "gemini")):
+        machine = consent.machine(*available)
         machine["recommended"]["glow"] = None
         machine["install_hint"] = "brew install glow"
         self.enterContext(patch.object(onboarding, "survey", return_value=machine))
@@ -44,19 +44,55 @@ class FirstRequest(test_check.Check):
         self.answer.side_effect = owner = consent.Owner(self, answers)
         return owner
 
-    def test_first_request_asks_for_roles_and_permissions_but_defers_display_choices(self):
+    def test_first_request_shows_unchanged_roles_and_asks_for_each_permission(self):
         self.personal.write_text(onboarding.starter_text(self.root))
         owner = self.setup_with_missing_display_tool(
-            ("Run", "yes"), (consent.PROVIDERS, ""), (consent.SUBSCRIPTION, "yes"),
+            ("Run", "yes"), (consent.SUBSCRIPTION, "yes"),
             (consent.CLAUDE, "yes"), (consent.WRITE, "yes"))
         self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
         self.assertEqual(owner.script, [])
         self.start.assert_called_once()
+        self.assertIn("Project providers & roles", self.out.getvalue())
+        self.assertIn("refiner", self.out.getvalue())
+        self.assertIn("choose providers", self.out.getvalue())
+        self.assertIn("[y/N/b]", owner.asked[1])
         self.assertNotIn("brew install", self.out.getvalue())
+
+    def test_back_chooses_providers_before_any_consent_and_recomputes_required_permissions(self):
+        owner = self.setup_with_missing_display_tool(
+            ("Run", "yes"), (consent.SUBSCRIPTION, "b"), (consent.PROVIDERS, "codex"),
+            (consent.SUBSCRIPTION, "yes"), (consent.WRITE, "yes"))
+        self.assertEqual(app.main(["refactor", "Extract query"], self.root), 0)
+        self.assertEqual(owner.script, [])
+        saved = onboarding.load_config(self.settings)
+        self.assertEqual(onboarding.used_providers(saved), ["codex"])
+        self.assertFalse(saved["verrun"].get("claude_authorized"))
+        self.start.assert_called_once()
+
+    def test_missing_assigned_provider_still_requires_a_selection_before_moving_roles(self):
+        owner = self.setup_with_missing_display_tool(
+            ("Run", "yes"), (consent.PROVIDERS, "all"), (consent.SUBSCRIPTION, "yes"),
+            (consent.WRITE, "yes"), available=("codex",))
+        self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
+        self.assertEqual(owner.script, [])
+        self.assertEqual(onboarding.used_providers(onboarding.load_config(self.settings)), ["codex"])
+        self.start.assert_called_once()
+
+    def test_enter_at_subscription_or_interrupted_input_grants_no_permission(self):
+        for answer, code in (("", 1), (EOFError(), 130)):
+            with self.subTest(answer=answer):
+                script = [("Run", "yes"), (consent.SUBSCRIPTION, answer)]
+                if not answer:
+                    script.append((consent.CLAUDE, ""))
+                owner = self.setup_with_missing_display_tool(*script)
+                self.assertEqual(app.main(["feature", "Check totals"], self.root), code)
+                self.assertEqual(owner.script, [])
+                self.assertFalse(self.personal.exists())
+                self.start.assert_not_called()
 
     def test_refactor_stops_if_owner_declines_to_save_permissions(self):
         owner = self.setup_with_missing_display_tool(
-            ("Run", "yes"), (consent.PROVIDERS, ""), (consent.SUBSCRIPTION, "yes"),
+            ("Run", "yes"), (consent.SUBSCRIPTION, "yes"),
             (consent.CLAUDE, "yes"), (consent.WRITE, "no"))
         self.assertEqual(app.main(["refactor", "Extract query"], self.root), 1)
         self.assertEqual(owner.script, [])
@@ -95,7 +131,7 @@ class FirstRequest(test_check.Check):
             self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
         self.assertEqual(self.answer.call_count, 1)
         self.configure.assert_called_once()
-        self.assertFalse(self.configure.call_args.kwargs["offer_display"])
+        self.assertTrue(self.configure.call_args.kwargs["first_request"])
         self.start.assert_called_once()
 
     def test_large_first_request_waits_for_committed_settings_and_keeps_the_same_request(self):

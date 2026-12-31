@@ -13,6 +13,7 @@ verrun feature "Reject negative prices and allow zero"
 ```
 
 Start in a Git repository you trust. At a terminal, Verrun offers setup if needed and keeps your request.
+When the available providers match the project's roles, review the assignments and answer the subscription question. Press `b` there to choose different providers. Enter grants no permission.
 Confirm the checks and call budget. Verrun handles routine approvals within your team's rules.
 For a multi-part request, [commit the shared settings first](#quick-start).
 

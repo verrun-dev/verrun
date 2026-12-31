@@ -258,8 +258,11 @@ If Docker or Testcontainers fails during a managed plan's initial build, check `
 the original checkout. A passing `verrun check` on the host does not prove Docker is available inside
 the sandbox. Resolve the environment issue before retrying. The failed build cannot supply test evidence.
 
-When the first interactive `feature` or `refactor` request opens setup, choose providers and review
-permissions there. Run `verrun setup` separately to choose a diff viewer or install optional display tools.
+When the first interactive `feature` or `refactor` request opens setup and the available providers
+match the project's roles without changing review independence, Verrun shows those roles above the
+subscription question. Press `b` there to choose providers. Enter declines permission. Claude still
+requires its own confirmation. If a role must move, choose providers before reviewing permissions.
+Run `verrun setup` separately to choose a diff viewer or install optional display tools.
 
 If you have an independent acceptance program, choose it once per checkout with
 `verrun config acceptance acceptance/total.py`. Commit it outside the editable workspace first.
@@ -1224,7 +1227,7 @@ When `README.md` or `AGENTS.md` is missing or empty, you can write it yourself o
 
 You can continue to setup with documents outstanding: answer `y` at `Continue to setup now?`, or use `verrun setup` later. Init checks that Git ignores `.verrun/verrun.local.toml` before creating it with both consents off. Existing personal settings are preserved.
 
-In setup, enter provider names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Setup asks separately for missing permissions. A new file or changed roles need a final confirmation. For unchanged roles in your own settings, the last missing permission is saved at once.
+At the provider picker, enter names or numbers in priority order. Enter, `all` or `*` keeps all available providers. A first `y` or `yes` shows help and leaves all three attempts available. Setup asks separately for missing permissions. A new file or changed roles need a final confirmation. For unchanged roles in your own settings, the last missing permission is saved at once.
 
 ### Without a terminal
 

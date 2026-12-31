@@ -1414,7 +1414,7 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
     if command == "setup":
         code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
                                                      provider=getattr(args, "provider", None),
-                                                     offer_display=not chained))
+                                                     first_request=chained))
         if code or not initializing or not interactive or chained:  # the continuing request has its own checks
             return code
         def offer_check():

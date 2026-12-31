@@ -616,11 +616,18 @@ def save_local(root, before, text, *, shared_before=None):
         atomic_write(local, text.encode(), stat.S_IMODE(local.stat().st_mode) if local.exists() else 0o600)
 
 
-def ask_missing(settings, providers, ask, out=print):
-    """One question for each permission these roles lack. Returns the ones the owner gave with a yes."""
+def ask_missing(settings, providers, ask, out=print, *, offer_selection=False):
+    """Return explicit grants, or None to choose providers before granting any permission."""
     given = {}
     for name in setup_consent.missing(settings, providers):
-        if ui.ask_yes_no(ask, CONSENTS[name][0], enter=setup_consent.ENTER[name], out=out):
+        choose = offer_selection and name == setup_consent.SUBSCRIPTION
+        if choose:
+            out(ui.wrap("Press b to choose providers before giving permission.", indent="  "))
+        answer = ui.ask_yes_no(ask, CONSENTS[name][0], enter=setup_consent.ENTER[name], out=out,
+                               allow_back=choose)
+        if answer is None:
+            return None
+        if answer:
             given[name] = True
         elif name == setup_consent.SUBSCRIPTION and "claude" in providers:
             out(warning("Cloud calls are blocked without subscription permission. "
@@ -835,14 +842,18 @@ def environment_text(found, quality=None):
     return "\n".join(lines)
 
 
+def _roles_by_provider(cfg, working):
+    return {name: [role for role, item in cfg["roles"].items() if item["provider"] == name] for name in working}
+
+
 def ask_providers(cfg, working, ask, out, statuses=None):
     """Only select providers here. Subscription and Claude consent need their own explicit yes."""
-    roles = {name: [role for role, item in cfg["roles"].items() if item["provider"] == name] for name in working}
+    roles = _roles_by_provider(cfg, working)
     return ui.ask_providers(ask, working, cfg["providers"], roles, statuses or {}, out=out)
 
 
 def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None,
-          offer_display=True):
+          offer_display=True, first_request=False):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
     require(provider is None or ask is not None, f"Run {cli()} setup --provider {provider} in a terminal.")
     shared_before = (root / ".verrun/verrun.toml").read_bytes()
@@ -882,8 +893,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         save_local(root, existing, with_consents(existing, changes), shared_before=shared_before)
         out("Saved.")
 
-    def settle(current, text, *, moved=False, sections=(), reduced=()):
-        """Ask for the permissions these roles lack, then save `text`: "saved", "unchanged" or "stopped".
+    def settle(current, text, *, moved=False, sections=(), reduced=(), offer_selection=False):
+        """Ask for missing permissions, or return "choose" to revisit the proposed providers.
 
         A new file and moved roles are shown first and need a yes to Write. In a file that is already the owner's,
         a permission is saved with its own yes. A setup that still lacks one is saved only when the owner names that.
@@ -895,7 +906,11 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         if lines := setup_consent.introduction(settings, providers, review=review, switching=provider is not None):
             out("\n".join(["", ui.heading("Consents"), *(ui.wrap(line, indent="  ") for line in lines)]))
         while True:
-            given.update(ask_missing({**settings, **given}, providers, ask, out))
+            answers = ask_missing({**settings, **given}, providers, ask, out, offer_selection=offer_selection)
+            if answers is None:
+                return "choose"
+            offer_selection = False
+            given.update(answers)
             if not given and not moved:
                 return "unchanged"
             final = with_consents(text, given)
@@ -982,16 +997,24 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         out(ui.command(f"{cli()} setup"))
     else:
         statuses = {name: found["providers"][name].get("sign_in", {}).get("state", "not checked") for name in working}
-        usable = ask_providers(cfg, working, ask, out, statuses)
-        if not usable:
-            return abort()
-        sections, reduced = local_sections(cfg, usable)
-        # A starter keeps every line init wrote; the moved roles follow it, the consents change in place.
         base = existing.rstrip("\n") if starter else "\n".join(LOCAL_HEADER)
-        text = "\n".join([base, *sections]) + "\n"
-        proposed = validated(root, text)
-        out("  " + ui.badge("ok", "Selected " + ", ".join(usable)))
-        outcome = settle(cfg, text, moved=bool(sections), sections=sections, reduced=reduced)
+        assigned = used_providers(cfg)
+        # Only propose the project's exact roles. Moving roles or reducing review
+        # independence still requires the ordinary provider selection first.
+        if (first_request and set(assigned) == set(working)
+                and setup_consent.SUBSCRIPTION in setup_consent.missing(cfg["verrun"], assigned)
+                and not local_sections(cfg, working)[0]):
+            out(ui.heading("Project providers & roles"))
+            out(ui.role_table(working, _roles_by_provider(cfg, working), statuses))
+            outcome = settle(cfg, base + "\n", offer_selection=True)
+        if outcome in (None, "choose"):
+            usable = ask_providers(cfg, working, ask, out, statuses)
+            if not usable:
+                return abort()
+            sections, reduced = local_sections(cfg, usable)
+            text = "\n".join([base, *sections]) + "\n"
+            out("  " + ui.badge("ok", "Selected " + ", ".join(usable)))
+            outcome = settle(cfg, text, moved=bool(sections), sections=sections, reduced=reduced)
     if outcome == "stopped":
         return abort()
     if outcome == "unchanged" and own:
@@ -1004,6 +1027,7 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             out(ui.wrap(f"{calls} calls still need permission. You can run {cli()} check without it."))
     # A setup chained from the first request keeps the existing display settings.
     missing = [name for name in TOOLS if not found["recommended"][name]]
+    offer_display = offer_display and not first_request
     if offer_display and missing:
         hint = found["install_hint"]
         out(f"Optional display tools are missing ({', '.join(missing)}).")
