@@ -167,7 +167,14 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 
 ### Follow one request from start to delivery
 
-In **0.8.0 beta 5**, a managed feature or refactoring appears once in your original checkout. Use the ID printed at the start.
+A managed feature or refactoring appears once in the original checkout. On main, the first request line or Markdown heading supplies the title. You can override it with `verrun feature SPEC.md --name "Improve case visibility"`. Confirm the proposed branch before the build. The beta 5 examples below show older ID-based branches, which still work.
+
+```sh
+verrun list
+verrun status improve-case-visibility
+verrun report "Improve case visibility"
+```
+
 The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
 
 ```sh

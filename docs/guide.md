@@ -224,6 +224,18 @@ In a terminal, start with `verrun feature SPEC.md` or `verrun refactor SPEC.md`.
 say which behavior must remain unchanged. Keep the tracked files clean and commit the project
 settings first. The Markdown file itself may live outside the checkout.
 
+For a managed feature, Verrun proposes a local branch such as `verrun/improve-case-visibility`.
+The first nonempty line supplies the title. To override it, use
+`verrun feature SPEC.md --name "Improve case visibility"`. The branch label uses at most 45
+ASCII letters, digits and hyphens. If the name is taken, a short suffix is shown before
+confirmation. A later collision stops the return without replacing an existing branch.
+
+Use `verrun list` in the original checkout. Pass the displayed slug, full title in quotes or
+stable ID to `verrun status`, `verrun show`, `verrun report` or `verrun feature --resume`.
+An ambiguous title requires an ID. For example, `verrun rename feature-66a131f889e6 "Improve case visibility"`
+changes a managed feature's local title. The pinned branch, approval, request and Git history stay
+unchanged. Older features retain their ID-based branch. Single tasks keep their F-number branch.
+
 Verrun looks for requests that span modules, name more than 15 files, or describe numbered
 milestones that depend on each other. For example, write “Milestone 1: Extract the price calculator.
 Milestone 2: Migrate checkout after milestone 1.” English and Norwegian milestone labels work.

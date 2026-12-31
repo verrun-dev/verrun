@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give managed features readable local branches and use a name, slug or ID to inspect or resume them. Use `--name` to override the title or `verrun rename FEATURE_ID "Title"` to change the local label.
+
 - Detect staged npm frontends in Maven modules, check Node.js and npm during setup, and require a separate Vitest report when Maven runs the UI tests. Existing projects can review the new settings with `verrun init --review-checks`.
 
 ## 0.8.0b5 (beta 5), 2026-12-31
