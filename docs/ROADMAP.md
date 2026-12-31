@@ -15,6 +15,27 @@ Use the [changelog](../CHANGELOG.md) to check what has shipped.
 | 4. Make the first run clear | Try `init`, `setup` and `check` in a clean checkout and one with local settings. Test a declined permission, a mixed build and a missing input. | Each ending explains what was saved, what remains blocked and one command that makes progress. Retain the user's other settings. |
 | 5. Learn from verified changes | Repeat related, unrelated and contradictory tasks in the same repository with and without lessons. | Reduce corrections and user questions without raising the rate of incorrect deliveries. Show the sample size and exceptions. |
 
+### Reproduce the shipping check
+
+Run the [shipping acceptance tests](../tests/test_shipping_acceptance.py) from the repository root
+with `python3 -B -m unittest discover -s tests -p test_shipping_acceptance.py`.
+These tests use simulated model responses and a local substitute for the sandbox. The project tests,
+separate acceptance program, Git operations and report reload run for real in temporary repositories.
+
+The writer checks 599 and 601. All three candidates pass. The owner supplies a committed
+`--acceptance` program outside the writer's workspace. It also tries 600, then reads the saved fee
+after each checkout. The feature runs this program in a fresh clone before returning a branch.
+
+| Candidate | Independent result | What a new CLI process sees |
+| --- | --- | --- |
+| Free shipping only above 600 | Wrong fee at 600 | Paused, no result branch |
+| Correct fee returned, previous fee still on disk | Saved receipt disagrees | Paused, no result branch |
+| Free shipping from 600 and each fee saved | All three examples pass | Completed, one commit on the result branch |
+
+This exercises the handoff to a separate owner check. It does not measure how often a model chooses
+the right implementation. The [Startlån refactoring](startlaan.md) shows a real multi-provider run
+with project checks and no separate acceptance program.
+
 ### Evidence for a feature
 
 A passing build establishes what ran. A missing test promised in a reviewed plan needs a correction.
