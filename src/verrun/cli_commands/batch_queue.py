@@ -185,6 +185,11 @@ def _source_issue(checkout, task, key, stages):
 def has_unknown_outcome_on_disk(task_dir: Path, data: dict, active: bool) -> bool:
     if active or data.get("stage") in CLOSED:
         return False
+    return unresolved_call(task_dir, data)
+
+
+def unresolved_call(task_dir: Path, data: dict) -> bool:
+    """Also usable before recovering a local commit for a closed task."""
     clarified = set(data.get("clarified_unfinished") or ())
     crashes: list[tuple[str, str]] = []
     if task_dir.is_dir() and not task_dir.is_symlink():

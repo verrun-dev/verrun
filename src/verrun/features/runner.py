@@ -129,6 +129,20 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         for ref in {key, private.destination(record, key)}:
             require(not commit.text(root, "rev-parse", "--verify", "--quiet", "refs/heads/verrun/" + ref,
                                     check=False, local_only=True), "A result branch already exists. Inspect it before resuming.")
+        if resume and (checks is None or checks.first is not None) and (missing := snapshot.get("uncommitted")):
+            # Reuse the normal locked commit command and its separate terminal confirmation.
+            code = command(["commit", missing[0]], target, chained=True)
+            if code:
+                refs = names.branch_refs(receipts.records(local), cfg["tasks"].values())
+                progress.say(f"Private work saved. Continue from this checkout: {cli()} feature --resume {refs.get(key, key)}")
+                return code
+            private.check_source(root, record)
+            cfg = load_config(root / ".verrun/verrun.toml")
+            require(private.restore(root, target, cfg) == record,
+                    "The saved feature changed during commit confirmation")
+            require(recovery.preview(_integration(target, record["pin"]), key, started)
+                    == {k: v for k, v in snapshot.items() if k != "uncommitted"},
+                    "Feature progress changed during commit confirmation. Review it again before continuing.")
         return _deliver(root, cfg, args, target, record, key, resume, command,
                         snapshot.get("checkpoint") if resume else None, attended, checks)
 

@@ -420,7 +420,7 @@ def check_commit_at_startup(flow, root, cfg, auto):
     return False
 
 
-def commit_command(flow, first=None, *, approved=False):
+def commit_command(flow, first=None, *, approved=False, chained=False):
     """Put the approved candidate on a branch of its own as one commit. Nothing is merged, pushed or applied.
 
     approved: the owner asked for the commit in the answer that approved the candidate, so that was the
@@ -447,15 +447,18 @@ def commit_command(flow, first=None, *, approved=False):
                         "\nYour working tree, your index and the branch you are on are not touched.\n"
                         "Create this branch and commit? y or yes creates it, Enter or n declines: "))
                 except KeyboardInterrupt:
-                    progress.say("\n" + nothing_committed(flow))
+                    if not chained:
+                        progress.say("\n" + nothing_committed(flow))
                     return 130
             if not confirmed:
-                print(f"Nothing was created. {planned['position']}")
-                progress.say(nothing_committed(flow))
+                if not chained:
+                    print(f"Nothing was created. {planned['position']}")
+                    progress.say(nothing_committed(flow))
                 return 1
             made = commit.create(flow.root, planned)
             print(ui.stage(f"Committed {made[:10]}", "COMPLETED") + f" on {planned['branch']}. Nothing was merged or pushed.")
-        print(planned["position"])
+        if not chained:
+            print(planned["position"])
     except (VerrunError, OSError, subprocess.SubprocessError) as error:
         print(f"{ui.error_tag()} Not committed: {error}", file=sys.stderr)
         info = views.delivery_lookup(flow)
@@ -1536,7 +1539,9 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
             if command in REFUSED_WHEN_DELIVERED and (code := refuse_delivered(state, task)) is not None:
                 return code
             flow = flow_for(root, cfg, task, state, args)
-            return commit_command(flow, args.message) if command == "commit" else worktree_command(flow, screen, args)
+            if command == "commit":
+                return commit_command(flow, args.message, chained=invocation.chained)
+            return worktree_command(flow, screen, args)
 
     def task_flow(current):
         if command != "refine" or args.answer is None:

@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import shlex
 
-from .. import __version__
+from .. import __version__, commit, delivery
 from ..cli import LOCAL, cli
-from ..cli_commands.batch_queue import has_unknown_outcome_on_disk
+from ..cli_commands.batch_queue import has_unknown_outcome_on_disk, unresolved_call
 from ..core import Blocked, INTERRUPTED, TRANSITIONS, State, require, safe_path
 from ..kernel import json_sha
 from ..log_safety import diagnostic_line
@@ -64,6 +64,25 @@ def _checkpoint(batch, key, name, state):
                   f"{hint}: (cd {shlex.quote(str(batch.root))} && {launcher} {action})")
 
 
+def _uncommitted(batch, snapshot):
+    """Only offer the first approved part still waiting for its own branch."""
+    if batch.plan["version"] != 2 or snapshot["pending"] or not snapshot["remaining"]:
+        return None
+    name = snapshot["remaining"][0]
+    if snapshot["stages"][name] != "COMPLETED" or delivery.ref_exists(batch.root, "refs/heads/" + commit.branch(name)):
+        return None
+    task = deepcopy(batch.cfg["tasks"][name])
+    state = State(safe_path(batch.local, name), task)
+    data = state.data
+    require("engine_commit" not in data,
+            f"The recorded branch for {name} is missing. Restore {commit.branch(name)} at the recorded commit.")
+    require(not unresolved_call(state.directory, data), f"{name} has a model call with an unknown outcome")
+    require(data.get("baseline", {}).get("commit") == snapshot["base"]
+            and delivery.approved_candidate(Workflow(batch.root, batch.cfg, task, state, None, None)),
+            f"{name} needs an approved candidate on the previous part before it can be committed")
+    return name, json_sha(data)
+
+
 def preview(batch, key, started):
     # Check even a pending tip or an unfinished part before consent. The normal
     # preview and integration must still prove each delivery and its Git parent.
@@ -82,6 +101,8 @@ def preview(batch, key, started):
                 f"With the engine and settings that checked {name}, run {cli()} feature --resume {key} "
                 "from the original checkout. If the rules must change, start a new order for fresh verification.")
     snapshot = batch.preview()
+    if missing := _uncommitted(batch, snapshot):
+        snapshot["uncommitted"] = missing
     for name in snapshot["remaining"]:
         if snapshot["stages"][name] == "COMPLETED":
             continue
@@ -97,7 +118,9 @@ def preview(batch, key, started):
 def summary(snapshot, started):
     applied = len(snapshot["applied"])
     remaining = snapshot["remaining"]
-    if snapshot["pending"]:
+    if missing := snapshot.get("uncommitted"):
+        step = f"review the local commit for approved part {missing[0]} in the private clone"
+    elif snapshot["pending"]:
         step = f"recheck the pending commit for {remaining[0]}"
     elif remaining:
         step = f"continue with {remaining[0]}"

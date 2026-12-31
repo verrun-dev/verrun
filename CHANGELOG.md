@@ -4,6 +4,8 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- Resume from the original checkout after an interruption between final approval and the local commit. Confirm that commit separately without repeating the approved part's model calls.
+
 - A soft hyphen within a word in a generated part description no longer costs another planning call. Paths, identifiers and evidence still require strict validation.
 - The task summary states when characterisation tests passed on both the original and approved code, using matching saved PRESERVE results.
 - Confirm the managed plan and first pending local build together. Each later part asks separately before it can run newly generated code with your permissions.

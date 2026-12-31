@@ -272,6 +272,12 @@ restarts the check for that part. Earlier integrated commits stay in place. If a
 outcome, resolve it before continuing. When no task is open, status includes the last recorded managed
 delivery and a report command. Check the recorded commit if the branch has since moved.
 
+If a managed feature or refactoring stops after final approval but before the local commit,
+run `verrun feature --resume` from the original checkout in a terminal. Review the saved plan,
+then confirm the private commit separately. Enter leaves the approved candidate available for later.
+Verrun rechecks the delivery and runs the integrated checks before returning the branch. A previously
+recorded commit whose branch was removed must be restored at its recorded revision.
+
 If Docker or Testcontainers fails during a managed plan's initial build, check `verrun status <id>` in
 the original checkout. A passing `verrun check` on the host does not prove Docker is available inside
 the sandbox. Resolve the environment issue before retrying. The failed build cannot supply test evidence.
