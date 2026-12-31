@@ -47,8 +47,8 @@ class Integration:
     def inspect(self):
         head, stages = self.inputs()
         state = self.saved() if self.file.exists() else {
-            "pin": self.pin, "setup": order.setup(self.cfg), "applied": [], "pending": None}
-        require(state["pin"] == self.pin and state["setup"] == order.setup(self.cfg),
+            "pin": self.pin, "setup": order.progress_setup(self.cfg, self.plan), "applied": [], "pending": None}
+        require(state["pin"] == self.pin and order.matches_progress(self.cfg, self.plan, state["setup"]),
                 "The saved feature run belongs to a different order or check setup")
         applied, pending = state["applied"], state["pending"]
         require(isinstance(applied, list) and len(applied) <= len(self.parts), "Invalid feature progress")

@@ -3,7 +3,7 @@ from pathlib import Path
 import shlex
 from uuid import uuid4
 
-from .. import commit, intake, progress
+from .. import __version__, commit, intake, progress
 from ..cli import LOCAL, cli
 from ..cli_commands import automatic_run, feature
 from ..cli_commands.batch_integrate import Integration
@@ -21,7 +21,7 @@ def _prepare(root, cfg, args, document, specs, ask, key):
     path = acceptance.selected(cfg, args)
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
     confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files)
-    private.check_source(root, {"start": start, "settings": private.settings(cfg)})
+    private.check_source(root, {"start": start, "engine": __version__, "settings": private.settings(cfg)})
     target = private.location(root, key, create=True)
     branch, shared = feature.private_clone(root, cfg, target, start)
     active = private.carry_choices(target, cfg, shared)

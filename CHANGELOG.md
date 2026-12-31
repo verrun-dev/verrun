@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resume compatible private orders across releases, including recognised beta 1–4 settings. Keep readiness tied to the exact engine and recheck each delivery.
+
 - Keep approvals across future version-only updates. Beta 5 changes the approval rules once, so earlier approvals still need review.
 
 ## 0.8.0b4 (beta 4), 2026-12-31

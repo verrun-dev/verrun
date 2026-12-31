@@ -37,8 +37,13 @@ def canonical(value):
 def setup_digest(cfg):
     """One digest over what decides how the checks run: [quality] and [workspace] as loaded, the engine version,
     the skip policy, JAVA_HOME as text and the local jdk_homes. No other variable and no file content."""
+    return settings_digest(cfg, engine=__version__)
+
+
+def settings_digest(cfg, *, engine):
+    """Shared encoding. Only the readiness cache requires the exact running release."""
     quality = cfg["quality"]
-    setup = {"quality": quality, "workspace": cfg["workspace"], "engine": __version__,
+    setup = {"quality": quality, "workspace": cfg["workspace"], "engine": engine,
              "java_home": os.environ.get("JAVA_HOME"), "jdk_homes": quality.get("jdk_homes") or {}}
     if skips.allowed(cfg):
         setup["allow_skipped_tests"] = True

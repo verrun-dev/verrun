@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import re
 
-from .. import commit, delivery, readiness, together
+from .. import __version__, commit, delivery, readiness, together
 from ..cli import cli
 from ..core import Blocked, State, load_config, require, safe_path, sha, writer_edits
 from ..kernel import json_sha
@@ -51,15 +51,32 @@ def private_choices(root):
     return sha(read_regular(local)) if local.exists() else None
 
 
-def setup(cfg):
+# Legacy managed orders used the readiness cache key. Recognize only those
+# published formats, with every other input recomputed from today's checkout.
+LEGACY_RELEASES = ("0.8.0b4", "0.8.0b3", "0.8.0b2", "0.8.0b1")
+ORDER_FORMAT = "managed-order-v1"
+
+
+def setup(cfg, *, engine=ORDER_FORMAT):
     """A change in the active build or cost rules invalidates a started queue. Never save consent."""
-    fields = [readiness.setup_digest(cfg), cfg["budget"], cfg["pipelines"],
+    fields = [readiness.settings_digest(cfg, engine=engine), cfg["budget"], cfg["pipelines"],
               cfg["verrun"]["max_correction_iterations"], cfg["classification"]]
     if preferred := cfg["verrun"].get("preferred_pipeline"):
         fields.append({"preferred_pipeline": preferred})
     if policy := approval_points.identity(cfg):
         fields.append(policy)
     return json_sha(fields)
+
+
+def progress_setup(cfg, plan):
+    # Explicitly prepared (v1) clones keep their original release-bound contract.
+    return setup(cfg) if plan["version"] == 2 else setup(cfg, engine=__version__)
+
+
+def matches_progress(cfg, plan, saved):
+    if saved == progress_setup(cfg, plan):
+        return True
+    return plan["version"] == 2 and any(saved == setup(cfg, engine=v) for v in LEGACY_RELEASES)
 
 
 def checkout(root, order):

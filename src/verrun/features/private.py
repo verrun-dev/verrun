@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import stat
 
-from .. import commit, together
+from .. import __version__, commit, together
 from ..cli_commands import batch_order
 from ..cli_commands.request_input import checked
 from ..core import Blocked, atomic_write, load_config, require, safe_path, sha, write_json
@@ -63,10 +63,21 @@ def location(root, key, *, create=False):
     return target
 
 
-def settings(cfg):
+def settings(cfg, *, engine=None):
     """Build constraints, roles and selected personal options. Never include subscription permissions."""
-    return json_sha([batch_order.setup(cfg), cfg["providers"], cfg["roles"],
+    return json_sha([batch_order.setup(cfg, engine=engine or __version__), cfg["providers"], cfg["roles"],
                      {k: cfg["verrun"].get(k) for k in ("lessons", "context_budget_bytes", "context_budgets")}])
+
+
+def starting_release(record, cfg):
+    """Recognize the settings without rewriting the owner record or the private pin."""
+    if "engine" in record:
+        label = record["engine"]
+        if (isinstance(label, str) and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:b[0-9]{1,6})?", label)
+                and record["settings"] == settings(cfg, engine=label)):
+            return label
+        return None
+    return next((v for v in batch_order.LEGACY_RELEASES if record["settings"] == settings(cfg, engine=v)), None)
 
 
 def _lines(path, values):
@@ -119,7 +130,8 @@ def delivery_lock(target):
 
 def save(root, target, start, pin, cfg):
     # The authoritative pin stays outside the checkout that holds the parts and runs the checks.
-    record = {"origin": sha(os.fsencode(root.resolve())), "start": start, "pin": pin, "settings": settings(cfg)}
+    record = {"origin": sha(os.fsencode(root.resolve())), "start": start, "pin": pin,
+              "engine": __version__, "settings": settings(cfg)}
     write_json(target.with_suffix(".json"), record)
     return record
 
@@ -127,7 +139,7 @@ def save(root, target, start, pin, cfg):
 def restore(root, target, cfg):
     try:
         record = json.loads(read_regular(target.with_suffix(".json")))
-        require(record["origin"] == sha(os.fsencode(root.resolve())) and record["settings"] == settings(cfg)
+        require(record["origin"] == sha(os.fsencode(root.resolve())) and starting_release(record, cfg)
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", record["start"])
                 and re.fullmatch("[0-9a-f]{64}", record["pin"]),
                 "Restore the original repository, providers and build settings before continuing. Check config workflow too.")
@@ -139,7 +151,7 @@ def restore(root, target, cfg):
 def check_source(root, record):
     require(commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True) == record["start"]
             and not commit.text(root, "status", "--porcelain", "--untracked-files=no", local_only=True)
-            and settings(load_config(root / ".verrun/verrun.toml")) == record["settings"],
+            and starting_release(record, load_config(root / ".verrun/verrun.toml")),
             "The source or its settings changed. Restore the starting checkout before resuming this feature")
 
 
