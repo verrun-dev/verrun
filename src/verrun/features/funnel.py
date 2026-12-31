@@ -180,6 +180,14 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     from .confirmation import LOCAL_NOTICE, attended_runner
     if attended_runner(cfg, args):
         prompt = LOCAL_NOTICE + "\n" + prompt
+    elif milestones or path is not None:
+        # An optional split may still become a single task without a private build.
+        from ..verification import isolated_java
+        from .. import verification_coverage
+        if (isolated_java.preflight_private(root, cfg["quality"]) and
+                "Testcontainers dependency" in verification_coverage.repository(root, base["manifest"]).signals):
+            prompt = ("Testcontainers detected. Isolated checks cannot access the host Docker socket. "
+                      f"If your tests need it, decline and review {isolated_java.VARIABLE} before planning.\n" + prompt)
     if requests_preserve(args.kind, request):
         prompt = "PRESERVE required for every part. Tests must pass before and after the change.\n" + prompt
     if getattr(args, "feature_name", None) or request.lstrip().startswith("#"):

@@ -62,6 +62,50 @@ class ComposeTest(unittest.TestCase):
     def run_feature(self):
         return funnel.try_run(self.root, self.cfg, self.local, self.args, "feature request", command=None, ask=self.ask)
 
+    def test_explicit_incomplete_tools_block_only_a_certain_private_build_before_composition(self):
+        from verrun.verification import isolated_java
+        tools = self.home / "tools"
+        tools.mkdir()
+        self.cfg["quality"]["java_versions"] = [21]
+        self.args.description = "## Milestone 1: Read\n## Milestone 2: Show\nDepends on milestone 1."
+        with patch.dict(os.environ, {isolated_java.VARIABLE: str(tools)}):
+            with self.assertRaisesRegex(Blocked, "Missing safe jdk-21"):
+                self.run_feature()
+            self.ask.assert_not_called()
+            self.composer.compose.assert_not_called()
+            self.args.description = "Create a new module"
+            self.ask.return_value = ""
+            with self.assertRaisesRegex(Blocked, "Declined"):
+                self.run_feature()
+            self.ask.assert_called_once()
+        self.invoke.assert_not_called()
+
+    def test_isolated_testcontainers_warning_is_advisory_and_does_not_scan_the_cache(self):
+        from verrun.verification import isolated_java
+        self.args.kind = "refactor"
+        self.args.description = "## Milestone 1: Read\n## Milestone 2: Show\nDepends on milestone 1."
+        self.cfg["quality"]["java_versions"] = [21]
+        self.cfg["workspace"]["files"].append("pom.xml")
+        (self.root / "pom.xml").write_text("<project><dependencies><dependency><groupId>org.testcontainers</groupId>"
+                                          "<artifactId>postgresql</artifactId></dependency></dependencies></project>")
+        subprocess.check_call(["git", "add", "pom.xml"], cwd=self.root)
+        subprocess.check_call(["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+                               "commit", "-qm", "fixture"], cwd=self.root)
+        tools = self.home / "tools"
+        jdk = tools / "jdk-21"
+        (jdk / "bin").mkdir(parents=True)
+        (jdk / "release").write_text('JAVA_VERSION="21.0.7"\n')
+        for command in ("java", "javac"):
+            path = jdk / "bin" / command
+            path.touch(mode=0o700)
+        with patch.dict(os.environ, {isolated_java.VARIABLE: str(tools)}), \
+                patch.object(isolated_java, "_snapshot", side_effect=AssertionError("full scan")):
+            self.assertEqual(self.run_feature(), 2)
+        self.ask.assert_called_once()
+        self.assertIn("Testcontainers", self.ask.call_args.args[0])
+        self.assertIn("Docker socket", self.ask.call_args.args[0])
+        self.invoke.assert_called_once()
+
     def test_name_and_explicit_preserve_are_visible_before_planning_permission(self):
         self.args.kind = "refactor"
         self.args.feature_name = "Lesemodell med bevaring"

@@ -83,7 +83,7 @@ def _requirements(options):
         raise Blocked(str(error)) from error
 
 
-def _validate(tools, project):
+def _layout(tools, project):
     if tools.sources is not None:
         require(tools.build.home_variables and set(tools.sources) == set(tools.names()), offline_profile.CHANGED)
         for name, path in tools.sources.items():
@@ -109,6 +109,10 @@ def _validate(tools, project):
         folder = tools.source(name)
         require(folder.is_dir() and folder.resolve() == folder and any(folder.iterdir()),
                 f"Offline {name}/ missing or empty. {HELP}")
+
+
+def _validate(tools, project):
+    _layout(tools, project)
     return _snapshot(tools)
 
 
@@ -123,6 +127,26 @@ def needs_local_builds(options, project=None):
     return project is None or not os.path.lexists(offline_profile.location(project.resolve()))
 
 
+def _explicit_tools(project, versions, builder):
+    root = Path(os.environ[VARIABLE])
+    require(offline_profile.outside(root, project), HELP)
+    return Tools(root, versions, builder)
+
+
+def preflight_private(project, options):
+    """Check explicit inputs before planning without walking the offline dependency trees."""
+    if VARIABLE not in os.environ or not options.get("java_versions"):
+        return False
+    try:
+        project = project.resolve()
+        _layout(_explicit_tools(project, *_requirements(options)), project)
+    except Blocked as error:
+        raise Blocked(f"No model call was started. Check {VARIABLE}. {error}") from error
+    except (OSError, RuntimeError, ValueError) as error:
+        raise Blocked(f"No model call was started. {HELP}") from error
+    return True
+
+
 def plan(project, options):
     """Preview and dispatch share the same checks. An explicit directory always takes precedence."""
     versions, builder = _requirements(options)
@@ -131,9 +155,7 @@ def plan(project, options):
     try:
         project = project.resolve()
         if VARIABLE in os.environ:
-            root = Path(os.environ[VARIABLE])
-            require(offline_profile.outside(root, project), HELP)
-            tools = Tools(root, versions, builder)
+            tools = _explicit_tools(project, versions, builder)
         else:
             profile = offline_profile.load(project) if builder.home_variables else None
             require(profile, HELP)

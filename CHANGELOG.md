@@ -4,6 +4,8 @@
 
 ## 0.8.0b6 (beta 6), 2026-12-31
 
+- Check explicitly selected offline Java tools before planning ordered milestones or a required acceptance check. Warn when isolated checks may need access to the host Docker socket.
+
 - Identify the running engine in doctor and show its location on settings compatibility errors so you can check for another installation before editing verrun.toml.
 
 - Show the title and planned branch for multi-part features and refactorings. Use an unambiguous branch name in resume and report hints and label the stable request ID separately.
