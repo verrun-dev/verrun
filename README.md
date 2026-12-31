@@ -17,6 +17,8 @@ When the available providers match the project's roles, review the assignments a
 Confirm the checks and call budget. Verrun handles routine approvals within your team's rules.
 For a multi-part request, [commit the shared settings first](#quick-start).
 
+**[Startlån case study](docs/startlaan.md)** · One refactoring across four Maven modules. The second part passed its tests, received a blocking review finding, and went through one correction before Verrun returned the verified branch.
+
 [See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [Workflows](#choose-the-workflow-once) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
 
 [![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
@@ -168,7 +170,10 @@ We ran this on the development build at `1f133bd` with Java 21, cached dependenc
 
 **Interrupted?** In the original checkout, run `verrun feature --resume` for either a feature or a refactoring. With several plans, use the title, branch or ID, for example `verrun resume "Extract the read model"`. Verrun shows where it will continue before you confirm. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
-For a trusted project without offline Java tools, the terminal asks separately before each part runs checks with your account permissions outside the OS sandbox. You can decline and keep the plan. Unattended queues still require isolation.
+For a trusted project without offline Java tools, review the local checks and budgets at the plan prompt.
+`y` covers the first pending part and final checks. When offered, type `build all` to authorize local checks
+for all listed parts in this command. Later builds can run earlier generated code with your account permissions
+outside the OS sandbox. Enter saves the plan and stops. Unattended queues still require isolation.
 
 In beta 6, if you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
 

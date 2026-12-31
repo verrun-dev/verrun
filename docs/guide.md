@@ -248,11 +248,30 @@ For an implicit change such as “replace the pricing layer”, add `--compose` 
 3. Inspect the returned local branch with the printed `git diff` command. Your checkout stays on its
    original branch. You decide when to merge or push.
 
-For a managed feature or refactoring in an interactive terminal, review the build mode before
-confirming. If a private clone lacks offline Java tools, each part asks for separate permission to run
-project checks as your account outside the OS sandbox. Only accept for a trusted project. Declining
-keeps the plan for later. A selected offline tool directory or saved clone profile stays on the isolated
-path, including when its validation fails. Direct `run-all --isolated` always requires isolation.
+If a first request needs a shared settings commit, review the listed files and commit them in another
+terminal. Keep `verrun.local.toml` private. Answering `y` checks Git again. An early answer keeps the
+original request open. Enter stops.
+
+For a managed feature or refactoring in an interactive terminal, review the build mode before confirming.
+Without offline Java tools the private clone runs checks with your account permissions outside the OS
+sandbox. Only accept for a trusted project. The combined prompt lists the plan and call limits.
+
+- `y` authorizes the first pending part and the final checks. Verrun asks before the next local build permit.
+- `build all` is available for multiple pending parts when the project has no scheduled approvals.
+  It authorizes local checks on the listed parts for this command. Later builds can execute code generated
+  in earlier parts. Each part still has a separate permit and call limit. Risk and review rules still apply.
+- Enter saves the plan and stops. A new invocation asks again. A plan creating a module first needs a
+  separate confirmation before scaffolding, followed by individual local build permissions.
+
+A selected offline tool directory or saved clone profile stays on the isolated path, including when
+validation fails. Direct `run-all --isolated` always requires isolation.
+
+From the original checkout, `verrun status` shows the last reported stage and whether a build permission
+is pending in the original terminal. Call totals reflect the last checkpoint. After Ctrl-C, run
+`verrun feature --resume` to review a saved plan. An interruption before the first check completes
+restarts the check for that part. Earlier integrated commits stay in place. If a model call has an unknown
+outcome, resolve it before continuing. When no task is open, status includes the last recorded managed
+delivery and a report command. Check the recorded commit if the branch has since moved.
 
 If Docker or Testcontainers fails during a managed plan's initial build, check `verrun status <id>` in
 the original checkout. A passing `verrun check` on the host does not prove Docker is available inside
