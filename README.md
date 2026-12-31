@@ -381,8 +381,8 @@ brew install verrun-dev/tap/verrun
 **Upgrading with work in progress?** Finish any parts approved under older rules with the version that checked them first. [Check what carries over](#upgrading-with-open-tasks).
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases). Once beta 6 is listed, install it with `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b6`.
-Run `verrun --version-details` in the same terminal before starting. Named branches, explicit PRESERVE across a plan and Maven frontend discovery require **0.8.0b6** or a development checkout containing those changes. Homebrew tracks published releases.
+With pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases). For beta 7, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b7`.
+Run `verrun --version-details` in the same terminal before starting. Named branches, explicit PRESERVE across a plan and Maven frontend discovery require **0.8.0b6** or later. Homebrew tracks published releases.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
 
@@ -403,13 +403,15 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 
 ### Upgrading with open tasks
 
-Beta 6 changes which frontend files Verrun recognises as production code. This changes the rules used for approvals, including in projects without a frontend. Finish work approved under beta 5 with the original engine if you can. Stop active runs before updating. Keep private backups of `.verrun/local/` and `~/.local/share/verrun/batches/` if you have unfinished work.
+Beta 7 changes the rules for verifying test results. This affects approvals in all projects. Finish work approved under earlier rules with the original engine if you can. Stop active runs before updating. Keep private backups of `.verrun/local/` and `~/.local/share/verrun/batches/` if you have unfinished work.
+
+For Maven projects where a dependency stops RED with `No tests were executed!`, run `verrun init --review-checks` after finishing open tasks. Beta 7 can propose a test filter that includes a unit test in each affected dependency. Review the change before saving it. The selected suite must still demonstrate RED.
 
 If a command rejects `production_sources`, run `verrun --version-details` and check which installation created the settings. Use a compatible engine and keep the file list intact. Review any new checks after finishing open plans.
 
 | What you have | What to do |
 | --- | --- |
-| A managed feature or refactoring | Run `verrun feature --resume` in the original checkout. Check the next part and confirm once. Beta 6 recognises beta 1–5 orders when the source, settings and checks match and no part is bound to obsolete rules. |
+| A managed feature or refactoring | Run `verrun feature --resume` in the original checkout. Check the next part and confirm once. Continuing an older order requires matching source, settings and checks. Parts approved under obsolete rules need the original engine. |
 | A part checked under different rules | Use the engine and settings that checked that part to finish the order, or start a new order for fresh verification. Verrun leaves the incompatible checkpoint alone. |
 | A single task | Run `verrun status ID`. If only the rules changed, review the ready specification before `verrun approve ID --baseline`. This resets the active plan, approvals and checks. An interrupted call still counts when you run `verrun resume ID`. |
 | Team settings and permissions | Keep your existing `.verrun/verrun.toml`. One-command permissions such as `--subscription-only` and `--authorize-claude` expire after that command. Verrun reads your current permissions again on resume. |
