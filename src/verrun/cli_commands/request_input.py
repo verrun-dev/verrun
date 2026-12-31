@@ -2,9 +2,10 @@
 from pathlib import Path
 from stat import S_ISREG
 import os
+import re
 
 from ..core import Blocked, require
-from ..intake import KINDS
+from ..intake import KINDS, title_key
 from ..log_safety import diagnostic_line, redact_history
 
 LIMIT = 32768
@@ -31,6 +32,15 @@ def checked(text):
     return text
 
 
+def checked_title(value):
+    text = " ".join(value.split())
+    require(value.isprintable() and 0 < len(text) <= 140 and text == diagnostic_line(value)
+            and not re.fullmatch(r"(F\d+|feature-[a-f0-9]{12})", text, re.I)
+            and not text.startswith("-") and title_key(text),
+            "Use a descriptive name of 1–140 characters without a task ID, control characters or credentials")
+    return text
+
+
 def _markdown_path(word):
     """Accept a bare file name or path, while leaving sentences like 'Edit README.md' alone."""
     return (word.lower().endswith((".md", ".markdown")) and
@@ -42,9 +52,8 @@ def resolve(args, new_request, *, detect_file=True):
     words = args.words
     if args.command == "feature":
         if getattr(args, "feature_name", None) is not None:
-            from ..features import names
             require(args.resume is None and not args.draft_plan, "Use rename FEATURE_ID NAME for existing features")
-            args.feature_name = names.checked(args.feature_name)
+            args.feature_name = checked_title(args.feature_name)
         if (detect_file and len(words) == 1 and words[0].lower().endswith(".json") and not args.request_file
                 and (not any(c.isspace() for c in words[0]) or Path(words[0]).is_file())):
             require(not args.plan, "Supply only one JSON plan")

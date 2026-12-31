@@ -43,10 +43,11 @@ Step by step, instead of answering the questions of new:
 
 More:
   suggest [KIND]        up to three choices in one call, or up to five with --limit 5
-  feature SPEC.md       start a feature from Markdown or a quoted description
+  feature SPEC.md       start from Markdown or a description, optionally with --name TITLE
   refactor SPEC.md      same automatic workflow for a refactoring
   feature --plan FILE   preview a JSON plan, or add --auto to run in a private clone
-  feature --resume      continue the only unfinished feature, or specify its ID
+  feature --resume      continue the only unfinished feature, or give its title, slug or ID
+  rename ID "Title"     change a local feature title and keep the same branch
   check                 the build checks on the working tree, without a model call or a task
   intake FILE           register a task from a text or Markdown file
   list   backlog        every task on one line; the historical findings

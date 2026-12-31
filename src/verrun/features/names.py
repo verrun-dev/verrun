@@ -4,25 +4,21 @@ import re
 import unicodedata
 
 from .. import commit, intake
+from ..cli_commands.request_input import checked_title
 from ..core import Blocked, require
 from ..log_safety import diagnostic_line
 from . import private, receipts
 
 
-def checked(value):
-    text = " ".join(value.split())
-    require(value.isprintable() and 0 < len(text) <= 140 and text == diagnostic_line(value)
-            and not re.fullmatch(r"(F\d+|feature-[a-f0-9]{12})", text, re.I)
-            and not text.startswith("-") and intake.title_key(text),
-            "Use a descriptive name of 1–140 characters without a task ID, control characters or credentials")
-    return text
-
-
 def title(args, default):
     if explicit := getattr(args, "feature_name", None):
-        return checked(explicit)
+        return checked_title(explicit)
     source = getattr(args, "description", "") or ""
     first = next((line.lstrip("# ").strip() for line in source.splitlines() if line.strip("# ")), default)
+    # Free-form prose can include further instructions and example commands.
+    # Keep those out of both the proposed branch and the confirmation heading.
+    if not source.lstrip().startswith("#"):
+        first = re.split(r"(?<=[.!?])\s+", first, maxsplit=1)[0]
     return diagnostic_line(diagnostic_line(first)[:140])
 
 
@@ -83,7 +79,7 @@ def resume_title(local, key, record):
 
 def rename(root, local, key, value):
     """Rename a local presentation label, never an approved order or existing Git branch."""
-    label = checked(value)
+    label = checked_title(value)
     require(receipts.KEY.fullmatch(key), "Use the full feature ID from verrun list")
     try:
         previous = receipts.read(local, key)
