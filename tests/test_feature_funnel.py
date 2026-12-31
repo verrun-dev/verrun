@@ -62,6 +62,20 @@ class ComposeTest(unittest.TestCase):
     def run_feature(self):
         return funnel.try_run(self.root, self.cfg, self.local, self.args, "feature request", command=None, ask=self.ask)
 
+    def test_name_and_explicit_preserve_are_visible_before_planning_permission(self):
+        self.args.kind = "refactor"
+        self.args.feature_name = "Lesemodell med bevaring"
+        self.args.description = "Refactor across the modules with PRESERVE verification."
+        self.ask.return_value = ""
+        with self.assertRaisesRegex(Blocked, "Declined"):
+            self.run_feature()
+        prompt = self.ask.call_args.args[0]
+        self.assertIn("Lesemodell med bevaring", prompt)
+        self.assertIn("PRESERVE", prompt)
+        self.assertIn("3 calls", prompt)
+        self.invoke.assert_not_called()
+        self.runner.run.assert_not_called()
+
     def answer(self, role, model, prompt, work, schema):
         self.assertEqual(role, "refiner")
         self.assertTrue((work / "src/calc.py").is_file())

@@ -57,6 +57,10 @@ class FirstRequest(test_check.Check):
         self.assertIn("choose providers", self.out.getvalue())
         self.assertIn("[y/N/b]", owner.asked[1])
         self.assertNotIn("brew install", self.out.getvalue())
+        self.assertNotIn("Describe your change", self.out.getvalue())
+        self.assertNotIn("ready to check", self.out.getvalue())
+        self.assertEqual(self.out.getvalue().count("Setup complete"), 1)
+        self.assertIn("Continuing your original request", self.out.getvalue())
 
     def test_back_chooses_providers_before_any_consent_and_recomputes_required_permissions(self):
         owner = self.setup_with_missing_display_tool(
@@ -105,6 +109,8 @@ class FirstRequest(test_check.Check):
             (consent.WRITE, "yes"), ("Run this install command now?", "no"), (consent.VIEWER, ""))
         self.assertEqual(app.main(["setup"], self.root), 0)
         self.assertEqual(owner.script, [])
+        self.assertIn("ready to check", self.out.getvalue())
+        self.assertIn("Describe your change", self.out.getvalue())
 
     def test_fresh_clone_uses_setup_and_continues_with_the_file_as_read(self):
         request = self.root / "SPEC.md"

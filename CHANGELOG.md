@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Continue the original request after setup without suggesting a second task. Show the name and any explicit PRESERVE requirement before the planning call.
+
 - Show the project's available roles directly at first request and let the owner choose other providers with `b` before subscription consent.
 
 - Explain Docker and Testcontainers failures before private builds spend model calls, and keep the stop visible in status and report until the next attempt.

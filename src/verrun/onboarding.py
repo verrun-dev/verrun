@@ -1066,6 +1066,9 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
     complete = ready(found) and not open_points
     if ask is not None and (permissions := setup_consent.saved_permissions(saved["verrun"], found["used"])):
         out("\n" + ui.wrap(permissions))
+    if complete and first_request:
+        # The caller continues the parsed request and supplies the next step.
+        return 0
     if complete:
         out("\n" + ui.footer("ok", "Setup complete", "ready to check"))
     else:

@@ -180,6 +180,11 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
     from .confirmation import LOCAL_NOTICE, attended_runner
     if attended_runner(cfg, args):
         prompt = LOCAL_NOTICE + "\n" + prompt
+    if requests_preserve(args.kind, request):
+        prompt = "PRESERVE required for every part. Tests must pass before and after the change.\n" + prompt
+    if getattr(args, "feature_name", None) or request.lstrip().startswith("#"):
+        from . import names
+        prompt = f"Request · {names.title(args, intention)}\n" + prompt
     require(automatic_run.confirm_run(ask, prompt), "Declined. No model call was started")
     args.feature_id = "feature-" + uuid4().hex[:12]
     args.composition_runs = []
