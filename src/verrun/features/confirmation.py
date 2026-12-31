@@ -47,4 +47,4 @@ def confirm(ask, cfg, key, parts, path, *, kind=None, files=(), resume=False, ch
                   f"On success, create verrun/{branch or key} here. No switch, merge or push."])
     prompt = "Continue the saved feature and run the final checks?" if resume else "Start this plan and run the final checks?"
     question = "\n".join(progress.printable(line) for line in lines) + f"\n{prompt} [y/N] (Enter = No) "
-    require(automatic_run.affirmative(ask(question)), "Declined. No feature work was started")
+    require(automatic_run.confirm_run(ask, question), "Declined. No feature work was started")

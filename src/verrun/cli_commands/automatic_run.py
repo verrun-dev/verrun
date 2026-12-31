@@ -39,6 +39,15 @@ def affirmative(answer):
     return answer.strip().lower() in {"y", "yes", "approve"}
 
 
+def confirm_run(ask, question):
+    """Discard a Ctrl-A-prefixed yes and get one fresh answer from the same terminal."""
+    answer = ask(question)
+    if any(answer.startswith(prefix) and affirmative(answer[len(prefix):]) for prefix in ("\x01", "^A")):
+        answer = ask("Unexpected Ctrl-A. Nothing was approved. Type y to confirm or press Enter to decline.\n"
+                     + question)
+    return affirmative(answer)
+
+
 def permissions(cfg, args):
     """Subscription use and Claude use for one command: given by its flags, or saved for this project by setup.
 
@@ -339,7 +348,7 @@ class AutomaticRun:
             return True
         question = build_permit_question(flow, self.limit, shared_path, ask_at=self.ask_at)
         try:
-            accepted = affirmative(ask(question))
+            accepted = confirm_run(ask, question)
         except Blocked:
             accepted = False
         if not accepted or not at_terminal():

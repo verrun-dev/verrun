@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask once more if a terminal sends Ctrl-A before a yes at feature planning, launch, resume or build permission. Only a fresh affirmative answer grants permission.
+
 - Keep recovery instructions in the original feature checkout and check isolated parts for unresolved model calls under lock on every supported build system.
 
 - Resume a confirmed owner pause or a failed build environment check in the original feature checkout. Stop before confirmation if a model call has an unknown outcome.
