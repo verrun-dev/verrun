@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Honor explicit PRESERVE requests in new refactoring plans, show the required proof before approval and keep it through refinement, resume and delivery. Existing saved orders retain their original requirements.
+
 - Resume a managed feature or refactoring by title, branch or ID with `verrun resume`. The same plan and terminal confirmation apply.
 
 - Let trusted interactive feature and refactoring plans run without offline Java tools by requesting a separate local build permit per part. Unattended queues still require isolation.

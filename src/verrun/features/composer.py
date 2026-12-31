@@ -22,6 +22,7 @@ from ..prompts import fill
 from ..technologies._feature_requests import SYSTEMS
 from ..workflow_context import PromptContext
 from . import dependencies
+from .feature_routing import requests_preserve
 from .plan_advice import REMEDIES
 
 REPAIRS = 2
@@ -183,11 +184,11 @@ def _specification(answer, raw, part, verification):
     return text
 
 
-def _verifications(cfg, kind, parts, single):
+def _verifications(cfg, kind, parts, single, preserve):
     """How each part is verified. A single task goes on with the original request, so its refiner decides."""
     if single:
         return ["preserve" if part.get("deletes") else "green" for part in parts]
-    modes = [choose(cfg, kind, deletes=bool(part.get("deletes"))) for part in parts]
+    modes = [choose(cfg, kind, deletes=bool(part.get("deletes")), preserve=preserve) for part in parts]
     for part, mode in zip(parts, modes, strict=True):
         require(mode != "red" or part["test_files"],
                 f"{part['id']} needs a test file: the project requires a failing test before each change")
@@ -205,13 +206,15 @@ def _standard_check(root, cfg, document, tree):
     return planned
 
 
-def _composed(root, cfg, answer, tree, check, kind, managed):
+def _composed(root, cfg, answer, tree, check, kind, managed, preserve):
     _shape(answer, SCHEMA)
     scaffold = _scaffold(answer["scaffold"], tree)
     document = _document(answer, tree)
     files = {path for part in document["parts"] for path in part["implementation_files"] + part["test_files"]}
-    single = not scaffold and len(files) <= feature_plan.OWNER_FILES and not (managed and managed(document["parts"]))
-    modes = _verifications(cfg, kind, document["parts"], single)
+    # A return to ordinary refinement would lose the owner's explicit verification choice.
+    single = (not preserve and not scaffold and len(files) <= feature_plan.OWNER_FILES
+              and not (managed and managed(document["parts"])))
+    modes = _verifications(cfg, kind, document["parts"], single, preserve)
     planned = check(root, _with_module(cfg, scaffold), document, tree)
     specs, details = {}, {}
     for index, (raw, part, mode) in enumerate(zip(answer["parts"], document["parts"], modes, strict=True)):
@@ -257,6 +260,9 @@ def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature", m
     """
     require(isinstance(request, str) and request.strip(), "Describe the feature")
     require(redact_history(request) == request, "Remove credentials from the feature request")
+    preserve = requests_preserve(kind, request)
+    if preserve:
+        choose(cfg, kind, preserve=True)  # Even direct callers must stop before a paid proposal.
     tree = commit.tree(root, commit.text(root, "rev-parse", "--verify", "HEAD", local_only=True), local_only=True)
     first = prompt = _prompt(root, cfg, request)
     refusals = []
@@ -264,7 +270,8 @@ def compose(root, cfg, request, *, ask, check=_standard_check, kind="feature", m
     for call in range(1, REPAIRS + 2):
         answer = ask(prompt, SCHEMA)
         try:
-            return Composition(calls=call, refusals=tuple(refusals), **_composed(root, cfg, answer, tree, check, kind, managed))
+            result = _composed(root, cfg, answer, tree, check, kind, managed, preserve)
+            return Composition(calls=call, refusals=tuple(refusals), **result)
         except VerificationConflict as error:
             raise VerificationConflict(f"{error} No task was started.") from error
         except (Blocked, ValueError) as error:

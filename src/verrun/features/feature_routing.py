@@ -64,10 +64,24 @@ _ARROW_REF = re.compile(
     rf"\b{_LABEL}[ \t]*#?(\d{{1,2}})\b[ \t]*(?:->|→)[ \t]*\b{_LABEL}[ \t]*#?(\d{{1,2}})\b", re.I
 )
 _NUMBERS = re.compile(r"\d{1,2}")
+_PRESERVE = re.compile(
+    r"\b(?:(?:med|with|using|use|bruk|benytt|require)\s+|(?:verification|verifikasjon)\s*[:=]\s*)"
+    r"(?:\*\*)?PRESERVE(?:\*\*)?(?:\s+verification)?(?:\s+for (?:all parts|every part|alle deler))?[.!]?$",
+    re.I,
+)
 
 
 def _without_code_blocks(request):
     return _INDENTED.sub("\n\n", _FENCE.sub("", request))
+
+
+def requests_preserve(kind, request):
+    """Only an explicit proof instruction in refactoring prose can strengthen the default."""
+    if kind != "refactor":
+        return False
+    body = _INLINE.sub(" ", _without_code_blocks(request))
+    return any(_PRESERVE.search(sentence.strip()) and not _NEGATION.search(sentence)
+               for sentence in re.split(r"\n|(?<=[.!?])\s+", body))
 
 
 def _declarations(body):

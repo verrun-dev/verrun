@@ -278,11 +278,19 @@ def differences(answers, observed):
                   if observed.get(case, {}).get(field) != number)
 
 
+def pinned_preserve(part):
+    """A fallback refinement must keep the proof promised in a pinned refactoring."""
+    spec = part.get("specification")
+    detail = spec.get("refinement") if isinstance(spec, dict) else None
+    return isinstance(detail, dict) and detail.get("verification") == "preserve"
+
+
 def scope_matches(part, detail):
     """Whether a refined scope is the pinned one: the same files to write, and the same files to delete.
 
     `part` is a part of a plan ("deletes") or of a registered order ("delete_files").
     """
     pinned = part.get("delete_files", part.get("deletes", []))
-    return (sorted(detail.get("delete_files") or []) == sorted(pinned)
+    return ((not pinned_preserve(part) or detail.get("verification") == "preserve")
+            and sorted(detail.get("delete_files") or []) == sorted(pinned)
             and all(sorted(detail.get(k, [])) == sorted(part[k]) for k in ("test_files", "implementation_files")))

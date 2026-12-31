@@ -19,7 +19,7 @@ from ..policy.verification_choice import VerificationConflict
 from ..policy.workflow_choice import resolve
 from ..providers import Providers, effort_of, redact
 from . import acceptance
-from .feature_routing import keeps_order, milestone_order, needs_plan
+from .feature_routing import keeps_order, milestone_order, needs_plan, requests_preserve
 
 MAX_CALLS = 3  # the initial composition plus at most two corrections, regardless of composer behaviour
 
@@ -134,10 +134,10 @@ def _specifications(cfg, result):
     return specs
 
 
-def _proof(cfg, kind):
+def _proof(cfg, kind, request=""):
     """What the planner must know about the project's proof. A certain conflict stops before consent and any call."""
     try:
-        mode = resolve(cfg, kind).verification
+        mode = resolve(cfg, kind, preserve=requests_preserve(kind, request)).verification
     except VerificationConflict as error:
         raise VerificationConflict(f"{error} No model call was started.") from error
     return {"preserve": "The project requires preserve verification. In every part, new tests use only declarations "
@@ -148,13 +148,14 @@ def _proof(cfg, kind):
 
 
 def needs_composition(args):
-    return getattr(args, "compose", False) or getattr(args, "acceptance", None) is not None or needs_plan(args.description)
+    return (getattr(args, "compose", False) or getattr(args, "acceptance", None) is not None
+            or needs_plan(args.description) or requests_preserve(getattr(args, "kind", None), args.description))
 
 
 def try_run(root, cfg, local, args, typed, *, command, ask):
     """Return None for the existing single-task CLI, otherwise the managed runner's exit code."""
     path = getattr(args, "acceptance", None)
-    proof = _proof(cfg, args.kind)
+    proof = _proof(cfg, args.kind, args.description)
     if not needs_composition(args):
         return None
     _options(args)
@@ -240,5 +241,8 @@ def try_run(root, cfg, local, args, typed, *, command, ask):
         progress.say("[VERRUN] This feature fits one task. Continuing with the original request.")
         return None
     from . import runner
-    return runner.run(root, cfg, args, typed, result.document, command=command, ask=ask,
-                      specs=_specifications(cfg, result))
+    specs = _specifications(cfg, result)
+    if requests_preserve(args.kind, request):
+        require(all(specs.get(p["id"], {}).get("refinement", {}).get("verification") == "preserve"
+                    for p in parts), "Every part needs a complete PRESERVE specification before starting.")
+    return runner.run(root, cfg, args, typed, result.document, command=command, ask=ask, specs=specs)

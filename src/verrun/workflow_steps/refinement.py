@@ -99,6 +99,9 @@ def schema_fields(task_id, cfg, part):
 def check_pin(part, detail):
     """Check the canonical scope before saving it, including on checkpoint replay."""
     if part and detail["outcome"] == "ready":
+        require(not feature_plan.pinned_preserve(part) or detail.get("verification") == "preserve",
+                "This part requires PRESERVE. Keep the same tests passing before and after the refactoring.",
+                code="refinement_scope")
         require(feature_plan.scope_matches(part, detail),
                 "Refined specification differs from the pinned file lists. For ready, use exactly "
                 "the requested tests, implementation files and deletions. If that scope is "

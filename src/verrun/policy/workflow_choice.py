@@ -24,12 +24,14 @@ class Choice:
     planned: bool       # whether the pipeline has a plan stage
 
 
-def _verification(cfg, kind, deletes, test_updates):
+def _verification(cfg, kind, deletes, test_updates, preserve):
+    if preserve and (kind != "refactor" or test_updates):
+        raise VerificationConflict("PRESERVE needs a refactoring with unchanged existing tests.")
     if deletes and test_updates:
         raise VerificationConflict(
             "One task cannot both delete source files and change existing test lines. "
             "Do the deletion and the changed tests in separate tasks.")
-    mode = choose(cfg, kind, deletes=deletes)
+    mode = choose(cfg, kind, deletes=deletes, preserve=preserve)
     # Preserve compares unchanged tests. Above GREEN, changed test lines therefore have to show RED.
     return "red" if mode == "preserve" and test_updates else mode
 
@@ -80,12 +82,12 @@ def _pipeline(cfg, wanted, reason):
     raise Blocked(f"Pipeline {wanted} cannot run this task: {problem}. {onward}")
 
 
-def resolve(cfg, kind, *, pipeline=None, risk=None, deletes=False, test_updates=False, ask_at=()):
+def resolve(cfg, kind, *, pipeline=None, risk=None, deletes=False, test_updates=False, ask_at=(), preserve=False):
     require(kind in KINDS, f"Unknown task kind {kind!r}. Choose one of {', '.join(KINDS)}.")
     require(risk is None or risk in RISKS, f"Unknown risk {risk!r}. Choose one of {', '.join(RISKS)}.")
     points = approval_points.POINTS
     require(all(name in points for name in ask_at), f"Choose approvals from {', '.join(points)}.")
-    verification = _verification(cfg, kind, deletes, test_updates)
+    verification = _verification(cfg, kind, deletes, test_updates, preserve)
     name = _pipeline(cfg, pipeline, _plan_reason(cfg, kind, risk, deletes, test_updates, ask_at))
     planned = cfg["pipelines"][name].get("plan", True)
     asked = {*ask_at, *approval_points.required_points(cfg)}

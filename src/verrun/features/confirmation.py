@@ -1,6 +1,7 @@
 """Present one terminal decision for the whole managed feature, including its policy floor."""
 from .. import progress
 from ..cli_commands import automatic_run
+from ..feature_plan import pinned_preserve
 from ..kernel.errors import require
 from ..cli_commands.approval_summary import scheduled
 from ..policy.workflow_choice import resolve
@@ -24,7 +25,8 @@ def _requirements(cfg, kind, parts):
     proof = {}
     for part in parts:
         task_kind = kind or cfg["tasks"][part["id"]]["kind"]
-        choice = resolve(cfg, task_kind, deletes=bool(part.get("deletes") or part.get("delete_files")))
+        choice = resolve(cfg, task_kind, deletes=bool(part.get("deletes") or part.get("delete_files")),
+                         preserve=pinned_preserve(part))
         proof.setdefault(choice.verification.upper(), []).append(part["id"])
     selected = cfg["verrun"].get("preferred_pipeline", "auto")
     yield f"Workflow preference: {selected} · scheduled owner approvals per part: {scheduled(cfg)}"

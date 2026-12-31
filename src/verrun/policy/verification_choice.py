@@ -1,6 +1,6 @@
 """The one place that chooses how a planned part is verified under the project's policy.
 
-    choose(cfg, kind, deletes=False) -> "green", "preserve" or "red"
+    choose(cfg, kind, deletes=False, preserve=False) -> "green", "preserve" or "red"
 
 It never lowers a requirement. A combination no refinement could pass raises VerificationConflict, so that
 planning stops instead of asking a model to correct what only the owner can change.
@@ -24,7 +24,7 @@ class VerificationConflict(Blocked):
     """Only a changed policy, setup or request can resolve this. Another model answer cannot."""
 
 
-def choose(cfg, kind, *, deletes=False):
+def choose(cfg, kind, *, deletes=False, preserve=False):
     policy = approval_points.gates(cfg)
 
     def accepts(mode):
@@ -35,7 +35,7 @@ def choose(cfg, kind, *, deletes=False):
             raise VerificationConflict(_FEATURE_DELETES)
         # Preserve is for refactoring only. Above GREEN, a feature therefore has to show RED.
         return "green" if accepts("green") else "red"
-    if not deletes and accepts("green"):
+    if not deletes and not preserve and accepts("green"):
         return "green"
     if not accepts("preserve"):
         raise VerificationConflict(_NO_RED)

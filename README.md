@@ -163,6 +163,8 @@ Verrun asks before planning and again before running the proposed parts. In this
 
 We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
 
+**Refactoring without behavior changes?** Add a line reading `Verification: PRESERVE` to your Markdown request and run `verrun refactor SPEC.md`. Each part must keep the same tests passing before and after its change. Incompatible project rules or missing test report settings stop planning before a model call.
+
 **Interrupted?** In the original checkout, run `verrun feature --resume` for either a feature or a refactoring. With several plans, use the title, branch or ID, for example `verrun resume "Extract the read model"`. Verrun shows where it will continue before you confirm. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
 
 For a trusted project without offline Java tools, the terminal asks separately before each part runs checks with your account permissions outside the OS sandbox. You can decline and keep the plan. Unattended queues still require isolation.

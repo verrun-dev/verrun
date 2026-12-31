@@ -22,7 +22,8 @@ def _prepare(root, cfg, args, document, specs, ask, key, *, attended=False):
     locked = feature.lock_acceptance(root, cfg, plan, path, start) if path is not None else None
     label = names.title(args, plan["parts"][0]["title"])
     slug = names.choose(root, key, label)
-    confirm(ask, cfg, key, plan["parts"], path, kind=kind, files=files, title=label, branch=slug,
+    preview = [{**part, "specification": (specs or {}).get(part["id"])} for part in plan["parts"]]
+    confirm(ask, cfg, key, preview, path, kind=kind, files=files, title=label, branch=slug,
             attended=attended)
     private.check_source(root, {"start": start, "engine": __version__, "settings": private.settings(cfg)})
     target = private.location(root, key, create=True)
