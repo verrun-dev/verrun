@@ -1338,6 +1338,11 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return profile_command.run(root, args.words[1:])
     cfg = load_config(root / ".verrun/verrun.toml")
     load_tasks(root, cfg)
+    if args.command == "resume" and direct and not chained and carried is None:
+        from .cli_commands import managed_resume
+        alias = managed_resume.resolve(root, cfg, args, parser)
+        if alias is not None:
+            args, feature_request = alias, True
     if feature_request:
         from .cli_commands import feature_entry
         ask = terminal_answer if interactive and interactive_enabled(cfg, args) and not ui.in_ci() else None

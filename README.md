@@ -163,7 +163,9 @@ Verrun asks before planning and again before running the proposed parts. In this
 
 We ran this on the development build at `1f133bd` with Java 21, cached dependencies and a test signing key. We added `--subscription-only` for one run. A single provider handled 19 calls, with separate sessions for writing tests, implementing changes and reviewing each part. Your project’s approval rules can require additional decisions.
 
-**Interrupted?** Run `verrun feature --resume` in the original checkout for either a feature or a refactoring. Verrun finds the unfinished plan and shows where it will continue before you confirm. If several plans are unfinished, specify the key. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
+**Interrupted?** In the original checkout, run `verrun feature --resume` for either a feature or a refactoring. With several plans, use the title, branch or ID, for example `verrun resume "Extract the read model"`. Verrun shows where it will continue before you confirm. [How Verrun splits a request](docs/guide.md#let-verrun-split-a-larger-request).
+
+For a trusted project without offline Java tools, the terminal asks separately before each part runs checks with your account permissions outside the OS sandbox. You can decline and keep the plan. Unattended queues still require isolation.
 
 On main, if you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
 

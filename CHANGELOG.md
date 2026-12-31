@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resume a managed feature or refactoring by title, branch or ID with `verrun resume`. The same plan and terminal confirmation apply.
+
 - Let trusted interactive feature and refactoring plans run without offline Java tools by requesting a separate local build permit per part. Unattended queues still require isolation.
 
 - Offer setup again after an interrupted first request and show the exact shared files to commit before private planning.
