@@ -169,6 +169,24 @@ class RunnerTest(Fixture):
             self.launch()
         self.assertEqual(private.unfinished(self.root), [])
 
+    def test_resume_confirms_renamed_title_but_preserves_the_original_destination(self):
+        from verrun import main as app
+        from verrun.features import receipts
+        self.args.feature_name = "Opprinnelig navn"
+        self.assertEqual(self.launch(), 2)
+        local = self.root / ".verrun/local"
+        before = receipts.read(local, self.key)
+        self.assertEqual(app.main(["rename", self.key, "Bedre saksoversikt"], self.root), 0)
+        self.args, self.doc = SimpleNamespace(resume="Bedre saksoversikt"), None
+        self.assertEqual(self.launch(), 2)
+        self.assertIn("Bedre saksoversikt", self.prompts[1])
+        self.assertNotIn("Opprinnelig navn", self.prompts[1])
+        self.assertIn("verrun/opprinnelig-navn", self.prompts[1])
+        after = receipts.read(local, self.key)
+        self.assertEqual(after["title"], "Bedre saksoversikt")
+        for field in ("id", "pin", "start", "slug"):
+            self.assertEqual(after[field], before[field])
+
     def test_denial_or_malformed_plan_creates_no_work_or_clone(self):
         with self.assertRaisesRegex(Blocked, "Declined"):
             runner.run(self.root, self.cfg, self.args, "", self.doc, command=self.stop, ask=lambda _: "")

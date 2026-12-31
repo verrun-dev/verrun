@@ -80,7 +80,8 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
             require(len(keys) == 1, "Choose the feature to continue:\n" +
                     "\n".join(f"  {cli()} feature --resume {item}" for item in keys))
             resume = keys[0]
-        key = names.resolve(safe_path(root, ".verrun/local"), resume)
+        local = safe_path(root, ".verrun/local")
+        key = names.resolve(local, resume)
         target = private.location(root, key)
         record = private.restore(root, target, cfg)
         private.check_source(root, record)
@@ -91,7 +92,7 @@ def run(root, cfg, args, typed, document, *, command, ask, specs=None):
         snapshot = recovery.preview(batch, key, started)
         confirm(ask, batch.cfg, key, batch.parts, batch.plan["acceptance"],
                 resume=True, checkpoint=recovery.summary(snapshot, started),
-                branch=private.destination(record, key), title=record.get("title"))
+                branch=private.destination(record, key), title=names.resume_title(local, key, record))
     else:
         require(isinstance(document, dict), "Expected a feature plan")
         key = getattr(args, "feature_id", None) or "feature-" + uuid4().hex[:12]

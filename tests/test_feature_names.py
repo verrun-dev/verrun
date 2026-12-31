@@ -95,6 +95,19 @@ class FeatureNamesTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.output("report", "Åpne søknad")
 
+    def test_literal_title_with_branch_prefix_does_not_select_another_order(self):
+        self.store(title="verrun/innsyn")
+        self.store(OTHER, "innsyn")
+        self.assertEqual(self.data("report", "verrun/innsyn")["id"], KEY)
+        other = receipts.read(self.local, OTHER)
+        receipts.save(self.local, dict(other, slug="innsyn"))
+        for verb in ("report", "status", "show"):
+            with self.assertRaisesRegex(Blocked, "More than one matching name"):
+                self.output(verb, "verrun/innsyn")
+        self.assertEqual(self.data("report", "innsyn")["id"], OTHER)
+        self.output("rename", KEY, "Oppfølging")
+        self.assertEqual(self.data("report", "verrun/innsyn")["id"], OTHER)
+
     def test_ambiguous_names_leave_both_features_addressable_by_id(self):
         self.store(KEY, TITLE)
         self.store(OTHER, TITLE.upper())

@@ -59,12 +59,26 @@ def _normal(text):
 def resolve(local, value, tasks=()):
     if receipts.KEY.fullmatch(value) or re.fullmatch(r"F[0-9]+", value):
         return value
-    query = _normal(value.removeprefix("verrun/"))
-    matches = [i["id"] for i in receipts.records(local)
-               if query in (_normal(i["title"]), i.get("slug"))]
+    query = _normal(value)
+    matches = []
+    for item in receipts.records(local):
+        branch = item.get("slug", item["id"])
+        if query in (_normal(item["title"]), branch, "verrun/" + branch):
+            matches.append(item["id"])
     matches += [t["id"] for t in tasks if _normal(t["title"]) == query]
     require(len(matches) <= 1, "More than one matching name. Choose an ID: " + ", ".join(matches))
     return matches[0] if matches else value
+
+
+def resume_title(local, key, record):
+    """Prefer the current display name, but keep the private order authoritative."""
+    try:
+        item = receipts.read(local, key)
+        if item["pin"] == record["pin"] and item["start"] == record["start"]:
+            return item["title"]
+    except receipts.ERRORS:
+        pass  # An older order can be resumed by ID without any local receipt.
+    return record.get("title")
 
 
 def rename(root, local, key, value):
