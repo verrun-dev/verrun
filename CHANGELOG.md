@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Maven setup can select a unit test in each strict dependency during RED. Review older standard filters with `verrun init --review-checks`. A dependency with no selected tests now gets setup advice before another test writer call.
+- Verify Kotlin `internal` tests reported with the module suffix in JUnit XML. Existing tasks may need [fresh approval after upgrading](README.md#upgrading-with-open-tasks).
+- Plans may cite an existing test alongside a configured check that covers it. The citation grants no permission to edit the file.
+
 ## 0.8.0b6 (beta 6), 2026-12-31
 
 - The plan and final review schemas require security defects to be marked as blocking. A provider that still flags a note as a security defect continues to block approval.

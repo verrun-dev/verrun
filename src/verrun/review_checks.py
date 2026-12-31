@@ -407,7 +407,8 @@ def run(root, engine, *, ask=None, as_json=False, out=print):
 
 def _review(root, engine, ask, as_json, out):
     from .technologies._jvm_coverage import removes_integration_reports
-    from .technologies._jvm_workspace import options_removal_warning, options_warning
+    from .technologies._jvm_workspace import (companion_selector, options_removal_warning, options_warning,
+                                             selector_update, standard_selector)
     from .technologies._pom import frontend_report
 
     path = root / SHARED
@@ -497,11 +498,22 @@ def _review(root, engine, ask, as_json, out):
     for item in found:
         if reason := options_removal_warning(item):
             item.update(writable=False, why=reason, keep=True)
+        if ((item["table"], item["key"]) == ("quality.red", "argv") and companion_selector(todays["quality"])
+                and not standard_selector(accepted_quality)):
+            item.update(writable=False, why="keep the existing custom RED command and review its test filter by hand")
     if any(item["table"] == "quality" and item["key"] == "module_layout" for item in found):
         # The graph, report commands and module inputs describe one build. Never apply a partial change.
         if any(not item["writable"] and item["table"] != "classification" for item in found):
+            # The old full checks may already cover every prerequisite. In that case offer
+            # just the selector on the existing command, leaving the entire graph untouched.
+            selector = selector_update(accepted_quality, todays["quality"])
             for item in found:
-                item["writable"] = False
+                if selector and item["writable"] and (item["table"], item["key"]) == ("quality.red", "argv"):
+                    item["today"] = selector
+                    item["why"] = "the existing full checks cover these dependencies. Only the RED filter will change"
+                    plan([item], expected.decode(), "[quality.red]\nargv = " + json.dumps(selector))
+                else:
+                    item["writable"] = False
     cfg = initialize.load_project(root, engine)
     if as_json:
         notes = {"warnings": [warning]} if warning else {}

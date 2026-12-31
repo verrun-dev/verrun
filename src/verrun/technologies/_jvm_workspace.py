@@ -1,9 +1,113 @@
 """JVM workspace inputs and requirements for isolated builds."""
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+import re
 
 
 OPTIONS = ".mvn/maven.config"
+
+
+def _strict_tests(pom, *, inherited=False):
+    from verrun.technologies._pom import plugins, SUREFIRE_PLUGIN
+    for path in ("build/plugins/plugin", "build/pluginManagement/plugins/plugin"):
+        for plugin in plugins(pom, path, SUREFIRE_PLUGIN):
+            if inherited and plugin.findtext("inherited", "").strip() == "false":
+                continue
+            setting = plugin.findtext("configuration/failIfNoTests")
+            if setting is not None:
+                return setting.strip().lower() == "true"
+    return None
+
+
+def _unit_witness(module, names, read):
+    """A single conventional class with an exact package name, never a pattern supplied by the project."""
+    from verrun.technologies._jvm_test_rules import follows_convention, MAX_SOURCES
+    roots = (module + "/src/test/kotlin/", module + "/src/test/java/")
+    paths = sorted(path for path in names if path.startswith(roots) and path.endswith(
+        ("Test.kt", "Tests.kt", "Test.java", "Tests.java")))
+    for path in paths[:MAX_SOURCES]:
+        root = next(prefix for prefix in roots if path.startswith(prefix))
+        local = PurePosixPath(path[len(root):]).with_suffix("")
+        if (not local.name.startswith("IT") and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", p) for p in local.parts)
+                and follows_convention(path, root.rstrip("/"), read)):
+            return ".".join(local.parts)
+    return None
+
+
+def standard_selector(options):
+    from verrun.technologies._pom import SUREFIRE
+    rule = options.get("red", {})
+    argv = rule.get("argv", [])
+    return (rule.get("reports") == "{module}/" + SUREFIRE
+            and argv[:-7] in (["mvn", "-B", "-ntp"], ["mvn", "-B", "-ntp", "-Dkotlin.compiler.daemon=false"])
+            and argv[-7:] == ["-pl", "{module}", "-am", "-Dsurefire.failIfNoSpecifiedTests=false",
+                             "clean", "test", "-Dtest={class}"])
+
+
+def companion_selector(options):
+    argv = options.get("red", {}).get("argv", ())
+    return bool(argv and re.fullmatch(r"-Dtest=\{class\}(?:,(?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*Tests?)+", argv[-1]))
+
+
+def _prerequisites(graph, module):
+    """All modules selected by -am, or every possible dependency when proposing the shared command."""
+    if module is None:
+        return set().union(*graph.values())
+    upstream = set()
+    pending = [module]
+    while pending:
+        direct = graph[pending.pop()] - upstream
+        pending.extend(direct)
+        upstream.update(direct)
+    return upstream
+
+
+def strict_dependencies(poms, graph, module=None):
+    """Use only unambiguous reactor identities and literal plugin settings."""
+    from verrun.technologies._pom import coordinates
+    parent = coordinates(poms[""])
+    inherited = all(parent) and _strict_tests(poms[""], inherited=True)
+    result = {}
+    for other in sorted(_prerequisites(graph, module)):
+        pom = poms[other]
+        strict = _strict_tests(pom)
+        if strict is None and inherited and (base := pom.find("parent")) is not None:
+            strict = coordinates(base) == parent
+        artifact = pom.findtext("artifactId", "").strip()
+        if strict and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", artifact):
+            if sum(p.findtext("artifactId", "").strip() == artifact for p in poms.values()) != 1:
+                continue
+            result[artifact] = other
+    return result
+
+
+def _verified_modules(options):
+    from verrun.technologies._pom import SUREFIRE
+    reports = {pattern for check in options["checks"] if not check.get("when") and check.get("argv")
+               and check["argv"][0] == "mvn" and "verify" in check["argv"]
+               for pattern in check.get("reports", {}).values()}
+    return {m for m in options.get("modules", ()) if m + "/" + SUREFIRE in reports}
+
+
+def dependency_tests(poms, graph, names, read, options):
+    """One class per strict prerequisite, restricted to modules covered by the full build."""
+    verified = _verified_modules(options)
+    return {m: _unit_witness(m, names, read) if m in verified else None
+            for m in strict_dependencies(poms, graph).values()}
+
+
+def selector_update(accepted, proposed):
+    """Can the new selector stand alone on an older project without importing its new layout?"""
+    if (not standard_selector(accepted) or accepted.get("module_layout")
+            or set(accepted.get("modules", ())) != set(proposed.get("modules", ()))):
+        return None
+    before = accepted["red"]["argv"]
+    after = proposed.get("red", {}).get("argv", [])
+    if not companion_selector(proposed):
+        return None
+    needed = {path for row in proposed.get("module_layout", ()) for path in row.get("depends_on", ())}
+    if needed and needed <= _verified_modules(accepted):
+        return [*before[:-1], after[-1]]
 
 
 def options_warning(root, setup):

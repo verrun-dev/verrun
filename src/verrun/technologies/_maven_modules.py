@@ -8,6 +8,7 @@ from verrun.proposal_common import array
 import verrun.technologies._pom as _pom
 from verrun.technologies._jvm import validate_graph
 from verrun.technologies._jvm_adapter import JvmProject, propose
+from verrun.technologies._jvm_workspace import dependency_tests
 
 
 def with_layout(result, graph, integration_tasks, other_units=()):
@@ -112,6 +113,22 @@ def maven_proposal(root, names, read, project, tracked, ordinary, rules, kotlin_
         if not any("/" in m or descriptors[m].findtext("artifactId") for m in modules):
             return result  # No reactor identities to infer a dependency graph from.
         graph = _pom.reactor_edges(descriptors, modules)
+        # -am passes the one Surefire filter to every prerequisite. A literal failIfNoTests
+        # still fails an empty module even with failIfNoSpecifiedTests disabled.
+        indexed = getattr(names, "_indexed_regular", None)
+        witnesses = dependency_tests(descriptors, graph, files,
+                                     lambda path: read(path) if not indexed or indexed(path) else None, quality)
+        if witnesses and all(witnesses.values()):
+            selector = "-Dtest={class}"
+            expanded = ",".join([selector, *sorted(set(witnesses.values()))])
+            command = quality["red"]["argv"]
+            old = "argv = " + array(command)
+            result["text"] = result["text"].replace(old, "argv = " + array([*command[:-1], expanded]), 1)
+            result["evidence"].append("Surefire failIfNoTests is enabled. RED also selects one unit test class "
+                                      "per required dependency. Only the selected module supplies RED evidence.")
+        elif witnesses:
+            result["evidence"].append("Review the RED selector. Surefire failIfNoTests is enabled and some "
+                                      "dependencies have no identifiable unit test class.")
         reports = quality["checks"][0]["reports"].values()
         sources = [(m, source) for m in modules if m + "/" + _pom.FAILSAFE in reports
                    for source in ("it", "test")]

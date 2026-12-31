@@ -722,6 +722,37 @@ class CommandLineTest(Repository):
 
 
 class ModuleLayoutReviewTest(Repository):
+    def test_strict_dependency_selector_can_be_reviewed_without_importing_a_new_graph(self):
+        self.put("pom.xml", POM.format(modules="<modules><module>api</module><module>lib</module></modules>"))
+        self.put("lib/pom.xml", "<project><groupId>s</groupId><artifactId>core</artifactId>"
+                 "<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId>"
+                 "<configuration><failIfNoTests>true</failIfNoTests></configuration></plugin></plugins></build>"
+                 "</project>")
+        self.put("api/pom.xml", "<project><groupId>s</groupId><artifactId>app</artifactId>"
+                 "<dependencies><dependency><groupId>s</groupId><artifactId>core</artifactId>"
+                 "</dependency></dependencies></project>")
+        self.put("api/src/test/java/AppTest.java")
+        self.put("lib/src/test/kotlin/demo/PriceTest.kt", "package demo\nclass PriceTest { @Test fun ok() {} }")
+        self.commit()
+        original = self.today().split("[[quality.module_layout]]")[0]
+        original = original.replace('selector_kind = "jvm_class"\n', "").replace('"-Dkotlin.compiler.daemon=false", ', "")
+        original = original.replace("-Dtest={class},demo.PriceTest", "-Dtest={class}")
+        self.accept(original)
+        code, data = self.review(ask=YES, as_json=True)
+        self.assertEqual(code, 0, data)
+        writable = [(i["table"], i["key"]) for i in json.loads(data)["differences"] if i["writable"]]
+        self.assertEqual(writable, [("quality.red", "argv")])
+        self.assertEqual(self.review(ask=lambda _: "n")[0], 0)
+        self.assertEqual(self.shared().decode(), original)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.shared().decode(), original.replace("-Dtest={class}", "-Dtest={class},demo.PriceTest"))
+        custom = self.accept(self.today().replace("-Dtest={class},demo.PriceTest", "-Dtest={class}#specific"))
+        self.assertIn("#specific", custom)
+        code, output = self.review(ask=YES)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.shared().decode(), custom)
+
     def prepare(self):
         self.put("pom.xml", POM.format(modules="<modules><module>api</module><module>lib/core</module></modules>"))
         self.put("lib/core/pom.xml", "<project><groupId>s</groupId><artifactId>core</artifactId></project>")

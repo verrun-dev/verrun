@@ -11,6 +11,7 @@ from .core import Blocked, VerrunError, atomic_write, json_sha, now, read_manife
 from . import baseline_cache, checkpoints, class_evidence, migrations, openapi, progress, targeted_green
 from . import feature_evidence, green_requirements, integration_failure, migration_evidence, module_red
 from . import verification_coverage as coverage
+from .build_profiles import red_setup_problem
 from .intake import declared_suite_name
 from .check import TreeQuality, tree_changes, validate_permit
 from .core import derived_owner, writer_edits
@@ -600,9 +601,17 @@ class Verification:
         return ran, found
 
     def _run_red(self, quality, work, evidence, edits, *, accepted=None, runtime=None):
+        from .technologies._jvm_workspace import companion_selector
         manifest = self.data["baseline"]["manifest"]
         task = {**self.task, "red_file_new": red_file_new(self.task, manifest)}
         records = quality.red(task, work, evidence)
+        options = self.cfg["quality"]
+        companions = companion_selector(options)
+        for record in records:
+            if problem := red_setup_problem(work, manifest, options, record):
+                record.update(environment_failure=True, red_setup_problem=problem)
+            if companions and record.get("passed"):
+                single_red.selected_cases(task, options["red"], record, quality.cases.get("red-xml", []))
         if len(records) != 1 or not (identity := records[0].pop("single_assertion", None)):
             return records
 
@@ -628,7 +637,10 @@ class Verification:
             output.mkdir()
             before = control.red(task, original, output)
             tree.verify()
-            require(single_red.original_passed(identity, before, control.cases.get("red-xml", [])),
+            cases = control.cases.get("red-xml", [])
+            if companions and len(before) == 1:
+                cases = single_red.selected_cases(task, options["red"], before[0], cases)
+            require(single_red.original_passed(identity, before, cases),
                     "RED requires the same single test to pass on the unchanged source before the approved update")
             records[0]["original_test"] = {"identity": identity, "evidence": output.name}
         else:

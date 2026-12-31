@@ -493,6 +493,8 @@ Describe the full use case, including error handling, existing contracts and aff
 
 The planner receives the approved file names and allowed operations. Before independent review, a plan outside the approved scope can get one correction in manual and automatic runs if the remaining budget covers the round. An automatic run also checks the operation on each file. Check `verrun status ID` for the next step. Use `verrun resume ID` for a pending correction or `verrun resume ID --retry-agent` for a fresh plan if the correction failed. The planner must stay within the approved files or request the necessary additions together. Only the owner can approve more access. After approval, planning resumes with the new scope.
 
+In a manual or automatic plan, a read-only reference such as `[test: app/src/test/java/CartTest.java] [check: BUILD]` can cite a tracked test from the approved baseline. The same clause must name an applicable check with a matching report for that module and source. The plan may use an explicit class mapping or a recognised JVM convention. The reference grants no right to edit the file or run another command. The build still has to supply the evidence.
+
 For `run` or `resume` with GREEN verification, a developer may mistake a new candidate test for a test already in the source. Before implementation, a standalone request about one such file can return the candidate to the test writer once. The test writer must check the claim independently. Verrun applies none of the developer’s proposed test edits. The approved scope and plan stay in place. The call limit must cover the test writer, implementation and remaining reviews. With `--auto` this can run without an extra prompt inside the limit. If the dispute persists, inspect the candidate with `verrun worktree ID`.
 
 When a test writer leaves the new GREEN test unchanged after that objection, the stop shows both reports. Use `verrun resume F004 --auto --retry-agent --test-feedback "Check the UTF-8 bytes for the new test case"` with your own task ID and observation. The observation is visible in shell history and local task artifacts. Leave out credentials. This allows one fresh answer per test candidate within the existing model limit. It grants no extra file access. After implementation, a Maven type error isolated to a new test and confirmed by a developer request can return to its writer with the compiler evidence. Production edits are preserved, and GREEN and final review still have to pass.
@@ -1060,6 +1062,11 @@ qualified annotations and explicit `@Nested` classes reported as `Outer$Child`. 
 Kotlin backtick names containing words and spaces match the literal name with or without
 empty parentheses. For standard `surefire-reports/` and `failsafe-reports/` paths Verrun
 also expects method names for `@ParameterizedTest`, `@RepeatedTest` and `@DisplayName`.
+For an `internal fun` in module `orders-api`, Verrun also recognises a reported name
+such as `download$orders_api`. The suffix must match the module folder with hyphens
+replaced by underscores. Surefire and Failsafe may include a single simple parameter
+type such as `(Path)`. The class, module and report group must still match.
+
 Other paths can carry only invocation labels or display names for those tests, so they
 retain class and inventory checks. This exception does not excuse a missing ordinary method.
 
@@ -1782,6 +1789,15 @@ When Maven explicitly stages the source tree and package files, init can also pr
 If the test folder is `tests/` or `test/` and matching filenames also occur under `src/`, init examines up to 20 such source files separately from its sample of tests. It lists each exception in the proposal evidence. Check those paths before accepting. The check reads Python syntax without running project code. It recognises a narrow set of ordinary definitions such as functions and data classes. More than 20 candidates, a nested test folder, incomplete source, signs of tests or uncertain definitions prevent this exception. The pytest proposal also declines the exception when its selected settings specify custom collection patterns, `testpaths` or `addopts`. For projects that generate tests or use custom collectors, verify the test commands and directories manually. Across all technologies, a check review with changed test directories or filename patterns also checks the accepted classification. If the new rules would turn an existing test into production code, review the setup by hand.
 
 **Maven.** Init reads the root `pom.xml` and looks for Java or Kotlin tests under `src/test`. It supports a single module and literal reactor paths, including nested modules such as `services/api` with their own POMs. GREEN runs `mvn -B -ntp clean verify`. RED selects the test class and, where relevant, its module. For a project with Kotlin sources both commands also carry `-Dkotlin.compiler.daemon=false`: the Kotlin compiler daemon stays alive after Maven exits, and Verrun stops a check that leaves a background process behind. Verrun reads Surefire XML under `target/surefire-reports/` for modules with tests.
+
+For a multi-module Maven build, `-am` applies the same class filter to required modules.
+If Surefire explicitly sets `failIfNoTests` to `true`, `verrun init` can include one
+fully qualified unit test class for each such dependency covered by the full build.
+Only the selected test suite can supply the RED assertion or its passing control.
+For an older standard filter, run `verrun init --review-checks` and review the proposed
+change before saving it. A custom command or an ambiguous test class needs manual
+review. When Verrun can trace a no-tests error to a required module, it stops before
+asking the test writer for another attempt.
 
 When the POM declares Failsafe's `integration-test` and `verify` goals and the layout is clear, init proposes a separate JUnit XML group under `target/failsafe-reports/`. RED continues to use Surefire. Maven and Gradle build descriptors have a separate 128 KiB limit for verification discovery. The model context limit for a document stays at 16 KiB.
 

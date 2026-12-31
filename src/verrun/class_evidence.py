@@ -106,6 +106,10 @@ def confirmed(required, baseline, candidate, *, transferred=frozenset()):
                     matches[key] = json_sha([method.module, method.owner, method.method])
                 if key in jvm:
                     methods.add(method_key(group, method.module, method.owner, method.method))
+                    # An identifier-shaped internal Kotlin name can lose its JVM parameter
+                    # suffix in the logical inventory. Keep proof of a truly bare name too.
+                    if "$" in method.method and not exact.get(method):
+                        spellings.add(method_key(group, method.module, method.owner, method.method))
                     for spelling in exact.get(method, ()):
                         spellings.add(method_key(group, method.module, method.owner, spelling))
     proof = {json_sha(item): matches[item.identity] for item in required if item.identity in matches}
@@ -162,14 +166,17 @@ def verify(evidence, required, edits, *, options, sources):
         if item.path not in sources or item.group not in patterns:
             continue
         before, after = sources[item.path]
-        for owner, name in method_additions(before, after, item.owner, patterns[item.group]):
+        module = item.module if item.path.endswith(".kt") else ""
+        additions = method_additions(before, after, item.owner, patterns[item.group], kotlin_module=module)
+        for owner, name, aliases in additions:
             label, names = (name, (name,)) if IDENTIFIER.fullmatch(name) else ("<backtick method>", (name, name + "()"))
             # A quoted literal may look like a parameter suffix. Its full spelling
             # must then be present AND the logical method can still only be used once.
             match = None
-            for spelling in names:
+            for spelling in (*names, *aliases):
                 logical = logical_name(spelling)
-                if logical != spelling and method_key(item.group, item.module, owner, spelling) not in spellings:
+                exact = logical != spelling or (spelling in aliases and IDENTIFIER.fullmatch(logical))
+                if exact and method_key(item.group, item.module, owner, spelling) not in spellings:
                     continue
                 key = method_key(item.group, item.module, owner, logical)
                 if key in hashes:

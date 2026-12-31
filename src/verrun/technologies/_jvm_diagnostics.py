@@ -79,6 +79,28 @@ def diagnostic_lines(streams):
             yield line
 
 
+_EMPTY = re.compile(
+    r"\[ERROR\] Failed to execute goal org\.apache\.maven\.plugins:maven-surefire-plugin:[\w.-]+:test "
+    r"(?:\([\w.-]+\) )?on project ([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}): No tests were executed! "
+    r"\(Set -DfailIfNoTests=false to ignore this error\.\)(?: -> \[Help \d+\])?")
+
+
+def empty_project(streams, *, envelope):
+    """A single Surefire error. The caller must still prove it belongs to a dependency."""
+    failed = None
+    for line in diagnostic_lines(streams):
+        if not failed and (hit := _EMPTY.fullmatch(line)):
+            failed = hit[1]
+        elif failed and line in {"[ERROR] After correcting the problems, you can resume the build with the command",
+                                 f"[ERROR] mvn <args> -rf :{failed}"}:
+            continue
+        elif not (line == "[ERROR]" or line.startswith(("[ERROR] To see ", "[ERROR] Re-run Maven ",
+                                                       "[ERROR] For more information", "[ERROR] [Help "))
+                  and envelope.fullmatch(line)):
+            return None
+    return failed
+
+
 def syntax_diagnostics(streams, *, envelope, location):
     """Keep only complete, bounded parser locations. Do not trust the clipped display summary."""
     locations = {}

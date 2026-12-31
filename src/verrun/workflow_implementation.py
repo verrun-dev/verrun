@@ -166,6 +166,9 @@ def verify_red(flow):
     require(not any(r.get("integration_status") == "ENVIRONMENT_FAILURE" for r in records),
             "ENVIRONMENT_FAILURE: Docker or Testcontainers is unavailable; inspect local evidence",
             code="environment_failure")
+    for record in records:
+        if record.get("red_setup_problem"):
+            raise Blocked(record["red_setup_problem"], code="environment_failure")
     require(not any(r.get("environment_failure") for r in records),
             "RED could not run: build environment or dependency resolution is blocked; inspect local evidence",
             code="environment_failure")

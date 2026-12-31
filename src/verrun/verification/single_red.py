@@ -1,7 +1,31 @@
 """The extra proof for an approved change to the only test in an existing RED selection."""
 from pathlib import PurePosixPath
 
+from ..test_selectors import selected_failure
+
 JVM_ASSERTIONS = {"org.opentest4j.AssertionFailedError", "java.lang.AssertionError"}
+
+
+def selected_cases(task, rule, record, cases):
+    """Other selected classes may keep prerequisites running, but cannot supply a passing control."""
+    kind = rule.get("selector_kind", "legacy")
+    selected = [(case, status) for case, status in cases
+                if status != "passed" or selected_failure(task, case, kind)]
+    if len(cases) != record.get("tests") or not selected:
+        record["passed"] = False
+        record.pop("red_tests", None)
+        record.pop("single_assertion", None)
+        return []
+    if len(cases) != len(selected):
+        record.update(tests=len(selected), companion_tests=len(cases) - len(selected))
+        if record.get("passed") and not task.get("red_file_new") and len(selected) == record["failures"]:
+            # The full run proved the marked assertion. Require the same unchanged-source
+            # control as a single-test selection before it can count as RED.
+            record["passed"] = False
+            record.pop("red_tests", None)
+            if identity := candidate(task, record["failure_details"], selected):
+                record["single_assertion"] = identity
+    return selected
 
 
 def candidate(task, failures, cases):

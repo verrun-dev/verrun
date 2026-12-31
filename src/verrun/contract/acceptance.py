@@ -1,10 +1,16 @@
 """Reject promises of evidence the workflow cannot collect. A route is never proof of success."""
 import re
 
+from .. import feature_evidence
+from ..evidence import DEFAULT_FORMAT
 from ..intake import production
-from ..kernel import Blocked
-from ..quality import required
+from ..kernel import Blocked, build_output, derived_owner, relative_path, selected
+from ..kernel.config_primitives import module_consumers, module_for
+from ..log_safety import diagnostic_line
+from ..policy.write_access import test_candidate
+from ..quality import module_of, required
 from ..scope_mentions import heading_name
+from ..verification_coverage import integration_groups
 
 
 # Existing free-form criteria remain valid. Check explicit citations and narrowly recognisable
@@ -48,20 +54,67 @@ def _criteria(spec):
             yield line
 
 
-def _issue(line, checks, tests):
+def _reported(options, task, path, cited):
+    """Require a named report for this source. Prefer explicit mappings to JVM conventions."""
+    module = ""
+    if options.get("modules"):
+        module = module_for(options, path)
+        edits = [*(task.get("test_files") or ()), *(task.get("implementation_files") or ())]
+        changed = {module_for(options, name) for name in edits}
+        if not module or ("" not in changed and module not in module_consumers(options, changed)):
+            return False
+    reports = {(item["name"], label): pattern for item in cited
+               if item.get("report_format", DEFAULT_FORMAT) == DEFAULT_FORMAT
+               for label, pattern in item.get("reports", {}).items()
+               if module_of(pattern, options["build_directories"]) == module}
+    if not reports:
+        return False
+    rules = [rule for rule in options.get("test_classes", ())
+             if path.startswith(rule["root"] + "/") and path.endswith(tuple(rule["suffixes"]))]
+    if rules:
+        return any(rule.get("module", "") == module and (rule["check"], rule["report"]) in reports for rule in rules)
+
+    patterns = set(reports.values())
+    integrations = integration_groups(options, patterns)
+    integration = feature_evidence.is_integration_path(path)
+    row = next((row for row in options.get("module_layout", ()) if row["path"] == module), None)
+    if row:
+        if not feature_evidence.JVM_SOURCE.fullmatch(path):
+            return False
+        # An integration test can also live under a shared unit source root.
+        for kind in ("unit", "integration"):
+            if any(path.startswith(f"{module}/{root}/") for root in row.get(kind + "_sources", ())):
+                if integration or kind == "integration":
+                    return not patterns.isdisjoint(row.get("integration_reports", ()))
+                if not feature_evidence.UNIT_STEM.fullmatch(path.rsplit("/", 1)[-1].rsplit(".", 1)[0]):
+                    return False
+                return not (patterns - integrations).isdisjoint(row.get("unit_reports", ()))
+        return False
+
+    source = feature_evidence.UNIT.fullmatch(path) or feature_evidence.INTEGRATION_PATH.fullmatch(path)
+    if not source or (source[1] or "") != module:
+        return False
+    if integration:
+        return not patterns.isdisjoint(integrations)
+    return bool(feature_evidence.UNIT_STEM.fullmatch(source[2])
+                and options["red"]["reports"].replace("{module}", module) in patterns - integrations)
+
+
+def _issue(line, checks, tests, covered):
     cited = []
-    test = False
+    references = set()
     for kind, value in _CITATION.findall(line):
         name = value.strip().strip("`")
         if kind.lower() == "test":
-            test = True
-            if name not in tests:
-                return "a test outside test_files"
+            references.add(name)
         elif name not in checks:
             return "an unavailable quality check"
         else:
             cited.append(checks[name])
 
+    if any(not covered(path, cited) for path in references - tests):
+        return "a test outside test_files"
+    writable_test = references & tests  # A read-only reference cannot supply an extra execution.
     for pattern in (_EXTERNAL, _JAVAP, _PROBE):
         for match in pattern.finditer(line):
             prefix = line[:match.start()]
@@ -71,7 +124,7 @@ def _issue(line, checks, tests):
             if pattern == _EXTERNAL:
                 return "a manual or scratch execution"
             if pattern == _JAVAP:
-                if not test and not any(item["argv"][0].rsplit("/", 1)[-1] == "javap" for item in cited):
+                if not writable_test and not any(item["argv"][0].rsplit("/", 1)[-1] == "javap" for item in cited):
                     return "an unconfigured javap execution"
             if pattern == _PROBE:
                 probe = match.group()
@@ -81,16 +134,31 @@ def _issue(line, checks, tests):
     return None
 
 
-def problem(cfg, task, lines):
+def problem(cfg, task, lines, *, baseline=None):
     """Return only controlled diagnostics. Never echo untrusted command text or check arguments."""
     checks = _checks(cfg, task)
     tests = set(task.get("test_files") or ()) - set(task.get("delete_files") or ())
-    # Join wrapped lines, keeping separate list items and sentences independent.
+
+    def covered(path, cited):
+        # Only plans have an approved baseline. Its manifest also lists untracked files.
+        if (not cited or not baseline or path in (task.get("delete_files") or ())
+                or not isinstance(baseline.get("untracked"), list) or path in baseline["untracked"]
+                or baseline.get("manifest", {}).get(path, {}).get("kind") not in {"F", "X"}):
+            return False
+        try:
+            relative_path(path)
+        except Blocked:
+            return False
+        return (diagnostic_line(path) == path and selected(cfg, path) and test_candidate(cfg, path)
+                and not derived_owner(cfg, path) and not build_output(path, cfg["quality"]["build_directories"])
+                and _reported(cfg["quality"], task, path, cited))
+
+    # Join wrapped lines, keeping separate paragraphs, list items and sentences independent.
     body = "\n".join(lines)
-    for item in re.split(r"\n(?=[ \t]*(?:[-*+|#]|AC-?\d|\d+[.)]))", body):
+    for item in re.split(r"\n(?=[ \t]*(?:\n|[-*+|#]|AC-?\d|\d+[.)]))", body):
         ids = list(dict.fromkeys(ac.upper() for ac in _CRITERION.findall(item)))[:3]
         for line in re.split(r"(?<=[.;!?])\s+|\bbut\s+", item, flags=re.I):
-            if not (issue := _issue(line.strip(), checks, tests)):
+            if not (issue := _issue(line.strip(), checks, tests, covered)):
                 continue
             where = ", ".join(ids) if ids else "The proposed verification"
             verb = "require" if len(ids) > 1 else "requires"
@@ -141,8 +209,8 @@ def external_requirements(cfg, request, spec):
     return proposed
 
 
-def plan_problem(cfg, task, plan, approved):
-    issue = problem(cfg, task, plan.splitlines())
+def plan_problem(cfg, task, plan, approved, *, baseline=None):
+    issue = problem(cfg, task, plan.splitlines(), baseline=baseline)
     if issue or not _MARKER.search(plan):
         return issue
     try:

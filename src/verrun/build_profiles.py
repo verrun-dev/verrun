@@ -318,6 +318,12 @@ class BuildProfile:
             record["environment_failure"] = True
 
     def after_reports(self, record, result):
+        if (self.summary_kind == "maven" and record.get("gate") == "MAVEN-RED"
+                and result.code == 1 and record.get("tests") == 0 and not record.get("environment_failure")):
+            from .technologies._jvm_diagnostics import empty_project
+            streams = (COLOR.sub("", text) for text in (result.stdout, result.stderr))
+            if project := empty_project(streams, envelope=MAVEN_ENVELOPE):
+                record["empty_project"] = project
         if (self.environment_error and result.code and not record.get("tests")
                 and any(self.environment_error.search(COLOR.sub("", text)) for text in (result.stdout, result.stderr))):
             record["environment_failure"] = True
@@ -383,6 +389,39 @@ def build_profile(argv, uses=()):
     if "maven" in uses:
         return BuildProfile("maven", settings=True, virtual_home=True)
     return PROFILES.get(Path(argv[0]).name, BuildProfile(virtual_home="gradle" in uses))
+
+
+def red_dependencies(root, names, options, module):
+    """Resolve only the approved source inventory, never an inferred project name from a build log."""
+    from .technologies._pom import reactor, reactor_edges, validate_graph
+    from .proposal_runtime import build_metadata_reader
+    from .technologies._jvm_workspace import standard_selector, strict_dependencies
+
+    modules = options.get("modules", ())
+    if module not in modules or len(modules) < 2 or not standard_selector(options):
+        return {}
+    try:
+        poms = reactor(root, names, build_metadata_reader(root, names))
+        if not set(modules) <= poms.keys():
+            return {}
+        graph = reactor_edges(poms, modules)
+        validate_graph(graph)
+    except (OSError, ValueError):
+        return {}
+
+    return strict_dependencies(poms, graph, module)
+
+
+def red_setup_problem(root, names, options, record):
+    project = record.pop("empty_project", None)
+    command = record.get("command", ())
+    if not project or "-pl" not in command or len(command) <= command.index("-pl") + 1:
+        return None
+    module = command[command.index("-pl") + 1]
+    if project in red_dependencies(root, names, options, module):
+        return (f"RED could not reach the selected module. The test filter left dependency {project} "
+                "without tests and its build requires tests. Review [quality.red] with verrun init --review-checks.")
+    return None
 
 
 def describe_repository_coverage(names, read, coverage):

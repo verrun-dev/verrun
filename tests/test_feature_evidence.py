@@ -451,6 +451,91 @@ abstract class Fixture { @Test void inherited() {} }
         self.extra["second"].append((OWNER + "$Child", "nested"))
         self.assertEqual(self.run_green(2)["baseline_inventory"]["new_test_methods"], 4)
 
+    def test_preserve_matches_kotlin_internal_module_names_before_after_and_on_replay(self):
+        path = "orders-api/src/test/kotlin/demo/PriceTest.kt"
+        self.options["modules"][0] = "orders-api"
+        self.options["checks"][0]["reports"]["first"] = UNIT.format(module="orders-api")
+        self.files({path: """package demo
+class PriceTest {
+    @Test internal fun `json on GET rejects before serialization`() {}
+    @Test internal fun `download prefix`(@TempDir tempDir: Path) {}
+    @Nested inner class Child { @Test internal fun validOrder() {} }
+    @Test fun `price$usd`() {}
+    @Test internal fun fromSource() {}
+}
+"""})
+        self.flow.task.update(kind="refactor", verification="preserve", red_suite=None)
+        self.extra = {"first": [(OWNER, "json on GET rejects before serialization$orders_api"),
+                                (OWNER, "download prefix$orders_api(Path)"),
+                                (OWNER + "$Child", "validOrder$orders_api()"),
+                                (OWNER, "price$usd"), (OWNER, "fromSource")],
+                      "second": []}
+        before = self.flow.quality_run("green", characterisation=True)
+        self.run_green(1)
+        calls = len(self.calls)
+        self.assertEqual(self.flow.quality_run("green", characterisation=True), before)
+        self.flow.require_preserved_tests(self.flow.quality_run("green"), before)
+        self.assertEqual(len(self.calls), calls)
+
+    def test_kotlin_module_suffix_cannot_cover_another_declaration(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        for declaration, owner, reported in [
+            ("internal fun order", OWNER, "order$orders"),
+            ("internal fun order", OWNER, "order$payments_extra"),
+            ("internal fun order", OWNER + "$Child", "order$payments"),
+            ("public fun order", OWNER, "order$payments"),
+            ("/* internal */ fun order", OWNER, "order$payments"),
+            ("fun `order$payments`", OWNER, "order"),
+            ("internal fun `order$usd`", OWNER, "order$payments"),
+        ]:
+            with self.subTest(declaration=declaration, owner=owner, reported=reported):
+                self.files({path: f"""package demo
+internal class PriceTest {{
+    @Test fun visible() {{}}
+    @Test {declaration}() {{}}
+}}
+"""})
+                self.extra["second"] = [(OWNER, "visible"), (owner, reported)]
+                self.reject("PriceTest.order")
+
+    def test_kotlin_internal_backtick_method_needs_the_exact_reported_parameter_type(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test internal fun `download prefix`(@TempDir tempDir: Path) {}
+    @Test internal fun `download file`() {}
+}
+"""})
+        for prefix, file in [("prefix$payments(File)", "file$payments"),
+                             ("prefix$payments(Path)", "file$payments(Path)")]:
+            with self.subTest(prefix=prefix, file=file):
+                self.extra["second"] = [(OWNER, "download " + name) for name in (prefix, file)]
+                self.reject("backtick method")
+
+    def test_internal_kotlin_identifier_cannot_borrow_another_signature(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test internal fun download(@TempDir tempDir: Path) {}
+    @Test internal fun other() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "download$payments(File)"), (OWNER, "other$payments")]
+        self.reject("PriceTest.download")
+        self.extra["second"] = [(OWNER, "download$payments(Path)"), (OWNER, "other$payments")]
+        self.run_green(1)
+
+    def test_internal_kotlin_unknown_parameters_cannot_match_a_no_argument_alias(self):
+        path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
+        self.files({path: """package demo
+class PriceTest {
+    @Test internal fun download(one: Path, two: Path) {}
+    @Test internal fun other() {}
+}
+"""})
+        self.extra["second"] = [(OWNER, "download$payments()"), (OWNER, "other$payments")]
+        self.reject("PriceTest.download")
+
     def test_kotlin_method_missing_even_with_a_passing_backtick_test(self):
         path = FIRST.replace("/java/", "/kotlin/").replace(".java", ".kt")
         self.files({path: """package demo
