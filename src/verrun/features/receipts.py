@@ -98,18 +98,24 @@ def records(local, unreadable=None):
                 unreadable.append({"path": str(home), "error": "Unreadable feature receipt"})
 
 
-def entry(item):
+def source_moved(item, head):
+    return bool(head and item["stage"] != "COMPLETED" and item["start"] != head)
+
+
+def entry(item, *, head=None):
     key, stage = item["id"], item["stage"]
     branch = item.get("slug", key)
     progress = f"{item['integrated']}/{len(item['parts'])} parts"
     status = {"RUNNING": "In progress", "PAUSED": "Stopped", "RETURNING": "Return pending",
               "COMPLETED": f"Delivered on verrun/{branch}"}[stage]
+    if source_moved(item, head):
+        status += f" · different start commit {item['start'][:12]}"
     return {"id": key, **({"slug": branch} if "slug" in item else {}), "title": item["title"], "kind": item["kind"], "priority": None, "stage": stage,
             "status": f"{status} · {progress}", "now": progress, "calls": len(item["runs"])}
 
 
-def summary(item):
-    view = entry(item)
+def summary(item, *, head=None):
+    view = entry(item, head=head)
     key = item["id"]
     lines = [f"{item['title']} · {key}", view["status"],
              f"{len(item['runs'])} model calls including {item['composition_calls']} for planning"
@@ -125,13 +131,17 @@ def summary(item):
     else:
         if item["stage"] == "RETURNING":
             lines.append("Check the result branch before trying to resume. Delivery is not recorded.")
-        lines.append(f"Continue from this checkout: {cli()} feature --resume {key}")
+        if source_moved(item, head):
+            lines.append(f"HEAD is {head[:12]}. This plan cannot resume on this commit.")
+            lines.append("Use the original checkout at its starting commit or start a new plan from the brief.")
+        else:
+            lines.append(f"Continue from this checkout: {cli()} feature --resume {key}")
     return lines
 
 
-def markdown(item):
+def markdown(item, *, head=None):
     key = item["id"]
-    lines = [f"# {key}", "", *("    " + line for line in summary(item)), "",
+    lines = [f"# {key}", "", *("    " + line for line in summary(item, head=head)), "",
              f"Source `{item['start']}`", "", f"Order `{item['pin']}`", ""]
     if item.get("scaffold"):
         lines += [f"Module preparation `{item['scaffold']}`", ""]

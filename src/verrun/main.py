@@ -149,13 +149,14 @@ class Auto(AutomaticRun):
     """CLI boundary binding terminal I/O and patch points onto AutomaticRun."""
 
     batch_part: dict | None = None
+    feature_resume: str | None = None  # original checkout, without private order pins or permission flags
 
     def allow_builds(self, flow):
         from . import views
         return super().allow_builds(
             flow, ask=terminal_answer, at_terminal=at_terminal, say=progress.say,
             shared_path=ui.path(initialize.SHARED), run_id_factory=lambda: uuid4().hex,
-            resume_command=lambda: views.command(flow, "resume", *self.flags()),
+            resume_command=lambda: self.feature_resume or views.command(flow, "resume", *self.flags()),
         )
 
     def extend_budget(self, flow, extra, *, reason=None):
@@ -405,8 +406,8 @@ def check_commit_at_startup(flow, root, cfg, auto):
             progress.say("[VERRUN] Continuing with verified patch delivery (no branch commit will be created).")
             return True
         break
-    print(f"  No model was called. When the files are in order, run: {views.command(flow, 'resume', *auto.flags())}",
-          flush=True)
+    resume = auto.feature_resume or views.command(flow, "resume", *auto.flags())
+    print(f"  No model was called. When the files are in order, run: {resume}", flush=True)
     return False
 
 
@@ -682,7 +683,8 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
                 f"had ended and the task stays blocked. To be asked again: {views.command(flow, 'approve', '--baseline')}"
                 if flow.data.get("stale") else "Nothing was changed."))
             if requested and not flow.data.get("stale"):
-                progress.say(f"To decide later, run {views.command(flow, 'resume', live=True)}")
+                resume = auto.feature_resume or views.command(flow, "resume", live=True)
+                progress.say(f"To decide later, run {resume}")
             if at_terminal():
                 progress.say("✗ Approval declined\n" + "─" * ui.width(78) + "\n")
         return done
@@ -1411,7 +1413,8 @@ def _main(argv=None, root=None, *, session=None, chained=False, typed=None, carr
         return suggest_command(root, cfg, local, args, invocation, interactive)
     if command == "setup":
         code = onboarding_step("Setup", lambda: setup(root, cfg, ask=input if interactive else None,
-                                                     provider=getattr(args, "provider", None)))
+                                                     provider=getattr(args, "provider", None),
+                                                     offer_display=not chained))
         if code or not initializing or not interactive or chained:  # the continuing request has its own checks
             return code
         def offer_check():
@@ -1460,7 +1463,7 @@ def _task_command(root, cfg, local, screen, args, invocation, *, importing):
         from .features import names, receipts
         args.task = names.resolve(local, args.task, cfg["tasks"].values())
         if receipts.KEY.fullmatch(args.task):
-            return cli_inspect.feature_view(local, args)
+            return cli_inspect.feature_view(root, local, args)
     if command == "status":
         selected = find(args.task) if args.task else None
         if args.task and not selected:

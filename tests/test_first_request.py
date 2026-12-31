@@ -9,7 +9,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import test_check
+import test_setup_consent as consent
 from verrun import main as app
+from verrun import onboarding
 from verrun.core import Blocked
 from verrun.providers import Providers
 
@@ -30,6 +32,43 @@ class FirstRequest(test_check.Check):
     def setup_project(self, root, cfg, **kwargs):
         self.personal.write_text("[verrun]\nsubscription_confirmed = true\nclaude_authorized = true\n")
         return 0
+
+    def setup_with_missing_display_tool(self, *answers):
+        machine = consent.machine("codex", "claude", "gemini")
+        machine["recommended"]["glow"] = None
+        machine["install_hint"] = "brew install glow"
+        self.enterContext(patch.object(onboarding, "survey", return_value=machine))
+        self.enterContext(patch.object(onboarding, "sign_in_status", side_effect=AssertionError("live CLI")))
+        self.configure.side_effect = lambda *a, **kw: onboarding.setup(
+            *a, **kw, which=lambda name: f"/bin/{name}", run=lambda *a: self.fail("unexpected install"))
+        self.answer.side_effect = owner = consent.Owner(self, answers)
+        return owner
+
+    def test_first_request_asks_for_roles_and_permissions_but_defers_display_choices(self):
+        self.personal.write_text(onboarding.starter_text(self.root))
+        owner = self.setup_with_missing_display_tool(
+            ("Run", "yes"), (consent.PROVIDERS, ""), (consent.SUBSCRIPTION, "yes"),
+            (consent.CLAUDE, "yes"), (consent.WRITE, "yes"))
+        self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
+        self.assertEqual(owner.script, [])
+        self.start.assert_called_once()
+        self.assertNotIn("brew install", self.out.getvalue())
+
+    def test_refactor_stops_if_owner_declines_to_save_permissions(self):
+        owner = self.setup_with_missing_display_tool(
+            ("Run", "yes"), (consent.PROVIDERS, ""), (consent.SUBSCRIPTION, "yes"),
+            (consent.CLAUDE, "yes"), (consent.WRITE, "no"))
+        self.assertEqual(app.main(["refactor", "Extract query"], self.root), 1)
+        self.assertEqual(owner.script, [])
+        self.assertFalse(self.personal.exists())
+        self.start.assert_not_called()
+
+    def test_standalone_setup_still_offers_install_and_viewer(self):
+        owner = self.setup_with_missing_display_tool(
+            (consent.PROVIDERS, ""), (consent.SUBSCRIPTION, "yes"), (consent.CLAUDE, "yes"),
+            (consent.WRITE, "yes"), ("Run this install command now?", "no"), (consent.VIEWER, ""))
+        self.assertEqual(app.main(["setup"], self.root), 0)
+        self.assertEqual(owner.script, [])
 
     def test_fresh_clone_uses_setup_and_continues_with_the_file_as_read(self):
         request = self.root / "SPEC.md"
@@ -56,6 +95,7 @@ class FirstRequest(test_check.Check):
             self.assertEqual(app.main(["feature", "Check totals"], self.root), 0)
         self.assertEqual(self.answer.call_count, 1)
         self.configure.assert_called_once()
+        self.assertFalse(self.configure.call_args.kwargs["offer_display"])
         self.start.assert_called_once()
 
     def test_large_first_request_waits_for_committed_settings_and_keeps_the_same_request(self):

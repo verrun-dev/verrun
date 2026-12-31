@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Defer optional display tools and diff viewer selection during setup for a first feature or refactoring.
+
+- Show the confirmed verification requirement in each managed build prompt and point interrupted users back to the whole plan in the original checkout.
+
+- Mark open plans based on a different commit in list, status and report so repeated titles are easier to distinguish.
+
 - Honor explicit PRESERVE requests in new refactoring plans, show the required proof before approval and keep it through refinement, resume and delivery. Existing saved orders retain their original requirements.
 
 - Resume a managed feature or refactoring by title, branch or ID with `verrun resume`. The same plan and terminal confirmation apply.

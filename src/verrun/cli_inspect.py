@@ -124,7 +124,14 @@ def debug_report(directory, task, args):
     return 0
 
 
-def feature_view(local, args):
+def _feature_head(root, items):
+    """Read HEAD once for open plans. The actual resume rechecks the entire approval basis."""
+    if any(item["stage"] != "COMPLETED" for item in items):
+        return commit.text(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False, local_only=True)
+    return None
+
+
+def feature_view(root, local, args):
     """Present a whole managed request as one task without opening the private clone."""
     from .features import receipts
 
@@ -135,14 +142,15 @@ def feature_view(local, args):
     if getattr(args, "debug", False) or getattr(args, "compare_commit", None) or getattr(args, "plan", False):
         raise Blocked(f"Use report {args.task} to see the individual commits and plans.")
     if args.command == "status":
+        head = _feature_head(root, [item])
         if args.json:
-            emit({"tasks": [receipts.entry(item)]})
+            emit({"tasks": [receipts.entry(item, head=head)]})
         else:
-            print(ui.panel("\n".join(receipts.summary(item)), "Task status", rules_only=True))
+            print(ui.panel("\n".join(receipts.summary(item, head=head)), "Task status", rules_only=True))
     elif getattr(args, "json", False):
         emit(item)
     else:
-        print(receipts.markdown(item))
+        print(receipts.markdown(item, head=_feature_head(root, [item])))
         if item["stage"] == "COMPLETED":
             print(f"Local documents in .verrun/local/features/{args.task}/")
     return 0
@@ -153,7 +161,9 @@ def list_tasks(root, cfg, local, args):
 
     from .features import receipts
     entries = list(views.task_list(root, cfg, local))
-    managed = [receipts.entry(item) for item in receipts.records(local)]
+    items = list(receipts.records(local))
+    head = _feature_head(root, items)
+    managed = [receipts.entry(item, head=head) for item in items]
     if args.json:
         emit({"tasks": entries + managed})
     else:
@@ -201,9 +211,11 @@ def status(root, cfg, local, args, selected, *, flow_for, emit_json):
             kinds.append(views.openness(flow, info))
     if not args.task:
         from .features import receipts
-        for item in receipts.records(local):
-            blocks.append(receipts.entry(item) if args.json else
-                          ui.panel("\n".join(receipts.summary(item)), "Task status", rules_only=True))
+        items = list(receipts.records(local))
+        head = _feature_head(root, items)
+        for item in items:
+            blocks.append(receipts.entry(item, head=head) if args.json else
+                          ui.panel("\n".join(receipts.summary(item, head=head)), "Task status", rules_only=True))
             kinds.append({"COMPLETED": "finished", "PAUSED": "waiting"}.get(item["stage"], "open"))
     if args.json:
         emit_json({"tasks": blocks})

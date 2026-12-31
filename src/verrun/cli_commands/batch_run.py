@@ -83,13 +83,14 @@ class BatchRunner:
             else:
                 progress.say(f"[VERRUN] Batch · {key}")
             if attended:
+                from ..features.confirmation import minimum_proof
                 # Each part has its own terminal build permit. The plan's yes
                 # never authorizes a host build or a larger model budget.
-                auto = self.automatic(typed, person=True)
+                auto = self.automatic(typed, person=True, feature_resume=typed, minimum_proof=minimum_proof(cfg, part))
                 auto.batch_part = part
                 if point:
                     auto.feature_checkpoint = point
-                return self.command(["resume", key, "--auto", *flags], root, carried=auto)
+                return self.command(["resume", key, "--auto", *flags], root, typed=typed, carried=auto)
             if point:
                 return self._isolated_part(root, cfg, key, typed, flags, part, point)
             return self._isolated_part(root, cfg, key, typed, flags, part)

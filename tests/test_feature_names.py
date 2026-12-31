@@ -127,6 +127,27 @@ class FeatureNamesTest(unittest.TestCase):
                 self.output("rename", KEY, name)
         self.assertEqual(self.data("report", KEY), before)
 
+    def test_same_title_on_different_commits_only_offers_resume_on_matching_head(self):
+        def snapshot(message):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-qm", message], cwd=self.root, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+
+        old = snapshot("First attempt")
+        receipts.save(self.local, dict(self.store(KEY, TITLE, completed=False), start=old))
+        current = snapshot("Updated project settings")
+        receipts.save(self.local, dict(self.store(OTHER, TITLE, completed=False), start=current))
+        with patch.object(private, "location", side_effect=AssertionError("must not open the clone")):
+            self.assertIn(f"different start commit {old[:12]}", self.output("list"))
+            for view in (self.output("status"), self.output("status", KEY), self.output("report", KEY)):
+                self.assertIn(f"HEAD is {current[:12]}", view)
+                self.assertNotIn("feature --resume " + KEY, view)
+            self.assertIn("feature --resume " + OTHER, self.output("status", OTHER))
+            self.assertEqual(self.data("report", KEY)["start"], old)
+            self.assertEqual(self.data("list")["tasks"], self.data("status")["tasks"])
+            with self.assertRaisesRegex(Blocked, "More than one matching name"):
+                self.output("status", TITLE)
+
     def test_resume_resolves_the_name_before_locating_the_private_order(self):
         self.store(title=TITLE, completed=False)
         with patch.object(app, "at_terminal", return_value=True), patch.object(app.ui, "in_ci", return_value=False), \

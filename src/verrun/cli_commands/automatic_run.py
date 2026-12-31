@@ -192,7 +192,7 @@ def auto_batch_note(count, reason, approved, *, budget, allowed):
             f"{approved} approved · {rule} · why: {reason}")
 
 
-def build_permit_question(flow, limit, shared_path, *, ask_at=()):
+def build_permit_question(flow, limit, shared_path, *, ask_at=(), minimum_proof=None):
     ask_at = tuple(dict.fromkeys((*ask_at, *approval_points.required_points(flow.cfg))))
     quality = flow.cfg["quality"]
     checks = ", ".join(item["name"] for item in [*quality.get("prepare", []), *quality.get("derived", []),
@@ -209,8 +209,9 @@ def build_permit_question(flow, limit, shared_path, *, ask_at=()):
     checkpoints = f"  You will be asked at {', '.join(ask_at)}.\n" if ask_at else ""
     delivery = ("You decide whether to commit locally at final approval." if "final" in ask_at
                 else "Yes lets this run approve a local commit.")
+    proof = f"Minimum proof: {minimum_proof}" if minimum_proof else "RED"
     return (f"\n{flow.task['id']} · Build checks in {progress.printable(str(flow.root))}\n"
-            f"  {shared_path} · RED, {checks}\n"
+            f"  {shared_path} · {proof}, {checks}\n"
             f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
             f"  {PLAN_COVERAGE}\n"
             "  Project commands can run generated code with your account's permissions.\n"
@@ -242,6 +243,7 @@ class AutomaticRun:
 
     ask_at: tuple[str, ...] = ()  # optional terminal approvals for this invocation and its chained steps
     refinement_pipeline: str | None = None
+    minimum_proof: str | None = None  # confirmed for an attended part before its refinement
 
     def select_checkpoints(self, cfg, choices, pipeline):
         """Validate the request before registering a task, running checks or making calls."""
@@ -346,7 +348,8 @@ class AutomaticRun:
             self.permit = BuildPermit(flow.root, key, digest, run_id_factory(), execution_mode=mode)
             flow.quality.permit = self.permit
             return True
-        question = build_permit_question(flow, self.limit, shared_path, ask_at=self.ask_at)
+        question = build_permit_question(flow, self.limit, shared_path, ask_at=self.ask_at,
+                                         minimum_proof=self.minimum_proof)
         try:
             accepted = confirm_run(ask, question)
         except Blocked:

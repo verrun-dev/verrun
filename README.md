@@ -183,6 +183,8 @@ verrun report "Improve case visibility"
 
 The report keeps the individual specifications, summaries and reviews together, even after the private clone is gone.
 
+If two attempts have the same title, use the branch name or ID from `verrun list`. On main, the list marks open plans that started on a different commit. Run `verrun status <id>` to compare that starting point with your current checkout before resuming.
+
 ```sh
 verrun list
 verrun status feature-66a131f889e6

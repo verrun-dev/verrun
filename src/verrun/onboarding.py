@@ -841,7 +841,8 @@ def ask_providers(cfg, working, ask, out, statuses=None):
     return ui.ask_providers(ask, working, cfg["providers"], roles, statuses or {}, out=out)
 
 
-def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None):
+def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=print, provider=None,
+          offer_display=True):
     """Guided first-time setup. `ask` is None when nobody can answer: then nothing is changed."""
     require(provider is None or ask is not None, f"Run {cli()} setup --provider {provider} in a terminal.")
     shared_before = (root / ".verrun/verrun.toml").read_bytes()
@@ -1001,8 +1002,9 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
         if lacks := setup_consent.missing(cfg["verrun"], used_providers(cfg)):
             calls = "Cloud" if setup_consent.SUBSCRIPTION in lacks else "Claude"
             out(ui.wrap(f"{calls} calls still need permission. You can run {cli()} check without it."))
+    # A setup chained from the first request keeps the existing display settings.
     missing = [name for name in TOOLS if not found["recommended"][name]]
-    if missing:
+    if offer_display and missing:
         hint = found["install_hint"]
         out(f"Optional display tools are missing ({', '.join(missing)}).")
         if hint.startswith("brew install "):
@@ -1013,7 +1015,8 @@ def setup(root, cfg, *, ask=None, run=subprocess.run, which=shutil.which, out=pr
             done = run(hint.split())
             out("Installed." if done.returncode == 0 else "The installation failed. Try the command above manually.")
     chosen = tomllib.loads(local.read_text()).get("display", {}) if local.is_file() else {}
-    if ask is not None and ("diff_viewer" not in chosen or starter):  # init's example line is not a choice
+    # A viewer in init's starter is only an example until the owner chooses one.
+    if offer_display and ask is not None and ("diff_viewer" not in chosen or starter):
         options = [(name, detail) for name, detail in VIEWERS.items() if name != "custom"]
         out("\n" + ui.heading("Diff viewer"))
         answer = ui.ask_choice(ask, "Where should candidate diffs open?", options, out=out)

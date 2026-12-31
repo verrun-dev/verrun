@@ -20,14 +20,18 @@ LOCAL_NOTICE = ("No offline tools for the private clone. Each part will ask befo
                 "outside the OS sandbox with your account's permissions. Only continue for a trusted project.")
 
 
-def _requirements(cfg, kind, parts):
+def minimum_proof(cfg, part, kind=None):
     # Before registration use the request kind. On resume recover it from the pinned tasks.
+    task_kind = kind or cfg["tasks"][part["id"]]["kind"]
+    choice = resolve(cfg, task_kind, deletes=bool(part.get("deletes") or part.get("delete_files")),
+                     preserve=pinned_preserve(part))
+    return choice.verification.upper()
+
+
+def _requirements(cfg, kind, parts):
     proof = {}
     for part in parts:
-        task_kind = kind or cfg["tasks"][part["id"]]["kind"]
-        choice = resolve(cfg, task_kind, deletes=bool(part.get("deletes") or part.get("delete_files")),
-                         preserve=pinned_preserve(part))
-        proof.setdefault(choice.verification.upper(), []).append(part["id"])
+        proof.setdefault(minimum_proof(cfg, part, kind), []).append(part["id"])
     selected = cfg["verrun"].get("preferred_pipeline", "auto")
     yield f"Workflow preference: {selected} · scheduled owner approvals per part: {scheduled(cfg)}"
     if len(proof) == 1:
