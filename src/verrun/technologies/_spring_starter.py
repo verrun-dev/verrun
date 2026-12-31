@@ -25,6 +25,7 @@ class Language(NamedTuple):
     test_dependencies: str = ""
     source_folders: str = ""
     compiler: str = ""
+    http_dependencies: str = ""
 
 
 POM = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -197,7 +198,8 @@ def generate(language, project, about, subject, options):
     http, postgres = "http" in options, "postgres" in options
     values = {"SUBJECT": subject, "PACKAGE": package, "PATH": path,
               "TABLE": words.replace("-", "_") + "_record", "ARTIFACT": artifact, "DATABASE": artifact.replace("-", "_"),
-              "LANGUAGE": language.dependencies, "LANGUAGE_TESTS": language.test_dependencies,
+              "LANGUAGE": language.dependencies + (language.http_dependencies if http else ""),
+              "LANGUAGE_TESTS": language.test_dependencies,
               "SOURCES": language.source_folders, "COMPILER": language.compiler, "WIREMOCK": WIREMOCK if http else "",
               "CONTAINERS": CONTAINERS if postgres else "", "FAILSAFE": FAILSAFE if postgres else "",
               "IMAGE": POSTGRES_IMAGE}

@@ -19,6 +19,13 @@ DEPENDENCIES = '''
       <artifactId>jackson-module-kotlin</artifactId>
     </dependency>'''
 
+HTTP_DEPENDENCIES = '''
+    <dependency>
+      <groupId>io.github.httpkt</groupId>
+      <artifactId>httpkt-dsl</artifactId>
+      <version>1.2.0</version>
+    </dependency>'''
+
 TEST_DEPENDENCIES = '''
     <dependency>
       <groupId>org.jetbrains.kotlin</groupId>
@@ -344,40 +351,76 @@ class @SUBJECT@PostgresIT @Autowired constructor(private val service: @SUBJECT@S
 
 PRICE_CLIENT = '''package demo.pricing
 
+import io.github.httpkt.dsl.HttpKt
+import io.github.httpkt.dsl.bodyAsOrNull
+import io.github.httpkt.dsl.defaultObjectMapper
+import io.github.httpkt.dsl.header
+import java.io.IOException
 import java.math.BigDecimal
 import java.net.http.HttpClient
+import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.http.client.JdkClientHttpRequestFactory
+import org.springframework.http.InvalidMediaTypeException
+import org.springframework.http.MediaType
 import org.springframework.stereotype.Component
-import org.springframework.web.client.RestClient
-import org.springframework.web.client.RestClientException
-import org.springframework.web.client.body
 
 /** Reads a price from another service. Every failure there becomes one exception here. */
 @Component
-class PriceLookupClient(@Value("\\${prices.url}") url: String, @Value("\\${prices.timeout}") timeout: Duration) {
+class PriceLookupClient(
+    @Value("\\${prices.url}") url: String,
+    @Value("\\${prices.timeout}") timeout: Duration,
+) : AutoCloseable {
     data class Price(val price: BigDecimal)
 
-    private val http: RestClient
+    private val transport = HttpClient.newBuilder()
+        .connectTimeout(timeout)
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .build()
+    private val http = HttpKt(
+        baseUrl = url,
+        httpClient = transport,
+        requestTimeout = timeout,
+        objectMapper = defaultObjectMapper(ignoreUnknownProperties = true),
+    )
 
-    init {
-        val requests = JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(timeout).build())
-        requests.setReadTimeout(timeout)
-        http = RestClient.builder().baseUrl(url).requestFactory(requests).build()
-    }
-
-    fun find(reference: String): Price {
-        val found = try {
-            http.get().uri("/prices/{reference}", reference).retrieve().body<Price>()
-        } catch (failed: RestClientException) {
-            throw PriceUnavailableException(failed)
-        }
-        if (found == null || found.price.signum() < 0) {
+    fun find(reference: String): Price = try {
+        val response = request(reference)
+        if (response.statusCode() !in 200..299) throw PriceUnavailableException()
+        val type = MediaType.parseMediaType(response.header("Content-Type") ?: throw PriceUnavailableException())
+        if (type.type != "application" || (type.subtype != "json" && type.subtypeSuffix != "json")) {
             throw PriceUnavailableException()
         }
-        return found
+        response.bodyAsOrNull<Price>()?.takeIf { it.price.signum() >= 0 } ?: throw PriceUnavailableException()
+    } catch (failed: IOException) {
+        throw PriceUnavailableException(failed)
+    } catch (failed: InvalidMediaTypeException) {
+        throw PriceUnavailableException(failed)
+    } catch (failed: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw PriceUnavailableException(failed)
     }
+
+    // On JDK 21 the transport timeout ends at the headers. Bound the body read too.
+    private fun request(reference: String): HttpResponse<String> {
+        val call = FutureTask { http.get("/prices/{reference}", reference) }
+        Thread.startVirtualThread(call)
+        return try {
+            call.get(http.requestTimeout.toNanos(), TimeUnit.NANOSECONDS)
+        } catch (failed: TimeoutException) {
+            throw PriceUnavailableException(failed)
+        } catch (failed: ExecutionException) {
+            throw failed.cause ?: failed
+        } finally {
+            call.cancel(true)
+        }
+    }
+
+    override fun close() = transport.close()
 }
 '''
 
@@ -445,34 +488,53 @@ class PriceLookupClientTest {
     @Test
     fun readsThePrice() {
         answer(okJson("{\\"price\\": 12.50}"))
-        assertEquals(BigDecimal("12.50"), client().find("A-1").price)
+        assertEquals(BigDecimal("12.50"), lookup().price)
+    }
+
+    @Test
+    fun encodesTheReferenceAsOneSegmentAndIgnoresExtraFields() {
+        server.stubFor(get("/prices/A%2FB%20%3F").willReturn(okJson("""{"price": 3, "other": 2}""")))
+        assertEquals(BigDecimal("3"), lookup("A/B ?").price)
+    }
+
+    @Test
+    fun refusesJsonServedAsPlainText() {
+        answer(aResponse().withHeader("Content-Type", "text/plain").withBody("""{"price": 10}"""))
+        assertFailsWith<PriceUnavailableException> { lookup() }
     }
 
     @Test
     fun refusesAnAnswerWithoutAUsablePrice() {
         for (body in listOf("{}", "{\\"price\\": -1}", "not json")) {
             answer(okJson(body))
-            assertFailsWith<PriceUnavailableException>(body) { client().find("A-1") }
+            assertFailsWith<PriceUnavailableException>(body) { lookup() }
         }
     }
 
     @Test
     fun reportsAnErrorFromTheOtherService() {
         answer(serverError())
-        assertFailsWith<PriceUnavailableException> { client().find("A-1") }
+        assertFailsWith<PriceUnavailableException> { lookup() }
     }
 
     @Test
     fun stopsWaitingAfterTheTimeout() {
         answer(aResponse().withFixedDelay(5_000))
-        assertFailsWith<PriceUnavailableException> { client(Duration.ofMillis(200)).find("A-1") }
+        assertFailsWith<PriceUnavailableException> { lookup(timeout = Duration.ofMillis(200)) }
+    }
+
+    @Test
+    fun boundsTheResponseBodyToo() {
+        answer(okJson("""{"price": 10}""").withChunkedDribbleDelay(10, 2_000))
+        assertFailsWith<PriceUnavailableException> { lookup(timeout = Duration.ofSeconds(1)) }
     }
 
     private fun answer(response: ResponseDefinitionBuilder) {
         server.stubFor(get("/prices/A-1").willReturn(response))
     }
 
-    private fun client(timeout: Duration = Duration.ofSeconds(10)) = PriceLookupClient(server.baseUrl(), timeout)
+    private fun lookup(reference: String = "A-1", timeout: Duration = Duration.ofSeconds(10)) =
+        PriceLookupClient(server.baseUrl(), timeout).use { it.find(reference) }
 }
 '''
 
@@ -554,7 +616,8 @@ KOTLIN = Language(
                "pricing/PriceLookupController": PRICE_CONTROLLER},
     http_tests={"pricing/PriceLookupClientTest": PRICE_CLIENT_TEST, "pricing/PriceLookupApiTest": PRICE_API_TEST},
     postgres_tests={"@PACKAGE@/@SUBJECT@PostgresIT": POSTGRES_TEST},
-    dependencies=DEPENDENCIES, test_dependencies=TEST_DEPENDENCIES, source_folders=SOURCE_FOLDERS, compiler=COMPILER)
+    dependencies=DEPENDENCIES, test_dependencies=TEST_DEPENDENCIES, http_dependencies=HTTP_DEPENDENCIES,
+    source_folders=SOURCE_FOLDERS, compiler=COMPILER)
 
 
 def starter(project, about, subject, options):

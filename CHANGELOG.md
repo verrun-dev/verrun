@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generate the optional Kotlin Spring Boot price lookup with [httpkt](https://github.com/httpkt/httpkt) 1.2.0 and test a stalled response body with WireMock.
+
 ## 0.8.0b6 (beta 6), 2026-12-31
 
 - The plan and final review schemas require security defects to be marked as blocking. A provider that still flags a note as a security defect continues to block approval.

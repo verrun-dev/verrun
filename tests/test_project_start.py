@@ -158,6 +158,20 @@ class GeneratedServiceTest(unittest.TestCase):
 
 
 class KotlinServiceTest(unittest.TestCase):
+    def test_only_the_kotlin_http_starter_adds_httpkt(self):
+        for module in (spring_boot_kotlin, spring_boot):
+            for options in ((), ("postgres",), ("http",), ("http", "postgres")):
+                with self.subTest(module=module.__name__, options=options):
+                    files = module.starter("Shop API", "", "Order", options)[1]
+                    if module is spring_boot or "http" not in options:
+                        self.assertNotIn("io.github.httpkt", "".join(files.values()))
+                        continue
+                    self.assertEqual(files["pom.xml"].count("<artifactId>httpkt-dsl</artifactId>"), 1)
+                    source = files["src/main/kotlin/demo/pricing/PriceLookupClient.kt"]
+                    self.assertIn("import io.github.httpkt.dsl.HttpKt", source)
+                    self.assertIn('http.get("/prices/{reference}", reference)', source)
+                    self.assertNotIn("RestClient", source)
+
     OPTIONS = ((), ("http",), ("postgres",), ("http", "postgres"))
 
     def test_a_plural_that_is_a_keyword_keeps_the_route_but_gets_a_legal_package(self):
