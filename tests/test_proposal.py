@@ -71,6 +71,13 @@ class Folder(unittest.TestCase):
 
 
 class ShapeTest(Folder):
+    def test_missing_tests_hint_shows_both_pytest_layouts_and_unittest(self):
+        hint = proposal(tree(self.folder / "calc", {"calc.py": "x = 1"}))
+        self.assertIn("pytest", hint)
+        self.assertIn("calc.py with test_calc.py", hint)
+        self.assertIn("src/calc.py with tests/test_calc.py", hint)
+        self.assertIn("unittest", hint)
+
     def test_python_without_discoverable_tests_is_told_what_to_add(self):
         for index, files in enumerate(({"src/calc/__init__.py": "x = 1"},
                                        {"pyproject.toml": "[project]", "src/calc.py": "x = 1"},

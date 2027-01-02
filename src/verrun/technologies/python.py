@@ -84,7 +84,8 @@ def missing_tests_hint(names):
         return None
     if any(name.endswith(".py") and (name.startswith("src/") or "/" not in name) for name in names):
         return ("Python files found, but no test files with recognised names. "
-                "Add a unittest case in a file such as tests/test_example.py and run init again")
+                "For pytest, try calc.py with test_calc.py or src/calc.py with tests/test_calc.py. "
+                "For unittest, add a test case in tests/test_example.py. Then run verrun init again")
     return None
 
 
