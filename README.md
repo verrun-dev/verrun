@@ -4,49 +4,145 @@
 [![Release](https://img.shields.io/github/v/release/verrun-dev/verrun?include_prereleases&label=release)](https://github.com/verrun-dev/verrun/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**Turn a feature request into a Git branch you can inspect.**
+**Turn a change request into a tested Git branch in your existing project.**
 
-Describe a change in one sentence or a Markdown file. Verrun coordinates your coding agents in a private copy of your repository. It runs your build, reads the test reports and sends the diff for independent review. You get one local branch and a report for the whole request. You decide when to merge.
+Verrun coordinates your coding agents, runs your build in a copy of the project and checks the test reports. A separate session reviews the diff. You get a local branch and a report. Verrun never merges or pushes.
 
-## What Verrun delivered in Startlån
+## Quick start
 
-[Startlån](https://github.com/verrun-dev/startlaan) is a fictional Norwegian municipal loan service built with Kotlin, Spring Boot, PostgreSQL and React across eight Maven modules. We gave Verrun two independent requests through Warp.
-
-**Feature · [Prioritize cases for municipal staff](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/05-arbeidsliste.md)**
-
-Verrun added `GET /api/cases/worklist`. Officers see only their own municipality's cases and counts, with replies from applicants first, then new applications, then cases under review. Applicants get HTTP 403. The final build on [`verrun/bedre-saksoversikt`](https://github.com/verrun-dev/startlaan/tree/verrun/bedre-saksoversikt) passed 57 tests. A separate test checked access across two municipalities and confirmed that reading the list twice left cases and journals unchanged.
-
-**Refactoring · [Load the case list without fetching entire journals](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/02-lesemodell.md)**
-
-Verrun changed four modules so `GET /api/cases` fetches just six fields in one database query per lookup. Tests checked the response, sort order and access rules for applicants and staff. The same 54 tests passed before and after the second commit on [`verrun/lesemodell-med-bevaring`](https://github.com/verrun-dev/startlaan/tree/verrun/lesemodell-med-bevaring).
-
-Warp operated the terminal. Verrun planned two dependent parts for each request, verified both commits together and returned **one local branch and one report per request**. The developer approved local builds and kept control of the merge.
-
-[See the commands, branches, commits and test evidence](docs/startlaan.md)
-
-### Try the beta on macOS or Linux
+**1. Install the beta on macOS or Linux.** You need one signed-in CLI (Codex, Claude Code or Antigravity) or a [local model](docs/local-models.md).
 
 ```sh
 brew install verrun-dev/tap/verrun
 ```
 
-You can also [install a published tag from GitHub with pipx](#get-started). The Startlån runs used a development build of beta 5. Named branches ship in beta 6.
+[Other install options and sign-in](#get-started) · [Supported projects](#supported-projects)
 
-In a trusted Git repository, with a signed-in coding agent or a [local model](docs/local-models.md), try a small change.
+**2. Try one small change.** Open a terminal at the root of a Git project you trust, with a clean working tree and tests you can run locally. Replace the example with a rule from your project.
 
 ```sh
-verrun feature "Reject negative prices and allow zero"
+verrun feature "Reject negative prices, allow zero and test both cases"
 ```
 
-At a terminal, Verrun offers setup and keeps your request. Review the providers, build commands and model call budget. Approved checks can run generated code with your account's permissions. For a multi-part request, [commit the shared settings first](#quick-start).
+The first time, Verrun offers to run `init` or `setup` in your terminal. It saves settings in `.verrun/` and continues with your request.
 
-[See it in action](#see-it-in-action) · [Refactor six modules](#refactor-six-modules) · [Quick start](#quick-start) · [Install](#get-started) · [Workflows](#choose-the-workflow-once) · [How it works](#how-it-works) · [Architecture](#architecture) · [CLI reference](#how-to) · [Guide](docs/guide.md)
+- Review the proposed build commands. Type `y` to save them. Enter leaves the project in read-only mode.
+- Choose your provider and review the permissions. You can skip drafting missing documentation.
+- Local builds can run generated code with your account's permissions. At the build prompt, `y` approves the checks and the displayed model call budget. If offered, `y 7` caps this task at seven calls.
 
-[![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
+**3. Review the result.** Inspect the diff and test results using the task ID Verrun prints. The ID for `verrun/F001` is `F001`.
+
+```sh
+verrun diff F001
+verrun report F001
+```
+
+Your current branch stays checked out. If Verrun pauses, run `verrun status` to see the next step. [Setup questions explained](docs/guide.md#quick-start) · [Larger requests and named branches](#follow-one-request-from-start-to-delivery)
+
+<details>
+<summary>No task in mind? Ask Verrun for suggestions or start in your coding chat.</summary>
+
+Start with `verrun init` and follow the setup prompts. You can run `verrun check` to see which tests pass without calling a model.
+
+When you are ready, `verrun suggest` uses one model call to find up to three small tasks. Pick a number to start one or press Enter to leave without starting a task.
+
+If you prefer working in a coding chat, ask your agent to help you choose a first task.
+
+```text
+Look at this repository and suggest one small change I can verify with a test.
+Show me the current behavior, the expected result and the Verrun command to run.
+Leave the files unchanged and let me run the command myself.
+```
+
+</details>
+
+## What Verrun delivered in Startlån
+
+[Startlån](https://github.com/verrun-dev/startlaan) is a fictional Norwegian municipal loan service built with Kotlin, Spring Boot, PostgreSQL and React across eight Maven modules. We gave Verrun two separate requests.
+
+| Request | What changed | Verified result |
+| --- | --- | --- |
+| [Prioritize cases for municipal staff](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/05-arbeidsliste.md) | `GET /api/cases/worklist` shows only cases from the officer's municipality. Replies come first, then new applications, then cases under review. Applicants get HTTP 403. | [57 tests passed](docs/startlaan.md#what-the-worklist-delivered) · [Feature branch](https://github.com/verrun-dev/startlaan/tree/verrun/bedre-saksoversikt) |
+| [Load the case list without fetching entire journals](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/02-lesemodell.md) | Across four modules, Verrun changed `GET /api/cases` to fetch six fields in one query per lookup, preserving the response, ordering and access rules. | [54 tests passed before and after the second commit](docs/startlaan.md#what-the-refactoring-delivered) · [Refactoring branch](https://github.com/verrun-dev/startlaan/tree/verrun/lesemodell-med-bevaring) |
+
+Warp operated the terminal. Verrun split each request into two dependent parts, checked both commits together and delivered **one branch and one report per request**. The developer approved the local builds. [See the commands, commits and checks from the beta 5 development build](docs/startlaan.md).
+
+## More ways to use Verrun
+
+| I want to… | Where to start |
+| --- | --- |
+| Check setup without spending a model call | Run `verrun check` after setup to build a copy and inspect the test results. |
+| Refactor existing code | `verrun refactor "Extract the invoice parser and keep all accepted formats"` |
+| Give Verrun a larger request | Write a brief with a title and acceptance criteria. Run [`verrun feature SPEC.md`](#see-it-in-action) or [`verrun refactor SPEC.md`](#refactor-six-modules). |
+| Review each step myself | Use `verrun new feature "Reject negative prices and allow zero"` for [manual approvals](docs/guide.md#the-whole-flow). |
+| Reuse what the project has learned | Run [`verrun lessons`](docs/guide.md#repository-lessons) to review local rules and suggestions. |
+| Start a new project | Run `git init` in an empty folder, then `verrun init` and [choose a starter](docs/guide.md#starting-from-an-empty-repository). |
+
+[CLI reference](#how-to) · [Workflows](#choose-the-workflow-once) · [Approvals](#choose-when-verrun-asks-you) · [How it works](#how-it-works) · [Architecture](#architecture) · [Guide](docs/guide.md)
+
+## Supported projects
+
+Verrun recognises Python (pytest and unittest), Java and Kotlin (Maven and Gradle), JavaScript and TypeScript (Vitest), Go, Rust (nextest) and .NET (VSTest). [Check the layouts and test reports](docs/evidence-formats.md).
+
+**Already using pytest?** Keep `calc.py` and `test_calc.py` together at the repository root. Verrun also recognises a root module with `tests/test_calc.py`, packages and `src/` layouts. [See Python examples](docs/guide.md#python-project-layouts).
+
+**Kotlin and React in one repository?** In Startlån, Maven builds both. `verrun init` identifies the frontend, `verrun setup` checks Node.js and npm, and `verrun check` lists the [Vitest results separately from the JVM tests](docs/guide.md#frontend-tests-in-a-maven-module).
+
+**What goes in Git?** Before a multi-part plan, review and commit `.verrun/verrun.toml` and any ignore rules added by `init`. If prompted, keep the request open and follow the Git commands in a second terminal. Keep `.verrun/verrun.local.toml` and `.verrun/local/` private.
+
+If the detected checks miss something, use `verrun init --review-checks` to compare an existing configuration with the current proposal. [Tell us where you got stuck](https://github.com/verrun-dev/verrun/issues) with your OS, build tool and Verrun version. Leave out private code and data.
+
+<details>
+<summary>Existing projects, build tools and test reports</summary>
+
+If `init` reports **Context only**, add the missing prerequisite (such as a lockfile) or set `VERRUN_TECHNOLOGIES=dist:entry` for your plugin and run `verrun init` again. If several technologies match, choose the build you want to check.
+
+Review your checks after a lockfile change, a file deletion or a new module test.
+Verrun selects the accepted build if the choice is clear. If several builds match, it asks
+at a terminal or lists `choices` in `--json`. It updates Yarn, npm or pnpm install steps,
+keeps custom checks and comments, and validates the settings before writing. See
+[supported layouts and proof formats](docs/evidence-formats.md) and the
+[offline plugin walkthrough](docs/plugin-quickstart.md).
+
+Maven discovery reads the root POM as XML. It ignores comments and example text,
+prefers a numeric `maven.compiler.release` over `java.version`, and expects literal
+top-level module folders with readable POMs in the project inventory. Configure
+reports explicitly for nested reactors, profiles that change the module list,
+or integration tests under `src/it/`. Review existing settings with `verrun init --review-checks`.
+
+A [cross-module RED task](docs/guide.md#red-across-modules) can reproduce a bug in
+`payments` and verify it through an integration test in `app`. The full build must report a
+new method in each additional integration class, including classes that already existed.
+
+Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
+Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
+and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files
+as read-only inputs for the build copy. When a matched Vitest test explicitly references
+`openapi.yaml` in its source sample, discovery also proposes that root file as a read-only
+entry in `[workspace].files` if it is Git-indexed and is a readable regular file.
+For example, a test in `src/services/` can use `resolve(__dirname, '../../openapi.yaml')`.
+Review and accept the proposed entries with `verrun init` or `verrun init --review-checks`.
+Keep secrets out of the workspace.
+
+For .NET, Verrun looks for one VSTest project. A helper library named
+`ContractTests.csproj` can declare `<IsTestProject>false</IsTestProject>` to
+override the name. Conditional or conflicting declarations need explicit checks.
+Eligible `Directory.Build.props`, `Directory.Build.targets`, and `Directory.Packages.props`
+files in project ancestor folders are listed individually in `[workspace].files` as read-only inputs.
+If `dotnet` fails with `NU1301` or `NETSDK1045` before any tests run, Verrun stops
+before asking a model to rewrite tests. Check access to the NuGet feed or the
+installed SDK, then resume the task with `verrun resume F001` (use your task ID).
+
+</details>
 
 ## See it in action
 
-**One request → two parts → three commits on one local branch.** In this 0.8 preview, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
+**One request → two parts → three commits on one local branch.** In this example, a Java shop needs a pricing module. The basket must use the new price type and catch integer overflow.
+
+<details>
+<summary>Follow the shop example from setup to the final diff</summary>
+
+[![Verrun workflow from init and setup to one task commit or a verified multi-part feature branch. The Maven example resumes at the second task and delivers three signed commits.](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)](https://github.com/verrun-dev/verrun/releases/download/v0.8.0b1/verrun-feature-flow-en.png)
 
 ### 1. Let Verrun read the project
 
@@ -75,11 +171,11 @@ Proposed checks  ·  run later in a copy of the repository
 ✓ Init complete · .verrun/verrun.toml written
 ```
 
-Press **v** to see the full configuration or **y** to save it. Press **Enter** at this prompt to defer the build settings. Saving starts no build. Continue to setup or run `verrun setup` later to choose providers and review permissions.
+Press **v** to see the full configuration or **y** to save it. Press **Enter** at this prompt to defer the build settings. Saving starts no build. Continue to setup or run `verrun setup` later to choose providers and review permissions. Review and commit the shared settings before starting the multi-part plan.
 
 ### 2. Start a feature from Markdown
 
-For a multi-part feature or refactoring in beta 6, **the brief names the branch**. Start `SPEC.md` with `# Add checked basket pricing` and run one command.
+For a multi-part feature or refactoring, **the brief names the branch**. Start `SPEC.md` with `# Add checked basket pricing` and run one command.
 
 ```sh
 verrun feature SPEC.md
@@ -89,7 +185,7 @@ Verrun proposes `verrun/add-checked-basket-pricing`. For a refactoring, `verrun 
 
 Verrun can handle the brief as one task or propose a plan for larger changes. For a multi-part plan, confirm planning first. The next prompt shows the workflow preference, minimum test evidence, scheduled approvals and files for the proposed parts. Review the whole plan before Verrun runs it.
 
-**The shop example** uses a brief one directory up and an optional acceptance program. Commit the program outside the configured workspace before you start. The following walkthrough uses beta 6 branch names and the recorded checks and commits from an earlier pilot.
+**The shop example** uses a brief one directory up and an optional acceptance program. Commit the program outside the configured workspace before you start. The following walkthrough uses title-based branch names and the recorded checks and commits from an earlier pilot.
 
 <details>
 <summary>Read the shop’s SPEC.md</summary>
@@ -134,8 +230,7 @@ c3704d6 feat(pricing): Add Price record with validation
 07d49c3 Add Maven module shop-pricing
 ```
 
-> [!NOTE]
-> Multi-part plans require **0.8.0b1** or later. The refactoring command, saved acceptance check and resume without a key require **0.8.0b2**. Check your copy with `verrun --version`.
+</details>
 
 ## Refactor six modules
 
@@ -173,11 +268,11 @@ For a trusted project without offline Java tools, review the local checks and bu
 newly generated code with your account permissions outside the OS sandbox. Enter saves the plan and stops.
 Unattended queues still require isolation.
 
-In beta 6, if you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
+If you press Ctrl-C during a build in part two, you can confirm the saved checkpoint from that same checkout. Part one stays integrated. You can even [rename the request](#follow-one-request-from-start-to-delivery) and resume by its new title. If a model call has an unknown outcome, Verrun stops before asking to continue. Resolve that call first. A direct `run-all` still stops at a paused part.
 
 ### Follow one request from start to delivery
 
-A multi-part feature or refactoring appears once in the original checkout. In beta 6 the branch is `verrun/<title>`. Verrun takes the first Markdown heading at the top of the brief or the opening sentence of a plain request and turns it into a short, lowercase name with hyphens.
+A multi-part feature or refactoring appears once in the original checkout. The branch is `verrun/<title>`. Verrun takes the first Markdown heading at the top of the brief or the opening sentence of a plain request and turns it into a short, lowercase name with hyphens.
 
 **No naming flag needed.** A brief starting with `# Bedre saksoversikt` produces `verrun/bedre-saksoversikt` if that name is free. If the name is taken, Verrun adds a short suffix and shows the proposed branch before you approve the plan.
 
@@ -206,40 +301,6 @@ The [local report](docs/guide.md#one-receipt-for-the-whole-request) keeps the br
 gets a reminder to check test discovery. Verrun selects short, fixed tips from completed local work.
 It adds no model calls and grants no permissions. Use `verrun config lessons off` to opt out.
 [What stays local](docs/guide.md#learning-from-corrections).
-
-## Quick start
-
-Start in a Git repository you trust. You'll need macOS or Linux, Git, Python 3.11+ and a signed-in `codex`, `claude` or `agy` CLI, or a [local model](docs/local-models.md). See [installation and sign-in](#get-started) for pipx and login commands.
-
-```sh
-brew install verrun-dev/tap/verrun
-cd ~/git/my-project
-verrun init
-git status --short
-```
-
-When setup proposes provider assignments, press `b` at the subscription question to change them. Enter grants no permission.
-
-Review and commit `.verrun/verrun.toml` and, if init created or updated it, `.verrun/.gitignore`. Keep `.verrun/verrun.local.toml` private. Finish setup if you deferred it. One provider is enough. Starting from scratch? Pick a [starter project](docs/guide.md#starting-from-an-empty-repository) during init.
-
-**Try one small task.** Review the build permissions and model call limit before answering `y`. A direct request in a terminal uses automatic approvals within the team rules. For step-by-step approval, use `verrun new feature "Reject negative prices and allow zero"`.
-
-```sh
-verrun feature "Reject negative prices and allow zero"
-```
-
-**Read the diff.** A single task uses a branch such as `verrun/F001`. For a multi-part plan, use its [named branch](#follow-one-request-from-start-to-delivery). For a single task, use the ID Verrun prints. If the task pauses, `verrun status F001` shows the next step. Once the task is committed, inspect the branch.
-
-```sh
-verrun diff F001
-git show verrun/F001
-```
-
-When you are ready to merge, run `git merge --ff-only verrun/F001` from your original branch.
-
-Verrun supports Python (unittest, pytest), Java and Kotlin (Maven, Gradle, Spring Boot), TypeScript and JavaScript (Vitest), Go, Rust (nextest) and .NET (VSTest). The new-module example above uses Maven.
-
-**Kotlin and React in one repository?** In [Startlån](https://github.com/verrun-dev/startlaan), Maven builds both. `verrun init` identifies the frontend, `verrun setup` checks Node.js and npm, and `verrun check` lists the Vitest results separately from the JVM tests. One build runs both suites. If you already use Verrun, run `verrun init --review-checks` to [review the proposed settings](docs/guide.md#frontend-tests-in-a-maven-module).
 
 ## How it works
 
@@ -316,54 +377,6 @@ flowchart TD
 
 Shared settings live in `.verrun/verrun.toml`. Personal choices stay in `.verrun/verrun.local.toml`. Each task keeps its records and approval summary under `.verrun/local/`.
 
-<details>
-<summary>Existing projects, build tools and test reports</summary>
-
-If `init` reports **Context only**, add the missing prerequisite (such as a lockfile) or set `VERRUN_TECHNOLOGIES=dist:entry` for your plugin and run `verrun init` again. If several technologies match, choose the build you want to check.
-
-**Already using pytest?** Keep `calc.py` and `test_calc.py` together at the repository root. Beta 8 also recognises a root module with `tests/test_calc.py`, packages and `src/` layouts. Run `verrun init` in a new checkout or `verrun init --review-checks` to review an earlier setup. See [Python layouts](docs/guide.md#python-project-layouts).
-
-**Existing projects.** Verrun recognises Python unittest and pytest, Maven and Gradle,
-JavaScript and TypeScript with Vitest (npm, pnpm or Yarn), Go modules, C# test projects
-and Rust integration tests with nextest. When a lockfile changes, a file is deleted from the
-working tree (even before `git rm`), or a module gains tests, run `verrun init --review-checks`
-to review the exact diff: it picks the accepted build automatically when unambiguous, prompts
-in a terminal (or lists `choices` in `--json`) when several match, migrates Yarn/npm/pnpm
-install steps while keeping custom checks and comments, and validates before writing. See
-[supported layouts and proof formats](docs/evidence-formats.md) and the
-[offline plugin walkthrough](docs/plugin-quickstart.md).
-
-Maven discovery reads the root POM as XML. It ignores comments and example text,
-prefers a numeric `maven.compiler.release` over `java.version`, and expects literal
-top-level module folders with readable POMs in the project inventory. Configure
-reports explicitly for nested reactors, profiles that change the module list,
-or integration tests under `src/it/`. Review existing settings with `verrun init --review-checks`.
-
-A [cross-module RED task](docs/guide.md#red-across-modules) can reproduce a bug in
-`payments` and verify it through an integration test in `app`. The full build must report a
-new method in each additional integration class, including classes that already existed.
-
-Vitest discovery supports projects with root `eslint.config.js` and `playwright.config.ts`.
-Starting from a tracked root `tsconfig.json`, it follows explicit `references[].path`
-and relative `extends` links, then proposes safe, tracked root `tsconfig*.json` files
-as read-only inputs for the build copy. When a matched Vitest test explicitly references
-`openapi.yaml` in its source sample, discovery also proposes that root file as a read-only
-entry in `[workspace].files` if it is Git-indexed and is a readable regular file.
-For example, a test in `src/services/` can use `resolve(__dirname, '../../openapi.yaml')`.
-Review and accept the proposed entries with `verrun init` or `verrun init --review-checks`.
-Keep secrets out of the workspace.
-
-For .NET, Verrun looks for one VSTest project. A helper library named
-`ContractTests.csproj` can declare `<IsTestProject>false</IsTestProject>` to
-override the name. Conditional or conflicting declarations need explicit checks.
-Eligible `Directory.Build.props`, `Directory.Build.targets`, and `Directory.Packages.props`
-files in project ancestor folders are listed individually in `[workspace].files` as read-only inputs.
-If `dotnet` fails with `NU1301` or `NETSDK1045` before any tests run, Verrun stops
-before asking a model to rewrite tests. Check access to the NuGet feed or the
-installed SDK, then resume the task with `verrun resume F001` (use your task ID).
-
-</details>
-
 ## Get started
 
 You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with one of these subscriptions. You can also [set up local inference](docs/local-models.md).
@@ -374,21 +387,18 @@ You need macOS or Linux, Python 3.11+ and Git. For hosted models, sign in with o
 | Claude | `claude` | `claude auth login --claudeai` |
 | Google | `agy` | open `agy` and sign in with Google |
 
-**Install a published Verrun beta**
+For Homebrew, follow the [quick start](#quick-start). For pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases).
 
 ```sh
-brew install verrun-dev/tap/verrun
+pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b8
 ```
 
 **Upgrading with work in progress?** Finish any parts approved under older rules with the version that checked them first. [Check what carries over](#upgrading-with-open-tasks).
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases). For beta 8, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b8`.
-Run `verrun --version-details` in the same terminal before starting. Named branches, explicit PRESERVE across a plan and Maven frontend discovery require **0.8.0b6** or later. Homebrew tracks published releases.
+Run `verrun --version-details` in the same terminal to check the active version.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
-
-Return to the [quick start](#quick-start) to run a change or follow the [manual workflow](docs/guide.md#the-whole-flow).
 
 <details>
 <summary>Good to know the first time</summary>
@@ -432,7 +442,7 @@ From beta 5 onward, a version number change alone can keep approvals valid. Each
 | See where your tasks are | `verrun status` shows each open task and the exact command that comes next |
 | Continue a task that stopped | `verrun status F001`, then `verrun resume F001` when indicated |
 | Go on after a stop on uncommitted files | Fix the files and answer `r`, or answer `p` for a patch. See [when it stops before the first call](#when-it-stops-before-the-first-call) |
-| Read the change and keep it | `verrun diff F001`, then `verrun commit F001`, then merge `verrun/F001` yourself |
+| Merge a reviewed branch | For a single task already committed on `verrun/F001`, run `git merge --ff-only verrun/F001` from the intended base branch. In the manual workflow, use `verrun commit F001` first |
 | Refactor across modules | `verrun refactor SPEC.md` · [six-module example](#refactor-six-modules) |
 | Continue one unfinished plan | `verrun feature --resume` |
 | Verify a feature built across several tasks | `verrun check --together F001 F002 --acceptance acceptance/whole.py` |
@@ -521,7 +531,7 @@ At a terminal you can fix the files and type `r` to recheck, type `p` for a veri
 ### Larger changes
 
 - **Features.** Describe the whole use case, including edge cases. The scope can include up to 16 implementation files and 16 test files. If a model needs more, `SCOPE_REQUIRED` shows the exact addition; approve it with `y` to continue with the work already done. Reviewers track open findings such as `CR-001` across rounds.
-- **Managed features (0.8 preview).** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume the only interrupted plan with `verrun feature --resume`. See the [terminal example](#see-it-in-action).
+- **Managed features.** Use `verrun feature SPEC.md --compose` to request a plan explicitly. Resume the only interrupted plan with `verrun feature --resume`. See the [terminal example](#see-it-in-action).
 - **Manually linked tasks.** Chain tasks with `--requires-source F001`, commit your own acceptance check outside `[workspace]` before the first task, and verify the combined result on a fresh clone with `verrun check --together F001 F002 --acceptance acceptance/whole.py`. See [Check a feature built in parts](docs/guide.md#check-a-feature-built-in-parts).
 - **Changing a rule.** Verrun proposes exact changes to existing assertions. Review the diff once and answer `y`. A `before_red` change proves the old code fails; a `before_green` change updates a related expectation after that proof.
 - **Refactors.** For unchanged behaviour, `preserve` checks the full baseline test inventory without requiring a failing test. Optional characterisation tests must already pass on the original code. `move_block` transfers blocks larger than 16,000 characters verbatim.
@@ -533,7 +543,7 @@ See the [guide to automatic runs](docs/guide.md#letting-one-command-answer-the-a
 
 We use [dogfooding](docs/DOGFOODING.md) for part of Verrun's development. A separately installed version runs a task against a checkout of this repository, tests the proposed change in a copy and delivers a local branch for maintainer review.
 
-Two changes developed this way are [detecting a root `openapi.yaml` for Vitest](https://github.com/verrun-dev/verrun/commit/648f14466d41bd14bcc34b93cf26d817533e18ac) and [finding parent MSBuild settings for .NET](https://github.com/verrun-dev/verrun/commit/9b1736aee05062ce87f6363bc9817533e18ac).
+Examples include [preserving `__init__.py` in terminal output](https://github.com/verrun-dev/verrun/commit/3515f699aab59b54b3aec4ffcf341533b5e07685), [detecting a root `openapi.yaml` for Vitest](https://github.com/verrun-dev/verrun/commit/648f14466d41bd14bcc34b93cf26d817533e18ac) and [finding parent MSBuild settings for .NET](https://github.com/verrun-dev/verrun/commit/9b1736aee05062ce87f6363bc9817533e18ac).
 
 ## What you can rely on, and what not
 
