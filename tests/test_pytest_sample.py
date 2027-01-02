@@ -100,10 +100,6 @@ class PytestSampleTest(unittest.TestCase):
     def test_the_folder_diagnoses_are_kept(self):
         cases = (({"tests/test_a.py": FUNCTION, "other/test_b.py": FUNCTION},
                   "its pytest tests are not in one folder at the top of the repository"),
-                 ({"tests/test_a.py": FUNCTION, "test_top.py": FUNCTION},
-                  "its pytest tests are not in one folder at the top of the repository"),
-                 ({"tests/test_a.py": FUNCTION, "top.py": ""},
-                  "its pytest project has no separate Python source folder"),
                  ({"tests/test_a.py": FUNCTION, "build/out.txt": ""},
                   "it keeps files in build/, where the test reports would be written"))
         for files, expected in cases:

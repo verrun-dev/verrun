@@ -18,7 +18,7 @@ class PythonProject:
     runner: str  # "pytest": the check is named PYTEST and the shape is "a Python project tested with pytest"
     root: Path
     name: str
-    folder: str  # the one folder that holds the tests
+    folder: str  # optional test directory, empty for root files alone
     production: Sequence[str]  # the top folders that hold the source
     workspace_files: Sequence[str]  # top-level files in their order; only existing ones are named
     build_directories: Sequence[str]
@@ -31,13 +31,16 @@ class PythonProject:
     failure_types: Sequence[str] = ()
     selector_kind: str = ""
     check_comment: Sequence[str] = ()  # whole comment lines above the argv of the check
+    production_files: Sequence[str] = ()  # exact root modules
+    test_patterns: Sequence[str] = ()  # recognise root tests among the explicitly selected files
 
 
 def propose(project):
     """The proposal of a recognised project: shape, settings text, evidence and commands."""
     failure_types = [f"failure_types = {array(project.failure_types)}"] if project.failure_types else []
     selector_kind = [f"selector_kind = {json.dumps(project.selector_kind)}"] if project.selector_kind else []
-    prefixes = [top + "/" for top in dict.fromkeys([*project.production, project.folder])]
+    tests = [project.folder] if project.folder else []
+    prefixes = [top + "/" for top in dict.fromkeys([*project.production, *tests])]
     lines = header(project.name) + [
         "[quality]", f"diff = {array(DIFF)}", f"build_directories = {array(project.build_directories)}", "",
         "[quality.red]", f"argv = {array(project.red)}", f"reports = {json.dumps(RED_REPORT)}",
@@ -47,6 +50,10 @@ def propose(project):
         f"argv = {array(project.green)}", f"reports = {{ tests = {json.dumps(GREEN_REPORT)} }}", "",
         "[workspace]", f"files = {array(existing(project.root, project.workspace_files))}",
         f"prefixes = {array(prefixes)}", "",
-        *classification(project.root, [".py"], project.production, [project.folder])]
+        *classification(project.root, [".py"], project.production, tests)]
+    if project.production_files:
+        lines.append(f"production_files = {array(project.production_files)}")
+    if project.test_patterns:
+        lines.append(f"test_patterns = {array(project.test_patterns)}")
     return {"shape": f"a Python project tested with {project.runner}", "text": "\n".join(lines) + "\n",
             "evidence": list(project.evidence), "commands": [" ".join(project.green)]}

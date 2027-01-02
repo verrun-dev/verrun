@@ -1,11 +1,13 @@
 """Opt-in proposal for a project whose own pytest runner writes xunit2 XML."""
 import ast
 import configparser
+from functools import cache
 import re
 import tomllib
 
-from verrun.proposal_common import ROOT_FILES, starter_documents
-from verrun.technologies._python import auxiliary_tests, imports, parse, test_layout
+from verrun.proposal_common import CUT, ROOT_FILES, starter_documents
+from verrun.technologies._python import imports, parse, test_layout
+from verrun.technologies._pytest_layout import project_layout
 from verrun.technologies._python_adapter import GREEN_REPORT, RED_REPORT, PythonProject, propose
 
 __all__ = ["recognise"]
@@ -15,6 +17,7 @@ STARTER = "Python with pytest"
 BUILD_FILES = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "setup.py",
                "requirements.txt", "requirements-dev.txt", "pytest.toml")
 ALWAYS_SELECTS = ("pytest.toml", "pytest.ini")
+SETTINGS = ("pytest.toml", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
 INI_SECTIONS = {"pytest.ini": ("pytest",), "setup.cfg": ("tool:pytest", "pytest"), "tox.ini": ("pytest",)}
 
 
@@ -52,18 +55,21 @@ def _pytest_code(text):
     return None
 
 
-def _settings(names, read):
+def _settings(names, read, *, root_tests=False):
     """Check the first applicable configuration only, in pytest's own order. Even an empty pytest.toml or
     pytest.ini selects pytest. Return None for conflicting native and INI settings."""
-    for name in ("pytest.toml", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+    for name in SETTINGS:
         if name not in names:
             continue
         try:
-            text = read(name) or ""
+            text = read(name)
+            if root_tests and (text is None or CUT.search(text)):
+                return f"cannot inspect all of {name} before collecting tests from the root"
+            text = text or ""
             if name == "pytest.toml":
-                found = [tomllib.loads(text)["pytest"]]
+                found = [tomllib.loads(text).get("pytest", {})]
             elif name == "pyproject.toml":
-                tool = tomllib.loads(text)["tool"]["pytest"]
+                tool = tomllib.loads(text).get("tool", {}).get("pytest")
                 if not isinstance(tool, dict):
                     continue
                 legacy = tool.pop("ini_options", None)
@@ -74,12 +80,14 @@ def _settings(names, read):
                 parser = configparser.RawConfigParser(strict=False, default_section="")
                 parser.read_string(text)
                 found = [parser[section] for section in INI_SECTIONS[name] if parser.has_section(section)]
-        except (configparser.Error, LookupError, TypeError, ValueError, OSError, RecursionError):
+        except (configparser.Error, LookupError, AttributeError, TypeError, ValueError, OSError, RecursionError):
+            if root_tests:
+                return f"cannot parse {name} before collecting tests from the root"
             found = []
         found = [table for table in found if isinstance(table, (dict, configparser.SectionProxy))]
         if found or name in ALWAYS_SELECTS:
             options = found[0] if found else {}
-            collection = {"python_files", "python_functions", "python_classes", "testpaths", "addopts"}
+            collection = {"python_files", "python_functions", "python_classes", "testpaths", "addopts", "norecursedirs"}
             return True, "pythonpath" in options, bool(collection.intersection(options))
     return False, False, False
 
@@ -88,7 +96,17 @@ def recognise(root, names, read, project, tracked):
     tests = [name for name in names if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", name)]
     if not tests:
         return None
-    settings = _settings(names, read)
+    root_tests = any("/" not in name for name in tests)
+    if root_tests:
+        # Inspect the same text while sampling and checking collection, without importing project modules.
+        read = cache(read)
+        hidden = {".pytest.ini", ".pytest.toml"}
+        if (hidden.intersection(names) or (set(tracked or ()) - set(names)).intersection((*SETTINGS, *hidden))
+                or any((root / name).is_file() for name in hidden)):
+            return "pytest settings outside the readable inventory can change root test discovery"
+    settings = _settings(names, read, root_tests=root_tests)
+    if isinstance(settings, str):
+        return settings
     if settings is None:
         return "pyproject.toml mixes [tool.pytest] settings with [tool.pytest.ini_options]. Choose one format"
     declared, pythonpath, custom = settings
@@ -105,30 +123,26 @@ def recognise(root, names, read, project, tracked):
             functions = functions or found == "function"
     if not declared and not functions:
         return None
-    folders = sorted({name.split("/")[0] for name in tests if "/" in name})
-    if len(folders) != 1 or any("/" not in name for name in tests):
-        return "its pytest tests are not in one folder at the top of the repository"
-    folder = folders[0]
-    sources = [name for name in names if name.endswith(".py") and not name.startswith(folder + "/")
-               and name not in BUILD_FILES]
-    if not sources or any("/" not in name for name in sources):
-        return "its pytest project has no separate Python source folder"
-    if any(name.startswith("build/") for name in names):
-        return "it keeps files in build/, where the test reports would be written"
-    tops = sorted({name.split("/")[0] for name in sources})
-    production = ["src"] if "src" in tops else tops
+    layout = project_layout(root, names, tests, tracked, read, custom)
+    if isinstance(layout, str):
+        return layout
+    folder = layout.folder
     runner = ["python3", "-B", "-m", "pytest", "-o", "junit_family=xunit2"]
-    if "src" in tops and not pythonpath:
+    if "src" in layout.production and not pythonpath:
         runner += ["-o", "pythonpath=src"]
     reason = "pytest is declared or imported by the project" if declared else "Top-level test functions can run with pytest"
-    if note := auxiliary_tests(names, folder, tops):
-        return note
+    target = "." if layout.root_tests else folder
+    location = "the repository root" if layout.root_tests else folder + "/"
+    if layout.root_tests and folder:
+        location += " and " + folder + "/"
     return propose(PythonProject(
-        runner="pytest", root=root, name=project, folder=folder, production=production,
-        workspace_files=(*ROOT_FILES, *BUILD_FILES), build_directories=("build", "__pycache__", ".pytest_cache"),
-        red=[*runner, f"--junitxml={RED_REPORT}", "{test_file}"], green=[*runner, f"--junitxml={GREEN_REPORT}", folder],
+        runner="pytest", root=root, name=project, folder=folder, production=layout.production,
+        production_files=layout.modules, test_patterns=("test_*.py", "*_test.py") if layout.root_tests else (),
+        workspace_files=(*ROOT_FILES, *BUILD_FILES, "conftest.py", *layout.modules, *layout.root_tests),
+        build_directories=("build", "__pycache__", ".pytest_cache"),
+        red=[*runner, f"--junitxml={RED_REPORT}", "{test_file}"], green=[*runner, f"--junitxml={GREEN_REPORT}", target],
         selector_kind="file_path", suite="the exact repository-relative test file",
         assertion="a Python assert statement", example='assert actual == expected, "{marker} reason"',
-        evidence=[f"{reason} · {len(tests)} test files in {folder}/",
+        evidence=[f"{reason} · {len(tests)} test files in {location}",
                   "The project's pytest process writes xunit2 reports; configured plugins remain enabled.",
                   *source_notes]))
