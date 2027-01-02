@@ -12,7 +12,7 @@ commits. The developer approved local checks for each part. Neither run merged t
 ## Try it from the repository root
 
 Use a trusted checkout containing the exercises, with the project's Java 21, Maven, frontend tools
-and Docker prerequisites available. At an interactive terminal on beta 6, choose one request.
+and Docker prerequisites available. At an interactive terminal on beta 6 or later, choose one request.
 
 ```sh
 verrun refactor oppgaver/02-lesemodell.md
@@ -35,8 +35,8 @@ Eight files changed across domain, persistence, application and app.
 
 | Part | Commit | Evidence from that build | Model calls |
 | --- | --- | --- | --- |
-| Add a read port and projections | `cab5d5dd5759` | PRESERVE, 51 tests, approved | 8 |
-| Connect the service and API | `96e8a12ed213` | PRESERVE, 54 tests, approved after one correction | 11 |
+| Add a read port and projections | [`cab5d5dd5759`](https://github.com/verrun-dev/startlaan/commit/cab5d5dd57594b8e350669883d13a4402759ddf8) | PRESERVE, 51 tests, approved | 8 |
+| Connect the service and API | [`96e8a12ed213`](https://github.com/verrun-dev/startlaan/commit/96e8a12ed2139c6cd4c0e074f3aa791fe11be3ff) | PRESERVE, 54 tests, approved after one correction | 11 |
 
 The second part started from the first commit. Its tests exercised the new projections against
 PostgreSQL, including empty results. They checked for one six-column query per lookup. API tests
@@ -72,8 +72,8 @@ description and React UI were outside its scope.
 
 | Part | Commit | Evidence from that build | Model calls |
 | --- | --- | --- | --- |
-| Select and order cases for the officer's municipality | `40439992d69b` | GREEN, 55 tests, approved after one correction | 11 |
-| Expose the worklist at `GET /api/cases/worklist` | `6db85f1961ff` | GREEN, 57 tests, approved after one correction | 12 |
+| Select and order cases for the officer's municipality | [`40439992d69b`](https://github.com/verrun-dev/startlaan/commit/40439992d69bd854bed2a54b655dac6b3c92ba3f) | GREEN, 55 tests, approved after one correction | 11 |
+| Expose the worklist at `GET /api/cases/worklist` | [`6db85f1961ff`](https://github.com/verrun-dev/startlaan/commit/6db85f1961fffc46832220ddb410ec2d7e03bd6d) | GREEN, 57 tests, approved after one correction | 12 |
 
 The API change started from the service commit. Verrun recorded 25 model calls including two
 for planning. The combined checks passed on `6db85f1961fffc46832220ddb410ec2d7e03bd6d`.
@@ -112,8 +112,8 @@ the complete part commit. We compared the test files against their Git blobs and
 
 | Part | Parent with the new tests | Complete commit | JVM tests in each build | Vitest tests in each build |
 | --- | --- | --- | --- | --- |
-| F001 | `fac33c37eb5c` | `cab5d5dd5759` | 47 | 4 |
-| F002 | `cab5d5dd5759` | `96e8a12ed213` | 50 | 4 |
+| F001 | `fac33c37eb5c` | [`cab5d5dd5759`](https://github.com/verrun-dev/startlaan/commit/cab5d5dd57594b8e350669883d13a4402759ddf8) | 47 | 4 |
+| F002 | [`cab5d5dd5759`](https://github.com/verrun-dev/startlaan/commit/cab5d5dd57594b8e350669883d13a4402759ddf8) | [`96e8a12ed213`](https://github.com/verrun-dev/startlaan/commit/96e8a12ed2139c6cd4c0e074f3aa791fe11be3ff) | 50 | 4 |
 
 All four Maven builds passed with zero failures, errors or skips. Each pair had matching report
 filenames and test counts per group. F001 added `CaseStoreSelectionIT`. F002 added

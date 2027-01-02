@@ -14,11 +14,11 @@ Describe a change in one sentence or a Markdown file. Verrun coordinates your co
 
 **Feature · [Prioritize cases for municipal staff](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/05-arbeidsliste.md)**
 
-Verrun added `GET /api/cases/worklist`. Officers see only their own municipality's cases and counts, with replies from applicants first, then new applications, then cases under review. Applicants get HTTP 403. The final build on `verrun/bedre-saksoversikt` passed 57 tests. A separate test checked access across two municipalities and confirmed that reading the list twice left cases and journals unchanged.
+Verrun added `GET /api/cases/worklist`. Officers see only their own municipality's cases and counts, with replies from applicants first, then new applications, then cases under review. Applicants get HTTP 403. The final build on [`verrun/bedre-saksoversikt`](https://github.com/verrun-dev/startlaan/tree/verrun/bedre-saksoversikt) passed 57 tests. A separate test checked access across two municipalities and confirmed that reading the list twice left cases and journals unchanged.
 
 **Refactoring · [Load the case list without fetching entire journals](https://github.com/verrun-dev/startlaan/blob/main/oppgaver/02-lesemodell.md)**
 
-Verrun changed four modules so `GET /api/cases` fetches just six fields in one database query per lookup. Tests checked the response, sort order and access rules for applicants and staff. The same 54 tests passed before and after the second commit on `verrun/lesemodell-med-bevaring`.
+Verrun changed four modules so `GET /api/cases` fetches just six fields in one database query per lookup. Tests checked the response, sort order and access rules for applicants and staff. The same 54 tests passed before and after the second commit on [`verrun/lesemodell-med-bevaring`](https://github.com/verrun-dev/startlaan/tree/verrun/lesemodell-med-bevaring).
 
 Warp operated the terminal. Verrun planned two dependent parts for each request, verified both commits together and returned **one local branch and one report per request**. The developer approved local builds and kept control of the merge.
 

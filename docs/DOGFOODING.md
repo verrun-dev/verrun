@@ -11,6 +11,17 @@ The rule that keeps them apart: never start a task here with the `verrun` file o
 `python3 -m verrun` from `src/`, or with a `verrun` on your PATH that is a link into a checkout. The code being
 changed would then be the code that approves the change.
 
+## Examples on main
+
+These changes went through Verrun. Open each commit message to see its task ID and the
+fingerprint of the tested candidate. Git signature verification is a separate check.
+
+| Task | Change |
+| --- | --- |
+| F042 | [Include Maven and Gradle resource extensions during setup](https://github.com/verrun-dev/verrun/commit/f41a0472502918e20b5b19c9c5729d446e671eec) |
+| F079 | [Show elapsed seconds while a command is running](https://github.com/verrun-dev/verrun/commit/410b4c13c98443953a989a76ae9bf7d57a86477b) |
+| F081 | [Stop before a correction would exceed the model call limit](https://github.com/verrun-dev/verrun/commit/354601c95d53600ae7ff0e6a1402b665dc979934) |
+
 ## Before a task
 
 Optional maintainer helpers (full suite, JUnit freshness, worktrees, CI for
