@@ -5,6 +5,7 @@ which is also what redirected output, --json and NO_COLOR get: no ANSI, no pager
 This module is outside the policy hash: changing how something looks never touches an approval.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ CHOICES = {"markdown": ("auto", "glow", "plain"), "diff": ("auto", "delta", "pla
            "syntax_highlighting": ("auto", "never"), "theme": ("auto", "light", "dark"),
            "diff_viewer": tuple(VIEWERS), "worktree": ("off", "on")}
 MAX_AUTO_WIDTH = 120
+_PYTHON_DUNDER_FILENAME = re.compile(r"(?<![\w.-])__[\w.-]*__\.py(?![\w-]|\.[\w-])")
 
 
 def settings(configured=None, env=None):
@@ -188,7 +190,9 @@ class Display:
     def markdown(self, text):
         """Glow, else Bat, else the Markdown source as it is. Returns the renderer that was used."""
         choice = self.options["markdown"]
-        path = self.tool("glow") if choice != "plain" else None
+        # Glow can interpret a dunder filename's underscores as Markdown emphasis.
+        use_glow = choice != "plain" and not _PYTHON_DUNDER_FILENAME.search(text)
+        path = self.tool("glow") if use_glow else None
         if path:
             argv = [path, "--width", str(self.width())]
             if self.options["theme"] != "auto":

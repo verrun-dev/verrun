@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve Python dunder filenames such as `pkg/__init__.py` in `verrun show` and `verrun show --plan` by skipping Glow for documents that contain them.
 - A planner correcting a read-only test citation now sees which configured checks can collect its report. The same scope and evidence checks still apply.
 - Test writers receive the missing test diagnostic without a private GREEN evidence path, including on resume. The local build record retains the path.
 - An empty Antigravity result after a denied file read now reports a permission failure and avoids an automatic retry. This provider change can require [fresh approval on open tasks](README.md#upgrading-with-open-tasks).

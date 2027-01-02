@@ -205,6 +205,48 @@ class DisplayTest(unittest.TestCase):
             for choice in ("terminal", "manual", "custom"):
                 self.assertEqual(viewer_commands(choice, before, after, names), [])
 
+    def test_dunder_filename_bypasses_glow_for_bat_in_auto_mode(self):
+        for text in ("Load pkg/__init__.py first.\n", "See (tools/__about__.py).\n"):
+            with self.subTest(text=text):
+                tools = Tools("glow", "bat")
+                used, out, err = captured(lambda: tools.display().markdown(text))
+                self.assertEqual(used, "bat", "[F001 regression] dunder filename must bypass glow for bat")
+                self.assertEqual(tools.commands,
+                                 [["/tools/bat", "--language=markdown", "--style=plain", "--paging=never"]],
+                                 "[F001 regression] only bat should be invoked for dunder filenames")
+                self.assertEqual(tools.input, text)
+                self.assertEqual((out, err), ("", ""))
+
+    def test_dunder_filename_with_explicit_glow_falls_back_to_plain_without_bat(self):
+        text = "Start with __main__.py.\n"
+        for tools, configured in ((Tools("glow"), {"markdown": "glow"}),
+                                  (Tools("glow", "bat"), {"markdown": "glow", "syntax_highlighting": "never"})):
+            with self.subTest(configured=configured):
+                used, out, err = captured(lambda: tools.display(configured).markdown(text))
+                self.assertEqual(used, "plain", "[F001 regression] dunder filename must fall back to plain")
+                self.assertEqual(tools.commands, [], "[F001 regression] no renderer should be invoked")
+                self.assertEqual((out, err), (text, ""))
+
+    def test_dunder_filename_falls_back_to_plain_silently_when_bat_fails(self):
+        text = "Load pkg/__init__.py first.\n"
+        for tools in (Tools("glow", "bat", code=1), Tools("glow", "bat", error=OSError("cannot start"))):
+            with self.subTest(error=tools.error):
+                used, out, err = captured(lambda: tools.display().markdown(text))
+                self.assertEqual(used, "plain")
+                self.assertEqual(tools.commands,
+                                 [["/tools/bat", "--language=markdown", "--style=plain", "--paging=never"]],
+                                 "[F001 regression] glow must not be tried before bat fails")
+                self.assertEqual((out, err), (text, ""))
+
+    def test_ordinary_markdown_with_double_underscores_still_uses_glow(self):
+        text = "Open module.py for __details__.\n"
+        tools = Tools("glow", "bat")
+        used, out, err = captured(lambda: tools.display({"theme": "light", "width": 100}).markdown(text))
+        self.assertEqual(used, "glow")
+        self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "--style", "light", "-"]])
+        self.assertEqual(tools.input, text)
+        self.assertEqual((out, err), ("", ""))
+
 
 class Presentation(resilience.Fixture):
     """The real CLI with fake agents and gates, and an owner whose approval prompts are recorded."""
@@ -1477,6 +1519,33 @@ class StatusTest(Presentation):
         self.ok("show", "F001", screen=tools.display(columns=100))
         self.assertEqual(tools.commands, [["/tools/glow", "--width", "100", "-"]])
         self.assertIn("# F001 · canonical", tools.input)
+
+    def test_show_renders_dunder_specification_literally_and_keeps_saved_bytes(self):
+        self.refined()
+        spec_path = self.flow().spec_path
+        spec_path.write_text("# F001 · Spec\n\nLoad pkg/__init__.py and __main__.py.\n")
+        saved, files = spec_path.read_bytes(), self.task_files()
+        tools = Tools("glow")
+        output = self.ok("show", "F001", screen=tools.display(columns=100))
+        self.assertEqual(tools.commands, [], "[F001 regression] show must bypass glow for dunder filenames")
+        self.assertIn("pkg/__init__.py", output, "[F001 regression] exact dunder path must be visible")
+        self.assertIn("__main__.py", output, "[F001 regression] exact bare dunder filename must be visible")
+        self.assertEqual(spec_path.read_bytes(), saved)
+        self.assertEqual(self.task_files(), files)
+
+    def test_show_redirected_and_json_preserve_dunder_specification_without_tools(self):
+        self.refined()
+        spec_path = self.flow().spec_path
+        spec_text = "# F001 · Spec\n\nLoad pkg/__init__.py and __main__.py.\n"
+        spec_path.write_text(spec_text)
+        saved = spec_path.read_bytes()
+        tools = Tools("glow", "bat")
+        redirected = self.ok("show", "F001", screen=tools.display(tty=False))
+        self.assertIn(spec_text, redirected)
+        document = json.loads(self.ok("show", "F001", "--json", screen=tools.display(columns=100)))
+        self.assertEqual(document["specification"], spec_text)
+        self.assertEqual(tools.commands, [])
+        self.assertEqual(spec_path.read_bytes(), saved)
 
 
 class CandidateTest(Presentation):
