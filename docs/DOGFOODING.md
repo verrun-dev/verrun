@@ -21,6 +21,7 @@ fingerprint of the tested candidate. Git signature verification is a separate ch
 | F042 | [Include Maven and Gradle resource extensions during setup](https://github.com/verrun-dev/verrun/commit/f41a0472502918e20b5b19c9c5729d446e671eec) |
 | F079 | [Show elapsed seconds while a command is running](https://github.com/verrun-dev/verrun/commit/410b4c13c98443953a989a76ae9bf7d57a86477b) |
 | F081 | [Stop before a correction would exceed the model call limit](https://github.com/verrun-dev/verrun/commit/354601c95d53600ae7ff0e6a1402b665dc979934) |
+| F001 | [Keep Python filenames such as `__init__.py` intact in terminal output](https://github.com/verrun-dev/verrun/commit/3515f699aab59b54b3aec4ffcf341533b5e07685) |
 
 ## Before a task
 

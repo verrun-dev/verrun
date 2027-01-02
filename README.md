@@ -321,6 +321,8 @@ Shared settings live in `.verrun/verrun.toml`. Personal choices stay in `.verrun
 
 If `init` reports **Context only**, add the missing prerequisite (such as a lockfile) or set `VERRUN_TECHNOLOGIES=dist:entry` for your plugin and run `verrun init` again. If several technologies match, choose the build you want to check.
 
+**Already using pytest?** Keep `calc.py` and `test_calc.py` together at the repository root. Beta 8 also recognises a root module with `tests/test_calc.py`, packages and `src/` layouts. Run `verrun init` in a new checkout or `verrun init --review-checks` to review an earlier setup. See [Python layouts](docs/guide.md#python-project-layouts).
+
 **Existing projects.** Verrun recognises Python unittest and pytest, Maven and Gradle,
 JavaScript and TypeScript with Vitest (npm, pnpm or Yarn), Go modules, C# test projects
 and Rust integration tests with nextest. When a lockfile changes, a file is deleted from the
@@ -381,7 +383,7 @@ brew install verrun-dev/tap/verrun
 **Upgrading with work in progress?** Finish any parts approved under older rules with the version that checked them first. [Check what carries over](#upgrading-with-open-tasks).
 
 To update an existing Homebrew installation, run `brew update` and `brew upgrade verrun-dev/tap/verrun`.
-With pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases). For beta 7, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b7`.
+With pipx, choose a tag from [published releases](https://github.com/verrun-dev/verrun/releases). For beta 8, use `pipx install git+https://github.com/verrun-dev/verrun.git@v0.8.0b8`.
 Run `verrun --version-details` in the same terminal before starting. Named branches, explicit PRESERVE across a plan and Maven frontend discovery require **0.8.0b6** or later. Homebrew tracks published releases.
 
 If another installation comes first on your PATH, use `"$(brew --prefix)/bin/verrun" --version` to check the Homebrew copy.
@@ -403,7 +405,7 @@ Return to the [quick start](#quick-start) to run a change or follow the [manual 
 
 ### Upgrading with open tasks
 
-Beta 7 changes the rules for verifying test results. This affects approvals in all projects. Finish work approved under earlier rules with the original engine if you can. Stop active runs before updating. Keep private backups of `.verrun/local/` and `~/.local/share/verrun/batches/` if you have unfinished work.
+Beta 8 changes how Verrun handles missing permissions when Antigravity reads files. Open tasks may require fresh approval after the upgrade. Finish work approved under earlier rules with the original engine if you can. Stop active runs before updating. Keep private backups of `.verrun/local/` and `~/.local/share/verrun/batches/` if you have unfinished work.
 
 For Maven projects where a dependency stops RED with `No tests were executed!`, run `verrun init --review-checks` after finishing open tasks. Beta 7 can propose a test filter that includes a unit test in each affected dependency. Review the change before saving it. The selected suite must still demonstrate RED.
 
@@ -497,6 +499,8 @@ In a terminal, `--auto` asks for permission before the first check or model call
 **What still needs you?** Deep risk and unresolved design decisions need you. By default, so do scopes above fifteen files and edits to existing test lines. [Your profile](#choose-when-verrun-asks-you) can change those thresholds. Check the next step with `verrun status F001`. To preview a queue without starting work, use `verrun run-all --dry-run --json`.
 
 [`verrun run-all --isolated`](docs/controller.md#offline-batch-checks) runs builds offline on supported macOS and Linux systems. [`verrun serve --stdio`](docs/controller.md) lets an IDE inspect progress and request approval of the exact candidate.
+
+When the terminal offers a lower limit for local checks, type `y 7` to approve them with at most seven model calls in total for this task or part. A number alone grants no permission.
 
 The startup question shows planned calls, the worst case within the correction limits and the limit you authorise. For example, a Fast bug fix with a RED test normally takes four calls and has a ceiling of 34 with the default settings. Use `--max-calls` to set your own total, including previous calls on this task. When a round would exceed the budget, Verrun pauses before starting it and prints `verrun resume F001 --auto --max-calls N` — Verrun never raises the limit for you.
 

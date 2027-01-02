@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0b8 (beta 8), 2027-01-02
+
 - Preserve Python dunder filenames such as `pkg/__init__.py` in `verrun show` and `verrun show --plan` by skipping Glow for documents that contain them.
 - Run pytest in existing flat repositories, with root modules alongside tests/ or with both root and directory tests. Review the proposed files and checks before accepting.
 - When Python tests are missing, init shows flat and src/ pytest examples alongside the unittest suggestion.
