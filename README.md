@@ -1,4 +1,4 @@
-# Verrun
+# Verrun (Verified Run)
 
 [![CI](https://github.com/verrun-dev/verrun/actions/workflows/ci.yml/badge.svg)](https://github.com/verrun-dev/verrun/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/verrun-dev/verrun?include_prereleases&label=release)](https://github.com/verrun-dev/verrun/releases)
@@ -6,7 +6,7 @@
 
 **Turn a feature request into a Git branch you can inspect.**
 
-Describe a change in one sentence or a Markdown file. Verrun (Verified Run) coordinates your coding agents in a private copy of your repository. It runs your build, reads the test reports and sends the diff for independent review. You get one local branch and a report for the whole request. You decide when to merge.
+Describe a change in one sentence or a Markdown file. Verrun coordinates your coding agents in a private copy of your repository. It runs your build, reads the test reports and sends the diff for independent review. You get one local branch and a report for the whole request. You decide when to merge.
 
 ## What Verrun delivered in Startlån
 
