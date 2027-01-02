@@ -5,7 +5,6 @@ model. `main.py` keeps `/dev/tty`, terminal prompts, writing, process exit codes
 patch points at the CLI boundary.
 """
 from dataclasses import dataclass, field
-import re
 
 from ..build_execution import BuildPermit, IsolatedExecution, setup_digest
 from ..cli import cli
@@ -65,9 +64,12 @@ def lower_limit_hint(key, used, limit):
 def confirm_build(ask, question, *, used, limit):
     """Only a build permit can pair an explicit yes with a smaller total."""
     def decision(answer):
-        match = re.fullmatch(r"y ([1-9][0-9]{0,8})\n?", answer)
-        if match and limit is not None and used < (total := int(match[1])) < limit:
-            return True, total
+        word, _, digits = answer.removesuffix("\n").partition(" ")
+        if (word == "y" and 1 <= len(digits) <= 9 and digits.isascii() and digits.isdecimal()
+                and not digits.startswith("0") and limit is not None):
+            total = int(digits)
+            if used < total < limit:
+                return True, total
         return affirmative(answer), None
 
     return decision(_run_answer(ask, question, lambda answer: decision(answer)[0]))
