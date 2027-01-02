@@ -283,6 +283,16 @@ class NotPassingTest(Check):
         self.assertEqual([name for name in self.local() if "/run-" in name], [], "no copy is left behind")
 
     def test_a_check_that_does_not_finish_in_time_stops_the_run_with_a_report(self):
+        from verrun.quality import run_process
+
+        def run(argv, cwd, **options):
+            # Only SLOW is supposed to time out. A busy host may need a second just to start Python.
+            if options["label"] == "UNITTEST":
+                self.assertEqual(options["timeout"], 1)
+                options["timeout"] = 30
+            return run_process(argv, cwd, **options)
+
+        self.enterContext(patch("verrun.quality.run_process", run))
         self.configure("\n[quality]", "\n[verrun]\ntimeout_seconds = 1\n\n[quality]")
         self.add_check("SLOW", "import time; time.sleep(30)")
         code, output, _ = self.check("--json")
