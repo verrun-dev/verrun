@@ -4,7 +4,8 @@ Plain decisions and prompt builders live here so they can be tested without a te
 model. `main.py` keeps `/dev/tty`, terminal prompts, writing, process exit codes and all existing
 patch points at the CLI boundary.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import re
 
 from ..build_execution import BuildPermit, IsolatedExecution, setup_digest
 from ..cli import cli
@@ -39,13 +40,37 @@ def affirmative(answer):
     return answer.strip().lower() in {"y", "yes", "approve"}
 
 
-def confirm_run(ask, question):
+def _run_answer(ask, question, is_yes=affirmative):
     """Discard a Ctrl-A-prefixed yes and get one fresh answer from the same terminal."""
     answer = ask(question)
-    if any(answer.startswith(prefix) and affirmative(answer[len(prefix):]) for prefix in ("\x01", "^A")):
+    if any(answer.startswith(prefix) and is_yes(answer[len(prefix):]) for prefix in ("\x01", "^A")):
         answer = ask("Unexpected Ctrl-A. Nothing was approved. Type y to confirm or press Enter to decline.\n"
                      + question)
-    return affirmative(answer)
+    return answer
+
+
+def confirm_run(ask, question):
+    return affirmative(_run_answer(ask, question))
+
+
+def lower_limit_hint(key, used, limit):
+    """Only suggest a total the owner can actually choose."""
+    if limit is None or used + 1 >= limit:
+        return ""
+    example = min(limit - 1, max(7, used + 1))
+    return (f"  Type y to approve, or y N to approve with a lower total for {key} "
+            f"({used + 1} to {limit - 1} calls, e.g. y {example}).")
+
+
+def confirm_build(ask, question, *, used, limit):
+    """Only a build permit can pair an explicit yes with a smaller total."""
+    def decision(answer):
+        match = re.fullmatch(r"y ([1-9][0-9]{0,8})\n?", answer)
+        if match and limit is not None and used < (total := int(match[1])) < limit:
+            return True, total
+        return affirmative(answer), None
+
+    return decision(_run_answer(ask, question, lambda answer: decision(answer)[0]))
 
 
 def permissions(cfg, args):
@@ -205,22 +230,25 @@ def build_permit_question(flow, limit, shared_path, *, ask_at=(), minimum_proof=
     if bounds is not None:
         planned_total, worst_total = bounds
         basis = "before refinement, largest route: " if not flow.data.get("refinement") else ""
-        budget = (f"{basis}planned {planned_total}, worst case {worst_total} within correction limits "
-                  f"(limit {effective_limit})")
+        budget = (f"{basis}planned {planned_total} without retries, "
+                  f"worst case {worst_total} within correction limits (limit {effective_limit})")
     else:
         budget = f"limit {limit}" if limit is not None else DEFAULT_BUDGET
+    used = flow.calls_made()
+    hint = lower_limit_hint(flow.task["id"], used, effective_limit)
     checkpoints = f"  You will be asked at {', '.join(ask_at)}.\n" if ask_at else ""
     delivery = ("You decide whether to commit locally at final approval." if "final" in ask_at
                 else "Yes lets this run approve a local commit.")
     proof = f"Minimum proof: {minimum_proof}" if minimum_proof else "RED"
     return (f"\n{flow.task['id']} · Build checks in {progress.printable(str(flow.root))}\n"
             f"  {shared_path} · {proof}, {checks}\n"
-            f"  Total model calls · {budget} · {flow.calls_made()} already used\n"
+            f"  Total model calls · {budget} · {used} already used\n"
             f"  {PLAN_COVERAGE}\n"
             "  Project commands can run generated code with your account's permissions.\n"
             "  This covers the source, candidate, derived files and repeat checks.\n"
             f"{checkpoints}  {delivery} No or Enter stops before the checks. No merge or push.\n"
-            "Allow build checks and this model budget for this command only? [y/N] ")
+            + (hint + "\n" if hint else "")
+            + "Allow build checks and this model budget for this command only? [y/N] ")
 
 
 def automatic_intro_text(typed, *, first=None, scope_review_files=SCOPE_LIMIT_FILES, part=None):
@@ -251,6 +279,18 @@ class AutomaticRun:
     refinement_pipeline: str | None = None
     minimum_proof: str | None = None  # confirmed for an attended part before its refinement
 
+    _lowered: bool = field(default=False, init=False)
+
+    def lower_limit(self, total):
+        """A lower build budget still respects the eventual route's default ceiling."""
+        self.limit = total
+        self._lowered = True
+
+    def apply_budget(self, flow):
+        flow.call_limit = self.budget(flow)
+        if self.limit is not None:
+            flow.note_limit(lowered=self._lowered)
+
     def select_checkpoints(self, cfg, choices, pipeline):
         """Validate the request before registering a task, running checks or making calls."""
         if not choices:
@@ -276,27 +316,25 @@ class AutomaticRun:
 
     def budget(self, flow):
         """A total over the task's history. The refiner can select either pipeline."""
-        if self.limit is not None:
+        if self.limit is not None and not self._lowered:
             return self.limit
-        detail = flow.data.get("refinement")
-        cfg = getattr(flow, "cfg", None)
-        if not detail:
-            return budget_for(None, None, planned=True, security_review=True, cfg=cfg)
-        return budget_for(None, detail, planned=flow.planned(), security_review=flow.security_review(),
-                          cfg=cfg)
+        detail = getattr(flow, "data", {}).get("refinement")
+        default = budget_for(None, detail, planned=flow.planned() if detail else True,
+                             security_review=flow.security_review() if detail else True, cfg=getattr(flow, "cfg", None))
+        return min(default, self.limit) if self._lowered else default
 
-    def flags(self, approved=()):
+    def flags(self, approved=(), *, flow=None):
         """Carry the call limit and still pending owner approvals into this command's continuation advice."""
         flags = ["--auto"]
         if self.limit is not None:
-            flags += ["--max-calls", str(self.limit)]
+            flags += ["--max-calls", str(self.budget(flow) if flow is not None else self.limit)]
         for name in self.ask_at:
             if CHECKPOINTS[name] not in approved:
                 flags += ["--ask-at", name]
         return flags
 
     def attach_advice(self, flow):
-        flow.auto_flags = lambda: self.flags(flow.data["approvals"])
+        flow.auto_flags = lambda: self.flags(flow.data["approvals"], flow=flow)
 
     @property
     def actor(self):
@@ -354,16 +392,20 @@ class AutomaticRun:
             self.permit = BuildPermit(flow.root, key, digest, run_id_factory(), execution_mode=mode)
             flow.quality.permit = self.permit
             return True
-        question = build_permit_question(flow, self.limit, shared_path, ask_at=self.ask_at,
+        limit = self.budget(flow)
+        question = build_permit_question(flow, limit, shared_path, ask_at=self.ask_at,
                                          minimum_proof=self.minimum_proof)
         try:
-            accepted = confirm_run(ask, question)
-        except Blocked:
+            accepted, total = confirm_build(ask, question, used=flow.calls_made(), limit=limit)
+        except (Blocked, EOFError):
             accepted = False
         if not accepted or not at_terminal():
             say("[VERRUN] Build permission was not granted. To continue in a terminal, run "
                 f"{resume_command()}")
             return False
+        if total is not None:
+            self.lower_limit(total)
+            self.apply_budget(flow)
         self.consent_setup = setup
         self.permit = BuildPermit(flow.root, key, digest, run_id_factory(), execution_mode=mode)
         flow.quality.permit = self.permit
@@ -396,6 +438,7 @@ class AutomaticRun:
             too_low = total
         flow.prepare(write=False)
         verify_confirmation_snapshot(flow, before, extra=extra, ahead=calls_ahead(flow))
+        self._lowered = False
         self.limit = flow.call_limit = total
         flow.note_limit()
         return True

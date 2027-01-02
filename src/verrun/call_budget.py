@@ -75,14 +75,14 @@ def grant(flow, calls):
     flow.state.save()
 
 
-def note_limit(flow):
-    """Record the --max-calls of an automatic run. A higher one than before is a person raising it, and so is a
-    first one after the scope was approved: until then the run had the default."""
+def note_limit(flow, *, lowered=False):
+    """Track explicit limits. A first --max-calls after approval counts as a raise,
+    except when the owner just lowered the default at the build prompt."""
     record, limit = flow.data.get("autonomy"), flow.call_limit
     if not isinstance(record, dict) or limit is None:
         return
     before = record.get("limit")
-    if limit > before if before else flow.data["approvals"]:
+    if (limit > before if before else flow.data["approvals"] and not lowered):
         flow.note_intervention("raised_call_limit", f"--max-calls {limit}, before: {before or 'the default'}",
                                save=False)
     record["limit"] = limit

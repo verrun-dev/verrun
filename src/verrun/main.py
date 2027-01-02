@@ -691,8 +691,9 @@ def approval_boundary(flow, kind=None, *, verbose=False, screen=None, auto=None)
             elif asked and asked[-1] == "final" and offered == [True]:
                 flow.uncommitted = True  # approved without a commit: the command says so as its last line
         elif refused:
+            next_step = (auto and auto.feature_resume) or views.command(flow, "approve")
             progress.say_panel(f"\n[VERRUN] Automatic run stopped before this approval: {refused[0]}. Nothing was approved. "
-                         f"A person decides from here: {views.command(flow, 'approve')}", panel="Summary")
+                               f"A person decides from here: {next_step}", panel="Summary")
         elif asked:
             progress.say("\nNot approved. " + (
                 "The source, the specification or Verrun's rules changed before you were asked, so the earlier approvals "
@@ -1674,9 +1675,7 @@ def _locked_command(flow, screen, args, local, invocation, *, importing):
             flow.confirm_scope = confirm_scope
             flow.scope_budget = auto.budget
         auto.attach_advice(flow)
-        flow.call_limit = auto.budget(flow)
-        if auto.limit is not None:
-            flow.note_limit()
+        auto.apply_budget(flow)
         flow.auto = True  # an empty correction after failed build checks is tested once by the engine itself
     if command == "close":
         return close_command(flow, args)  # outside the try: a Blocked in it would move the task to BLOCKED

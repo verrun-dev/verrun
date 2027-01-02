@@ -330,8 +330,8 @@ class Workflow(PromptContext, PlanRound, ReviewRounds, Verification, Rules):
         if save:
             self.state.save()
 
-    def note_limit(self):
-        return call_budget.note_limit(self)
+    def note_limit(self, *, lowered=False):
+        return call_budget.note_limit(self, lowered=lowered)
 
     def close_by_hand(self, sha=None):
         """End the task as cancelled does, and record that the owner delivered it by hand. Evidence stays."""

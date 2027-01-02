@@ -379,6 +379,17 @@ class LimitTest(unittest.TestCase):
             flow.note_limit()
         return len(flow.data["autonomy"]["raised_call_limit"])
 
+    def test_lowering_the_default_at_a_resume_prompt_is_not_a_budget_increase(self):
+        flow = Workflow.__new__(Workflow)
+        flow.data = {"autonomy": {kind: [] for kind in KINDS}, "approvals": {"baseline": {}}}
+        flow.call_limit = 7
+        flow.note_limit(lowered=True)
+        self.assertEqual(flow.data["autonomy"]["limit"], 7)
+        self.assertEqual(flow.data["autonomy"]["raised_call_limit"], [])
+        flow.call_limit = 10
+        flow.note_limit()
+        self.assertEqual(len(flow.data["autonomy"]["raised_call_limit"]), 1)
+
     def test_only_a_higher_limit_than_before_counts(self):
         self.assertEqual(self.raised(13), 0, "the first limit, typed with new")
         self.assertEqual(self.raised(13, 13, None, 7), 0, "the same, the default or a lower one")

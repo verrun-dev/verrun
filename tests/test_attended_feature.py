@@ -66,6 +66,16 @@ class AttendedFeatureTest(managed.Fixture):
         self.assertNotIn("--subscription-only", text)
         self.assertFalse(self.calls)
 
+    def test_small_first_part_budget_keeps_recovery_in_the_original_checkout(self):
+        with patch.object(isolated_java, "needs_local_builds", return_value=True), \
+                patch.object(app, "terminal_answer", return_value="y 2"):
+            self.assertEqual(app.main(self.start_args, self.root), app.STOPPED, self.out.getvalue())
+        output = self.out.getvalue()
+        self.assertNotIn("approve F001", output)
+        self.assertIn("feature --resume", output)
+        self.assertLessEqual(len(self.calls), 2)
+        self.assertEqual(managed.git(self.root, "rev-parse", "HEAD"), self.start)
+
     def test_declined_permit_then_two_independent_permits_and_one_branch(self):
         with patch.object(isolated_java, "needs_local_builds", return_value=True):
             self.assertEqual(app.main(self.start_args, self.root), app.STOPPED, self.out.getvalue())

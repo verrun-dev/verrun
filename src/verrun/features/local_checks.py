@@ -18,6 +18,7 @@ class PartChecks:
     settings: str
     first: str | None
     interrupted: bool = False
+    limit: int | None = None
 
     def bind(self, batch, key, auto):
         require((batch.root, batch.pin) == (self.root, self.pin) and
@@ -28,6 +29,8 @@ class PartChecks:
             return  # Ordinary terminal question for each subsequent part.
         require(key == self.first, "The first pending part changed. Review the plan again.")
         self.first = None
+        if self.limit is not None:
+            auto.lower_limit(self.limit)
         auto.consent_setup = readiness.setup_digest(batch.cfg)
         auto.permit = BuildPermit(self.root, key, setup_digest(batch.cfg), uuid4().hex)
         progress.say(f"[VERRUN] {key} · local checks authorized in this plan confirmation")
@@ -47,14 +50,17 @@ def confirm(ask, batch, pending, limit, question, proof):
         "  Each part can create a local commit. Risk checks and owner approvals still apply.",
         f"  y = confirm the plan, final checks and {first} only ({used} of {limit} calls used).",
     ]
+    if hint := automatic_run.lower_limit_hint(first, used, limit):
+        lines.append(hint)
     if len(pending) > 1:
         lines.append(f"  Verrun will ask again before {pending[1]} runs local checks. "
                      "Each later part asks separately because it can run newly generated code.")
     text = question + "\n" + "\n".join(progress.printable(line) for line in lines)
     try:
-        approved = automatic_run.confirm_run(ask, text + "\n[y/N] (Enter = save plan and stop) ")
+        approved, total = automatic_run.confirm_build(
+            ask, text + "\n[y/N] (Enter = save plan and stop) ", used=used, limit=limit)
     except KeyboardInterrupt:
         return PartChecks(batch.root, batch.pin, settings, None, interrupted=True)
-    except Blocked:
-        approved = False
-    return PartChecks(batch.root, batch.pin, settings, first if approved else None)
+    except (Blocked, EOFError):
+        approved, total = False, None
+    return PartChecks(batch.root, batch.pin, settings, first if approved else None, limit=total)

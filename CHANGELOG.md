@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Approve local checks with a lower model call limit at the terminal using `y 7`. The limit includes earlier calls for the task and applies only to the current part of a plan.
 - A planner correcting a read-only test citation now sees which configured checks can collect its report. The same scope and evidence checks still apply.
 - Test writers receive the missing test diagnostic without a private GREEN evidence path, including on resume. The local build record retains the path.
 - An empty Antigravity result after a denied file read now reports a permission failure and avoids an automatic retry. This provider change can require [fresh approval on open tasks](README.md#upgrading-with-open-tasks).
