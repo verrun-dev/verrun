@@ -123,6 +123,10 @@ class IsolatedJavaQueue(unittest.TestCase):
         self.model.assert_not_called()
 
     def test_missing_tools_block_preview_and_dispatch(self):
+        # An absent profile needs an empty, canonical home even under a macOS /var scratch path.
+        home = self.root.parent / "home"
+        home.mkdir(mode=0o700)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
         preview = self.preview()
         self.assertFalse(preview["execution_ready"])
         self.assertIn("isolated_host_jdk_unsupported", preview["execution_blockers"])
