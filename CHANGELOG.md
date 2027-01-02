@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve Python dunder filenames such as `pkg/__init__.py` in `verrun show` and `verrun show --plan` by skipping Glow for documents that contain them.
 - Run pytest in existing flat repositories, with root modules alongside tests/ or with both root and directory tests. Review the proposed files and checks before accepting.
 - When Python tests are missing, init shows flat and src/ pytest examples alongside the unittest suggestion.
 - Approve local checks with a lower model call limit at the terminal using `y 7`. The limit includes earlier calls for the task and applies only to the current part of a plan.
